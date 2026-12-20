@@ -1,12 +1,13 @@
 """An organization someone can't work in has no allowance of its own for
-them, end to end: the real app's admin usage route, which names the
-organization in the request, a person and their organizations in Postgres, and
-their spend counters in Redis, with payments off.
+them, end to end: usage recorded as Otto's turns record it, read through the
+real app's admin usage route, a person and their organizations in Postgres,
+and their spend counters in Redis, with payments off.
 
 A person has counters of their own in a live team organization they are an
-active member of. Named anywhere else (an unknown id, another's organization,
-one they were removed from, an archived one), their usage is their own, so the
-id starts no allowance afresh.
+active member of. Usage named anywhere else (an unknown id, another's
+organization, one they were removed from, an archived one) counts in their own
+counters, so the id starts no allowance afresh, and the admin usage route
+refuses to show or reset usage there (404).
 """
 
 from collections.abc import AsyncIterator
@@ -105,17 +106,39 @@ async def world() -> AsyncIterator[World]:
 
 
 @pytest.mark.parametrize("where", ELSEWHERE)
-async def test_an_organization_they_cant_work_in_has_no_allowance_of_its_own(
+async def test_usage_named_in_an_organization_they_cant_work_in_is_their_own(
     world: World, client: httpx.AsyncClient, where: str
 ):
-    own = await _daily_used(client, world, world.person.personal_org_id)
-    assert own > 0, own
+    before = await _daily_used(client, world, world.person.personal_org_id)
 
-    shown = await _daily_used(client, world, world.elsewhere[where])
+    await _spend(world.person, world.elsewhere[where], 0.1)
 
-    assert (
-        shown == own
-    ), f"{where} has no allowance of its own for them: their own usage shows"
+    after = await _daily_used(client, world, world.person.personal_org_id)
+    assert after > before, (
+        f"{where} has no allowance of its own for them: usage named there counts "
+        "in their own counters"
+    )
+
+
+@pytest.mark.parametrize("where", ELSEWHERE)
+async def test_the_admin_usage_route_refuses_an_organization_they_cant_work_in(
+    world: World, client: httpx.AsyncClient, where: str
+):
+    _sign_in_as_admin(world)
+
+    shown = await client.get(
+        "/api/copilot/admin/rate_limit",
+        params={"user_id": world.person.user_id, "org_id": world.elsewhere[where]},
+    )
+    reset = await client.post(
+        "/api/copilot/admin/rate_limit/reset",
+        json={"user_id": world.person.user_id, "org_id": world.elsewhere[where]},
+    )
+
+    assert (shown.status_code, reset.status_code) == (404, 404), (
+        shown.text,
+        reset.text,
+    )
 
 
 async def test_a_live_team_organization_they_work_in_has_their_counters_there(
@@ -142,6 +165,16 @@ async def _spend(person: Account, org_id: str, cost_usd: float) -> None:
 
 async def _daily_used(client: httpx.AsyncClient, world: World, org_id: str) -> int:
     """The person's daily usage in *org_id*, as an admin reads it."""
+    _sign_in_as_admin(world)
+    shown = await client.get(
+        "/api/copilot/admin/rate_limit",
+        params={"user_id": world.person.user_id, "org_id": org_id},
+    )
+    assert shown.status_code == 200, shown.text
+    return shown.json()["daily_cost_used_microdollars"]
+
+
+def _sign_in_as_admin(world: World) -> None:
     admin = world.admin
     app.dependency_overrides[get_jwt_payload] = lambda: {
         "sub": admin.user_id,
@@ -149,9 +182,3 @@ async def _daily_used(client: httpx.AsyncClient, world: World, org_id: str) -> i
         "email": admin.email,
     }
     app.dependency_overrides[get_user_id] = lambda: admin.user_id
-    shown = await client.get(
-        "/api/copilot/admin/rate_limit",
-        params={"user_id": world.person.user_id, "org_id": org_id},
-    )
-    assert shown.status_code == 200, shown.text
-    return shown.json()["daily_cost_used_microdollars"]

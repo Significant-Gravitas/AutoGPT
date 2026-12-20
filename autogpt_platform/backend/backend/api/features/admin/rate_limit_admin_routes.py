@@ -23,7 +23,7 @@ from backend.copilot.rate_limit import (
     get_tier_multipliers,
     set_user_tier,
 )
-from backend.data.entitlement import get_user_tier
+from backend.data.entitlement import get_user_tier, works_in_org
 from backend.data.entitlement_limits import (
     get_global_rate_limits,
     get_usage_status,
@@ -101,6 +101,16 @@ async def _resolve_user_id(
     return user_id, resolved_email
 
 
+async def _refuse_an_org_they_cant_work_in(user_id: str, org_id: str | None) -> None:
+    """404 for an organization the user may not work in: usage there would be
+    nobody's, so it is never shown or reset as theirs."""
+    if org_id is not None and not await works_in_org(user_id, org_id):
+        raise HTTPException(
+            status_code=404,
+            detail="That user has no usage in that organization.",
+        )
+
+
 @router.get(
     "/rate_limit",
     response_model=UserRateLimitResponse,
@@ -117,9 +127,10 @@ async def get_user_rate_limit(
     Accepts either ``user_id`` or ``email`` as a query parameter.
     When ``email`` is provided the user is looked up by email first.
     With ``org_id``, the usage and limits are the user's in that
-    organization.
+    organization, which must be one they may work in (404 otherwise).
     """
     resolved_id, resolved_email = await _resolve_user_id(user_id, email)
+    await _refuse_an_org_they_cant_work_in(resolved_id, org_id)
 
     logger.info(
         "Admin %s checking rate limit for user %s in org %s",
@@ -164,8 +175,10 @@ async def reset_user_rate_limit(
 ) -> UserRateLimitResponse:
     """Reset a user's daily usage counter (and optionally weekly). Admin-only.
 
-    With ``org_id``, the counters reset are the user's in that organization.
+    With ``org_id``, the counters reset are the user's in that organization,
+    which must be one they may work in (404 otherwise).
     """
+    await _refuse_an_org_they_cant_work_in(user_id, org_id)
     logger.info(
         "Admin %s resetting rate limit for user %s in org %s (reset_weekly=%s)",
         admin_user_id,

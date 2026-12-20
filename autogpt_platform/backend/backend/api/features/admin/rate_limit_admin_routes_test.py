@@ -242,6 +242,10 @@ def test_reset_and_read_a_members_usage_in_a_team_org(
         new_callable=AsyncMock,
         return_value=_mock_usage_status(daily_used=0, weekly_used=0),
     )
+    # A member there: the end-to-end test reads the membership for real.
+    mocker.patch(
+        f"{_MOCK_MODULE}.works_in_org", new_callable=AsyncMock, return_value=True
+    )
 
     response = client.post(
         "/admin/rate_limit/reset",

@@ -446,6 +446,15 @@ async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:
     return snapshot
 
 
+async def works_in_org(user_id: str, org_id: str) -> bool:
+    """Whether *user_id* may work in *org_id*: a live organization, their
+    personal one or a team one, they are an active member of."""
+    snapshot = await get_org_plan_snapshot(org_id)
+    if not snapshot.exists or not snapshot.is_live:
+        return False
+    return await org_plan_db().query_active_membership(org_id, user_id)
+
+
 async def team_org_snapshot_for(
     user_id: str, org_id: str | None
 ) -> OrgPlanSnapshot | None:
