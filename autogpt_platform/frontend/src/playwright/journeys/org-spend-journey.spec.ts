@@ -4,6 +4,7 @@ import {
   grantAdminRole,
   revokeAdminRole,
 } from "./admin-role";
+import { CAPTURED_EMAIL_DOMAIN, requireCapturedEmail } from "./fake-postmark";
 import {
   asAnotherPerson,
   expect,
@@ -24,6 +25,7 @@ import {
   type Org,
   type OrgAPI,
 } from "./organizations";
+import { proveAddress } from "./verified-address";
 
 // A company's spend, as each of its people sees it. The owner makes a team
 // organization with two teams, Alpha and Beta, and invites four people: a
@@ -137,6 +139,9 @@ const test = journeyTest.extend<{
         baseURL,
         flagOverrides,
         expectedResponses: [...expectedResponses, BALANCE_REFUSED],
+        // The organization's admin proves their address by its emailed
+        // link, which the journey reads.
+        emailDomain: CAPTURED_EMAIL_DOMAIN,
       },
       [...ROLES],
       async (people) => {
@@ -155,6 +160,9 @@ test.describe("organization spend journey", () => {
   );
   test.describe.configure({ timeout: JOURNEY_TIMEOUT_MS });
   test.use({ flagOverrides: ORGANIZATIONS_ON });
+  test.beforeEach(async () => {
+    await requireCapturedEmail();
+  });
 
   test("two members in two teams, a team's admin and the organization's admin each see exactly their slice of its spend", async ({
     page,
@@ -306,12 +314,15 @@ async function createTeam(owner: OrgAPI, name: string): Promise<Team> {
 }
 
 /** Invites `person` as the owner, with the role and teams given, and accepts
- * as them, as from the invitation's email. */
+ * as them, as from the invitation's email. Only an account that has proved
+ * its address takes an invitation that makes it an admin, so such an invitee
+ * proves theirs first. */
 async function join(
   owner: OrgAPI,
   person: Person,
   role: { is_admin?: boolean; team_ids?: string[] },
 ) {
+  if (role.is_admin) await proveAddress(person.page, person.user);
   const invited = await owner.post(`/orgs/${owner.org.id}/invitations`, {
     email: person.user.email,
     ...role,
