@@ -118,7 +118,7 @@ function shown(column: TableColumn | undefined, value: unknown) {
   // History keeps values as written: "no" from before a checkbox, a whole address
   // where a cell shows its host, and text from before a date that is no time.
   const text =
-    column?.type === "link"
+    column?.type === "link" || column?.type === "file"
       ? asList(value).map(String).join(", ")
       : column &&
           column.type !== "text.url" &&

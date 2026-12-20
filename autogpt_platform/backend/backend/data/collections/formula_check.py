@@ -365,6 +365,8 @@ def _value_type(field: CollectionField) -> FieldType:
         raise CollectionError(
             f"'{field.name}' holds several options, which a formula can't read"
         )
+    if field.type is FieldType.FILE:
+        raise CollectionError(f"'{field.name}' holds files, which a formula can't read")
     # A URL, an email or a phone number is read as the text it holds.
     return FieldType.TEXT if field.type.is_text else _VALUE_TYPES[field.type]
 

@@ -17,6 +17,7 @@ import {
   type TableColumn,
   type TableRow,
 } from "../helpers";
+import { FileCell } from "./FileCell/FileCell";
 import { LinkCell } from "./LinkCell/LinkCell";
 import { HeldValue } from "./HeldValue/HeldValue";
 import { focusControl, heldOf } from "./HeldValue/helpers";
@@ -28,7 +29,8 @@ interface Props {
   readOnly: boolean;
   /** Text edits on several lines, as in the row view. */
   multiline?: boolean;
-  /** Where a read-only table sends the person to choose a held value. */
+  /** Where a file field uploads an added file, and a read-only table sends the
+   * person to choose a held value. */
   collectionID?: string;
   /** The row view puts the marker on the field's label line itself. */
   hideHeld?: boolean;
@@ -84,7 +86,16 @@ export function EditableCell({
           (!held || column.type === "select") && "flex-1",
         )}
       >
-        {column.type === "link" ? (
+        {column.type === "file" ? (
+          <FileCell
+            value={value}
+            label={label}
+            readOnly={readOnly}
+            collectionID={collectionID}
+            large={multiline}
+            onSave={onSave}
+          />
+        ) : column.type === "link" ? (
           <LinkCell
             column={column}
             row={row}

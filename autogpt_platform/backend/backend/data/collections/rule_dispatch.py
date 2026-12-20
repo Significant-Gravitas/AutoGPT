@@ -29,9 +29,9 @@ from prisma.models import (
 from backend.data.db import query_raw_with_schema, transaction
 from backend.util.feature_flag import Flag, evaluate_feature_flag
 
-from . import history, links, rules
+from . import files, history, links, rules
 from .fields import FieldSet, stored_fields
-from .model import RuleRan, rule_writer
+from .model import FieldType, RuleRan, rule_writer
 from .rule_model import (
     GIVE_UP_AFTER,
     MAX_FAILED_STARTS,
@@ -372,10 +372,17 @@ async def _inputs(rule: CollectionRule, row: CollectionRow) -> dict[str, Any]:
     values: dict[str, Any] = {}
     for name, source in mapping.items():
         if source in paths:
-            values[name] = hops.get(row.id, {}).get(source)
+            value = hops.get(row.id, {}).get(source)
+            # A hop carries no field type; only a file cell holds file references.
+            values[name] = (
+                files.first_reference(value) if files.holds_files(value) else value
+            )
             continue
         field = fields.find(source)
-        values[name] = data.get(field.name) if field else None
+        value = data.get(field.name) if field else None
+        if field is not None and field.type is FieldType.FILE:
+            value = files.first_reference(value)
+        values[name] = value
     return values
 
 

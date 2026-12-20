@@ -131,7 +131,10 @@ def test_a_button_input_named_like_a_path_reads_a_field_of_that_name() -> None:
     ],
     ids=["table", "cards"],
 )
-def test_a_section_sorted_by_a_link_field_is_refused(section: dict) -> None:
+@pytest.mark.parametrize("field, kind", [("company", "link"), ("receipt", "file")])
+def test_a_section_sorted_by_a_link_field_is_refused(
+    section: dict, field: str, kind: str
+) -> None:
     deals = CollectionInfo.model_validate(
         {
             "id": "c1",
@@ -139,6 +142,7 @@ def test_a_section_sorted_by_a_link_field_is_refused(section: dict) -> None:
             "fields": [
                 {"name": "deal", "type": "text"},
                 {"name": "company", "type": "link", "target": "c2"},
+                {"name": "receipt", "type": "file"},
             ],
             "revision": 1,
             "updated_at": "2026-11-22T09:00:00Z",
@@ -147,11 +151,11 @@ def test_a_section_sorted_by_a_link_field_is_refused(section: dict) -> None:
     designed = TypeAdapter(CollectionSection).validate_python(
         {
             "source": {"type": "collection", "id": "c1"},
-            "sort": {"field": "company", "direction": "asc"},
+            "sort": {"field": field, "direction": "asc"},
             **section,
         }
     )
 
     assert collection_problems(designed, deals) == [
-        "a section can't be sorted by the link field 'company'"
+        f"a section can't be sorted by the {kind} field '{field}'"
     ]
