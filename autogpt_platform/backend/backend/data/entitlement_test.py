@@ -152,16 +152,17 @@ async def test_someone_who_isnt_a_member_is_refused_even_on_a_plan(world):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "snapshot",
+    "snapshot, reason",
     [
-        _team(_plan(), is_live=False),
-        OrgPlanSnapshot(org_id="team-org", exists=False),
+        (_team(_plan(), is_live=False, is_deleted=True), "org_inactive"),
+        (OrgPlanSnapshot(org_id="team-org", exists=False), "org_inactive"),
+        (_team(_plan(), is_live=False), "org_archived"),
     ],
-    ids=["archived-or-deleted", "missing"],
+    ids=["deleted", "missing", "archived"],
 )
-async def test_an_org_that_is_gone_refuses(world, snapshot):
+async def test_an_org_that_is_gone_or_archived_refuses(world, snapshot, reason):
     world.snapshot = snapshot
-    assert await entitlement.paywall_reason("u", "team-org") == "org_inactive"
+    assert await entitlement.paywall_reason("u", "team-org") == reason
 
 
 @pytest.mark.asyncio

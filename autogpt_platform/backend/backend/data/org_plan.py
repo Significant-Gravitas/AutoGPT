@@ -105,6 +105,9 @@ class OrgPlanSnapshot(BaseModel):
     is_personal: bool = False
     # Neither archived nor deleted.
     is_live: bool = False
+    # Deleted, which takes it away from its members; an archived one stays
+    # open to read.
+    is_deleted: bool = False
     plan: OrgPlan | None = None
 
     def counting_plan(self, now: datetime | None = None) -> OrgPlan | None:
@@ -158,7 +161,9 @@ def forget_org_plan(org_id: str) -> None:
             _generation_key(org_id), uuid.uuid4().hex, ex=_GENERATION_SECONDS
         )
     except Exception:
-        logger.warning(f"Could not drop the cached plan of org {org_id}", exc_info=True)
+        logger.warning(
+            f"Could not start a new plan generation for org {org_id}", exc_info=True
+        )
 
 
 @cached(maxsize=4096, ttl_seconds=PLAN_CACHE_SECONDS, shared_cache=True)
@@ -183,7 +188,9 @@ async def _plan_generation(org_id: str) -> str:
 
 
 def _generation_key(org_id: str) -> str:
-    return f"org-plan-generation:{org_id}"
+    # v2: a snapshot says whether its organization is deleted. One cached
+    # under an earlier generation has the earlier shape, and no read looks it up.
+    return f"org-plan-generation:v2:{org_id}"
 
 
 async def query_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
@@ -203,6 +210,7 @@ async def read_org_plan_snapshot(client: Prisma, org_id: str) -> OrgPlanSnapshot
         exists=True,
         is_personal=org.isPersonal,
         is_live=org.archivedAt is None and org.deletedAt is None,
+        is_deleted=org.deletedAt is not None,
         plan=plan_from_row(org.Subscription),
     )
 

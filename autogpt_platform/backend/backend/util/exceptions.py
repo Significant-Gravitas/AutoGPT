@@ -257,8 +257,9 @@ class UserPaywalledError(Exception):
 
 
 class OrgAccessRefusedError(UserPaywalledError):
-    """Refused in an organization the person isn't an active member of, or
-    one that is no longer active: not allowed there, rather than asked to pay.
+    """Refused in an organization the person isn't an active member of, one
+    that has been deleted, or one that is archived: not allowed there, rather
+    than asked to pay.
 
     A :class:`UserPaywalledError`, so background work abandons it as it does
     any refusal; routes answer 403 rather than 402.
