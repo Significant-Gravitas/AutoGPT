@@ -3,7 +3,7 @@ import {
   TEAM_ORG_PLAN_REQUIRED,
 } from "@/components/contextual/PaywallToast/paywall-detail";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { organizationRefusalDetail } from "@/services/org-team/lost-organization";
+import { organizationRefusalMessage } from "@/services/org-team/lost-organization";
 import { CopilotAuthError } from "./helpers";
 import {
   ChatUnavailableError,
@@ -63,7 +63,7 @@ export function describeChatError(
       action: "new-chat",
     };
   // Work in an organization the sender lost (whose place the personal one
-  // has taken already) or an archived one: say what the backend said.
+  // has taken already) or an archived one: say why, in their words.
   const organizationRefusal = organizationRefusalOf(error, status);
   if (organizationRefusal)
     return {
@@ -131,7 +131,7 @@ function organizationRefusalOf(error: Error, status: number | null) {
   if (status === null) return undefined;
   const body =
     error instanceof ApiError ? error.response : parseJson(error.message);
-  return organizationRefusalDetail(status, body);
+  return organizationRefusalMessage(status, body);
 }
 
 function parseJson(text: string): unknown {
