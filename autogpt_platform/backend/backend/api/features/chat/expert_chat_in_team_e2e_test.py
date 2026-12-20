@@ -154,15 +154,38 @@ async def test_a_chat_with_an_expert_hired_in_the_company_is_counted_on_its_plan
         )
     )
     try:
-        entry = await turn_published_for(published, chat["id"])
+        entry = await _turn_unless_answered(published, chat["id"], sending)
         await _run_as_the_executor_does(entry)
         sent = await asyncio.wait_for(sending, STREAM_END_DEADLINE_S)
     finally:
         sending.cancel()
     assert sent.status_code == 200, sent.text
 
-    assert await _used(client, world, world.org_id) > 0
-    assert await _used(client, world, world.member.personal_org_id) == 0
+    in_company = await _used(client, world, world.org_id)
+    in_own = await _used(client, world, world.member.personal_org_id)
+    assert in_company > 0, "the turn should be counted on the company's plan"
+    assert in_own == 0, f"none of it should be counted on their own: {in_own}"
+
+
+async def _turn_unless_answered(
+    published: aio_pika.abc.AbstractQueue,
+    session_id: str,
+    sending: "asyncio.Task[httpx.Response]",
+) -> CoPilotExecutionEntry:
+    """The turn the message published, or, when the send was answered first
+    (refused before any turn started), a failure that says how it was."""
+    waiting = asyncio.create_task(turn_published_for(published, session_id))
+    try:
+        await asyncio.wait({waiting, sending}, return_when=asyncio.FIRST_COMPLETED)
+        if not waiting.done():
+            answered = sending.result()
+            raise AssertionError(
+                "the message was answered before any turn started: "
+                f"{answered.status_code} {answered.text}"
+            )
+        return waiting.result()
+    finally:
+        waiting.cancel()
 
 
 async def _run_as_the_executor_does(entry: CoPilotExecutionEntry) -> None:
