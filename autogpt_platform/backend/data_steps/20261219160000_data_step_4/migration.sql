@@ -1109,3 +1109,11 @@ BEGIN
     GET DIAGNOSTICS added = ROW_COUNT;
     RAISE NOTICE 'general_team_name: % company members put back in their default team', added;
 END $$;
+
+-- From 20261219130100_resolve_unscoped_workspace_rows: no older server writes
+-- a workspace row without its scope any more, and this step's checks refuse
+-- one, so the rollout's placing of such rows goes.
+DROP TRIGGER IF EXISTS b_resolve_unscoped_workspace_file ON "UserWorkspaceFile";
+DROP TRIGGER IF EXISTS b_resolve_unscoped_workspace_folder ON "UserWorkspaceFolder";
+DROP FUNCTION IF EXISTS resolve_unscoped_workspace_file();
+DROP FUNCTION IF EXISTS resolve_unscoped_workspace_folder();

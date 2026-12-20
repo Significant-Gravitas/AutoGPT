@@ -22,7 +22,11 @@ from backend.api.features.library.exceptions import (
     FolderValidationError,
 )
 from backend.data.db import transaction
-from backend.data.workspace import WorkspaceFile, get_or_create_workspace
+from backend.data.workspace import (
+    WorkspaceFile,
+    get_or_create_workspace,
+    workspace_scope_key,
+)
 from backend.data.workspace_scope import resolve_expert_workspace_scope
 from backend.util.exceptions import NotFoundError
 
@@ -224,6 +228,7 @@ async def create_folder(
         "name": name,
         "Workspace": {"connect": {"id": workspace_id}},
         **_scope_where(organization_id, team_id),
+        "scopeKey": workspace_scope_key(organization_id, team_id),
     }
     if icon is not None:
         create_data["icon"] = icon

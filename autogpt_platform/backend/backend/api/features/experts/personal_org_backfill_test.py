@@ -18,6 +18,7 @@ _BACKFILL = sql_statements(
         "20261016173000_private_experts_skills_org",
         "20261219130000_data_step_1",
         "20261219140000_data_step_2",
+        "20261219150000_data_step_3_owner_keys",
         "20261219150000_data_step_3",
     )
 ) + sql_statements(

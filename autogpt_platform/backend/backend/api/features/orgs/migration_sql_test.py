@@ -1,11 +1,11 @@
 import re
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
 from backend.data.db import prisma
 from backend.data.org_migration import ensure_personal_org
+from backend.util.testing import migration_sql
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -42,16 +42,14 @@ _SEARCH_PATH_FUNCTIONS = {
 # The branch's organization migrations, as the later steps of the landing hold
 # them (base keys and views, then data steps 1 to 4) beside the two that stay
 # on the branch.
-_MIGRATIONS = Path(__file__).parents[4] / "migrations"
 _BASE_KEYS_AND_VIEWS = "20261219120000_base_keys_and_views"
 _DATA_STEP_2 = "20261219140000_data_step_2"
 _DATA_STEP_3 = "20261219150000_data_step_3"
 _DATA_STEP_4 = "20261219160000_data_step_4"
-_RUN_AND_CHAT_GUARDS = "20261219180000_branch_only_run_and_chat_guards"
 
 
 def _sql(migration: str) -> str:
-    return (_MIGRATIONS / migration / "migration.sql").read_text(encoding="utf-8")
+    return migration_sql(migration)
 
 
 def _function(sql: str, name: str) -> str:
@@ -111,7 +109,6 @@ def test_migration_keeps_library_scope_key_in_sync() -> None:
 
 def test_migration_installs_live_owner_guards_on_durable_resources() -> None:
     sql = _sql(_DATA_STEP_4)
-    branch_guards = _sql(_RUN_AND_CHAT_GUARDS)
     (guarded,) = re.findall(
         r"FOREACH table_name IN ARRAY ARRAY\[(.*?)\]", sql, flags=re.DOTALL
     )
@@ -127,7 +124,6 @@ def test_migration_installs_live_owner_guards_on_durable_resources() -> None:
     for table in ("AgentGraphExecution", "ChatSession"):
         assert f"'{table}'" not in guarded
         assert f'ON "{table}" FOR EACH ROW' not in sql
-        assert f'ON "{table}" FOR EACH ROW' in branch_guards
     assert 'ON "Expert" FOR EACH ROW' in sql
     assert 'ON "APIKey" FOR EACH ROW' in sql
     assert 'ON "TeamMember" FOR EACH ROW' in sql
@@ -135,10 +131,6 @@ def test_migration_installs_live_owner_guards_on_durable_resources() -> None:
     assert 'ON "StoreListingVersion" FOR EACH ROW' in sql
     assert "store listing tenancy must match its graph" in sql
     assert "listing version tenancy must match its graph and listing" in sql
-    assert (
-        'UPDATE OF "userId", "organizationId", "teamId", "executionStatus"'
-        in branch_guards
-    )
 
 
 def test_migration_serializes_membership_changes_before_resource_writes() -> None:

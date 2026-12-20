@@ -118,6 +118,22 @@ class WorkspaceFile(pydantic.BaseModel):
         )
 
 
+def workspace_scope_key(
+    organization_id: str | None,
+    team_id: str | None,
+    *,
+    user_global_config: bool = False,
+) -> str:
+    """The key a workspace file or folder is stored under for its scope, as
+    data step 4's checks set it. A row this code writes always carries one; a
+    row written without one keeps the column default, which only an older
+    server, unaware of scopes, writes (migration
+    20261219130100_resolve_unscoped_workspace_rows places it)."""
+    if user_global_config:
+        return "__user_global__"
+    return f"{organization_id or '__personal__'}:{team_id or '__org__'}"
+
+
 def _workspace_scope_where(
     organization_id: str | None,
     team_id: str | None,
@@ -303,6 +319,11 @@ async def create_workspace_file(
                     "teamId": team_id,
                     "sessionId": session_id,
                     "executionId": execution_id,
+                    "scopeKey": workspace_scope_key(
+                        organization_id,
+                        team_id,
+                        user_global_config=user_global_config,
+                    ),
                     "scopeResolved": True,
                     "isUserGlobalConfig": user_global_config,
                     "isInternal": is_internal,

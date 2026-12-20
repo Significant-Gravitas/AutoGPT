@@ -26,6 +26,7 @@ from backend.data.workspace import (
     WorkspaceFile,
     _workspace_scope_where,
     require_storage_room,
+    workspace_scope_key,
 )
 from backend.data.workspace_internal import is_internal_workspace_file
 from backend.util.json import SafeJson
@@ -308,6 +309,11 @@ async def _swap_package_files(
                 "teamId": write.team_id,
                 "sessionId": write.session_id,
                 "executionId": write.execution_id,
+                "scopeKey": workspace_scope_key(
+                    write.organization_id,
+                    write.team_id,
+                    user_global_config=write.user_global_config,
+                ),
                 "scopeResolved": True,
                 "isUserGlobalConfig": write.user_global_config,
                 "isInternal": is_internal_workspace_file(
@@ -426,6 +432,11 @@ async def _create_root(tx: Prisma, write: WorkspaceSkillWrite) -> UserWorkspaceF
             "teamId": write.team_id,
             "sessionId": write.session_id,
             "executionId": write.execution_id,
+            "scopeKey": workspace_scope_key(
+                write.organization_id,
+                write.team_id,
+                user_global_config=write.user_global_config,
+            ),
             "scopeResolved": True,
             "isUserGlobalConfig": write.user_global_config,
             "isInternal": is_internal_workspace_file(
