@@ -262,7 +262,8 @@ class OrgAccessRefusedError(UserPaywalledError):
     than asked to pay.
 
     A :class:`UserPaywalledError`, so background work abandons it as it does
-    any refusal; routes answer 403 rather than 402.
+    any refusal; routes answer 403 rather than 402. A handler for both catches
+    this one first, or it goes down the payment path.
     """
 
 

@@ -16,7 +16,8 @@ const LOST_ORGANIZATION_COPY = new Map([
 
 // The paid-feature check's refusal in an archived organization
 // (backend/data/entitlement.py), and what a person reads. It stays open to
-// read, so the refusal is shown and the organization stays open.
+// read, so the refusal is shown and the organization stays open. The two
+// differ only by the final period, which the copy drops: none here has one.
 const ARCHIVED_ORGANIZATION_DETAIL =
   "This organization is archived, so nothing new can start in it.";
 const ARCHIVED_ORGANIZATION_COPY =

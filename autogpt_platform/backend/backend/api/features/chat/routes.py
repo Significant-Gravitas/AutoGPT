@@ -1678,8 +1678,7 @@ async def create_session(
 
     # A private expert's chat runs in the organization the expert was hired
     # into, so that one's plan decides, as for every message after it,
-    # whichever organization the request names. Never the person's own plan:
-    # it would refuse a member whom only their company's plan covers.
+    # whichever organization the request names.
     await admit_chat_turn(
         user_id,
         expert.organization_id if expert is not None else ctx.org_id,

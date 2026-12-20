@@ -288,7 +288,7 @@ describe.each([
     expect((await screen.findAllByText(ARCHIVED_COPY)).length).toBeGreaterThan(
       0,
     );
-    expect(screen.getByText(NOT_SENT)).toBeDefined();
+    expect(await screen.findByText(NOT_SENT)).toBeDefined();
     expectNothingReported();
     expectNoBackendWording();
     expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM);

@@ -173,7 +173,9 @@ def _resolved(node: ast.ImportFrom, module_parts: tuple[str, ...]) -> str:
     return ".".join([*package, *([node.module] if node.module else [])])
 
 
-# Path parameters naming something a route finds by id, by what it is.
+# Path parameters naming something a route finds by id, by what it is. Only
+# path parameters: a route that finds work by an id in its body or query, as
+# starting a chat with an expert does, checks it in its handler.
 FOUND_BY_ID = {
     "session_id": "a chat",
     "expert_id": "an expert",
