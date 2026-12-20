@@ -97,10 +97,6 @@ class LatePayment(BaseModel):
     paused_at: int
     paid_at: int
 
-    @property
-    def seconds_late(self) -> int:
-        return self.paid_at - self.paused_at
-
 
 def late_payment(
     invoice: dict, pause: SubscriptionBillingRestart | None
