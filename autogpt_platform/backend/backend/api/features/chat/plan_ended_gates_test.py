@@ -228,10 +228,11 @@ async def test_an_experts_new_chat_answers_for_the_experts_organization(
         )
 
     if refused:
+        # The paywall's words, as for every chat on the platform's models.
         assert str(entered.value) == (
-            "Lumen Labs's plan has ended, so you can't start chats until it's "
-            "renewed. Its workflows and chats stay open to read. Ask its owner "
-            "to renew it."
+            "Lumen Labs's plan has ended, so you can't use this feature until "
+            "it's renewed. Its workflows and chats stay open to read. Ask its "
+            "owner to renew it."
         )
 
 

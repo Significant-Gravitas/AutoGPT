@@ -100,13 +100,17 @@ def _owned_session() -> SimpleNamespace:
 def _cloud_owned_session() -> SimpleNamespace:
     return SimpleNamespace(
         session_id="session-1",
+        organization_id=None,
         metadata=ChatSessionMetadata(),
     )
 
 
 def _local_owned_session() -> SimpleNamespace:
+    # The caller's own chat in their personal scope, whose plan a paid route
+    # (recording start) checks once it has found the chat.
     return SimpleNamespace(
         session_id="session-1",
+        organization_id=None,
         metadata=ChatSessionMetadata(
             execution_target=LocalExecutionTargetMetadata(
                 machine_id="machine-1",
