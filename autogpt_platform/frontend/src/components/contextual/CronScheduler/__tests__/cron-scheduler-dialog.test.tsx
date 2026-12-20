@@ -3,9 +3,70 @@ import { describe, expect, test, vi } from "vitest";
 
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 
-import { CronExpressionDialog } from "../cron-scheduler-dialog";
+import {
+  CronExpressionDialog,
+  CronSchedulerDialog,
+} from "../cron-scheduler-dialog";
 
 describe("CronExpressionDialog", () => {
+  test.each(["0 8 * * 1-5", "0 8 * * MON-FRI", "15,45 7,19 * * *"])(
+    "renaming preserves the saved expression %s",
+    async (cron) => {
+      const onSubmit = vi.fn();
+      render(
+        <CronSchedulerDialog
+          open
+          mode="with-name"
+          setOpen={vi.fn()}
+          onSubmit={onSubmit}
+          defaultCronExpression={cron}
+        />,
+      );
+      fireEvent.change(
+        await screen.findByPlaceholderText("Enter a name for this schedule"),
+        {
+          target: { value: "Reports" },
+        },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(cron, "Reports");
+    },
+  );
+
+  test("changing the time keeps all weekdays in a saved range", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="0 8 * * 1-5"
+      />,
+    );
+    fireEvent.change(await screen.findByDisplayValue("08:00"), {
+      target: { value: "09:15" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith("15 9 * * 1,2,3,4,5");
+  });
+
+  test("retyping a saved uneven step counts as a new interval", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="*/45 * * * *"
+      />,
+    );
+    const field = await screen.findByRole("spinbutton");
+    fireEvent.change(field, { target: { value: "15" } });
+    fireEvent.change(field, { target: { value: "45" } });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   test("Cancel closes the dialog without submitting", async () => {
     const setOpen = vi.fn();
     const onSubmit = vi.fn();

@@ -330,16 +330,23 @@ function expandCronField(field: string, { min, max }: CronField) {
   return [...values].sort((a, b) => a - b);
 }
 
+const WEEKDAY_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+
 function getDayNames(dayOfWeek: string): string | null {
-  const names = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-  ];
+  const days = expandWeekDays(dayOfWeek);
+  return days ? days.map((day) => WEEKDAY_NAMES[day]).join(", ") : null;
+}
+
+export function expandWeekDays(dayOfWeek: string): number[] | null {
+  const names = WEEKDAY_NAMES;
   function weekdayNumber(value: string): number {
     const numeric = parseCronNumber(value, 0, 7);
     if (numeric !== null) return numeric;
@@ -348,7 +355,7 @@ function getDayNames(dayOfWeek: string): string | null {
     );
   }
 
-  const days = new Set<string>();
+  const days = new Set<number>();
   const tokens = dayOfWeek.split(",", names.length + 2);
   if (tokens.length > names.length + 1) return null;
   for (const token of tokens) {
@@ -368,9 +375,18 @@ function getDayNames(dayOfWeek: string): string | null {
     else if (start === "*" || stepText !== undefined) last = Math.max(first, 6);
     if (first < 0 || last < 0) return null;
     const stop = last < first ? last + 7 : last;
-    for (let day = first; day <= stop; day += step) days.add(names[day % 7]);
+    for (let day = first; day <= stop; day += step) days.add(day % 7);
   }
-  return [...days].join(", ");
+  return [...days];
+}
+
+export function isSupportedCronExpression(expression: string): boolean {
+  const fields = expression.trim().split(/\s+/);
+  return (
+    fields.length === 5 &&
+    FIELDS.every((limits, i) => expandCronField(fields[i], limits) !== null) &&
+    expandWeekDays(fields[4]) !== null
+  );
 }
 
 function getMonthNames(months: number[]): string {
