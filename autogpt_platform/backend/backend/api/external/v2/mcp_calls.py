@@ -17,16 +17,12 @@ from pydantic import ValidationError
 from backend.api.utils.rate_limit import RateLimiter
 from backend.copilot.config import ChatConfig
 from backend.copilot.limit_tracking import track_limit_exceeded
-from backend.copilot.rate_limit import (
-    RateLimitExceeded,
-    RateLimitUnavailable,
-    check_rate_limit,
-    get_global_rate_limits,
-    is_user_paywalled,
-)
+from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
 from backend.copilot.tools.base import BaseTool, without_card_hints
 from backend.copilot.tools.run_agent import RunAgentInput
 from backend.data.credit import get_credit_model
+from backend.data.entitlement import is_user_paywalled
+from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 
 from .idempotency import MAX_KEY_LENGTH
 from .rate_limit import file_upload_limiter, graph_exec_limiter, search_limiter

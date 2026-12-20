@@ -45,7 +45,6 @@ from backend.copilot.model import (
     ChatSessionInfo,
     get_chat_session_metadata,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.sdk.computer_use_policy import computer_use_scope
 from backend.copilot.sdk.recording_tools import (
     RecordingStateUnavailable,
@@ -73,6 +72,7 @@ from backend.copilot.tools.local_pc_shim import (
     get_shim_manager,
 )
 from backend.copilot.tools.recording_models import RecordingReviewApplied
+from backend.data.entitlement import enforce_payment_paywall
 
 router = APIRouter()
 router.include_router(websocket_router)

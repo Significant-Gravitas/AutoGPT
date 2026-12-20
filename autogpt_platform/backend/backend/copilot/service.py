@@ -26,6 +26,7 @@ from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
 from backend.data.db_accessors import chat_db, experts_db, understanding_db
+from backend.data.entitlement import get_user_tier
 from backend.data.understanding import (
     BusinessUnderstanding,
     format_understanding_for_prompt,
@@ -920,8 +921,6 @@ async def _user_context_block(
     raw_ctx = format_understanding_for_prompt(understanding)
     # Append subscription tier so the agent has ambient awareness.
     if user_id:
-        from .rate_limit import get_user_tier
-
         tier = await get_user_tier(user_id)
         tier_line = f"Plan: {tier.value}"
         raw_ctx = f"{raw_ctx}\n{tier_line}" if raw_ctx else tier_line

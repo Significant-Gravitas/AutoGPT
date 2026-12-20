@@ -59,9 +59,9 @@ from backend.copilot.computer import (
     open_desktop_from_ui,
 )
 from backend.copilot.config import ChatConfig
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools.e2b_sandbox import SandboxOwner, kill_expert_sandbox
 from backend.copilot.tools.skills import SkillVersionConflictError, SkillWriteLockError
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled

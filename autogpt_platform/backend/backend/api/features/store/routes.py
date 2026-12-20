@@ -16,7 +16,7 @@ import backend.util.json
 from backend.api.features.search import hybrid_search as search_engine
 from backend.api.features.search.rate_limit import enforce_public_search_rate_limit
 from backend.api.utils.client_ip import ClientIP
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import NotFoundError
 from backend.util.models import MAX_PAGE, MAX_PAGE_SIZE, Pagination
 from backend.util.product_analytics import track_listing_downloaded

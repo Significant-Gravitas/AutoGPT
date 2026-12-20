@@ -55,7 +55,8 @@ async def test_a_turn_whose_tools_pay_is_stopped_at_what_it_holds(
 
     @tool("lookup_fact", "Look a fact up.", {"query": str})
     async def lookup_fact(args: dict[str, Any]) -> dict[str, Any]:
-        if refusal := await billing.tool_spend_refusal(session.user_id):
+        # Production asks with the person only.
+        if refusal := await billing.tool_spend_refusal(session.user_id, None):
             return {"content": [{"type": "text", "text": refusal}]}
         await billing.record_credit_billed_cost(
             session.user_id, _TOOL_COST_MICRODOLLARS

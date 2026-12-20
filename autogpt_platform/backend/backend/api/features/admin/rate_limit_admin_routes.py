@@ -11,13 +11,15 @@ from pydantic import BaseModel
 from backend.copilot.config import ChatConfig
 from backend.copilot.rate_limit import (
     SubscriptionTier,
-    get_global_rate_limits,
     get_stripe_sweep_revert_warning,
     get_tier_multipliers,
-    get_usage_status,
-    get_user_tier,
-    reset_user_usage,
     set_user_tier,
+)
+from backend.data.entitlement import get_user_tier
+from backend.data.entitlement_limits import (
+    get_global_rate_limits,
+    get_usage_status,
+    reset_user_usage,
 )
 from backend.data.user import get_user_by_email, get_user_email_by_id, search_users
 
