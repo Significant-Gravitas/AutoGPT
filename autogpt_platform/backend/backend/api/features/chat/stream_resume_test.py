@@ -45,7 +45,7 @@ def auth(mock_jwt_user):
 
 
 @pytest.fixture(autouse=True)
-def reader_keeps_access(mocker):
+def reader_keeps_access(mocker, chat_access_holds):
     """Each read re-checks live, against the membership tables, that the
     reader may still see the chat in its workspace; that access holds here."""
 
@@ -62,14 +62,6 @@ def reader_keeps_access(mocker):
         chat_routes, "has_live_resource_access", AsyncMock(return_value=True)
     )
     mocker.patch.object(chat_routes, "_live_chat_session_action", held)
-    mocker.patch.object(
-        chat_routes,
-        "credit_db",
-        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
-    )
-    mocker.patch(
-        "backend.data.db_accessors.require_exact_chat_session_scope", new=AsyncMock()
-    )
 
 
 @pytest.fixture(autouse=True)

@@ -97,16 +97,8 @@ def setup_app_auth(mock_jwt_user):
     app.dependency_overrides.clear()
 
 
-@pytest.fixture(autouse=True)
-def live_chat_scope(mocker: pytest_mock.MockerFixture) -> None:
-    """The stream re-checks the caller's access to the chat's workspace,
-    which reads the membership tables; the chat here is in scope."""
-    mocker.patch.object(
-        chat_routes,
-        "credit_db",
-        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
-    )
-    mocker.patch.object(chat_routes, "require_exact_chat_session_scope", AsyncMock())
+# The chat here is in scope: the stream's live checks of it hold.
+pytestmark = pytest.mark.usefixtures("chat_access_holds")
 
 
 @pytest.fixture

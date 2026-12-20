@@ -120,7 +120,9 @@ def test_tool_response_union_exports_expert_soul_response() -> None:
 
 
 @pytest.fixture(autouse=True)
-def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
+def setup_app_auth(
+    mock_jwt_user, mocker: pytest_mock.MockerFixture, chat_access_holds: None
+):
     """Setup auth overrides for all tests in this module"""
     from autogpt_libs.auth.dependencies import get_request_context
 
@@ -172,15 +174,7 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
         new=AsyncMock(return_value=True),
     )
 
-    # Streams, reads and actions on a chat check access through `credit_db`.
-    mocker.patch.object(
-        chat_routes,
-        "credit_db",
-        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
-    )
-    mocker.patch(
-        "backend.data.db_accessors.require_exact_chat_session_scope", new=AsyncMock()
-    )
+    # A chat's own live checks hold (`chat_access_holds`); so do queueing's.
     mocker.patch(
         "backend.copilot.pending_message_helpers.credit_db",
         return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
@@ -192,11 +186,6 @@ def setup_app_auth(mock_jwt_user, mocker: pytest_mock.MockerFixture):
 
     mocker.patch(
         "backend.api.live_auth.live_resource_permission_barrier", allowed_barrier
-    )
-    mocker.patch.object(
-        chat_routes,
-        "require_exact_chat_session_scope",
-        new=AsyncMock(),
     )
     mocker.patch(
         "backend.copilot.pending_message_helpers.require_exact_chat_session_scope",

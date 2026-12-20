@@ -21,19 +21,8 @@ from backend.copilot.response_model import (
 from backend.data import db_accessors
 
 
-@pytest.fixture(autouse=True)
-def reader_keeps_access(mocker):
-    """The stream checks, before it starts and once a second while it runs,
-    that the reader may still see the chat; that reads the database, and the
-    reader's access holds throughout here."""
-    mocker.patch.object(
-        routes,
-        "credit_db",
-        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
-    )
-    mocker.patch(
-        "backend.data.db_accessors.require_exact_chat_session_scope", new=AsyncMock()
-    )
+# The reader's access to the chat holds throughout, unless a test says not.
+pytestmark = pytest.mark.usefixtures("chat_access_holds")
 
 
 async def wire(queue, cursor):
