@@ -162,6 +162,38 @@ describe("Choose your plan, in the personal organization of someone a company's 
     ).toBeNull();
   });
 
+  it("names a company joined since the organizations were listed, once it reads them again", async () => {
+    covering(COMPANY_ORG.id);
+    // The server lists the company; this page listed the organizations before
+    // the person joined it, on another device say.
+    server.use(
+      http.get("*/api/orgs", () =>
+        HttpResponse.json(
+          [PERSONAL_ORG, COMPANY_ORG].map((org) => ({
+            id: org.id,
+            name: org.name,
+            slug: org.slug,
+            avatar_url: null,
+            is_personal: org.isPersonal,
+            member_count: org.memberCount,
+          })),
+        ),
+      ),
+    );
+    useOrgTeamStore.setState({ orgs: [PERSONAL_ORG] });
+    render(<PaywallGate>protected</PaywallGate>);
+
+    expect(
+      await screen.findByText(
+        "Acme Inc's plan covers your work there. Your personal organization needs a plan of its own.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open Acme Inc" }));
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+  });
+
   it("says nothing of a company to someone no company's plan covers", async () => {
     covering(null);
     render(<PaywallGate>protected</PaywallGate>);
