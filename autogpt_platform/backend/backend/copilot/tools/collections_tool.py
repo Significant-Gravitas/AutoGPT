@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.copilot.context import is_unattended_turn
+from backend.copilot.gate.held import is_answer_row
 from backend.copilot.gate.policy import Effect, is_irreversible
 from backend.copilot.gate.subject import Subject, workflow_subject
 from backend.copilot.model import ChatSession
@@ -226,7 +227,7 @@ class CollectionTool(BaseTool):
                     "type": "object",
                     "description": "set_rule, delete_rule: see catalogue.",
                 },
-                "runs_per_day": {
+                "times_per_day": {
                     "type": "number",
                     "description": "estimate_rule, set_rule: as the user expects.",
                 },
@@ -293,8 +294,11 @@ class CollectionTool(BaseTool):
         run = _ACTIONS.get(action)
         if run is None:
             return _error(f"No action '{action}'.", "invalid_action", session_id)
+        # A turn nobody watches is refused by _set_rule, not sent to ask a user.
         if action == "set_rule" and not (
-            kwargs.get(GATE_APPROVED) or _cost_answered(session, kwargs)
+            is_unattended_turn()
+            or kwargs.get(GATE_APPROVED)
+            or _cost_answered(session, kwargs)
         ):
             return _error(_QUOTE_FIRST, "cost_not_shown", session_id)
         writer = expert_writer(session.expert_id) if session.expert_id else OTTO
@@ -466,10 +470,12 @@ async def _estimate_rule(
     try:
         estimate = await _estimate(user_id, args, expert_id, session_id)
     except AccountsMissing as e:
-        return await accounts_card(user_id, expert_id, e, session_id)
+        return await accounts_card(
+            user_id, expert_id, e, session_id, then="estimate the rule again"
+        )
     ask = (
         " Ask the user how many times a day they expect it to run, then estimate "
-        "again with runs_per_day."
+        "again with times_per_day."
         if estimate.month_cents is None
         else ""
     )
@@ -524,16 +530,34 @@ _QUOTE_FIRST = (
 
 
 def _cost_answered(session: ChatSession, args: dict) -> bool:
-    """Whether an earlier turn estimated this rule at this rate and the user
-    answered after it; an approved card showed them the cost instead."""
+    """Whether an earlier turn estimated this rule at this rate, got a figure,
+    and the user answered after it; an approved card showed them the cost instead."""
+    priced = {
+        message.tool_call_id
+        for message in session.messages
+        if message.role == "tool" and _priced(message.content)
+    }
     answered = False
     for message in reversed(session.messages):
-        if message.role == "user":
+        # A row the gate or a finished subtask wrote is not the user answering.
+        if message.role == "user" and not is_answer_row(message):
             answered = True
         elif answered and message.role == "assistant":
-            if any(_estimated(call, args) for call in message.tool_calls or []):
+            if any(
+                call.get("id") in priced and _estimated(call, args)
+                for call in message.tool_calls or []
+            ):
                 return True
     return False
+
+
+def _priced(content: str | None) -> bool:
+    """Whether a stored tool result is an estimate, not a refusal or a card."""
+    try:
+        result = json.loads(content or "")
+    except json.JSONDecodeError:
+        return False
+    return isinstance(result, dict) and bool(result.get("estimate"))
 
 
 def _estimated(call: dict, args: dict) -> bool:
@@ -556,12 +580,12 @@ def _estimated(call: dict, args: dict) -> bool:
         and isinstance(estimated, dict)
         and estimated.get("workflow") == rule.get("workflow")
         and estimated.get("monthly_cap_cents") == rule.get("monthly_cap_cents")
-        and called.get("runs_per_day") == args.get("runs_per_day")
+        and called.get("times_per_day") == args.get("times_per_day")
     )
 
 
 def _runs_per_day(args: dict) -> float | None:
-    value = args.get("runs_per_day")
+    value = args.get("times_per_day")
     if value is None:
         return None
     if (
@@ -570,7 +594,7 @@ def _runs_per_day(args: dict) -> float | None:
         or not 0 < value <= MAX_RUNS_PER_DAY
     ):
         raise CollectionError(
-            f"runs_per_day is a number of runs a day, above 0 and at most "
+            f"times_per_day is a number of runs a day, above 0 and at most "
             f"{MAX_RUNS_PER_DAY:,}"
         )
     return float(value)
@@ -759,7 +783,7 @@ def catalogue() -> dict[str, Any]:
             "delete_collection": "collection; asks the user first",
             "rules": "collection; its rules, why any is paused, and what each "
             "one's runs cost over the last 30 days",
-            "estimate_rule": "collection, rule (as set_rule), runs_per_day?; what "
+            "estimate_rule": "collection, rule (as set_rule), times_per_day?; what "
             "the rule would cost a month, and at most under its caps or its "
             "monthly limit, without setting it",
             "set_rule": "collection, rule {name, event: row_added | field_changed "
@@ -773,7 +797,7 @@ def catalogue() -> dict[str, Any]:
             "rows on the date; replaces the rule of the same name; asks the user "
             "first, so not from a routine or a workflow's AutoPilot step. Before "
             "it, estimate_rule and tell the user what it would cost a month, and set "
-            "it only after they answer; pass runs_per_day when they said how often, "
+            "it only after they answer; pass times_per_day when they said how often, "
             "and when estimate_rule can't tell how often, ask them",
             "delete_rule": "collection, rule {name}; asks the user first",
         },

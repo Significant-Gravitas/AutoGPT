@@ -136,13 +136,7 @@ async def test_a_turn_nobody_watches_cannot_set_a_rule(
         collections_tool, "rule_workflow", AsyncMock(return_value=CHASE)
     )
     rule = {"name": "Chase", "event": "row_added", "workflow": CHASE.library_agent_id}
-    # As the tool is called once the user approved the rule's card.
-    call = {
-        "action": "set_rule",
-        "collection": "Invoices",
-        "rule": rule,
-        GATE_APPROVED: True,
-    }
+    call = {"action": "set_rule", "collection": "Invoices", "rule": rule}
     tool = collections_tool.CollectionTool()
 
     set_turn_unattended(session, scheduled=True)
@@ -151,9 +145,11 @@ async def test_a_turn_nobody_watches_cannot_set_a_rule(
     finally:
         set_turn_unattended(session, scheduled=False)
     assert isinstance(refused, ErrorResponse) and refused.error == "refused"
+    assert refused.message == collections_tool._UNATTENDED_RULE
     assert await rule_store.list_rules(user_id, ledger) == []
 
-    await tool._execute(user_id, session, **call)
+    # As the tool is called once the user approved the rule's card.
+    await tool._execute(user_id, session, **call, **{GATE_APPROVED: True})
     assert [r.name for r in await rule_store.list_rules(user_id, ledger)] == ["Chase"]
 
 
