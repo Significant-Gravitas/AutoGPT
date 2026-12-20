@@ -1313,6 +1313,28 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="meta/muse-glimmer-1.5",
+                display_name="Muse Glimmer 1.5",
+                provider="open_router",
+                creator="meta",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Meta's 30B open-weight model. Live OpenRouter listing
+                # 2026-12-19 (DeepInfra and Inworld agree): $0.30/$1.20 per
+                # Mtok, cache read $0.04/1M.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=180.0,
+                    cache_read_credits_per_1m=6.0,
+                ),
+            ),
+            CatalogModel(
                 slug="meta/muse-spark-open",
                 display_name="Muse Spark Open",
                 provider="open_router",
