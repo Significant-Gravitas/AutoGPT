@@ -6,9 +6,15 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from backend.copilot.tools.test.mcp_tool_search_catalog import numbered_tools, tool
+from backend.copilot.tools.test.mcp_tool_search_test_support import (
+    ERAS,
+    Account,
+    connected_account,
+    executed,
+)
+
 from ._test_data import make_session
-from .mcp_tool_search_catalog import numbered_tools, tool
-from .mcp_tool_search_test_support import ERAS, Account, connected_account, executed
 from .run_capability import RunCapabilityTool
 
 # How the server answers a call to a tool it doesn't list.

@@ -27,16 +27,15 @@ from backend.api.features.mcp.routes import router as mcp_routes
 from backend.blocks.mcp.test_server import create_test_mcp_app
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import enforce_payment_paywall
-from backend.data.human_review import process_all_reviews_for_execution
+from backend.copilot.tools._test_data import _ensure_db_connected
+from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.describe_capability import DescribeCapabilityTool
+from backend.copilot.tools.models import ReviewRequiredResponse, ToolResponseBase
+from backend.copilot.tools.resume_capability import ResumeCapabilityTool
+from backend.copilot.tools.run_capability import RunCapabilityTool
+from backend.data.db_accessors import review_db
 from backend.data.user import get_or_create_user
 from backend.util.request_test_helpers import trust_endpoints
-
-from ._test_data import _ensure_db_connected
-from .base import BaseTool
-from .describe_capability import DescribeCapabilityTool
-from .models import ReviewRequiredResponse, ToolResponseBase
-from .resume_capability import ResumeCapabilityTool
-from .run_capability import RunCapabilityTool
 
 Era = Literal["modern", "legacy"]
 ERAS: tuple[Era, ...] = ("modern", "legacy")
@@ -151,8 +150,9 @@ async def run_tool(
     # Outside the catalog a name that reads as a change waits for the person;
     # this is what their Approve stores.
     assert server.calls == [], "a call waiting for review reached the server"
-    await process_all_reviews_for_execution(
-        account.user_id, {ran.review_id: (ReviewStatus.APPROVED, None, None)}
+    await review_db().process_all_reviews_for_execution(
+        user_id=account.user_id,
+        review_decisions={ran.review_id: (ReviewStatus.APPROVED, None, None)},
     )
     return await ResumeCapabilityTool()._execute(
         account.user_id, session, review_id=ran.review_id

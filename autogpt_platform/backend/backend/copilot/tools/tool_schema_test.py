@@ -349,8 +349,14 @@ from ._test_data import make_session
 # Re-measured with both on one tree: end_interview beside desktop_browser.
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
+# Raised for describe_capability's query and tool arguments (SECRT-4271):
+# Otto searches an MCP server's tools and reads one tool's schema. Measured on
+# this branch, dev d45d9be08e plus the arguments:
+#     dev d45d9be08e                              85,820
+#     + query and tool                 +392       86,212
+#     + headroom                       +300       86,512
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_074
+_CHAR_BUDGET = 86_512
 
 
 @pytest.fixture(scope="module")
@@ -602,8 +608,13 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
+# describe_capability's query and tool arguments, the same as ``_CHAR_BUDGET``
+# above, are in the largest session. Measured on this branch, dev d45d9be08e:
+#     dev d45d9be08e                              77,141
+#     + query and tool                   +382     77,523
+#     + headroom                         +300     77,823
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 77_823
 
 
 def test_largest_declared_session_wire_budget() -> None:

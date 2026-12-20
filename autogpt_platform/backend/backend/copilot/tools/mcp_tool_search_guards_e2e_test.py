@@ -9,6 +9,15 @@ import pytest_asyncio
 
 from backend.copilot.context import set_execution_context
 from backend.copilot.permissions import MCP_GATE, CopilotPermissions
+from backend.copilot.tools.test.mcp_tool_search_catalog import catalog, tool
+from backend.copilot.tools.test.mcp_tool_search_test_support import (
+    ERAS,
+    LOOKUPS,
+    Account,
+    connected_account,
+    look_up,
+    strings,
+)
 
 from ._test_data import make_session
 from .describe_capability import DescribeCapabilityTool
@@ -24,15 +33,6 @@ from .mcp_discovery import (
     TOOL_DESCRIPTION_MAX_CHARS,
 )
 from .mcp_schema_bounds import PARAMS_SUMMARY_MAX_CHARS
-from .mcp_tool_search_catalog import catalog, tool
-from .mcp_tool_search_test_support import (
-    ERAS,
-    LOOKUPS,
-    Account,
-    connected_account,
-    look_up,
-    strings,
-)
 from .models import (
     ErrorResponse,
     MCPToolOutputResponse,

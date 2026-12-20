@@ -6,17 +6,23 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from ._test_data import make_session
-from .base import _DIGEST_THRESHOLD
-from .describe_capability import DescribeCapabilityTool
-from .mcp_tool_search_catalog import (
+from backend.copilot.tools.test.mcp_tool_search_catalog import (
     HIGGSFIELD_DESCRIPTIONS,
     catalog,
     description_word,
     numbered_tools,
     shared_words_tools,
 )
-from .mcp_tool_search_test_support import ERAS, Account, connected_account, executed
+from backend.copilot.tools.test.mcp_tool_search_test_support import (
+    ERAS,
+    Account,
+    connected_account,
+    executed,
+)
+
+from ._test_data import make_session
+from .base import _DIGEST_THRESHOLD
+from .describe_capability import DescribeCapabilityTool
 from .run_capability import RunCapabilityTool
 
 SHARED = "4 sharing every word"

@@ -6,18 +6,14 @@ import pytest
 import pytest_asyncio
 
 from backend.copilot.gate.subject import NO_OP
-
-from ._test_data import make_session
-from .describe_capability import DescribeCapabilityTool
-from .mcp_discovery import ONE_TOOL_SCHEMA_MAX_CHARS
-from .mcp_tool_search_catalog import (
+from backend.copilot.tools.test.mcp_tool_search_catalog import (
     LARGE_SCHEMA_TOOL,
     LONG_DESCRIPTION_TOOL,
     argument_word,
     catalog,
     description_word,
 )
-from .mcp_tool_search_test_support import (
+from backend.copilot.tools.test.mcp_tool_search_test_support import (
     ERAS,
     LOOKUPS,
     Account,
@@ -25,6 +21,10 @@ from .mcp_tool_search_test_support import (
     look_up,
     run_tool,
 )
+
+from ._test_data import make_session
+from .describe_capability import DescribeCapabilityTool
+from .mcp_discovery import ONE_TOOL_SCHEMA_MAX_CHARS
 from .models import MCPToolOutputResponse, MCPToolsDiscoveredResponse
 from .run_capability import RunCapabilityTool
 
