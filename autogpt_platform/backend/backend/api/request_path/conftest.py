@@ -302,6 +302,19 @@ def deployed_settings(monkeypatch: pytest.MonkeyPatch, mocker):
     mocker.patch.object(_schedule_info, "get_scheduler_client", return_value=scheduler)
 
 
+@pytest.fixture
+def no_schedules(mocker) -> None:
+    """A removal lists the member's schedules on the scheduler, a service
+    these tests don't start."""
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[])
+    for where in (
+        "backend.api.features.account_deletion.scheduled_work.get_scheduler_client",
+        "backend.util.clients.get_scheduler_client",
+    ):
+        mocker.patch(where, return_value=scheduler)
+
+
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def registered_blocks() -> None:
     """Every block's row, which a workflow's nodes reference. The server

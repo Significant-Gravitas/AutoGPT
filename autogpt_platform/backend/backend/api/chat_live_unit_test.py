@@ -24,13 +24,15 @@ def _context(team_id: str | None = "team") -> RequestContext:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("denied", [None, ("org", "team-b")])
-async def test_list_sessions_checks_every_workspace_it_lists_from(
-    monkeypatch: pytest.MonkeyPatch, denied: tuple[str, str] | None
+@pytest.mark.parametrize("denied", [None, ("org", None)])
+async def test_list_sessions_lists_only_from_the_teams_the_reader_is_in(
+    monkeypatch: pytest.MonkeyPatch, denied: tuple[str, str | None] | None
 ) -> None:
     """A list holds no locks: it checks, once, that the reader may still view
-    the org and each team it lists chats from, and lists nothing if one is
-    gone."""
+    the workspace the request names, and lists nothing if they can't. At an
+    organization's home it lists from the teams `get_user_team_ids` reads the
+    reader active in, and from no other: a team they were taken out of is not
+    among them (`request_path/chat_list_team_removal_test.py`)."""
     now = datetime.now(UTC)
     session = SimpleNamespace(
         session_id="session",
@@ -86,6 +88,5 @@ async def test_list_sessions_checks_every_workspace_it_lists_from(
         response = await listing
         assert response.total == 1
         assert response.sessions[0].is_processing is True
-    assert sorted(checked, key=str) == sorted(
-        [("org", None), ("org", "team-a"), ("org", "team-b")], key=str
-    )
+        assert get_sessions.await_args.kwargs["team_ids"] == ["team-b", "team-a"]
+    assert checked == [("org", None)]

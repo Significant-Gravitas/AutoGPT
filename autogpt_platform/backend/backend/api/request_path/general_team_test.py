@@ -10,7 +10,7 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -202,19 +202,6 @@ async def _company(accounts: Accounts) -> tuple[Account, Account, str, str, str]
 @pytest.fixture
 def organizations_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
-
-
-@pytest.fixture
-def no_schedules(mocker: MockerFixture) -> None:
-    """A removal lists the member's schedules on the scheduler, a service
-    these tests don't start."""
-    scheduler = MagicMock()
-    scheduler.get_execution_schedules = AsyncMock(return_value=[])
-    for where in (
-        "backend.api.features.account_deletion.scheduled_work.get_scheduler_client",
-        "backend.util.clients.get_scheduler_client",
-    ):
-        mocker.patch(where, return_value=scheduler)
 
 
 # --- The name ---------------------------------------------------------------
