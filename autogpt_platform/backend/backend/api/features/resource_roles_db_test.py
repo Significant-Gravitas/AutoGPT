@@ -247,6 +247,7 @@ async def _submission(
     await prisma.storelistingversion.create(
         data={
             "storeListingId": listing.id,
+            "organizationId": org_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "name": "Briefing",

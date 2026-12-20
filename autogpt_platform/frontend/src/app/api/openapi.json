@@ -9356,6 +9356,54 @@
         }
       }
     },
+    "/api/experts/{expert_id}/budget/reset": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Reset Expert Budget Window",
+        "description": "Restart one spend window's counter; the weekly one also lifts a pause\nthe weekly budget caused. Billing is unaffected.",
+        "operationId": "reset_expert_budget_window",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertBudgetReset" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Expert" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": { "description": "Could not reach the spend counter" }
+        }
+      }
+    },
     "/api/experts/{expert_id}/computer": {
       "get": {
         "tags": ["v2", "experts", "experts", "private"],
@@ -10114,6 +10162,9 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
+          },
+          "503": {
+            "description": "Could not reset the spend counters; the expert is still paused and it is safe to retry"
           }
         }
       }
@@ -12200,6 +12251,17 @@
               ],
               "title": "Set to native when the mobile app starts the sign-in"
             }
+          },
+          {
+            "name": "server",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "title": "The account's server, for a provider whose sign-in lives on it",
+              "description": "Required by a provider with one server per account, such as Zendesk (yourcompany.zendesk.com, or just yourcompany), and refused by every other. An upgrade (credential_id) signs in to its credential's own server."
+            },
+            "description": "Required by a provider with one server per account, such as Zendesk (yourcompany.zendesk.com, or just yourcompany), and refused by every other. An upgrade (credential_id) signs in to its credential's own server."
           }
         ],
         "responses": {
@@ -29135,6 +29197,38 @@
             "title": "Weekly Spend",
             "default": 0
           },
+          "daily_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Daily Budget"
+          },
+          "daily_spend": {
+            "type": "integer",
+            "title": "Daily Spend",
+            "default": 0
+          },
+          "daily_resets_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Daily Resets At"
+          },
+          "five_hour_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Five Hour Budget"
+          },
+          "five_hour_spend": {
+            "type": "integer",
+            "title": "Five Hour Spend",
+            "default": 0
+          },
+          "five_hour_resets_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Resets At"
+          },
           "schedules_paused_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -29331,6 +29425,19 @@
         "title": "ExpertAvatarUpdate",
         "description": "Swap an expert's picture. ``None`` clears it back to the generated marble."
       },
+      "ExpertBudgetReset": {
+        "properties": {
+          "window": {
+            "type": "string",
+            "enum": ["week", "day", "fivehour"],
+            "title": "Window"
+          }
+        },
+        "type": "object",
+        "required": ["window"],
+        "title": "ExpertBudgetReset",
+        "description": "Restart one spend window's counter. Billing is unaffected."
+      },
       "ExpertBudgetUpdate": {
         "properties": {
           "weekly_budget": {
@@ -29339,11 +29446,25 @@
               { "type": "null" }
             ],
             "title": "Weekly Budget"
+          },
+          "daily_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Daily Budget"
+          },
+          "five_hour_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Budget"
           }
         },
         "type": "object",
         "title": "ExpertBudgetUpdate",
-        "description": "Set an expert's weekly spend cap in credits (100 = $1).\n\n``None`` falls back to the platform default; ``0`` disables the cap."
+        "description": "Set an expert's spend caps in credits (100 = $1).\n\nOnly the fields in the request change; omitted ones keep their value.\n``weekly_budget``: ``None`` falls back to the platform default, ``0``\ndisables the cap. ``daily_budget`` and ``five_hour_budget`` are optional\nextra caps: ``None`` or ``0`` removes them."
       },
       "ExpertBundledSkill": {
         "properties": {
@@ -30011,6 +30132,38 @@
             "type": "integer",
             "title": "Weekly Spend",
             "default": 0
+          },
+          "daily_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Daily Budget"
+          },
+          "daily_spend": {
+            "type": "integer",
+            "title": "Daily Spend",
+            "default": 0
+          },
+          "daily_resets_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Daily Resets At"
+          },
+          "five_hour_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Five Hour Budget"
+          },
+          "five_hour_spend": {
+            "type": "integer",
+            "title": "Five Hour Spend",
+            "default": 0
+          },
+          "five_hour_resets_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Resets At"
           },
           "schedules_paused_at": {
             "anyOf": [
@@ -45484,6 +45637,14 @@
           "expert_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Id"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "session_title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Title"
           },
           "is_internal": {
             "type": "boolean",

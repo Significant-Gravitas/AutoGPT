@@ -66,7 +66,13 @@ async def _user_with_graph(users: list[str]) -> tuple[str, str]:
     )
     users.append(user_id)
     await prisma.models.AgentGraph.prisma().create(
-        data={"id": graph_id, "version": 1, "name": "execution-ids", "userId": user_id}
+        data={
+            "organizationId": "org-test",
+            "id": graph_id,
+            "version": 1,
+            "name": "execution-ids",
+            "userId": user_id,
+        }
     )
     return user_id, graph_id
 

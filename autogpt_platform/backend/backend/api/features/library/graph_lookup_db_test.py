@@ -44,7 +44,7 @@ async def _user() -> str:
 
 
 async def _entries_of_one_graph(
-    user_id: str, organizations: list[str | None]
+    user_id: str, organizations: list[str]
 ) -> list[LibraryAgent]:
     """One library entry per version of a new graph, tagged in turn."""
     graph_id = str(uuid.uuid4())
@@ -52,6 +52,7 @@ async def _entries_of_one_graph(
     for version, organization_id in enumerate(organizations, start=1):
         await AgentGraph.prisma().create(
             data={
+                "organizationId": organization_id,
                 "id": graph_id,
                 "version": version,
                 "name": "Graph Lookup Test",
@@ -76,24 +77,20 @@ async def _entries_of_one_graph(
     "organizations, tenant, found",
     [
         (["org-a"], "org-a", 0),
-        ([None], "org-a", 0),
         (["org-b"], "org-a", None),
         (["org-b", "org-a"], "org-a", 1),
-        (["org-b", None], "org-a", 1),
         (["org-b"], None, 0),
     ],
     ids=[
         "own organization",
-        "untagged",
         "another organization only",
         "own beside another",
-        "untagged beside another",
         "no organization asked",
     ],
 )
-async def test_an_organization_finds_only_its_own_and_untagged_entries(
+async def test_an_organization_finds_only_its_own_entries(
     server: SpinTestServer,
-    organizations: list[str | None],
+    organizations: list[str],
     tenant: str | None,
     found: int | None,
 ):

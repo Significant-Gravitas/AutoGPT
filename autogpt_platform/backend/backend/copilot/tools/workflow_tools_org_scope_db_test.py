@@ -79,14 +79,6 @@ async def world(mocker) -> AsyncIterator[World]:
         # Its own org check alone refuses this one: the lookup finds a
         # marketplace workflow in the library from any org.
         marketplace_preset = await _preset(user.id, others)
-        # The org-scoped lookup alone refuses this one: untagged, it passes the
-        # preset's own org check.
-        untagged_preset = await _preset(user.id, graph)
-        await prisma.execute_raw(
-            'UPDATE "AgentPreset" SET "organizationId" = NULL, "teamId" = NULL '
-            'WHERE "id" = $1',
-            untagged_preset.id,
-        )
         # A workflow another member shares with the whole organization. Every
         # chat read is keyed on the caller's own id, so none resolves it.
         await prisma.orgmember.create(
@@ -140,7 +132,6 @@ async def world(mocker) -> AsyncIterator[World]:
             },
             "someone else's marketplace listing": {"username_agent_slug": others_slug},
             "preset on a marketplace workflow": {"preset_id": marketplace_preset.id},
-            "untagged preset": {"preset_id": untagged_preset.id},
             "a co-member's shared workflow": {"library_agent_id": shared_entry.id},
             "a preset on a co-member's shared workflow": {
                 "preset_id": shared_preset.id
@@ -191,8 +182,6 @@ def queue(mocker) -> AsyncMock:
         ("someone else's marketplace listing", "work", True),
         ("preset on a marketplace workflow", "personal", True),
         ("preset on a marketplace workflow", "work", False),
-        ("untagged preset", "personal", True),
-        ("untagged preset", "work", False),
         # Not the user's own, so the lookup finds no workflow: the entry's own
         # organization is what tells them where it is.
         ("a co-member's shared workflow", "personal", False),
@@ -230,7 +219,6 @@ async def test_otto_runs_a_workflow_only_from_its_organization_or_the_marketplac
         "graph id",
         "preset",
         "preset on a marketplace workflow",
-        "untagged preset",
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")

@@ -865,6 +865,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
     )
 
+    quickbooks_use_sandbox: bool = Field(
+        default=False,
+        description="Connect QuickBooks Online sandbox companies, which an Intuit "
+        "app's development keys reach, instead of real ones.",
+    )
+
     claude_code_key_in_sandbox: bool = Field(
         default=False,
         description="Give the Claude Code block's E2B sandbox the user's Anthropic "
@@ -1501,6 +1507,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description=(
             "Hours between periodic Stripe subscription-tier reconciliation "
             "sweeps (1-168 hours)"
+        ),
+    )
+
+    stripe_top_up_reconcile_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        description=(
+            "Minutes between runs of the job that finishes paid top-ups whose "
+            "credits were never activated (1-1440 minutes)"
         ),
     )
 
@@ -2166,6 +2182,13 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     todoist_client_id: str = Field(default="", description="Todoist client ID")
     todoist_client_secret: str = Field(default="", description="Todoist client secret")
+
+    quickbooks_client_id: str = Field(
+        default="", description="Intuit app client ID for QuickBooks Online"
+    )
+    quickbooks_client_secret: str = Field(
+        default="", description="Intuit app client secret for QuickBooks Online"
+    )
 
     stripe_api_key: str = Field(default="", description="Stripe API Key")
     stripe_webhook_secret: str = Field(default="", description="Stripe Webhook Secret")

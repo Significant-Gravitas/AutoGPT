@@ -621,6 +621,9 @@ class OAuthState(BaseModel):
     """Metadata to echo back to external app on completion"""
     initiated_by_api_key_id: Optional[str] = None
     """ID of the API key that initiated this OAuth flow"""
+    server: Optional[str] = None
+    """The account's server, for a provider whose sign-in lives on it (see
+    backend.integrations.oauth.server_scoped); checked before it was stored."""
 
 
 class UserMetadata(BaseModel):
