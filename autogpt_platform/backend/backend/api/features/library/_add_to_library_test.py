@@ -4,6 +4,8 @@ import prisma.errors
 import pytest
 import pytest_asyncio
 
+from backend.util.text_limits import MAX_GRAPH_NAME_LENGTH
+
 from ._add_to_library import _marketplace_metadata, add_graph_to_library
 
 
@@ -269,3 +271,73 @@ def test_marketplace_metadata_without_images_yields_null_image() -> None:
         "description": "Marketplace description",
         "imageUrl": None,
     }
+
+
+def test_marketplace_metadata_uses_custom_name_when_provided() -> None:
+    slv = _make_slv()
+
+    assert _marketplace_metadata(slv, custom_name="  Custom Title  ") == {
+        "name": "Custom Title",
+        "description": "Marketplace description",
+        "imageUrl": "https://cdn.example.com/agent.png",
+    }
+
+
+def test_marketplace_metadata_ignores_blank_custom_name() -> None:
+    slv = _make_slv()
+
+    assert _marketplace_metadata(slv, custom_name="   ") == {
+        "name": "Marketplace Title",
+        "description": "Marketplace description",
+        "imageUrl": "https://cdn.example.com/agent.png",
+    }
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["bad\x00name", "x" * (MAX_GRAPH_NAME_LENGTH + 1)],
+    ids=["nul-byte", "too-long"],
+)
+def test_marketplace_metadata_rejects_invalid_custom_name(bad_name: str) -> None:
+    slv = _make_slv()
+
+    with pytest.raises(ValueError):
+        _marketplace_metadata(slv, custom_name=bad_name)
+
+
+@pytest.mark.asyncio
+async def test_add_graph_to_library_persists_custom_name() -> None:
+    """Custom name overrides the marketplace snapshot on create."""
+    graph_model = MagicMock(id="graph-id", version=2, nodes=[])
+    created_agent = MagicMock(name="CreatedLibraryAgent")
+    converted_agent = MagicMock(name="ConvertedLibraryAgent")
+
+    with (
+        patch(
+            "backend.api.features.library._add_to_library.prisma.models.LibraryAgent.prisma"
+        ) as mock_prisma,
+        patch(
+            "backend.api.features.library._add_to_library.library_model.LibraryAgent.from_db",
+            return_value=converted_agent,
+        ),
+        patch(
+            "backend.api.features.library._add_to_library._fetch_schedule_info",
+            new=AsyncMock(return_value={}),
+        ),
+        patch(
+            "backend.api.features.library._add_to_library.tenancy_for_new_row",
+            new=AsyncMock(return_value=("org-lib", "team-lib")),
+        ),
+    ):
+        mock_prisma.return_value.create = AsyncMock(return_value=created_agent)
+
+        result = await add_graph_to_library(
+            graph_model,
+            "user-id",
+            _make_slv(),
+            custom_name="  My Custom Title  ",
+        )
+
+    assert result is converted_agent
+    create_data = mock_prisma.return_value.create.call_args.kwargs["data"]
+    assert create_data["name"] == "My Custom Title"
