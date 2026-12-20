@@ -398,6 +398,7 @@ async def test_list_library_agents_exposes_matching_store_version_id(mocker):
             isFavorite=False,
             useGraphIsActiveVersion=True,
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
+            organizationId="org-1",
             AgentGraph=prisma.models.AgentGraph(
                 id="agent2",
                 version=3,
@@ -408,6 +409,7 @@ async def test_list_library_agents_exposes_matching_store_version_id(mocker):
                 isActive=True,
                 createdAt=datetime.now(),
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
+                organizationId="org-1",
             ),
         )
     ]
@@ -481,6 +483,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
             isFavorite=False,
             useGraphIsActiveVersion=True,
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
+            organizationId="org-1",
             AgentGraph=prisma.models.AgentGraph(
                 id="agent2",
                 version=1,
@@ -491,6 +494,7 @@ async def test_list_library_agents_store_version_lookup_fails_soft(mocker):
                 isActive=True,
                 createdAt=datetime.now(),
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
+                organizationId="org-1",
             ),
         )
     ]
@@ -3862,6 +3866,7 @@ def _folder_row() -> prisma.models.LibraryFolder:
         updatedAt=now,
         isDeleted=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
 
 
@@ -4209,7 +4214,8 @@ async def test_a_version_move_rekeys_only_the_trigger_config_row(
         id=graph_id,
         version=2,
         webhook_input_node=MagicMock(id="newnode2-x", block_id="block-github"),
-        organization_id=None,
+        # The presets' organization: a version moves presets only within it.
+        organization_id="org-test",
         team_id=None,
     )
     old_graph = MagicMock(
@@ -4295,7 +4301,7 @@ async def test_a_move_past_an_intermediate_one_leaves_the_key_on_its_own_version
         return MagicMock(
             id=graph_id,
             version=version,
-            organization_id=None,
+            organization_id="org-test",
             team_id=None,
             webhook_input_node=MagicMock(
                 id=node_by_version[version], block_id="block-github"

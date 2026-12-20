@@ -433,7 +433,7 @@ async def test_a_submission_checks_the_role_where_the_workflow_lives(mocker):
 @pytest.mark.parametrize(
     "owning_user_id, owning_org_id, organization_id",
     [
-        pytest.param("the-creator", "creators-org", None, id="another-creators"),
+        pytest.param("the-creator", "creators-org", "org-1", id="another-creators"),
         pytest.param("user-id", "org-2", "org-1", id="another-organizations"),
     ],
 )
@@ -496,7 +496,7 @@ async def test_a_submission_running_another_users_unpublished_workflow_is_refuse
 def _patch_submission(
     mocker,
     existing_listing: prisma.models.StoreListing | None,
-    organization_id: str | None = None,
+    organization_id: str = "org-1",
     team_id: str | None = None,
 ) -> tuple[MagicMock, MagicMock, MagicMock]:
     """create_store_submission without a database, for user-id's graph agent-id
@@ -1862,14 +1862,8 @@ async def test_get_store_submissions_exact_team_excludes_other_team_drafts(mocke
     )
 
     where = mock_client.find_many.call_args.kwargs["where"]
-    assert where["AND"] == [
-        {
-            "OR": [
-                {"organization_id": "org-A", "team_id": "team-A"},
-                {"user_id": "user-1", "organization_id": None},
-            ]
-        }
-    ]
+    # Every submission carries an organization, so the exact team is all.
+    assert where["AND"] == [{"organization_id": "org-A", "team_id": "team-A"}]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1933,6 +1927,7 @@ async def test_get_agent_skips_graph_access_check(mocker):
         createdAt=datetime.now(),
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
         Nodes=[],
+        organizationId="org-1",
     )
     mock_client = AsyncMock()
     mock_client.find_first.return_value = mocker.Mock(AgentGraph=graph_row)
