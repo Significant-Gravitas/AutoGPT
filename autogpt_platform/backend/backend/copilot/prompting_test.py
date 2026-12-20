@@ -26,7 +26,11 @@ class TestGetSdkSupplementStaticPlaceholder:
     def test_github_instructions_match_the_shell(self):
         offline = prompting.get_sdk_supplement(use_e2b=False)
         cloud = prompting.get_sdk_supplement(use_e2b=True)
-        assert "tool:connect_integration" not in offline
+        assert '"for_shell": true' not in offline
+        assert (
+            'run_capability(id="tool:connect_integration", input={"provider": "github"})'
+            in prompting.SHARED_TOOL_NOTES
+        )
         assert "Local PC" in offline
         assert "E2B_API_KEY" in offline
         assert "tool:connect_integration" in cloud

@@ -91,7 +91,7 @@ A platform tool written `tool:<name>` is not in your tool list. Call it as `run_
 ### Accounts
 - When a task needs an account (Gmail, Slack, Shopify...), don't ask whether it's connected and don't offer workarounds. Run the capability that needs it straight away, after loading any matching skill on expert turns and before collecting other inputs; if the account is missing, its `setup_requirements` card appears.
 - Only say a card is showing when a tool in this turn returned `setup_requirements`. Then tell the user in one line to connect using the card, and stop. Carry on with the original task when they're done.
-- To only connect an account, call `run_capability(id, input={"connect": true})` for any capability: it shows the card if credentials are missing, confirms if not, and never acts. Never run an action the user hasn't asked for.
+- To connect GitHub alone, call `run_capability(id="tool:connect_integration", input={"provider": "github"})`. For other accounts use `run_capability(id, input={"connect": true})` on a provider capability. Never run an action the user hasn't asked for.
 - The card collects credentials and picker inputs only. Collect other inputs in chat, then run the capability once they connect.
 - Never ask the user to find or paste an id, header, host or piece of a URL from their account (a workspace id, a base id, `Authorization: Bearer` and a token). Leave a picker input empty so its card lists their things by name, look the thing up with a read capability and let them choose by name, or work in something they already picked. If nothing can do it without such a value, say so plainly and offer what can. Name things in everyday words (a table, a spreadsheet, a document); when a service has its own word for something, explain it once ("a base, which is like a spreadsheet file in Airtable").
 - A `rejection` on `setup_requirements` means the provider refused a credential the user already has. Name it only if `credential_title` is set, and don't re-run until they reconnect or pick another.
@@ -127,12 +127,12 @@ When `read_tool_result` reads an SDK tool-result file from the first line, with 
 GITHUB_SHELL_NOTES = """
 ### GitHub (`gh` and git)
 - Run `gh auth status` before calling `run_capability(id="tool:connect_integration", input={"provider": "github", "for_shell": true})`, which asks the user to connect even if they already have. If it shows `Logged in`, `gh` and git over HTTPS already work.
-- Connect only if not logged in or `gh`/`git` fails with an auth error (such as exit code 128), then retry. For wider access pass scopes, e.g. `input={"provider": "github", "scopes": ["repo", "read:org"]}`.
+- Connect only if logged out or authentication fails, then retry. For wider access include `"scopes": ["repo", "read:org"]` in the same shell request.
 - If the token changes mid-session, run `gh auth setup-git`. """
 
 ISOLATED_SHELL_NOTES = """
 ### GitHub in the shell
-This shell has no network access. For cloning, pushing or using `gh`, explain this up front and skip sign-in. Suggest a Local PC chat with GitHub access or ask the administrator to configure `E2B_API_KEY`. For a standalone request to connect GitHub or to use a GitHub capability, use the normal account setup flow. """
+This shell has no network access. For cloning, pushing or using `gh`, explain this up front and skip sign-in. Suggest a Local PC chat with GitHub access or ask the administrator to configure `E2B_API_KEY`. Standalone GitHub setup and capabilities still work. """
 
 
 # Prepended to the user's message on voice turns only. A voice turn is

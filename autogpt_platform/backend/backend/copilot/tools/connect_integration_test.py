@@ -39,6 +39,22 @@ class TestConnectIntegrationTool:
         assert "Local PC" in result.message
         assert "E2B_API_KEY" in result.message
         credentials.assert_not_awaited()
+        session.messages.extend(
+            [
+                _connect_call('{"provider": "github", "scopes": ["read:org"]}'),
+                _connect_call(
+                    '{"provider": "github", "for_shell": true, "scopes": ["workflow"]}',
+                    call_id="refused",
+                ),
+                ChatMessage(
+                    role="tool",
+                    tool_call_id="refused",
+                    content=result.model_dump_json(),
+                ),
+            ]
+        )
+        set_execution_context(_TEST_USER_ID, session, sandbox=Mock())
+        assert requested_scopes(session)["github"] == {"repo", "read:org"}
 
     @pytest.mark.asyncio(loop_scope="session")
     @pytest.mark.parametrize(
@@ -57,6 +73,18 @@ class TestConnectIntegrationTool:
                 user_id=_TEST_USER_ID, session=session, provider="github", **options
             )
         assert isinstance(result, SetupRequirementsResponse)
+        if sandbox is not None:
+            session.messages.extend(
+                [
+                    _connect_call('{"provider": "github", "for_shell": true}'),
+                    ChatMessage(
+                        role="tool",
+                        tool_call_id="call-1",
+                        content=result.model_dump_json(),
+                    ),
+                ]
+            )
+            assert requested_scopes(session)["github"] == {"repo"}
         assert result.setup_info.agent_id == "connect_github"
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -181,13 +209,15 @@ class TestConnectIntegrationTool:
         assert result.success is False
 
 
-def _connect_call(arguments: str, name: str = "connect_integration") -> ChatMessage:
+def _connect_call(
+    arguments: str, name: str = "connect_integration", *, call_id: str = "call-1"
+) -> ChatMessage:
     return ChatMessage(
         role="assistant",
         content="",
         tool_calls=[
             {
-                "id": "call-1",
+                "id": call_id,
                 "type": "function",
                 "function": {"name": name, "arguments": arguments},
             }

@@ -61,7 +61,10 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
     same rule. Read from the transcript, which already survives every turn.
     """
     found: dict[str, frozenset[str]] = {}
+    results: dict[str, str] = {}
     for message in reversed(session.messages if session else []):
+        if message.role == "tool" and message.tool_call_id and message.content:
+            results[message.tool_call_id] = message.content
         for call in reversed(message.tool_calls or []):
             function = call.get("function") or {}
             name = str(function.get("name") or call.get("name") or "")
@@ -78,6 +81,18 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
             provider = str(args.get("provider") or "").strip().lower()
             if not provider or provider in found:
                 continue
+            if provider == "github" and args.get("for_shell"):
+                # An isolated shell returns guidance instead of a setup card.
+                # Only the paired card can change a later cloud turn's scopes.
+                try:
+                    result = json.loads(results.get(str(call.get("id")), ""))
+                except ValueError:
+                    continue
+                if (
+                    not isinstance(result, dict)
+                    or result.get("type") != ResponseType.SETUP_REQUIREMENTS
+                ):
+                    continue
             scopes = args.get("scopes")
             extra = [str(x).strip() for x in scopes] if isinstance(scopes, list) else []
             found[provider] = _merged_scopes(provider, extra)
