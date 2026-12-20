@@ -133,7 +133,21 @@ async def test_parent_review_keeps_the_concurrent_submission_pending(
         ).active_version_id == parent_id
 
         # Only an explicit review of the creator's submission can release it.
+        queue = await store_db.get_admin_listings_with_versions(
+            status=PENDING, search_query=child
+        )
+        [listing] = queue.listings
+        assert listing.latest_version is not None
+        assert listing.latest_version.listing_version_id == pending.id
+        assert [v.listing_version_id for v in listing.versions] == [
+            dependency.id,
+            pending.id,
+        ]
         await approve(pending.id, owner)
+        reviewed = await store_db.get_admin_listings_with_versions(
+            status=PENDING, search_query=child
+        )
+        assert reviewed.listings == []
         assert await is_store_listing_version_available_for_install(pending.id)
         assert not await is_store_listing_version_available_for_install(dependency.id)
     finally:

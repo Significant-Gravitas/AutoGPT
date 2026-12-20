@@ -2854,7 +2854,9 @@ async def get_admin_listings_with_versions(
         "isDeleted": False,
     }
     if status:
-        store_listing_filter["Versions"] = {"some": {"submissionStatus": status}}
+        store_listing_filter["Versions"] = {
+            "some": {"submissionStatus": status, "isDeleted": False}
+        }
 
     if search_query:
         search_query = escape_like(search_query)
@@ -2932,8 +2934,12 @@ async def get_admin_listings_with_versions(
                 store_model.StoreSubmissionAdminView.from_listing_version(version)
             )
 
-        # Get the latest version (first in the sorted list)
-        latest_version = versions[0] if versions else None
+        # A newer hidden dependency approval can coexist with the creator's
+        # pending submission. Point review actions at the newest match while
+        # keeping the complete history in descending order.
+        latest_version = next(
+            (v for v in versions if status is None or v.status == status), None
+        )
 
         creator_email = listing.OwningUser.email if listing.OwningUser else None
 

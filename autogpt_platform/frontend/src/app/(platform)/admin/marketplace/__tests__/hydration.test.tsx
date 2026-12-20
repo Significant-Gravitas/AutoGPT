@@ -54,7 +54,15 @@ describe("admin Marketplace page, server-rendered", () => {
             slug: "weekly-report",
             creator_email: "creator@example.com",
             latest_version: submission,
-            versions: [submission],
+            versions: [
+              {
+                ...submission,
+                listing_version: 2,
+                listing_version_id: "dependency",
+                status: SubmissionStatus.APPROVED,
+              },
+              submission,
+            ],
           },
         ],
         pagination: {
@@ -73,13 +81,24 @@ describe("admin Marketplace page, server-rendered", () => {
   async function loadPage() {
     vi.setSystemTime(SERVER_NOW);
     // A server component: Next awaits it and sends the HTML of what it returns.
-    const table = await AdminAgentsDataTable({ initialPage: 1 });
+    const table = await AdminAgentsDataTable({
+      initialPage: 1,
+      initialStatus: SubmissionStatus.PENDING,
+    });
     return hydrateAcrossClocks({
       ui: table,
       serverNow: SERVER_NOW,
       browserNow: BROWSER_NOW,
     });
   }
+
+  test("the pending queue opens the submission, even with a newer dependency approval", async () => {
+    await loadPage();
+    expect(screen.getByRole("cell", { name: "Pending" })).toBeDefined();
+    expect(
+      screen.getByRole("link", { name: "Preview" }).getAttribute("href"),
+    ).toBe("/admin/marketplace/preview/version-1");
+  });
 
   test("hydrates without a mismatch when the admin's clock is five minutes ahead", async () => {
     const { hydrationErrors } = await loadPage();
