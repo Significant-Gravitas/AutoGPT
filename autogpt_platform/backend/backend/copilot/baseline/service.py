@@ -138,7 +138,6 @@ from backend.copilot.prompting import (
     get_team_building_supplement,
 )
 from backend.copilot.provider_failure import classify as classify_provider_failure
-from backend.copilot.rate_limit import build_budget_ctx
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -164,6 +163,7 @@ from backend.copilot.sandbox_status import build_sandbox_replaced_notice
 from backend.copilot.service import (
     _build_system_prompt,
     _get_main_client,
+    _set_expert_kickoff_title,
     _update_title_async,
     config,
     inject_user_context,
@@ -226,6 +226,7 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
@@ -2126,12 +2127,6 @@ async def stream_chat_completion_baseline(
         team_id=session.team_id,
     )
 
-    # The session row is the tenancy anchor; the turn entry's org/team only
-    # backfills sessions created before org tagging (pre-migration rows).
-    if session.organization_id is None and organization_id:
-        session.organization_id = organization_id
-        session.team_id = team_id
-
     # Drop orphan tool_use + trailing stop-marker rows left by a previous
     # Stop mid-tool-call so the new turn starts from a well-formed message list.
     prune_orphan_tool_calls(
@@ -2390,7 +2385,17 @@ async def stream_chat_completion_baseline(
             ]
             if len(user_messages) == 1:
                 first_message = user_messages[0].content or message or ""
-                if first_message:
+                # A hire's kickoff is a prompt the server wrote: the chat is
+                # titled after the expert instead of from that prompt.
+                if is_expert_kickoff_turn(session):
+                    task = asyncio.create_task(
+                        _set_expert_kickoff_title(
+                            session_id, user_id, session.expert_id
+                        )
+                    )
+                    _background_tasks.add(task)
+                    task.add_done_callback(_background_tasks.discard)
+                elif first_message:
                     task = asyncio.create_task(
                         _update_title_async(
                             session_id,

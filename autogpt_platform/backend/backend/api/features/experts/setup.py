@@ -22,6 +22,7 @@ from backend.api.features.experts.experts_db import LIVE_WORKFLOWS
 from backend.api.features.experts.models import ExpertSetupItem
 from backend.api.features.experts.scheduling import unsatisfied_required_inputs
 from backend.data.model import Credentials
+from backend.util.exceptions import SubGraphsTooLargeError
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,10 @@ async def _workflow_items(
             user_id,
             include_subgraphs=True,
         )
+    except SubGraphsTooLargeError:
+        # Reported where the bound was hit; a stack trace on every read of a
+        # workflow that will keep being too large says nothing new.
+        graph = None
     except Exception:
         logger.warning(
             f"Could not load graph for workflow #{workflow.id} on expert "

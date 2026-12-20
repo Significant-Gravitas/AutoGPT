@@ -435,7 +435,9 @@ async def _finish_account_bootstrap(jwt_payload: dict) -> None:
     The auth hook inserts a bare ``User`` row when the identity is created. If
     that session never reaches ``POST /auth/user`` (the OAuth flow lost its
     redirect), the org bootstrap below would leave the account without its
-    marketplace Profile, and without the PostHog lifecycle sync.
+    marketplace Profile. It reports no sign-up for a row that owes one
+    (``User.signupReported``): only ``POST /auth/user`` claims that, at the
+    person's next sign-in, with that browser's Cookiebot answer.
     Only reached once ``_ensure_platform_user`` has confirmed the row for the
     token's own subject, and best-effort: the org bootstrap still runs after it.
     """

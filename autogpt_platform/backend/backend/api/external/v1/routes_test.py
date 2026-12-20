@@ -14,6 +14,7 @@ from backend.api.external.middleware import require_auth
 from backend.api.external.v1.routes import v1_router
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+from backend.blocks.llm import AITextGeneratorBlock, LLMModel
 from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError
@@ -410,6 +411,72 @@ def test_execute_block_context_carries_the_personal_organization(
     assert (ctx.organization_id, ctx.team_id) == ("personal-org", None)
 
 
+def _serve_text_generator(monkeypatch: pytest.MonkeyPatch) -> tuple[list, AsyncMock]:
+    """Serve the real AI Text Generator, whose run records its input instead of
+    calling a model, and stub the charge."""
+    ran: list = []
+    block = AITextGeneratorBlock()
+
+    async def _execute(input_data, **_kwargs):
+        ran.append(input_data)
+        yield "response", "ok"
+
+    monkeypatch.setattr(block, "execute", _execute)
+    monkeypatch.setattr("backend.blocks.get_block", lambda _: block)
+    charge = AsyncMock()
+    monkeypatch.setattr(routes_mod, "charge_for_direct_block_execution", charge)
+    return ran, charge
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({"prompt": "hi"}, id="default-model"),
+        pytest.param(
+            {
+                "prompt": "hi",
+                "credentials": {
+                    "id": "cred-1",
+                    "provider": "openai",
+                    "type": "api_key",
+                    "title": "Mine",
+                },
+            },
+            id="credentials-given",
+        ),
+    ],
+)
+def test_block_needing_credentials_is_refused_before_charging(
+    monkeypatch: pytest.MonkeyPatch, data: dict
+):
+    """The route passes no credentials, so a block that needs one can't run:
+    it is refused before the charge, not charged and then failed."""
+    ran, charge = _serve_text_generator(monkeypatch)
+
+    response = client.post(f"/blocks/{AITextGeneratorBlock().id}/execute", json=data)
+
+    assert response.status_code == 400, f"got {response.status_code}: {response.text}"
+    assert "needs credentials" in response.json()["detail"]
+    charge.assert_not_awaited()
+    assert ran == []
+
+
+def test_block_with_a_credential_free_selection_charges_and_runs(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """An Ollama model needs no credential, so the LLM block still runs."""
+    ran, charge = _serve_text_generator(monkeypatch)
+
+    response = client.post(
+        f"/blocks/{AITextGeneratorBlock().id}/execute",
+        json={"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
+    )
+
+    assert response.status_code == 200, f"got {response.status_code}: {response.text}"
+    charge.assert_awaited_once()
+    assert len(ran) == 1
+
+
 def test_unknown_block_returns_404(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("backend.blocks.get_block", lambda _: None)
     response = client.post("/blocks/00000000-0000-0000-0000-deadbeef/execute", json={})
@@ -475,7 +542,7 @@ def test_execute_graph_uses_key_org_not_user_default(
 
     app.dependency_overrides[require_auth] = fake_require_auth
 
-    monkeypatch.setattr(routes_mod, "enforce_payment_paywall", AsyncMock())
+    monkeypatch.setattr(routes_mod, "enforce_entitlement", AsyncMock())
     monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock())
     captured: dict = {}
 
@@ -519,7 +586,7 @@ def test_execute_graph_honors_key_team_restriction(
 
     app.dependency_overrides[require_auth] = fake_require_auth
 
-    monkeypatch.setattr(routes_mod, "enforce_payment_paywall", AsyncMock())
+    monkeypatch.setattr(routes_mod, "enforce_entitlement", AsyncMock())
     monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock())
     captured: dict = {}
 
@@ -545,7 +612,7 @@ def test_execute_graph_block_paywall_propagates(monkeypatch: pytest.MonkeyPatch)
     catch-all on this route, so we just lock the propagation."""
     monkeypatch.setattr(
         routes_mod,
-        "enforce_payment_paywall",
+        "enforce_entitlement",
         AsyncMock(side_effect=UserPaywalledError("subscription required")),
     )
 

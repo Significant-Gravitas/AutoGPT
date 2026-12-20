@@ -1,6 +1,7 @@
 import ast
 import inspect
 import json
+import logging
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -11,6 +12,11 @@ import pytest
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
 
+from backend.api.features.search.embeddings import EMBEDDING_DIM
+from backend.api.features.search.hybrid_search import (
+    SEARCH_QUERY_TRUNCATED,
+    lexical_rank_tsquery_sql,
+)
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.util.exceptions import (
     ConflictError,
@@ -18,6 +24,7 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
     PreconditionFailed,
+    SubGraphsTooLargeError,
 )
 
 from . import categories as store_categories
@@ -37,6 +44,15 @@ async def setup_prisma():
     except prisma.errors.ClientAlreadyRegisteredError:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _personal_org(mocker):
+    """A row written without an org takes the user's personal one."""
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -308,7 +324,7 @@ async def test_a_submission_checks_the_role_where_the_workflow_lives(mocker):
 @pytest.mark.parametrize(
     "owning_user_id, owning_org_id, organization_id",
     [
-        pytest.param("the-creator", None, None, id="another-creators"),
+        pytest.param("the-creator", "creators-org", None, id="another-creators"),
         pytest.param("user-id", "org-2", "org-1", id="another-organizations"),
     ],
 )
@@ -330,7 +346,6 @@ async def test_a_submission_never_touches_another_creators_listing(
     "owning_user_id, owning_org_id",
     [
         pytest.param("a-colleague", "org-1", id="the-organizations"),
-        pytest.param("user-id", None, id="own-tenant-less"),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
@@ -343,6 +358,7 @@ async def test_a_submission_in_an_organization_lands_on_a_listing_it_owns(
     await _submit(organization_id="org-1")
 
     version_prisma.create.assert_awaited_once()
+    assert version_prisma.create.await_args.kwargs["data"]["organizationId"] == "org-1"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -407,6 +423,7 @@ def _patch_submission(
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
         StoreListingVersions=[],
         User=mock_user,
+        organizationId="org-1",
     )
     mock_version = _pending_version(
         StoreListing=prisma.models.StoreListing(
@@ -419,6 +436,7 @@ def _patch_submission(
             agentGraphId="agent-id",
             owningUserId="user-id",
             useForOnboarding=False,
+            owningOrgId="org-1",
         )
     )
 
@@ -471,7 +489,7 @@ async def _submit(organization_id: str | None = None):
 
 
 def _listing_with_a_pending_version(
-    owning_user_id: str, owning_org_id: str | None
+    owning_user_id: str, owning_org_id: str
 ) -> prisma.models.StoreListing:
     now = datetime.now()
     return prisma.models.StoreListing(
@@ -509,7 +527,7 @@ def _pending_version(**fields) -> prisma.models.StoreListingVersion:
         submissionStatus=prisma.enums.SubmissionStatus.PENDING,
         isAvailable=True,
         submittedAt=now,
-        **fields,
+        **{"organizationId": "org-1", **fields},
     )
 
 
@@ -792,6 +810,36 @@ async def test_get_store_agents_rejects_nul_before_querying():
 
         hybrid_query_raw.assert_not_awaited()
         fallback_query_raw.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_store_agents_reports_one_cut_and_ranks_by_bounded_terms(
+    caplog: pytest.LogCaptureFixture,
+):
+    """The marketplace cuts a long query once for the whole call and reports that
+    cut with who asked, not once per search path; both paths rank rows by a
+    bounded number of its terms."""
+    caplog.set_level(logging.ERROR, logger="backend.api.features.search.hybrid_search")
+    with patch(
+        "backend.api.features.store.hybrid_search.query_raw_with_schema",
+        AsyncMock(return_value=[]),
+    ) as hybrid_query_raw, patch(
+        "backend.api.features.store.db.query_raw_with_schema",
+        AsyncMock(return_value=[]),
+    ) as fallback_query_raw, patch(
+        "backend.api.features.store.hybrid_search.embed_query",
+        AsyncMock(return_value=[0.1] * EMBEDDING_DIM),
+    ):
+        await db.get_store_agents(search_query="word " * 2_000, user_id="user-1")
+
+    hybrid_sql = hybrid_query_raw.call_args.args[0]
+    assert f"ts_rank_cd(uce.search, {lexical_rank_tsquery_sql('$1')})" in hybrid_sql
+    fallback_sql = fallback_query_raw.call_args.args[0]
+    assert lexical_rank_tsquery_sql("$1") in fallback_sql
+    assert fallback_sql.count("plainto_tsquery") == 1  # the @@ match only
+    cut = [r for r in caplog.records if r.getMessage() == SEARCH_QUERY_TRUNCATED]
+    # 9,999: the bound strips before it measures, so the trailing space is gone.
+    assert [(r.measured_length, r.user_id) for r in cut] == [(9_999, "user-1")]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1240,6 +1288,7 @@ def _make_library_agent(idx: int, now: datetime) -> prisma.models.LibraryAgent:
         name=f"Agent {idx}",
         description=f"Description {idx}",
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
     return prisma.models.LibraryAgent.model_construct(
         id=f"library-{idx}",
@@ -1256,6 +1305,7 @@ def _make_library_agent(idx: int, now: datetime) -> prisma.models.LibraryAgent:
         settings={},
         imageUrl=None,
         AgentGraph=graph,
+        organizationId="org-1",
     )
 
 
@@ -1414,12 +1464,9 @@ def _submission_version(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize(
-    "owning_org_id", ["org-A", None], ids=["same-org", "personal-owner"]
-)
-async def test_delete_store_submission_allows_owner(mocker, owning_org_id):
+async def test_delete_store_submission_allows_owner(mocker):
     tx, versions = mock_submission_deletion(
-        mocker, owning_user_id="user-1", owning_org_id=owning_org_id
+        mocker, owning_user_id="user-1", owning_org_id="org-A"
     )
     await db.delete_store_submission_or_raise(
         user_id="user-1", store_listing_version_id="slv-1", organization_id="org-A"
@@ -1546,8 +1593,8 @@ def _patch_submission_stats(mocker):
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_get_store_submissions_org_visibility(mocker):
-    """Org members see the org's submissions; tenant-less rows stay visible
-    to their submitting user; the search OR-clause is not clobbered."""
+    """Org members see the org's submissions; the search OR-clause is not
+    clobbered."""
     mock_client = AsyncMock()
     mock_client.find_many.return_value = []
     mock_client.count.return_value = 0
@@ -1563,16 +1610,9 @@ async def test_get_store_submissions_org_visibility(mocker):
     )
 
     where = mock_client.find_many.call_args.kwargs["where"]
-    assert where["AND"] == [
-        {
-            "OR": [
-                {"organization_id": "org-A"},
-                {"user_id": "user-1", "organization_id": None},
-            ]
-        }
-    ]
+    assert where["organization_id"] == "org-A"
     assert "user_id" not in where
-    # search OR survives alongside the visibility AND
+    # search OR survives alongside the visibility filter
     assert any("name" in clause for clause in where["OR"])
 
 
@@ -1724,6 +1764,7 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
                 metadata="{}",
             )
         ],
+        organizationId="org-1",
     )
     listing_client = AsyncMock()
     listing_client.find_first.return_value = mocker.MagicMock(AgentGraph=graph_row)
@@ -1734,6 +1775,22 @@ async def test_get_available_graph_never_carries_picked_files(mocker):
     graph = await db.get_available_graph("slv-1", hide_nodes=False)
 
     assert graph.nodes[0].input_default == {"spreadsheet": None, "range": "A1"}
+
+
+@pytest.mark.asyncio
+async def test_get_available_graph_lets_the_sub_workflow_bound_through(mocker):
+    """Its global handler answers 400; a DatabaseError would answer 500."""
+    mocker.patch.object(
+        prisma.models.StoreListingVersion, "prisma", return_value=AsyncMock()
+    )
+    mocker.patch.object(
+        db,
+        "get_sub_graphs",
+        AsyncMock(side_effect=SubGraphsTooLargeError("too large")),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await db.get_available_graph("slv-1", hide_nodes=False, include_subgraphs=True)
 
 
 PRIVATE_URL = "https://storage.googleapis.com/media-bucket/users/owner-id/images"
@@ -1771,6 +1828,7 @@ def review_mocks(mocker):
         agentGraphId="agent-id",
         owningUserId="owner-id",
         useForOnboarding=False,
+        owningOrgId="org-1",
     )
     graph = prisma.models.AgentGraph(
         id="agent-id",
@@ -1779,6 +1837,7 @@ def review_mocks(mocker):
         createdAt=now,
         isActive=True,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
     version = prisma.models.StoreListingVersion(
         id="version-id",
@@ -1802,6 +1861,7 @@ def review_mocks(mocker):
         submittedAt=now,
         StoreListing=listing,
         AgentGraph=graph,
+        organizationId="org-1",
     )
     profile = prisma.models.Profile(
         id="profile-id",
@@ -2117,6 +2177,7 @@ def _sub_agent_listed_by(mocker, review_mocks, owning_user_id: str) -> None:
                 createdAt=now,
                 isActive=True,
                 visibility=prisma.enums.ResourceVisibility.PRIVATE,
+                organizationId="org-1",
             )
         ],
     )
@@ -2132,9 +2193,23 @@ def _sub_agent_listed_by(mocker, review_mocks, owning_user_id: str) -> None:
             owningUserId=owning_user_id,
             useForOnboarding=False,
             Versions=[],
+            owningOrgId="org-1",
         )
     )
     review_mocks.slv.create = AsyncMock()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_review_lets_the_sub_workflow_bound_through(mocker, review_mocks):
+    """Its global handler answers 400; a DatabaseError would answer 500."""
+    mocker.patch(
+        "backend.api.features.store.db.get_sub_graphs",
+        new_callable=AsyncMock,
+        side_effect=SubGraphsTooLargeError("too large"),
+    )
+
+    with pytest.raises(SubGraphsTooLargeError):
+        await _review(is_approved=True)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2573,10 +2648,7 @@ async def test_a_submission_in_an_organization_needs_a_graph_from_it(mocker):
             organization_id="org-a",
         )
 
-    assert find_graph.call_args.kwargs["where"]["OR"] == [
-        {"organizationId": "org-a"},
-        {"organizationId": None},
-    ]
+    assert find_graph.call_args.kwargs["where"]["organizationId"] == "org-a"
 
 
 @pytest.mark.asyncio(loop_scope="session")

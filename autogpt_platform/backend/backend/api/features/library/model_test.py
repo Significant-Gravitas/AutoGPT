@@ -7,6 +7,7 @@ import pytest
 
 from backend.api.features.library.triggers import setup_triggered_preset
 from backend.blocks.io import AgentGoogleDriveFileInputBlock
+from backend.data import graph as graph_db
 from backend.util.service import _build_return_adapter
 
 from . import model as library_model
@@ -49,8 +50,28 @@ def _make_library_agent(
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
             Executions=executions,
             Nodes=nodes,
+            organizationId="org-1",
         ),
+        organizationId="org-1",
     )
+
+
+@pytest.mark.parametrize(
+    "graph_id, version",
+    [("another-graph", 1), ("g1", 2)],
+)
+def test_from_db_refuses_a_graph_that_is_not_the_agents(graph_id: str, version: int):
+    # Every field of the card is read off the graph it is given, so one built
+    # for another workflow, or another version of this one, would describe that
+    # workflow under this agent's name.
+    agent = _make_library_agent()
+    other = graph_db.GraphModel.from_db(
+        _make_library_agent(graph_id=graph_id).AgentGraph
+    )
+    other.version = version
+
+    with pytest.raises(ValueError, match="not this library agent's graph"):
+        library_model.LibraryAgent.from_db(agent, graph=other)
 
 
 def test_from_db_prefers_marketplace_name_and_description():
@@ -110,6 +131,7 @@ def _store_listing(
         isAvailable=True,
         submissionStatus=prisma.enums.SubmissionStatus.APPROVED,
         storeListingId="sl1",
+        organizationId="org-1",
     )
     profile = prisma.models.Profile(
         id="p1",
@@ -136,6 +158,7 @@ def _store_listing(
         owningUserId="creator",
         ActiveVersion=version if with_active_version else None,
         CreatorProfile=profile,
+        owningOrgId="org-1",
     )
 
 
@@ -239,6 +262,7 @@ def test_from_db_execution_count_override_covers_success_rate():
         isDeleted=False,
         isShared=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
     agent = _make_library_agent(executions=[exec1])
 
@@ -264,6 +288,7 @@ def test_from_db_success_rate_uses_the_included_runs_not_the_full_count():
         isDeleted=False,
         isShared=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
     failed = completed.model_copy(
         update={
@@ -305,6 +330,7 @@ async def test_agent_preset_from_db(test_user_id: str):
                 }
             )
         ],
+        organizationId="org-1",
     )
 
     # Convert to LibraryAgentPreset
@@ -341,6 +367,7 @@ def _preset_row_with_webhook() -> prisma.models.AgentPreset:
                 "id": "wh-1",
                 "createdAt": datetime.datetime.now(),
                 "userId": "u1",
+                "organizationId": "org-1",
                 "provider": "github",
                 "credentialsId": "cred-1",
                 "webhookType": "repo",
@@ -352,6 +379,7 @@ def _preset_row_with_webhook() -> prisma.models.AgentPreset:
                 "visibility": prisma.enums.ResourceVisibility.PRIVATE,
             }
         ),
+        organizationId="org-1",
     )
 
 

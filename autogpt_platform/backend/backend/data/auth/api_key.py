@@ -13,6 +13,7 @@ from prisma.types import APIKeyUpdateManyMutationInput, APIKeyWhereInput
 from pydantic import Field
 
 from backend.data.includes import MAX_USER_API_KEYS_FETCH
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from .base import APIAuthorizationInfo
@@ -98,6 +99,7 @@ async def create_api_key(
     Returns the API key object (without hash) and the plain text key.
     """
     generated_key = keysmith.generate_key()
+    organization_id, _ = await tenancy_for_new_row(user_id, organization_id)
 
     create_data: dict[str, object] = {
         "id": str(uuid.uuid4()),
@@ -109,9 +111,8 @@ async def create_api_key(
         "permissions": [p for p in permissions],
         "description": description,
         "userId": user_id,
+        "organizationId": organization_id,
     }
-    if organization_id is not None:
-        create_data["organizationId"] = organization_id
     if owner_type is not None:
         create_data["ownerType"] = owner_type
     if team_id_restriction is not None:
@@ -288,8 +289,8 @@ async def list_user_api_keys(
     """List keys visible to the user.
 
     Without org context: the user's own keys. With an active org (from a
-    membership-verified RequestContext): own keys (including untagged
-    pre-backfill rows) plus the org's ORG-owned keys — org-wide ones and
+    membership-verified RequestContext): own keys in that org plus the org's
+    ORG-owned keys — org-wide ones and
     those pinned to a team in ``team_ids``. Key material itself is never
     returned (only head/tail).
     """
@@ -297,13 +298,7 @@ async def list_user_api_keys(
     if organization_id is not None:
         where = {
             "OR": [
-                {
-                    "userId": user_id,
-                    "OR": [
-                        {"organizationId": organization_id},
-                        {"organizationId": None},
-                    ],
-                },
+                {"userId": user_id, "organizationId": organization_id},
                 {
                     "organizationId": organization_id,
                     "ownerType": "ORG",

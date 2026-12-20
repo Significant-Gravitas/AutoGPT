@@ -9,13 +9,13 @@ until it does one or the other.
 
 import fastapi.testclient
 import pytest
-from autogpt_libs.auth import requires_admin_user
+from autogpt_libs.auth import get_request_context, requires_admin_user
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
 from backend.api.rest_api import app
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 
 # These check in the handler, because whether the request does paid work
 # depends on its input: a chat's model route (the platform needs a plan, a
@@ -49,6 +49,9 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/api-keys/{key_id}/suspend",
     "POST /api/auth/user",
     "POST /api/auth/user/consent",
+    # Recording or withdrawing cookie consent must work even while the account
+    # is paywalled.
+    "POST /api/auth/user/cookie-consent",
     "GET /api/auth/user/preferences",
     "POST /api/auth/user/preferences",
     "GET /api/auth/user/timezone",
@@ -86,7 +89,6 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}",
     "GET /api/orgs/{org_id}/aliases",
     "POST /api/orgs/{org_id}/aliases",
-    "POST /api/orgs/{org_id}/convert",
     "GET /api/orgs/{org_id}/invitations",
     "POST /api/orgs/{org_id}/invitations",
     "DELETE /api/orgs/{org_id}/invitations/{invitation_id}",
@@ -120,11 +122,6 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",
     "POST /api/store/profile",
-    "GET /api/transfers",
-    "POST /api/transfers",
-    "POST /api/transfers/{transfer_id}/approve",
-    "POST /api/transfers/{transfer_id}/execute",
-    "POST /api/transfers/{transfer_id}/reject",
     # Paying, and seeing what the account is billed.
     "POST /api/chat/usage/reset",
     "GET /api/credits",
@@ -242,6 +239,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/experts/{expert_id}/credentials",
     "GET /api/experts/{expert_id}/detach-preview",
     "GET /api/experts/{expert_id}/onboarding",
+    "GET /api/experts/{expert_id}/routines",
+    "GET /api/experts/{expert_id}/routines/{routine_id}/runs",
     "GET /api/experts/{expert_id}/runs",
     "GET /api/graphs",
     "GET /api/graphs/{graph_id}",
@@ -308,6 +307,10 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/experts/{expert_id}/reset",
     "DELETE /api/experts/{expert_id}/credentials/{credential_id}",
     "DELETE /api/experts/{expert_id}/workflows/{workflow_id}",
+    # Switching a routine off or removing it stops work; switching one on is
+    # what checks the paywall.
+    "POST /api/experts/{expert_id}/routines/{routine_id}/disable",
+    "DELETE /api/experts/{expert_id}/routines/{routine_id}",
     "DELETE /api/graphs/{graph_id}",
     "DELETE /api/graphs/{graph_id}/executions/{graph_exec_id}/share",
     "POST /api/graphs/{graph_id}/executions/{graph_exec_id}/stop",
@@ -471,12 +474,17 @@ def test_the_open_lists_name_only_routes_that_exist():
 def test_an_account_without_a_plan_gets_402_from_a_closed_route(
     call: str, mock_jwt_user, paywalled_user, mocker
 ):
+    # Restored, not cleared: this is the real app, and the session-scoped
+    # SpinTestServer fixture keeps its own get_user_id override on it.
+    previous = dict(app.dependency_overrides)
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     try:
         method, path = call.split(" ", 1)
         response = fastapi.testclient.TestClient(app).request(method, path)
     finally:
         app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
 
     assert response.status_code == 402, response.text
     assert "subscription is required" in response.json()["detail"]

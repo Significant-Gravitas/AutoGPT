@@ -28,8 +28,7 @@ from backend.blocks._platform_credentials import (
     is_platform_credential,
     platform_credentials_refused_message,
 )
-from backend.copilot.model import pauses_irreversible_actions
-from backend.copilot.rate_limit import UserPaywalledError, is_user_paywalled
+from backend.copilot.rate_limit import UserPaywalledError
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data import human_review as human_review_db
@@ -43,10 +42,11 @@ from backend.data.block_cost_config import BLOCK_COSTS, compute_token_credits
 from backend.data.block_preflight_estimates import get_preflight_estimate
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db import prisma
-from backend.data.db_accessors import chat_db, credit_db
+from backend.data.db_accessors import credit_db
 from backend.data.db_accessors import experts_db as get_experts_db
 from backend.data.db_accessors import spend_approval_db
 from backend.data.dynamic_fields import apply_input_defaults, merge_execution_input
+from backend.data.entitlement import is_user_paywalled
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
@@ -62,6 +62,7 @@ from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
     USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
+    CredentialsFieldInfo,
     CredentialsMetaInput,
     GraphInput,
     NodeExecutionStats,
@@ -82,9 +83,11 @@ from backend.executor.input_depth import (
     validate_starting_node_input_depth,
 )
 from backend.executor.nesting import nested_context, resumed_chain
+from backend.executor.run_started import report_started_run
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     is_system_credential,
+    provider_matches,
     retired_system_credential_message,
 )
 from backend.monitoring.instrumentation import record_graph_execution
@@ -95,6 +98,7 @@ from backend.util.clients import (
     get_database_manager_async_client,
     get_integration_credentials_store,
 )
+from backend.util.concurrency import gather_bounded
 from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
@@ -118,6 +122,14 @@ logger = TruncatedLogger(logging.getLogger(__name__), prefix="[GraphExecutorUtil
 MAX_RUN_INPUT_BYTES = 8 * 1024 * 1024
 # A credentials title is only a label; this is what a node gets of it.
 MAX_CREDENTIALS_TITLE_LENGTH = 256
+# How many of a run's child runs one stop stops at a time, and the most each waits
+# on a running child; that child's own parent stops it again once it is cancelled.
+CHILD_STOP_CONCURRENCY = 4
+CHILD_STOP_WAIT_SECONDS = 1.0
+# How long a batch of cancels may take to send; a stop sends its run's cancel again.
+CANCELS_TIMEOUT_SECONDS = 5.0
+# How often a wait for a run to end reads its status.
+STATUS_POLL_SECONDS = 0.1
 
 # ============ Resource Helpers ============ #
 
@@ -362,10 +374,11 @@ def _with_schema_defaults(
 ) -> BlockInput:
     """The input `Block._execute` runs on: `None` values dropped, values coerced
     to the schema's types as `validate_exec` does (an Orchestrator tool call's
-    arguments are priced before it), schema defaults filled in, and each LLM
-    model as the block runs it (`Block.with_retired_models_replaced`). Cost
-    filters are matched against this, with each credentials input marked by
-    whether the platform pays for its key.
+    arguments are priced before it), what the schema fills from the other inputs
+    (`fill_omitted_input`), then its defaults, and each LLM model as the block
+    runs it (`Block.with_retired_models_replaced`). Cost filters are matched
+    against this, with each credentials input marked by whether the platform
+    pays for its key.
 
     ``resolved_model`` is the model a run recorded when it started
     (`NodeExecutionStats.resolved_model`), and a run that has started is
@@ -383,6 +396,7 @@ def _with_schema_defaults(
         coerce_inputs_to_schema(provided, block.input_schema)
     except ConversionError:
         pass  # the others are coerced; the run refuses the one that can't be
+    provided = block.input_schema.fill_omitted_input(provided)
     merged = block.with_retired_models_replaced(
         {**defaults, **provided}, resolved_model
     )
@@ -735,6 +749,12 @@ async def _validate_node_input_credentials(
                 ] = f"{CRED_ERR_INVALID_PREFIX} {e}"
                 continue
 
+            if not credentials_fit_field(
+                credentials_meta, credentials_fields_info[field_name]
+            ):
+                credential_errors[node.id][field_name] = CRED_ERR_INVALID_TYPE_MISMATCH
+                continue
+
             if is_refused_sdk_default(credentials_meta.id):
                 credential_errors[node.id][field_name] = (
                     f"{CRED_ERR_NOT_AVAILABLE_PREFIX} "
@@ -932,6 +952,20 @@ async def _validate_node_input_credentials(
             nodes_to_skip.add(node.id)
 
     return credential_errors, nodes_to_skip
+
+
+def credentials_fit_field(
+    credentials_meta: CredentialsMetaInput, field_info: CredentialsFieldInfo
+) -> bool:
+    """Whether a step's credentials are of a provider and type its field takes.
+
+    An SDK provider's field is an untyped ``CredentialsMetaInput``, so only its
+    field info, not the annotation, holds it to its provider and type.
+    """
+    return (
+        any(provider_matches(credentials_meta.provider, p) for p in field_info.provider)
+        and credentials_meta.type in field_info.supported_types
+    )
 
 
 async def _user_timezone(user_id: str) -> str:
@@ -1454,24 +1488,13 @@ class CancelExecutionEvent(BaseModel):
     graph_exec_id: str
 
 
-async def _get_child_executions(parent_exec_id: str) -> list["GraphExecutionMeta"]:
-    """
-    Get all child executions of a parent execution using the execution_db pattern.
-
-    Args:
-        parent_exec_id: Parent graph execution ID
-
-    Returns:
-        List of child graph executions
-    """
-    from backend.data.db import prisma
-
+async def _get_unfinished_child_execution_ids(parent_exec_id: str) -> list[str]:
     if prisma.is_connected():
         edb = execution_db
     else:
         edb = get_database_manager_async_client()
 
-    return await edb.get_child_graph_executions(parent_exec_id)
+    return await edb.get_unfinished_child_graph_execution_ids(parent_exec_id)
 
 
 async def stop_graph_execution(
@@ -1484,10 +1507,13 @@ async def stop_graph_execution(
     Stop a graph execution and optionally all its child executions.
 
     Mechanism:
-    1. Set the cancel event for this execution
-    2. If cascade=True, recursively stop all child executions
+    1. Send this execution's cancel. It needs nothing but the execution's ID,
+       so nothing about its children can hold it up or keep it from going out.
+    2. If cascade=True, recursively stop the child executions that haven't
+       finished (`_stop_unfinished_children`).
     3. Graph executor's cancel handler thread detects the event, terminates workers,
-       reinitializes worker pool, and returns.
+       reinitializes worker pool, and returns. A node it stops that runs a child
+       execution stops that child too (`AgentExecutorBlock._stop`).
     4. Update execution statuses in DB and set `error` outputs to `"TERMINATED"`.
 
     A run that no executor has started (QUEUED, INCOMPLETE or REVIEW) is
@@ -1502,53 +1528,34 @@ async def stop_graph_execution(
     queue_client = await get_async_execution_queue()
     db = execution_db if prisma.is_connected() else get_database_manager_async_client()
 
-    # First, find and stop all child executions if cascading
-    if cascade:
-        children = await _get_child_executions(graph_exec_id)
-        logger.info(
-            f"Stopping {len(children)} child executions of execution {graph_exec_id}"
-        )
-
-        # Stop all children in parallel (recursively, with cascading enabled)
-        if children:
-            await asyncio.gather(
-                *[
-                    stop_graph_execution(
-                        user_id=user_id,
-                        graph_exec_id=child.id,
-                        wait_timeout=wait_timeout,
-                        cascade=True,  # Recursively cascade to grandchildren
-                    )
-                    for child in children
-                ],
-                return_exceptions=True,  # Don't fail parent stop if child stop fails
-            )
-
-    # Now stop this execution
     await _publish_cancel(queue_client, graph_exec_id)
+
+    if cascade:
+        await _stop_unfinished_children(user_id, graph_exec_id, wait_timeout)
 
     if not wait_timeout:
         return
 
     start_time = time.time()
     while time.time() - start_time < wait_timeout:
-        graph_exec = await db.get_graph_execution_meta(
-            execution_id=graph_exec_id, user_id=user_id
+        # The status alone; the row is read whole only for the closing event.
+        status = await db.get_graph_execution_status(
+            user_id=user_id, execution_id=graph_exec_id
         )
 
-        if not graph_exec:
+        if status is None:
             raise NotFoundError(f"Workflow run #{graph_exec_id} not found.")
 
-        if graph_exec.status in [
+        if status in [
             ExecutionStatus.TERMINATED,
             ExecutionStatus.COMPLETED,
             ExecutionStatus.FAILED,
         ]:
             # If graph execution is terminated/completed/failed, cancellation is complete
-            await get_async_execution_event_bus().publish(graph_exec)
+            await _publish_run_update(user_id, graph_exec_id, status)
             return
 
-        if graph_exec.status in [
+        if status in [
             ExecutionStatus.QUEUED,
             ExecutionStatus.INCOMPLETE,
             ExecutionStatus.REVIEW,
@@ -1557,7 +1564,7 @@ async def stop_graph_execution(
             # No need to wait for executor since it's not actively running
 
             # If graph is in REVIEW status, clean up pending reviews before terminating
-            if graph_exec.status == ExecutionStatus.REVIEW:
+            if status == ExecutionStatus.REVIEW:
                 # Use human_review_db if Prisma connected, else database manager
                 review_db = (
                     human_review_db
@@ -1572,13 +1579,11 @@ async def stop_graph_execution(
                     f"Cancelled {cancelled_count} pending review(s) for stopped execution {graph_exec_id}"
                 )
 
-            graph_exec.status = ExecutionStatus.TERMINATED
-
-            # Update graph execution status
-            await db.update_graph_execution_stats(
-                graph_exec_id=graph_exec.id,
-                status=ExecutionStatus.TERMINATED,
-            )
+            if not await db.update_graph_execution_status(
+                graph_exec_id=graph_exec_id, status=ExecutionStatus.TERMINATED
+            ):
+                # Refused once the run has ended; the next read says how it ended.
+                continue
             # An executor that started the run between the read above and this
             # write may have taken the first cancel before it registered the
             # run, and dropped it. It registers a run before handing it to a
@@ -1596,17 +1601,83 @@ async def stop_graph_execution(
                     f"Could not send the second cancel for run #{graph_exec_id}",
                     exc_info=True,
                 )
-            # Publish graph execution event
-            await get_async_execution_event_bus().publish(graph_exec)
+            await _publish_run_update(
+                user_id, graph_exec_id, ExecutionStatus.TERMINATED
+            )
             return
 
-        if graph_exec.status == ExecutionStatus.RUNNING:
-            await asyncio.sleep(0.1)
+        if status == ExecutionStatus.RUNNING:
+            await asyncio.sleep(STATUS_POLL_SECONDS)
 
     raise TimeoutError(
         f"Workflow run #{graph_exec_id} will need to take longer than {wait_timeout} seconds to stop. "
         f"You can check the status of the execution in the UI or try again later."
     )
+
+
+async def _stop_unfinished_children(
+    user_id: str, graph_exec_id: str, wait_timeout: float
+) -> None:
+    """Stop the run's child runs that haven't finished, running ones first, a
+    few at a time; a child that fails to stop doesn't fail the run's stop.
+    The run's own cancel has gone out by now, so a failure to find its
+    children is reported rather than raised: once the run's executor has the
+    cancel, it stops the children its running nodes started
+    (`AgentExecutorBlock._stop`)."""
+    try:
+        child_ids = await _get_unfinished_child_execution_ids(graph_exec_id)
+    except Exception:
+        logger.warning(
+            f"Could not look up the unfinished child runs of run #{graph_exec_id} "
+            "to stop them; its own cancel has gone out",
+            exc_info=True,
+        )
+        return
+    logger.info(
+        f"Stopping {len(child_ids)} unfinished child executions of execution "
+        f"{graph_exec_id}"
+    )
+    await gather_bounded(
+        (
+            stop_graph_execution(
+                user_id=user_id,
+                graph_exec_id=child_id,
+                wait_timeout=min(wait_timeout, CHILD_STOP_WAIT_SECONDS),
+                cascade=True,  # Recursively cascade to grandchildren
+            )
+            for child_id in child_ids
+        ),
+        CHILD_STOP_CONCURRENCY,
+        return_exceptions=True,  # Don't fail parent stop if child stop fails
+    )
+
+
+async def send_graph_execution_cancels(graph_exec_ids: list[str]) -> None:
+    """Tell the executors running these runs to stop them, all at once and without
+    waiting for them to end. Never raises: a cancel that fails, or is still unsent
+    after `CANCELS_TIMEOUT_SECONDS`, is logged. The caller passes only runs it has
+    checked belong to the user it acts for."""
+    if not graph_exec_ids:
+        return
+    try:
+        async with asyncio.timeout(CANCELS_TIMEOUT_SECONDS):
+            queue_client = await get_async_execution_queue()
+            await asyncio.gather(
+                *(_send_cancel(queue_client, run_id) for run_id in graph_exec_ids)
+            )
+    except Exception:
+        logger.warning(
+            f"Could not send all {len(graph_exec_ids)} cancels; "
+            "each run's stop sends its own again",
+            exc_info=True,
+        )
+
+
+async def _send_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> None:
+    try:
+        await _publish_cancel(queue_client, graph_exec_id)
+    except Exception:
+        logger.warning(f"Could not send run #{graph_exec_id} its cancel", exc_info=True)
 
 
 async def _publish_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> None:
@@ -1617,13 +1688,37 @@ async def _publish_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> No
     )
 
 
-async def _enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
-    if prisma.is_connected():
-        await experts_scheduling.enforce_expert_run_budget(user_id, expert_id)
-    else:
-        await get_database_manager_async_client().enforce_expert_run_budget(
-            user_id, expert_id
+async def _publish_run_update(
+    user_id: str, graph_exec_id: str, status: ExecutionStatus
+) -> None:
+    # The one full read of a stop, for the event the UI and waiting blocks act on.
+    # Deleted runs included: the owner can delete one while the stop waits.
+    db = execution_db if prisma.is_connected() else get_database_manager_async_client()
+    try:
+        graph_exec = await db.get_graph_execution_meta(
+            execution_id=graph_exec_id, user_id=user_id, include_deleted=True
         )
+    except Exception:
+        # The run has ended either way, so a failed read loses only its event.
+        logger.warning(
+            f"Could not read run #{graph_exec_id} for its closing event", exc_info=True
+        )
+        return
+    if graph_exec:
+        # The status the stop confirmed: a resume can queue the run again before this.
+        graph_exec.status = status
+        await get_async_execution_event_bus().publish(graph_exec)
+
+
+async def _enforce_expert_run_budget(
+    user_id: str, expert_id: str, *, short_windows: bool = True
+) -> None:
+    gate = (
+        experts_scheduling.enforce_expert_run_budget
+        if prisma.is_connected()
+        else get_database_manager_async_client().enforce_expert_run_budget
+    )
+    await gate(user_id, expert_id, short_windows=short_windows)
 
 
 async def _resolve_expert_execution_tenancy(
@@ -1709,7 +1804,6 @@ async def add_graph_execution(
     bypass_paywall: bool = False,
     trigger: ExecutionTrigger = ExecutionTrigger.MANUAL,
     trigger_ref: Optional[str] = None,
-    pause_irreversible_actions: bool = False,
     admin_requeue: bool = False,
 ) -> GraphExecutionWithNodes:
     """Add a graph execution to the queue, recording the outcome.
@@ -1740,7 +1834,6 @@ async def add_graph_execution(
             bypass_paywall=bypass_paywall,
             trigger=trigger,
             trigger_ref=trigger_ref,
-            pause_irreversible_actions=pause_irreversible_actions,
             admin_requeue=admin_requeue,
         )
     except GraphValidationError:
@@ -1777,7 +1870,6 @@ async def _add_graph_execution(
     bypass_paywall: bool = False,
     trigger: ExecutionTrigger = ExecutionTrigger.MANUAL,
     trigger_ref: Optional[str] = None,
-    pause_irreversible_actions: bool = False,
     admin_requeue: bool = False,
 ) -> GraphExecutionWithNodes:
     """
@@ -1810,9 +1902,6 @@ async def _add_graph_execution(
             in REQUEUE mode, where the original row is authoritative.
         trigger_ref: Identifier of what started the run for that trigger
             (schedule id, webhook id, chat session id, API key id, UI surface).
-        pause_irreversible_actions: Pause before every irreversible block
-            whatever the graph's ``sensitive_action_safe_mode`` setting. On
-            resume it is re-derived from the chat that started the run.
         admin_requeue: Admin recovery of a run stuck in QUEUED. A row that is
             still QUEUED is published again as it is (QUEUED -> QUEUED is not
             a valid status transition, so the usual compare-and-set would
@@ -1901,13 +1990,6 @@ async def _add_graph_execution(
             dry_run = graph_exec.is_dry_run
 
         nesting = await nesting_runs(graph_exec, user_id, edb)
-        approval_chat_id = starting_chat(graph_exec, nesting)
-        # A resume rebuilds its context from the graph settings, which would
-        # drop the pause the chat that started this run asked for.
-        pause_irreversible_actions = (
-            pause_irreversible_actions
-            or await _started_from_attended_chat(approval_chat_id)
-        )
 
         # The persisted row is authoritative on resume. A caller cannot turn
         # an Otto run into an expert run or swap one expert for another.
@@ -1917,8 +1999,10 @@ async def _add_graph_execution(
             )
         expert_id = graph_exec.expert_id
 
-        # A resumed expert execution respects the pause/budget gate too;
-        # bypass_paywall marks admin recovery, which stays exempt.
+        # A resumed expert execution respects the pause and the weekly budget
+        # too; bypass_paywall marks admin recovery, which stays exempt. A spent
+        # daily or 5-hour limit stops only new runs, so it doesn't hold up this
+        # one: an answered review must still start or end the run it waits on.
         if expert_id:
             try:
                 organization_id, team_id = await _resolve_expert_execution_tenancy(
@@ -1938,7 +2022,9 @@ async def _add_graph_execution(
                 organization_id = graph_exec.organization_id
                 team_id = graph_exec.team_id
             if not bypass_paywall:
-                await _enforce_expert_run_budget(user_id, expert_id)
+                await _enforce_expert_run_budget(
+                    user_id, expert_id, short_windows=False
+                )
             if graph_exec.status == ExecutionStatus.REVIEW:
                 decision = await _parked_spend_decision(
                     user_id, expert_id, graph_exec.id
@@ -2010,14 +2096,6 @@ async def _add_graph_execution(
                 user_id, expert_id, graph_credentials_inputs
             )
 
-        # A sub-graph asks in the chat that started its parent run.
-        if trigger == ExecutionTrigger.COPILOT:
-            approval_chat_id = trigger_ref
-        elif trigger == ExecutionTrigger.SUBGRAPH and execution_context:
-            approval_chat_id = execution_context.approval_chat_id
-        else:
-            approval_chat_id = None
-
         # When execution_context is provided (e.g. from AgentExecutorBlock),
         # inherit dry_run so child-graph validation skips credential checks.
         if execution_context and execution_context.dry_run:
@@ -2056,7 +2134,7 @@ async def _add_graph_execution(
 
         # Tenant a NEW execution at creation: several callers arrive with a
         # falsy organization_id — legacy schedules (empty organizationId),
-        # sub-graphs inheriting an untenanted parent's ExecutionContext (see
+        # sub-graphs whose ExecutionContext carries no org (see
         # AgentExecutorBlock), or any caller that omits tenancy. Resolve the
         # user's default org/team so create_graph_execution gets a non-null
         # value and the ExecutionContext built below inherits it.
@@ -2067,9 +2145,8 @@ async def _add_graph_execution(
         # re-tenanting an existing row under a different org.
         #
         # Only resolve when NEITHER field was supplied — never overwrite an
-        # explicit team_id. resolve_default_tenancy is best-effort: an
-        # unresolvable org or a raised lookup yields (None, None) and the row
-        # is created untenanted rather than crashing the run.
+        # explicit team_id. resolve_default_tenancy is best-effort: on
+        # (None, None) create_graph_execution resolves the personal org itself.
         if not organization_id and not team_id:
             from backend.api.features.orgs.db import resolve_default_tenancy
 
@@ -2127,6 +2204,8 @@ async def _add_graph_execution(
                     team_id=team_id,
                 )
                 graph_exec.status = ExecutionStatus.REVIEW
+                # Parked, it still starts once approved, so a retry key keeps it.
+                await report_started_run(graph_exec.id)
                 return graph_exec
 
     # Generate execution context if it's not provided
@@ -2150,7 +2229,6 @@ async def _add_graph_execution(
             graph_version=graph_exec.graph_version,
             # Safety settings
             human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
-            sensitive_action_safe_mode=settings.sensitive_action_safe_mode,
             dry_run=dry_run,
             # User settings
             user_timezone=(
@@ -2202,8 +2280,8 @@ async def _add_graph_execution(
             update={"organization_id": organization_id, "team_id": team_id}
         )
     elif execution_context.organization_id is None and graph_exec.organization_id:
-        # A caller-supplied context (e.g. a sub-graph's, whose parent run is
-        # untenanted) may have no org/team. Backfill from the persisted row
+        # A caller-supplied context (e.g. a sub-graph's) may have no
+        # org/team. Backfill from the persisted row
         # so billing and sub-graph runs aren't tenant-blind.
         execution_context = execution_context.model_copy(
             update={
@@ -2214,8 +2292,8 @@ async def _add_graph_execution(
 
     # Identity always comes from the persisted row. A caller-supplied context
     # (review-resume builds one with only safety/user settings) would
-    # otherwise reach the executor with graph_exec_id=None, which skips the
-    # review gate for irreversible blocks and breaks file blocks (#15300).
+    # otherwise reach the executor with graph_exec_id=None, which skips a
+    # resumed step's stored review and breaks file blocks (#15300).
     execution_context = execution_context.model_copy(
         update={
             "user_id": graph_exec.user_id,
@@ -2240,27 +2318,14 @@ async def _add_graph_execution(
             }
         )
 
-    stamp: dict[str, Any] = {
-        "approval_chat_id": (
-            None
-            if dry_run or execution_context.dry_run or graph_exec.is_dry_run
-            else approval_chat_id or None
-        )
-    }
-    if execution_context.graph_sensitive_action_safe_mode is None:
-        # Kept apart from the pause forced below: the gate holds it as a floor.
-        stamp["graph_sensitive_action_safe_mode"] = (
-            execution_context.sensitive_action_safe_mode
-        )
-    if pause_irreversible_actions:
-        stamp["sensitive_action_safe_mode"] = True
-
     try:
         # The ledger is decided here, once per run; a caller's value never stands.
-        stamp["bills_own_wallet"] = await _bills_own_wallet(
+        bills_own_wallet = await _bills_own_wallet(
             graph_exec.user_id, execution_context.organization_id
         )
-        execution_context = execution_context.model_copy(update=stamp)
+        execution_context = execution_context.model_copy(
+            update={"bills_own_wallet": bills_own_wallet}
+        )
         graph_exec_entry = graph_exec.to_graph_execution_entry(
             compiled_nodes_input_masks=compiled_nodes_input_masks,
             nodes_to_skip=nodes_to_skip,
@@ -2354,6 +2419,10 @@ async def _add_graph_execution(
         )
         raise
 
+    # On the queue, the run will happen: report it before the next await, so a
+    # call cancelled from here on still leaves its retry key pointing at it.
+    await report_started_run(graph_exec.id)
+
     try:
         await get_async_execution_event_bus().publish(graph_exec)
         logger.info(f"Published update for execution #{graph_exec.id} to event bus")
@@ -2391,10 +2460,6 @@ async def _add_graph_execution(
     return graph_exec
 
 
-# A sub-graph run whose parent run is gone: no chat can be named for it.
-PARENT_GONE = ""
-
-
 async def nesting_runs(
     graph_exec: GraphExecutionMeta, user_id: str, edb
 ) -> list[GraphExecutionMeta | None]:
@@ -2415,60 +2480,29 @@ async def nesting_runs(
     return runs
 
 
-def starting_chat(
-    graph_exec: GraphExecutionMeta, nesting: list[GraphExecutionMeta | None]
-) -> str | None:
-    """The chat that started this run, through the runs it is nested in: None
-    when no chat did, ``PARENT_GONE`` when a parent run no longer exists."""
-    top = nesting[-1] if nesting else graph_exec
-    if top is None:
-        return PARENT_GONE
-    if top.trigger_source != ExecutionTrigger.COPILOT:
-        return None
-    return top.trigger_ref or None
-
-
 async def _keep_nesting_safe_modes(
     execution_context: ExecutionContext,
     nesting: list[GraphExecutionMeta | None],
     user_id: str,
     gdb,
 ) -> ExecutionContext:
-    """A sub-graph run starts under the safe modes of the run that nested it,
-    so a resumed one keeps the nesting runs' modes as a floor over its own
-    graph's settings. When a parent run is gone, both modes stay on."""
+    """A sub-graph run starts under the safe mode of the run that nested it,
+    so a resumed one keeps the nesting runs' mode as a floor over its own
+    graph's setting. When a parent run is gone, the mode stays on."""
     hitl = execution_context.human_in_the_loop_safe_mode
-    sensitive = execution_context.sensitive_action_safe_mode
     for parent in nesting:
-        if hitl and sensitive:
+        if hitl:
             break
         if parent is None:
-            hitl = sensitive = True
+            hitl = True
             break
         settings = await gdb.get_graph_settings(
             user_id=user_id,
             graph_id=parent.graph_id,
             graph_version=parent.graph_version,
         )
-        hitl = hitl or settings.human_in_the_loop_safe_mode
-        sensitive = sensitive or settings.sensitive_action_safe_mode
-    return execution_context.model_copy(
-        update={
-            "human_in_the_loop_safe_mode": hitl,
-            "sensitive_action_safe_mode": sensitive,
-        }
-    )
-
-
-async def _started_from_attended_chat(chat_id: str | None) -> bool:
-    # A parent or chat that is gone cannot prove nobody is watching, so the
-    # run pauses.
-    if chat_id is None:
-        return False
-    if chat_id == PARENT_GONE:
-        return True
-    session = await chat_db().get_chat_session_metadata(chat_id)
-    return session is None or await pauses_irreversible_actions(session.metadata)
+        hitl = settings.human_in_the_loop_safe_mode
+    return execution_context.model_copy(update={"human_in_the_loop_safe_mode": hitl})
 
 
 async def _spend_approval_required(user_id: str, expert_id: str):

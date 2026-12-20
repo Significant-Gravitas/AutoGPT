@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Security, status
 from backend.copilot.constants import legacy_chat_session_id
 from backend.copilot.gate.held import answered_cards as held_answered_cards
 from backend.copilot.gate.held import wake as wake_for_held_calls
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import get_graph_execution_meta
 from backend.data.human_review import (
     get_pending_reviews_for_chat_session,

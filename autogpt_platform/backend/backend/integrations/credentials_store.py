@@ -24,6 +24,7 @@ from backend.data.model import (
     is_sdk_default,
 )
 from backend.data.redis_client import get_redis_async
+from backend.integrations.providers import canonical_provider
 from backend.util.cache import thread_cached
 from backend.util.exceptions import InvalidInputError
 from backend.util.settings import Settings
@@ -39,24 +40,6 @@ MAX_PENDING_OAUTH_STATES_PER_USER = 100
 # The web callback page sends a sign-in whose state carries this prefix back to
 # the mobile app. `token_urlsafe` never emits ".", so the prefix can't collide.
 NATIVE_STATE_PREFIX = "native."
-
-
-def canonical_provider(stored: str) -> str:
-    """The canonical provider value for a possibly-legacy stored string.
-
-    On Python 3.13, ``str(ProviderName.MCP)`` returns ``"ProviderName.MCP"``
-    instead of ``"mcp"``, and credentials persisted then still carry it.
-    Anything already canonical, or naming a member we no longer have, comes
-    back unchanged.
-    """
-    if not stored.startswith("ProviderName."):
-        return stored
-    from backend.integrations.providers import ProviderName
-
-    try:
-        return ProviderName[stored.removeprefix("ProviderName.")].value
-    except KeyError:
-        return stored
 
 
 def provider_matches(stored: str, expected: str) -> bool:
@@ -646,6 +629,7 @@ class IntegrationCredentialsStore:
         initiated_by_api_key_id: Optional[str] = None,
         credential_id: Optional[str] = None,
         native: bool = False,
+        server: Optional[str] = None,
     ) -> tuple[str, str]:
         token = secrets.token_urlsafe(32)
         if native:
@@ -665,6 +649,7 @@ class IntegrationCredentialsStore:
             callback_url=callback_url,
             state_metadata=state_metadata or {},
             initiated_by_api_key_id=initiated_by_api_key_id,
+            server=server,
         )
         check_storable_size(state)
 

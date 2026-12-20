@@ -16,18 +16,12 @@ from __future__ import annotations
 import autogpt_libs.auth as autogpt_auth_lib
 from fastapi import APIRouter, Query, Security
 
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.api.features.search.hybrid_search import MAX_SEARCH_QUERY_LENGTH
+from backend.data.entitlement import enforce_entitlement
 
 from . import service
 from .model import GlobalSearchResponse
 from .rate_limit import enforce_global_search_rate_limit
-
-# Bound on ``q`` enforced at the API edge so a 100 KB query string
-# cannot reach ``embed_query`` (paid OpenAI call) or the BM25 reranker.
-# 512 chars comfortably covers the human-typeable range; UIs that need
-# more for some internal flow should hit the dedicated feature search
-# endpoints, not the global one.
-MAX_QUERY_LENGTH = 512
 
 router = APIRouter(
     tags=["search"],
@@ -43,7 +37,7 @@ router = APIRouter(
 async def global_search_endpoint(
     q: str = Query(
         "",
-        max_length=MAX_QUERY_LENGTH,
+        max_length=MAX_SEARCH_QUERY_LENGTH,
         description=(
             "Free-form search query (semantic + lexical). When empty or "
             "omitted, the endpoint returns the most-recently-updated "
@@ -65,7 +59,7 @@ async def global_search_endpoint(
     # Only a query makes a paid embedding call; the empty one reads the
     # per-user cache, so it skips the paywall and the QPS cap.
     if q.strip():
-        await enforce_payment_paywall(user_id)
+        await enforce_entitlement(user_id)
         await enforce_global_search_rate_limit(user_id)
     return await service.global_search(
         query=q, user_id=user_id, per_type_limit=per_type_limit

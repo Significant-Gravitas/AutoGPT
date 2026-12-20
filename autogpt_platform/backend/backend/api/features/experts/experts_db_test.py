@@ -72,6 +72,7 @@ from backend.data.graph import Graph, GraphSettings, Node
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.data.onboarding import get_user_onboarding
 from backend.data.onboarding_steps import OnboardingStep
+from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.executor import utils as execution_utils
 from backend.util.background import _background_tasks
@@ -585,6 +586,9 @@ async def _load_roster_store_assets() -> dict[str, str]:
     instead of being silently substituted by a synthetic listing.
     """
     await store_assets.create_user_and_profile(db_client)
+    organization_id, team_id = await tenancy_for_new_row(
+        store_assets.AUTOGPT_USER_ID, None
+    )
     metadata = await store_assets.load_csv_metadata()
     by_slug = {m["slug"]: m for m in metadata.values() if m["is_available"]}
     expected: dict[str, str] = {}
@@ -596,10 +600,10 @@ async def _load_roster_store_assets() -> dict[str, str]:
             store_assets.AGENTS_DIR / f"agent_{version_id}.json"
         )
         graph_id, graph_version = await store_assets.create_agent_graph(
-            db_client, agent_json, set()
+            db_client, agent_json, set(), organization_id, team_id
         )
         await store_assets.create_store_listing(
-            db_client, graph_id, graph_version, meta
+            db_client, graph_id, graph_version, meta, organization_id
         )
         expected[slug] = version_id
     return expected
@@ -1407,6 +1411,7 @@ async def test_raise_expert_rejects_pending_version_of_approved_graph(
     assert approved is not None
     pending = await prisma.models.StoreListingVersion.prisma().create(
         data={
+            "organizationId": "org-test",
             "version": approved.version + 1,
             "agentGraphId": approved.agentGraphId,
             "agentGraphVersion": approved.agentGraphVersion,
@@ -3259,7 +3264,6 @@ async def test_install_workflow_reuses_library_agent_without_resetting_settings(
     )
     expected_settings = GraphSettings(
         human_in_the_loop_safe_mode=False,
-        sensitive_action_safe_mode=True,
         builder_chat_session_id="builder-session",
     )
     await prisma.models.LibraryAgent.prisma().update(
@@ -3298,7 +3302,6 @@ async def test_install_workflow_restores_archived_deleted_library_agent(
     )
     expected_settings = GraphSettings(
         human_in_the_loop_safe_mode=False,
-        sensitive_action_safe_mode=False,
         builder_chat_session_id="restored-builder-session",
     )
     await prisma.models.LibraryAgent.prisma().update(
@@ -3751,6 +3754,7 @@ async def test_archive_pauses_detaches_and_revive_reattaches(
         assert library_agent is not None
         preset = await prisma.models.AgentPreset.prisma().create(
             data={
+                "organizationId": "org-test",
                 "userId": test_user.id,
                 "name": "Email trigger",
                 "description": "",
@@ -3761,6 +3765,7 @@ async def test_archive_pauses_detaches_and_revive_reattaches(
         )
         disabled_preset = await prisma.models.AgentPreset.prisma().create(
             data={
+                "organizationId": "org-test",
                 "userId": test_user.id,
                 "name": "Manually disabled trigger",
                 "description": "",
@@ -4506,6 +4511,7 @@ async def test_seed_clears_removed_cadence_after_listing_version_rotation(
 
     current = await prisma.models.StoreListingVersion.prisma().create(
         data={
+            "organizationId": "org-test",
             "version": previous.version + 1,
             "agentGraphId": previous.agentGraphId,
             "agentGraphVersion": previous.agentGraphVersion,
@@ -4702,6 +4708,7 @@ async def test_list_experts_includes_last_run(server: SpinTestServer, test_user)
     assert library_agent is not None
     await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "agentGraphId": library_agent.agentGraphId,
             "agentGraphVersion": library_agent.agentGraphVersion,
             "userId": test_user.id,
@@ -4739,6 +4746,7 @@ async def test_last_run_with_a_failed_step_reports_failed(
     assert library_agent is not None
     await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "agentGraphId": library_agent.agentGraphId,
             "agentGraphVersion": library_agent.agentGraphVersion,
             "userId": test_user.id,
@@ -5727,7 +5735,7 @@ async def test_list_expert_runs_scopes_queries_and_matches_pending_review():
         )
     )
     review_client = SimpleNamespace(
-        find_many=AsyncMock(return_value=[SimpleNamespace(graphExecId="exec-2")])
+        group_by=AsyncMock(return_value=[{"graphExecId": "exec-2"}])
     )
 
     with (
@@ -5769,7 +5777,7 @@ async def test_list_expert_runs_scopes_queries_and_matches_pending_review():
         "expertId": "expert-1",
         "isDeleted": False,
     }
-    review_where = review_client.find_many.await_args.kwargs["where"]
+    review_where = review_client.group_by.await_args.kwargs["where"]
     assert review_where["userId"] == "owner-1"
     assert set(review_where["graphExecId"]["in"]) == {"exec-1", "exec-2"}
     assert [run.status for run in runs] == ["completed", "review"]
@@ -8400,6 +8408,7 @@ async def test_reset_declines_an_approval_waiting_in_needs_you(
     card = f"copilot-node-gate-create_routine:{uuid.uuid4()}"
     await prisma.models.PendingHumanReview.prisma().create(
         data={
+            "organizationId": "org-test",
             "nodeExecId": card,
             "userId": test_user.id,
             "chatSessionId": thread,
@@ -8410,6 +8419,7 @@ async def test_reset_declines_an_approval_waiting_in_needs_you(
     other_card = f"copilot-node-gate-create_routine:{uuid.uuid4()}"
     await prisma.models.PendingHumanReview.prisma().create(
         data={
+            "organizationId": "org-test",
             "nodeExecId": other_card,
             "userId": test_user.id,
             "chatSessionId": elsewhere.session_id,

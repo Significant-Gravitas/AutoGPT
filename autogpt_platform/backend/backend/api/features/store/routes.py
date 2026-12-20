@@ -16,7 +16,7 @@ import backend.util.json
 from backend.api.features.search import hybrid_search as search_engine
 from backend.api.features.search.rate_limit import enforce_public_search_rate_limit
 from backend.api.utils.client_ip import ClientIP
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import NotFoundError
 from backend.util.models import MAX_PAGE, MAX_PAGE_SIZE, Pagination
 from backend.util.product_analytics import track_listing_downloaded
@@ -47,9 +47,6 @@ _publish_submissions = autogpt_libs.auth.requires_resource_permission(
 
 SubmissionSortKey = Literal["submitted", "runs"]
 SubmissionSortDir = Literal["asc", "desc"]
-
-# Same bound as global search: caps what one query can cost to embed.
-MAX_SEARCH_QUERY_LENGTH = 512
 
 
 ##############################################
@@ -101,7 +98,7 @@ async def update_or_create_profile(
 )
 async def unified_search(
     client: ClientIP,
-    query: str = Query(max_length=MAX_SEARCH_QUERY_LENGTH),
+    query: str = Query(max_length=search_engine.MAX_SEARCH_QUERY_LENGTH),
     content_types: list[prisma.enums.ContentType] | None = Query(
         default=None,
         description="Content types to search. If not specified, searches all.",
@@ -179,7 +176,7 @@ async def get_agents(
     category: str | None = Query(default=None, description="Filter agents by category"),
     search_query: str | None = Query(
         default=None,
-        max_length=MAX_SEARCH_QUERY_LENGTH,
+        max_length=search_engine.MAX_SEARCH_QUERY_LENGTH,
         description="Literal + semantic search on names and descriptions",
     ),
     sorted_by: store_db.StoreAgentsSortOptions | None = Query(
