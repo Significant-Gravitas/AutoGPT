@@ -6,6 +6,9 @@ the paywall, on Postgres and the shared Redis cache, with payments on.
 The member's request is held right after its read of the plan, until staff have
 set one (the bad order, forced); it then stores what it read. The next request
 must not be answered from that.
+
+With Redis out of reach for the plan's generation, each request reads the plan
+from the database: it still answers, and a plan staff set counts at once.
 """
 
 import asyncio
@@ -133,15 +136,45 @@ async def test_a_plan_staff_set_counts_at_once_though_a_request_read_it_before(
         read_before = await asyncio.wait_for(before, WAIT_S)
     finally:
         held.release.set()
-        for task in (before, staff):
-            if task is not None and not task.done():
+        running = [task for task in (before, staff) if task is not None]
+        for task in running:
+            if not task.done():
                 task.cancel()
+        # A request left running would outlive the client it was made with.
+        await asyncio.gather(*running, return_exceptions=True)
 
     assert set_plan.status_code == 200, set_plan.text
     # The request that read the organization before it had a plan.
     assert read_before.status_code == 402, read_before.text
     _signed_in(world.member)
     after = await client.get(PAYWALLED, headers=in_the_org)
+    assert after.status_code == 200, after.text
+
+
+async def test_with_the_plan_generation_out_of_reach_the_plan_is_read_from_the_database(
+    world: World,
+    client: httpx.AsyncClient,
+    real_entitlement: None,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def redis_out_of_reach() -> Any:
+        raise ConnectionError("Redis is out of reach")
+
+    monkeypatch.setattr(org_plan, "get_async_redis", redis_out_of_reach)
+    in_the_org = {"X-Org-Id": world.org_id, "X-Team-Id": world.team_id}
+
+    _signed_in(world.member)
+    before = await client.get(PAYWALLED, headers=in_the_org)
+    _signed_in(world.staff, role="admin")
+    set_plan = await client.put(
+        f"/api/admin/org-plans/orgs/{world.org_id}",
+        json={"tier": "BUSINESS", "seats": 5},
+    )
+    _signed_in(world.member)
+    after = await client.get(PAYWALLED, headers=in_the_org)
+
+    assert before.status_code == 402, before.text
+    assert set_plan.status_code == 200, set_plan.text
     assert after.status_code == 200, after.text
 
 
