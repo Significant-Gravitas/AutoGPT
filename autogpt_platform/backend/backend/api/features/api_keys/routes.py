@@ -30,6 +30,9 @@ async def _live_api_key_target(
     user_id: str,
     ctx: RequestContext,
 ) -> AsyncIterator[api_key_db.APIKeyInfo]:
+    """The caller's key, checked live in the team it is pinned to, which a
+    change to it then names: at an organization's home, the list shows the
+    keys of every team the caller is in."""
     candidate = await api_key_db.get_api_key_by_id(
         key_id,
         user_id,
@@ -174,12 +177,12 @@ async def delete_api_key(
     ],
 ) -> api_key_db.APIKeyInfo:
     """Revoke an API key"""
-    async with _live_api_key_target(key_id, user_id, ctx):
+    async with _live_api_key_target(key_id, user_id, ctx) as target:
         return await api_key_db.revoke_api_key(
             key_id,
             user_id,
             organization_id=ctx.org_id or None,
-            team_id_restriction=ctx.team_id,
+            team_id_restriction=target.team_id_restriction,
             exact_scope=True,
         )
 
@@ -196,12 +199,12 @@ async def suspend_key(
     ],
 ) -> api_key_db.APIKeyInfo:
     """Suspend an API key"""
-    async with _live_api_key_target(key_id, user_id, ctx):
+    async with _live_api_key_target(key_id, user_id, ctx) as target:
         return await api_key_db.suspend_api_key(
             key_id,
             user_id,
             organization_id=ctx.org_id or None,
-            team_id_restriction=ctx.team_id,
+            team_id_restriction=target.team_id_restriction,
             exact_scope=True,
         )
 
@@ -219,12 +222,12 @@ async def update_permissions(
     ],
 ) -> api_key_db.APIKeyInfo:
     """Update API key permissions"""
-    async with _live_api_key_target(key_id, user_id, ctx):
+    async with _live_api_key_target(key_id, user_id, ctx) as target:
         return await api_key_db.update_api_key_permissions(
             key_id,
             user_id,
             request.permissions,
             organization_id=ctx.org_id or None,
-            team_id_restriction=ctx.team_id,
+            team_id_restriction=target.team_id_restriction,
             exact_scope=True,
         )

@@ -15,6 +15,7 @@ from prisma.types import TransferRequestWhereInput
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data import graph as graph_db
 from backend.data.db import TRANSACTION_TIMEOUT, execute_raw_with_schema, prisma
+from backend.data.personal_scope import canonical_personal_scope
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.json import SafeJson
@@ -637,8 +638,9 @@ async def _move_agent_graph(
             # A listing's slug is unique within its organization. Nothing
             # moves, and the transfer stays open.
             raise ConflictError(
-                f"The receiving organization already has a marketplace listing "
-                f"with the slug '{listing.slug}', so this one can't move there"
+                f"The receiving organization, or the person receiving it, already "
+                f"has a marketplace listing with the slug '{listing.slug}', so this "
+                f"one can't move there"
             ) from e
         if moved_listing != 1:
             raise _SourceNoLongerOwnsResource()
@@ -647,13 +649,17 @@ async def _move_agent_graph(
             data={"organizationId": target_org_id, "teamId": None},
         )
 
+    # Where the receiving organization keeps its own entry: its home, or for a
+    # personal organization its default team, where the database puts a row
+    # with no team (a0_normalize_personal_team).
+    _, target_team_id = await canonical_personal_scope(target_org_id, None, db)
     target_library_agent = await db.libraryagent.find_first(
         where={
             "userId": target_owner_user_id,
             "agentGraphId": graph_id,
             "agentGraphVersion": active_graph.version,
             "organizationId": target_org_id,
-            "teamId": None,
+            "teamId": target_team_id,
         }
     )
     library_data = {
@@ -672,7 +678,7 @@ async def _move_agent_graph(
                 "agentGraphId": graph_id,
                 "agentGraphVersion": active_graph.version,
                 "organizationId": target_org_id,
-                "teamId": None,
+                "teamId": target_team_id,
                 **library_data,
             }
         )

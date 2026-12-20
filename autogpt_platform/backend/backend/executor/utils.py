@@ -72,6 +72,7 @@ from backend.data.model import (
     is_refused_sdk_default,
     sdk_default_refused_message,
 )
+from backend.data.org_credit import spend_org_credits
 from backend.data.rabbitmq import (
     AsyncRabbitMQ,
     Exchange,
@@ -313,8 +314,13 @@ async def charge_for_direct_block_execution(
     input_data: BlockInput,
     *,
     source: Literal["internal", "external"],
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> None:
-    """Pre-flight charge for a direct block-execute API call.
+    """Pre-flight charge for a direct block-execute API call, to the wallet
+    of the organization it runs in (*organization_id*, as a run's charge goes,
+    `executor/billing.py`): a team organization's own, or for a personal one
+    its owner's. With none, the caller's.
 
     Shared by both ``POST /api/blocks/{id}/execute`` (internal UI) and
     ``POST /api/v1/blocks/{id}/execute`` (external API key) so the two
@@ -336,17 +342,23 @@ async def charge_for_direct_block_execution(
     )
     if cost <= 0:
         return
-    credit_model = await get_user_credit_model(user_id)
-    await credit_model.spend_credits(
-        user_id=user_id,
-        cost=cost,
-        metadata=UsageTransactionMetadata(
-            block_id=block.id,
-            block=block.name,
-            input=cost_filter,
-            reason=f"Direct {source} block execution of {block.name}",
-        ),
+    metadata = UsageTransactionMetadata(
+        block_id=block.id,
+        block=block.name,
+        input=cost_filter,
+        reason=f"Direct {source} block execution of {block.name}",
     )
+    if organization_id:
+        await spend_org_credits(
+            org_id=organization_id,
+            user_id=user_id,
+            amount=cost,
+            team_id=team_id,
+            metadata=metadata.model_dump(),
+        )
+        return
+    credit_model = await get_user_credit_model(user_id)
+    await credit_model.spend_credits(user_id=user_id, cost=cost, metadata=metadata)
 
 
 def _coerce_seconds(run_time: float, stats: NodeExecutionStats | None) -> float:

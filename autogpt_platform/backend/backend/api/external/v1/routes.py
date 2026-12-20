@@ -207,7 +207,12 @@ async def _run_direct_block(
             if not allowed:
                 raise HTTPException(403, detail="Execution access was revoked")
             await charge_for_direct_block_execution(
-                user_id=auth.user_id, block=obj, input_data=data, source="external"
+                user_id=auth.user_id,
+                block=obj,
+                input_data=data,
+                source="external",
+                organization_id=auth.organization_id,
+                team_id=auth.team_id_restriction,
             )
     except InsufficientBalanceError as e:
         raise HTTPException(

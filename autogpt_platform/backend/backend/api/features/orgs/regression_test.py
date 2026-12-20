@@ -2623,6 +2623,11 @@ class TestPR16Transfers:
         self.mock_prisma.libraryagent.update = AsyncMock(return_value=MagicMock())
         self.mock_prisma.libraryagent.update_many = AsyncMock(return_value=0)
         self.mock_prisma.agentgraphgrant.delete_many = AsyncMock(return_value=0)
+        # A team organization: its entries live at its home, with no team.
+        mocker.patch(
+            "backend.api.features.transfers.db.canonical_personal_scope",
+            AsyncMock(side_effect=lambda org_id, team_id, _client: (org_id, team_id)),
+        )
         self.mock_scheduler = MagicMock()
         self.mock_scheduler.get_execution_schedules = AsyncMock(return_value=[])
         mocker.patch(

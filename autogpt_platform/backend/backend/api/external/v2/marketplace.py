@@ -349,7 +349,9 @@ async def create_submission(
         changes_summary=request.changes_summary or "Initial Submission",
         recommended_schedule_cron=request.recommended_schedule_cron,
         organization_id=auth.organization_id,
-        team_id_restriction=auth.team_id_restriction,
+        # The team the request acts in: the key's own, or the one it picks
+        # with X-Team-Id, where the workflow is looked for.
+        team_id_restriction=auth.team_id,
     )
 
     return MarketplaceAgentSubmission.from_internal(submission)

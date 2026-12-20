@@ -591,6 +591,59 @@ async def test_a_key_that_isnt_pinned_makes_presets_where_the_request_acts(
         await prisma.agentpreset.delete_many(where={"id": {"in": made}})
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_key_that_isnt_pinned_submits_the_workflow_of_the_team_it_picks(
+    v2: httpx.AsyncClient, world: World
+):
+    """A key not pinned to a team, picking team A with X-Team-Id, submits its
+    owner's own workflow in team A to the marketplace, as the web app does
+    with team A selected: the workflow is looked for in the team the request
+    acts in, not at the organization's home."""
+    a = world.rows[A]
+    in_team_a = {**world.unpinned, "X-Team-Id": a.team or ""}
+    slug = f"team-pick-{uuid.uuid4().hex[:8]}"
+    # Their own, as workflows saved before teams owned new work are.
+    graph = await prisma.agentgraph.create(
+        data={
+            "name": "Saved in team A",
+            "userId": world.user,
+            "ownerType": OwnerType.USER,
+            "organizationId": world.org,
+            "teamId": a.team,
+        }
+    )
+    await prisma.profile.upsert(
+        where={"userId": world.user},
+        data={
+            "create": {
+                "userId": world.user,
+                "name": "Team A",
+                "username": f"team-a-{uuid.uuid4().hex[:8]}",
+                "description": "",
+                "links": [],
+            },
+            "update": {},
+        },
+    )
+    try:
+        submitted = await v2.post(
+            "/marketplace/submissions",
+            headers=in_team_a,
+            json={
+                "graph_id": graph.id,
+                "graph_version": graph.version,
+                "slug": slug,
+                "name": "Team A's workflow",
+                "sub_heading": "Made in team A",
+                "description": "Submitted with team A picked.",
+                "categories": ["productivity"],
+            },
+        )
+        assert submitted.status_code == 201, submitted.text
+    finally:
+        await prisma.storelisting.delete_many(where={"slug": slug})
+
+
 def _preset_on(rows: Rows) -> dict:
     return {
         "name": _name(),

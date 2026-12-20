@@ -215,7 +215,12 @@ async def _run_direct_block(
             user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
         ):
             await execution_utils.charge_for_direct_block_execution(
-                user_id=user_id, block=obj, input_data=data, source="internal"
+                user_id=user_id,
+                block=obj,
+                input_data=data,
+                source="internal",
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
             )
     except InsufficientBalanceError as e:
         raise HTTPException(status_code=HTTP_402_PAYMENT_REQUIRED, detail=str(e)) from e
