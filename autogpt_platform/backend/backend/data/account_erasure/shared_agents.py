@@ -74,6 +74,7 @@ from backend.data.graph import (
     move_graphs_out_of_orgs,
 )
 from backend.data.org_migration import personal_org_tenancy
+from backend.data.profile import ensure_user_profile
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +197,16 @@ _SOLE_ORG_GRAPHS_OTHERS_USE = """
 _KEPT_LISTINGS = """
     SELECT l."id" FROM {schema_prefix}"StoreListing" l
      WHERE l."owningUserId" = $1 AND l."agentGraphId" = ANY($2::text[])
+     ORDER BY l."id"
+"""
+# The account's listings in an org ($2) of workflows a team or the org itself
+# owns there, which stay when the account leaves it. $1 = the account.
+_LISTINGS_OF_ORG_WORKFLOWS = """
+    SELECT l."id" FROM {schema_prefix}"StoreListing" l
+     WHERE l."owningUserId" = $1 AND l."owningOrgId" = $2
+       AND EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraph" g
+                    WHERE g."id" = l."agentGraphId" AND g."userId" IS NULL
+                      AND g."organizationId" = $2)
      ORDER BY l."id"
 """
 _TRANSFER_LISTING = """
@@ -419,11 +430,35 @@ async def hand_over_in_org(
     is removed from it, or from *team_id* there (see the module docstring).
     Returns what went over."""
     plan = await plan_transfer(user_id, organization_id, team_id)
-    if not plan.graph_ids:
+    # Leaving the organization, their listings there of workflows a team or
+    # the organization itself owns stay with those workflows, the org's
+    # owner's now, rather than go with the rest of theirs (`org_segment`).
+    kept = (
+        []
+        if team_id is not None
+        else [
+            row["id"]
+            for row in await query_raw_with_schema(
+                _LISTINGS_OF_ORG_WORKFLOWS, user_id, organization_id
+            )
+        ]
+    )
+    if not plan.graph_ids and not kept:
         return plan
+    owner_now = await _other_owner(None, user_id, organization_id) if kept else None
+    if owner_now is not None:
+        # A listing names its creator's profile: the owner gets their default
+        # one first, if account setup never made it.
+        await ensure_user_profile(owner_now.userId)
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
-        heirs = await _hand_over_in_orgs(tx, user_id, plan.graph_ids)
-        await _transfer_listings(tx, user_id, plan.listing_ids, heirs, others_to=None)
+        if plan.graph_ids:
+            heirs = await _hand_over_in_orgs(tx, user_id, plan.graph_ids)
+            await _transfer_listings(
+                tx, user_id, plan.listing_ids, heirs, others_to=None
+            )
+        if kept:
+            owner = await _heir(tx, user_id, organization_id, None)
+            await _transfer_listings(tx, user_id, kept, {}, others_to=owner.user_id)
     _clear_store_caches()
     return plan
 
@@ -524,14 +559,7 @@ async def _hand_over_in_orgs(
 async def _heir(
     tx: Prisma, user_id: str, organization_id: str, team_id: str | None
 ) -> _Heir:
-    owner = await OrgMember.prisma(tx).find_first(
-        where={
-            "orgId": organization_id,
-            "isOwner": True,
-            "status": "ACTIVE",
-            "userId": {"not": user_id},
-        }
-    )
+    owner = await _other_owner(tx, user_id, organization_id)
     if owner is None:
         # Preflight refuses to erase the only owner of an org others are in.
         raise RuntimeError(
@@ -549,6 +577,21 @@ async def _heir(
     if admins or candidates:
         return _Heir(user_id=(admins or list(candidates))[0])
     return _Heir(user_id=owner.userId, joins_team=True)
+
+
+async def _other_owner(
+    client: Prisma | None, user_id: str, organization_id: str
+) -> OrgMember | None:
+    """The organization's active owner other than *user_id*, through *client*
+    (the global one when None)."""
+    return await OrgMember.prisma(client).find_first(
+        where={
+            "orgId": organization_id,
+            "isOwner": True,
+            "status": "ACTIVE",
+            "userId": {"not": user_id},
+        }
+    )
 
 
 async def _team_members_who_can_own(
