@@ -1388,9 +1388,8 @@ class MCPToolInfo(BaseModel):
     )
     input_schema: dict[str, Any] | None = Field(
         default=None,
-        description="Full input schema. Omitted in discovery responses to "
-        "keep them small; the execution error path returns the failed "
-        "tool's full schema on demand.",
+        description="The tool's input schema; filled only when one tool is "
+        "described.",
     )
 
 

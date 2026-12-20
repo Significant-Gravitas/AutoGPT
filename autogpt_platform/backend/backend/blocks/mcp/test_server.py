@@ -132,6 +132,28 @@ def _listed_tools(app: web.Application, sample: list[dict]) -> list[dict]:
     return sample if app["tools"] is None else app["tools"]
 
 
+def _call_error(
+    app: web.Application, params: dict, sample: list[dict]
+) -> tuple[int, str] | None:
+    """The JSON-RPC error a ``"protocol"`` server answers a call it can't run
+    with: an unknown tool, or a listed one missing a required argument."""
+    if app["unknown_tool"] != "protocol":
+        return None
+    name = params.get("name")
+    tool = next((t for t in _listed_tools(app, sample) if t["name"] == name), None)
+    if tool is None:
+        return app["unknown_tool_code"], f"Unknown tool: {name}"
+    arguments = params.get("arguments") or {}
+    missing = [
+        argument
+        for argument in tool["inputSchema"].get("required", [])
+        if argument not in arguments
+    ]
+    if missing:
+        return ERROR_INVALID_PARAMS, f"Missing required arguments: {missing}"
+    return None
+
+
 def _call_result(app: web.Application, params: dict) -> dict:
     """A call to one of the tools the app was given answers ``ran <name>``."""
     name = params.get("name")
@@ -255,6 +277,8 @@ def _legacy_response(app: web.Application, request: web.Request, body: dict):
         return _jsonrpc_error(
             request_id, ERROR_METHOD_NOT_FOUND, f"Method not found: {method}"
         )
+    if method == "tools/call" and (error := _call_error(app, params, TEST_TOOLS)):
+        return _jsonrpc_error(request_id, *error)
 
     result = handler(app, params)
     response = web.json_response({"jsonrpc": "2.0", "result": result, "id": request_id})
@@ -339,6 +363,8 @@ def _modern_response(app: web.Application, request: web.Request, body: dict):
             "cacheScope": "public",
         }
     elif method == "tools/call":
+        if error := _call_error(app, params, MODERN_TEST_TOOLS):
+            return _jsonrpc_error(request_id, *error)
         result = _call_result(app, params)
     else:
         return _jsonrpc_error(
@@ -435,6 +461,8 @@ def create_test_mcp_app(
     supported_versions: tuple[str, ...] = (MODERN_PROTOCOL_VERSION,),
     slash_redirect: int | None = None,
     tools: list[dict] | None = None,
+    unknown_tool: Literal["result", "protocol"] = "result",
+    unknown_tool_code: int = ERROR_INVALID_PARAMS,
 ) -> web.Application:
     """Create an aiohttp app that acts as an MCP server.
 
@@ -451,6 +479,11 @@ def create_test_mcp_app(
             ``location /mcp/``; the methods redirected go in ``redirected``.
         tools: list these in either era in place of the sample tools; a call
             to one of them answers ``ran <name>``.
+        unknown_tool: how a call to a tool the server doesn't list is
+            answered: ``"result"``, a tool result with ``isError``; or
+            ``"protocol"``, a JSON-RPC error with ``unknown_tool_code``, as
+            the spec has it, which also answers a listed tool missing a
+            required argument with ``-32602``.
     """
     app = web.Application()
     path = "/mcp" if slash_redirect is None else "/mcp/"
@@ -467,6 +500,8 @@ def create_test_mcp_app(
     app["deleted_sessions"] = []
     app["requests"] = []
     app["tools"] = tools
+    app["unknown_tool"] = unknown_tool
+    app["unknown_tool_code"] = unknown_tool_code
     if auth_token:
         app["auth_token"] = auth_token
     return app

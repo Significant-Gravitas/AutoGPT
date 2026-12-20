@@ -12,8 +12,6 @@ from backend.blocks.mcp.client import MCPTool
 
 from .text import normalize_name, query_groups, tokenize
 
-# Bounds the ranking work on a server that lists more.
-SEARCH_MAX_TOOLS = 1000
 _NAME_WEIGHT = 3
 _DESCRIPTION_MAX_CHARS = 2000
 _EXACT_BONUS = 100.0
@@ -26,8 +24,9 @@ class ToolMatches(BaseModel):
 
 def rank_tools(tools: Sequence[MCPTool], query: str, limit: int) -> ToolMatches:
     """The *limit* best tools for *query*, best first, and how many matched:
-    by concepts covered, then score, then the server's own order."""
-    candidates = list(tools[:SEARCH_MAX_TOOLS])
+    by concepts covered, then score, then the server's own order. A tool
+    matches when its name is the query or its text holds a query concept."""
+    candidates = list(tools)
     groups = query_groups(query)
     documents = [_document(tool) for tool in candidates]
     scores = _bm25_scores(documents, [token for group in groups for token in group])
@@ -37,9 +36,9 @@ def rank_tools(tools: Sequence[MCPTool], query: str, limit: int) -> ToolMatches:
         zip(candidates, documents, scores)
     ):
         exact = bool(key) and normalize_name(tool.name) == key
-        if score <= 0 and not exact:
+        covered = len(groups) if exact else _coverage(groups, set(document))
+        if not exact and covered <= 0:
             continue
-        covered = _coverage(groups, set(document)) if score > 0 else len(groups)
         bonus = _EXACT_BONUS if exact else 0.0
         ranked.append((covered, max(score, 0.0) + bonus, position))
     ranked.sort(key=lambda hit: (-hit[0], -hit[1], hit[2]))

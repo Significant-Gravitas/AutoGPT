@@ -145,9 +145,12 @@ class MCPCallResult(BaseModel):
 
 
 class MCPClientError(Exception):
-    """Raised when an MCP protocol error occurs."""
+    """Raised when an MCP protocol error occurs. ``code`` is the JSON-RPC
+    error code when the server sent one."""
 
-    pass
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 class _Reply(BaseModel):
@@ -329,9 +332,11 @@ class MCPClient:
     def _raise_jsonrpc_error(body: dict[str, Any]) -> NoReturn:
         error = body["error"]
         if isinstance(error, dict):
+            code = error.get("code")
             raise MCPClientError(
                 f"MCP server error [{error.get('code', '?')}]: "
-                f"{error.get('message', 'Unknown error')}"
+                f"{error.get('message', 'Unknown error')}",
+                code=code if isinstance(code, int) else None,
             )
         raise MCPClientError(f"MCP server error: {error}")
 

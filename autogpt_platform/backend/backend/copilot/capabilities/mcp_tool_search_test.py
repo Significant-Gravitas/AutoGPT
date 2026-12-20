@@ -1,3 +1,5 @@
+import pytest
+
 from backend.blocks.mcp.client import MCPTool
 from backend.copilot.capabilities.mcp_tool_search import rank_tools
 
@@ -5,6 +7,38 @@ UNRELATED = [
     MCPTool(name=f"other_{index}", description="Does something else.", input_schema={})
     for index in range(20)
 ]
+LIST_PROJECTS = MCPTool(
+    name="list_projects", description="Lists the account's projects.", input_schema={}
+)
+CREATE_PROJECT = MCPTool(
+    name="create_project", description="Creates a new project.", input_schema={}
+)
+
+
+@pytest.mark.parametrize(
+    "tools, query, expected",
+    [
+        ([LIST_PROJECTS], "projects", ["list_projects"]),
+        (
+            [LIST_PROJECTS, CREATE_PROJECT],
+            "projects",
+            ["list_projects", "create_project"],
+        ),
+        (
+            [LIST_PROJECTS, CREATE_PROJECT],
+            "new project",
+            ["create_project", "list_projects"],
+        ),
+        ([LIST_PROJECTS, CREATE_PROJECT], "invoices", []),
+    ],
+)
+def test_one_or_two_tools_match_by_the_words_they_hold(
+    tools: list[MCPTool], query: str, expected: list[str]
+):
+    matches = rank_tools(tools, query, limit=10)
+
+    assert [tool.name for tool in matches.hits] == expected
+    assert matches.matched == len(expected)
 
 
 def test_the_exact_name_comes_first_even_against_a_keyword_stuffed_description():

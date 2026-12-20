@@ -1,5 +1,6 @@
 import datetime
 import ipaddress
+import json
 import ssl
 import tempfile
 import uuid
@@ -31,6 +32,7 @@ from backend.data.user import get_or_create_user
 from backend.util.request_test_helpers import trust_endpoints
 
 from ._test_data import _ensure_db_connected
+from .base import BaseTool
 from .describe_capability import DescribeCapabilityTool
 from .models import ReviewRequiredResponse, ToolResponseBase
 from .resume_capability import ResumeCapabilityTool
@@ -46,16 +48,6 @@ LOOKUPS: dict[str, dict[str, Any]] = {
     "tool": {"tool": "list_projects"},
     "run": {},
 }
-# Higgsfield's largest name families, measured on 2026-12-18.
-FAMILIES = ("scene", "get", "gpu", "ads", "show", "list", "editing", "tiktok")
-FAMILIES += ("canvas", "generate", "elements", "create", "marketing", "workspace")
-FAMILIES += ("ai", "update", "publish", "media", "website", "meta")
-NOUNS = ("assets", "folders", "presets", "jobs", "styles", "templates", "comments")
-NOUNS += ("campaigns", "voices", "clips", "frames", "rooms", "models", "credits")
-# Higgsfield's largest schema is 42 KB and its longest description 7 KB.
-LARGE_SCHEMA_TOOL = "scene_frames"
-LONG_DESCRIPTION_TOOL = "get_presets"
-
 _token_routes = fastapi.FastAPI()
 _token_routes.include_router(mcp_routes)
 # The paywall has its own tests, in backend/api/paywall_routes_test.py.
@@ -92,7 +84,7 @@ class Account(BaseModel):
 
 
 @asynccontextmanager
-async def connected_account() -> AsyncIterator[Account]:
+async def connected_account(**server_options: Any) -> AsyncIterator[Account]:
     await _ensure_db_connected()
     with (
         tempfile.TemporaryDirectory() as directory,
@@ -111,7 +103,9 @@ async def connected_account() -> AsyncIterator[Account]:
         try:
             async with AsyncExitStack() as stack:
                 servers = {
-                    era: await stack.enter_async_context(_server(era, server_tls))
+                    era: await stack.enter_async_context(
+                        _server(era, server_tls, server_options)
+                    )
                     for era in ERAS
                 }
                 for server in servers.values():
@@ -119,43 +113,6 @@ async def connected_account() -> AsyncIterator[Account]:
                 yield Account(user_id=user.id, servers=servers)
         finally:
             await prisma.models.User.prisma().delete_many(where={"id": user.id})
-
-
-def catalog() -> list[dict[str, Any]]:
-    names = [f"{family}_{noun}" for family in FAMILIES for noun in NOUNS][:274]
-    names.insert(110, "list_projects")
-    return [_catalog_tool(name, index) for index, name in enumerate(names)]
-
-
-# Words only the description, and only the argument names, of the catalog's
-# tool at an index hold.
-def description_word(index: int) -> str:
-    return f"dw{index:03d}"
-
-
-def argument_word(index: int) -> str:
-    return f"aw{index:03d}"
-
-
-def numbered_tools(count: int) -> list[dict[str, Any]]:
-    description = "Does one numbered thing. " * 16
-    return [tool(f"tool_{index:04d}", description) for index in range(count)]
-
-
-def tool(name: str, description: str, schema: dict | None = None) -> dict[str, Any]:
-    return {
-        "name": name,
-        "description": description,
-        "inputSchema": schema
-        or {
-            "type": "object",
-            "properties": {
-                "workspace_id": {"type": "string"},
-                "limit": {"type": "integer"},
-            },
-            "required": ["workspace_id"],
-        },
-    }
 
 
 async def look_up(
@@ -168,6 +125,18 @@ async def look_up(
         )
     return await DescribeCapabilityTool()._execute(
         account.user_id, session, id=url, **LOOKUPS[how]
+    )
+
+
+async def executed(
+    tool: BaseTool, account: Account, session: ChatSession, /, **arguments: Any
+) -> str:
+    # What Otto receives: the output of the tool base's execute().
+    output = await tool.execute(
+        account.user_id, session, f"call-{uuid.uuid4().hex}", **arguments
+    )
+    return (
+        output.output if isinstance(output.output, str) else json.dumps(output.output)
     )
 
 
@@ -205,8 +174,10 @@ def strings(value: Any) -> Iterable[str]:
 
 
 @asynccontextmanager
-async def _server(era: Era, tls: ssl.SSLContext) -> AsyncIterator[Server]:
-    app = create_test_mcp_app(TOKEN, era, sessions=era == "legacy", tools=[])
+async def _server(
+    era: Era, tls: ssl.SSLContext, options: dict[str, Any]
+) -> AsyncIterator[Server]:
+    app = create_test_mcp_app(TOKEN, era, sessions=era == "legacy", tools=[], **options)
     runner = web.AppRunner(app)
     await runner.setup()
     try:
@@ -224,34 +195,6 @@ async def _store_token(user_id: str, server_url: str) -> None:
             "/token", json={"server_url": server_url, "token": TOKEN}
         )
     assert response.status_code == 200, response.text
-
-
-def _catalog_tool(name: str, index: int) -> dict[str, Any]:
-    description = (
-        f"{name.replace('_', ' ').capitalize()} for the account, filed under "
-        f"{description_word(index)}. "
-    )
-    description += "Each comes back with its id, name and status. " * (
-        160 if name == LONG_DESCRIPTION_TOOL else 4
-    )
-    properties: dict[str, Any] = {
-        "workspace_id": {"type": "string"},
-        f"filter_{argument_word(index)}": {"type": "string"},
-    }
-    if name == LARGE_SCHEMA_TOOL:
-        setting = {"type": "string", "description": "One setting. " * 9}
-        properties["operations"] = {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {f"setting_{n}": setting for n in range(270)},
-            },
-        }
-    return tool(
-        name,
-        description,
-        {"type": "object", "properties": properties, "required": ["workspace_id"]},
-    )
 
 
 def _tls(directory: Path) -> tuple[ssl.SSLContext, ssl.SSLContext]:

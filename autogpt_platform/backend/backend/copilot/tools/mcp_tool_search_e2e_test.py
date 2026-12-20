@@ -9,36 +9,26 @@ from backend.copilot.gate.subject import NO_OP
 
 from ._test_data import make_session
 from .describe_capability import DescribeCapabilityTool
-from .mcp_discovery import (
-    DISCOVERY_MAX_TOOLS,
-    NAME_INDEX_MAX_CHARS,
-    NAME_INDEX_MAX_TOOLS,
-    ONE_TOOL_SCHEMA_MAX_CHARS,
-    PARAMS_SUMMARY_MAX_CHARS,
-    TOOL_DESCRIPTION_MAX_CHARS,
+from .mcp_discovery import ONE_TOOL_SCHEMA_MAX_CHARS
+from .mcp_tool_search_catalog import (
+    LARGE_SCHEMA_TOOL,
+    LONG_DESCRIPTION_TOOL,
+    argument_word,
+    catalog,
+    description_word,
 )
 from .mcp_tool_search_test_support import (
     ERAS,
-    LARGE_SCHEMA_TOOL,
-    LONG_DESCRIPTION_TOOL,
     LOOKUPS,
     Account,
-    argument_word,
-    catalog,
     connected_account,
-    description_word,
     look_up,
-    numbered_tools,
     run_tool,
 )
 from .models import MCPToolOutputResponse, MCPToolsDiscoveredResponse
 from .run_capability import RunCapabilityTool
 
 CATALOG = catalog()
-SIZES = (0, 1, 100, 101, 275, 1000, 1500)
-# The message and fields around the tools; generous, as it holds the ids.
-ENVELOPE_CHARS = 2000
-NAMES_BOUND = NAME_INDEX_MAX_CHARS + 2 * NAME_INDEX_MAX_TOOLS + ENVELOPE_CHARS
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -78,7 +68,12 @@ async def test_every_tool_is_found_by_its_name_described_and_reached(
         assert len(json.dumps(info.input_schema)) <= ONE_TOOL_SCHEMA_MAX_CHARS
         assert info.input_schema and "$truncated" in info.input_schema
     shortened = name in (LARGE_SCHEMA_TOOL, LONG_DESCRIPTION_TOOL)
-    assert ("describe again with expand=true" in described.message) is shortened
+    assert (
+        described.message.endswith(
+            " Part of it was shortened; describe again with expand=true for all of it."
+        )
+        is shortened
+    )
     assert isinstance(ran, MCPToolOutputResponse)
     assert ran.result == f"ran {name}"
     assert server.calls == [name]
@@ -108,51 +103,6 @@ async def test_expand_returns_the_largest_schema_and_description_whole(
             listed["inputSchema"],
         )
         assert "shortened" not in response.message
-    assert server.calls == []
-
-
-@pytest.mark.parametrize("era", ERAS)
-@pytest.mark.parametrize("size", SIZES)
-async def test_a_listing_shows_every_tool_up_to_100_and_every_name_past_it(
-    account: Account, era: str, size: int
-):
-    server = account.servers[era]
-    tools = numbered_tools(size)
-    server.serve(tools)
-    session = make_session(account.user_id)
-
-    described = await look_up(account, era, "names", session)
-    listed = await look_up(account, era, "run", session)
-
-    names = [tool["name"] for tool in tools]
-    for response in (described, listed):
-        assert isinstance(response, MCPToolsDiscoveredResponse)
-        sent = len(response.model_dump_json(exclude_none=True))
-        if size <= DISCOVERY_MAX_TOOLS:
-            assert response.listing == "all"
-            assert [info.name for info in response.tools] == names
-            assert response.total_tools is None and response.tool_names is None
-            per_tool = TOOL_DESCRIPTION_MAX_CHARS + PARAMS_SUMMARY_MAX_CHARS + 100
-            assert sent <= size * per_tool + ENVELOPE_CHARS
-        else:
-            assert (response.listing, response.total_tools) == ("names", size)
-            assert response.tools == []
-            # Numbered names are short: the count caps them before the size.
-            shown = min(size, NAME_INDEX_MAX_TOOLS)
-            assert response.tool_names == names[:shown]
-            hidden = f" {size - shown} more name(s) are not shown"
-            assert (hidden in response.message) is (shown < size)
-            assert sent <= NAMES_BOUND
-    assert described.message.startswith(
-        f"127.0.0.1 exposes {size} tool(s);"
-        if size <= DISCOVERY_MAX_TOOLS
-        else f"127.0.0.1 lists {size} tools, too many to show with details"
-    )
-    assert listed.message.startswith(
-        f"Discovered {size} tool(s) on 127.0.0.1. Full input schemas are omitted"
-        if size <= DISCOVERY_MAX_TOOLS
-        else f"127.0.0.1 lists {size} tools, too many to show with details"
-    )
     assert server.calls == []
 
 

@@ -1,5 +1,6 @@
 """Tool for discovering and executing MCP (Model Context Protocol) server tools."""
 
+import asyncio
 import logging
 from typing import Any
 from urllib.parse import urlparse
@@ -14,6 +15,7 @@ from backend.blocks.mcp.helpers import (
     parse_mcp_content,
     server_host,
 )
+from backend.blocks.mcp.protocol import ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.file_ref import (
     FILE_REF_PREFIX,
@@ -36,13 +38,8 @@ from backend.util.request import (
 
 from .base import BaseTool
 from .expert_scope import annotate_expert_grants
-from .mcp_discovery import (
-    ERROR_SCHEMA_MAX_CHARS,
-    MCPToolLookup,
-    bounded_schema_hint,
-    discovery_response,
-    unknown_tool_hint,
-)
+from .mcp_discovery import MCPToolLookup, discovery_response, unknown_tool_hint
+from .mcp_schema_bounds import ERROR_SCHEMA_MAX_CHARS, bounded_schema_hint
 from .models import (
     CredentialRejection,
     ErrorResponse,
@@ -445,12 +442,8 @@ class RunMCPToolTool(BaseTool):
         session_id: str,
         lookup: MCPToolLookup,
     ) -> ToolResponseBase:
-        """List available tools from an already-initialized MCPClient.
-
-        Called when run_capability targets an MCP server with no tool (no
-        tool_name). Returns MCPToolsDiscoveredResponse so the agent can
-        inspect tool schemas and choose one to execute in a follow-up call.
-        """
+        """What Otto asked to see of the server's tools: one tool, a search,
+        the names, or the full listing (discovery_response picks)."""
         tools = await client.list_tools()
         return await discovery_response(tools, lookup, server_url, session_id)
 
@@ -493,9 +486,20 @@ class RunMCPToolTool(BaseTool):
                     session_id=session_id,
                 ).from_outside()
 
-        result = await client.call_tool(
-            tool_name, tool_arguments, input_schema=input_schema
-        )
+        try:
+            result = await client.call_tool(
+                tool_name, tool_arguments, input_schema=input_schema
+            )
+        except MCPClientError as e:
+            # A spec server answers an unknown tool or bad arguments as a
+            # protocol error rather than a tool result.
+            if e.code not in (ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND):
+                raise
+            logger.warning("MCP client error for %s: %s", server_host(server_url), e)
+            hint, listed = await self._build_error_hint(client, tool_name)
+            return ErrorResponse(
+                message=f"{e}{hint}", session_id=session_id
+            ).from_outside(str(e), listed)
 
         if result.is_error:
             error_text = " ".join(
@@ -543,7 +547,7 @@ class RunMCPToolTool(BaseTool):
                     match.input_schema, ERROR_SCHEMA_MAX_CHARS
                 )
                 return f" Input schema for '{tool_name}': {schema_json}", schema_json
-            return unknown_tool_hint(tools, tool_name)
+            return await asyncio.to_thread(unknown_tool_hint, tools, tool_name)
         except Exception:
             # Best-effort — a failed hint lookup must not mask the original
             # tool error.

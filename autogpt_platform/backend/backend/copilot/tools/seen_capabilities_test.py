@@ -6,7 +6,12 @@ import json
 from backend.copilot.baseline.service import _prepend_skills_notice_to_current_message
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.service import _maybe_prepend_seen_capabilities
-from backend.copilot.service import SEEN_CAPABILITIES_TAG, strip_server_injected_tags
+from backend.copilot.service import (
+    CACHEABLE_SYSTEM_PROMPT,
+    SEEN_CAPABILITIES_TAG,
+    strip_server_injected_tags,
+)
+from backend.copilot.tools.describe_capability import DescribeCapabilityTool
 from backend.copilot.tools.seen_capabilities import (
     MAX_LISTED_IDS,
     build_seen_capabilities_notice,
@@ -224,11 +229,16 @@ def test_the_notice_still_allows_searching_a_described_mcp_server():
             _result("c1", {"type": "mcp_tools_discovered"}),
         ]
     )
+    places = {
+        "seen block": build_seen_capabilities_notice(session),
+        "system prompt": CACHEABLE_SYSTEM_PROMPT,
+        "describe_capability": DescribeCapabilityTool().description,
+    }
 
-    assert (
-        "or with query or tool on an MCP server to search its tools or read one "
-        "tool's schema" in build_seen_capabilities_notice(session)
-    )
+    assert {
+        place: "query or tool on an MCP server" in text.replace("`", "")
+        for place, text in places.items()
+    } == dict.fromkeys(places, True)
 
 
 def test_render_of_nothing_is_empty():

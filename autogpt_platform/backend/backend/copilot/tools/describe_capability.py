@@ -67,7 +67,8 @@ class DescribeCapabilityTool(BaseTool):
         return (
             "Inputs and outputs of one capability, before its first use. "
             "Skip ids in the latest <seen_capabilities> block unless you need "
-            "expand=true. Blocks return their schema, MCP servers their tools "
+            "expand=true, or query or tool on an MCP server. Blocks return "
+            "their schema, MCP servers their tools "
             "(query searches them, tool returns one tool's schema), platform "
             "tools their parameters. Large enums are sampled and "
             "nested block outputs list field names only, unless expand=true."
@@ -84,7 +85,10 @@ class DescribeCapabilityTool(BaseTool):
                 },
                 "expand": {
                     "type": "boolean",
-                    "description": "Every enum value and nested output field.",
+                    "description": (
+                        "Every enum value and nested output field; with tool, "
+                        "that tool's full description and schema."
+                    ),
                     "default": False,
                 },
                 "query": {
