@@ -158,8 +158,9 @@ def stub_user_lookup(monkeypatch: pytest.MonkeyPatch, test_user_id: str):
 
 
 def test_zero_balance_returns_402_on_paid_block(monkeypatch: pytest.MonkeyPatch):
-    """Zero-credit user calling a paid block must be rejected before execution."""
-    block = _stub_block(name="PaidBlock")
+    """A wallet that can't pay refuses a paid block before it runs."""
+    captured: dict = {}
+    block = _stub_block(name="PaidBlock", capture=captured)
     monkeypatch.setattr("backend.blocks.get_block", lambda _: block)
     monkeypatch.setattr(
         "backend.executor.utils.block_usage_cost", lambda *_a, **_k: (5, {})
@@ -172,31 +173,33 @@ def test_zero_balance_returns_402_on_paid_block(monkeypatch: pytest.MonkeyPatch)
             amount=5,
         )
     )
-    monkeypatch.setattr(
-        "backend.executor.utils.get_user_credit_model",
-        AsyncMock(return_value=MagicMock(spend_credits=spend_mock)),
-    )
+    monkeypatch.setattr("backend.executor.utils.spend_org_credits", spend_mock)
 
     response = client.post(f"/blocks/{block.id}/execute", json={})
 
     assert response.status_code == 402, f"got {response.status_code}: {response.text}"
     spend_mock.assert_awaited_once()
+    assert captured == {}
 
 
 def test_paid_block_charges_then_runs(
     monkeypatch: pytest.MonkeyPatch, test_user_id: str
 ):
-    """Happy path for a paid static-cost block: charge first, then execute."""
-    block = _stub_block(name="PaidBlock")
+    """A paid static-cost block is charged first, to the wallet of the
+    organization and team the key acts in, then runs there."""
+    captured: dict = {}
+    block = _stub_block(name="PaidBlock", capture=captured)
     monkeypatch.setattr("backend.blocks.get_block", lambda _: block)
     monkeypatch.setattr(
         "backend.executor.utils.block_usage_cost",
         lambda *_a, **_k: (3, {"matched": True}),
     )
     spend_mock = AsyncMock(return_value=97)
+    monkeypatch.setattr("backend.executor.utils.spend_org_credits", spend_mock)
+    own_wallet = AsyncMock()
     monkeypatch.setattr(
         "backend.executor.utils.get_user_credit_model",
-        AsyncMock(return_value=MagicMock(spend_credits=spend_mock)),
+        AsyncMock(return_value=MagicMock(spend_credits=own_wallet)),
     )
 
     response = client.post(f"/blocks/{block.id}/execute", json={})
@@ -205,12 +208,22 @@ def test_paid_block_charges_then_runs(
     assert response.json() == {"result": ["ok"]}
     spend_mock.assert_awaited_once()
     kwargs = spend_mock.await_args.kwargs
-    assert kwargs["user_id"] == test_user_id
-    assert kwargs["cost"] == 3
-    assert kwargs["metadata"].block_id == block.id
-    assert kwargs["metadata"].block == "PaidBlock"
-    assert kwargs["metadata"].input == {"matched": True}
-    assert kwargs["metadata"].reason == "Direct external block execution of PaidBlock"
+    assert (kwargs["org_id"], kwargs["team_id"], kwargs["user_id"]) == (
+        "test-org",
+        "test-team",
+        test_user_id,
+    )
+    assert kwargs["amount"] == 3
+    assert kwargs["metadata"] == {
+        **kwargs["metadata"],
+        "block_id": block.id,
+        "block": "PaidBlock",
+        "input": {"matched": True},
+        "reason": "Direct external block execution of PaidBlock",
+    }
+    run = captured["execution_context"]
+    assert (run.organization_id, run.team_id) == ("test-org", "test-team")
+    own_wallet.assert_not_awaited()
 
 
 def test_free_block_runs_without_charging(monkeypatch: pytest.MonkeyPatch):

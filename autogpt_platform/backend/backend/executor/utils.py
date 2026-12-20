@@ -314,13 +314,19 @@ async def charge_for_direct_block_execution(
     input_data: BlockInput,
     *,
     source: Literal["internal", "external"],
-    organization_id: str | None = None,
-    team_id: str | None = None,
+    execution_context: ExecutionContext,
 ) -> None:
-    """Pre-flight charge for a direct block-execute API call, to the wallet
-    of the organization it runs in (*organization_id*, as a run's charge goes,
-    `executor/billing.py`): a team organization's own, or for a personal one
-    its owner's. With none, the caller's.
+    """Pre-flight charge for a direct block-execute API call.
+
+    A block run directly is charged in the request that admits it, before it
+    runs, so that request decides its ledger, once: *execution_context* is
+    built from the organization and team the request was admitted in, and
+    the block then runs under that same context. The charge goes to that
+    organization's wallet (`spend_org_credits`, which bills a personal
+    organization's owner and refuses anyone else's spend there), as a queued
+    run's blocks go to the ledger pinned when it was admitted
+    (`billing.billed_org_id`). A context with no organization charges the
+    caller's own wallet.
 
     Shared by both ``POST /api/blocks/{id}/execute`` (internal UI) and
     ``POST /api/v1/blocks/{id}/execute`` (external API key) so the two
@@ -348,12 +354,12 @@ async def charge_for_direct_block_execution(
         input=cost_filter,
         reason=f"Direct {source} block execution of {block.name}",
     )
-    if organization_id:
+    if organization_id := execution_context.organization_id:
         await spend_org_credits(
             org_id=organization_id,
             user_id=user_id,
             amount=cost,
-            team_id=team_id,
+            team_id=execution_context.team_id,
             metadata=metadata.model_dump(),
         )
         return

@@ -200,6 +200,16 @@ async def _run_direct_block(
     user_timezone: str,
     response: Response,
 ) -> Response:
+    # Direct block execution has no graph: one minimal ExecutionContext, from
+    # the organization and team the credential acts in (where this request was
+    # admitted), is what the run is charged to and what the block runs under,
+    # with the caller's identity and timezone.
+    execution_context = ExecutionContext(
+        user_id=auth.user_id,
+        user_timezone=get_user_timezone_or_utc(user_timezone),
+        organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
+    )
     try:
         async with live_resource_access_barrier(
             auth.user_id, auth.organization_id, auth.team_id_restriction, "execute"
@@ -211,23 +221,12 @@ async def _run_direct_block(
                 block=obj,
                 input_data=data,
                 source="external",
-                organization_id=auth.organization_id,
-                team_id=auth.team_id_restriction,
+                execution_context=execution_context,
             )
     except InsufficientBalanceError as e:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(e)
         ) from e
-
-    # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity, the organization and team the credential
-    # acts in, and the timezone, so blocks reading those get correct data.
-    execution_context = ExecutionContext(
-        user_id=auth.user_id,
-        user_timezone=get_user_timezone_or_utc(user_timezone),
-        organization_id=auth.organization_id,
-        team_id=auth.team_id_restriction,
-    )
 
     try:
         output = await run_block_in_child(

@@ -1,13 +1,16 @@
-"""A block run directly, from the builder or the v1 API, is charged where it
-runs, as a workflow run's blocks are (`executor/billing.py`): to the wallet
-of the organization it runs in (`spend_org_credits`, which bills a personal
-organization's owner), never to a team member's own."""
+"""A block run directly, from the builder or the v1 API, is charged to the
+ledger of the context it runs under, as a workflow run's blocks are
+(`executor/billing.py`): to the wallet of the organization it runs in
+(`spend_org_credits`, which bills a personal organization's owner), never to
+a team member's own. Through the real app and database:
+`api/request_path/direct_block_wallet_test.py`."""
 
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_mock
 
+from backend.data.execution import ExecutionContext
 from backend.executor import utils
 
 
@@ -20,22 +23,27 @@ def wallets(mocker: pytest_mock.MockFixture) -> tuple[AsyncMock, MagicMock]:
     return organization, own
 
 
+def _block() -> MagicMock:
+    block = MagicMock(id="block-1")
+    block.name = "Fixed price"
+    return block
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_id", ["team-1", None], ids=["in-a-team", "at-home"])
 async def test_a_block_run_in_an_organization_is_charged_to_it(
     wallets: tuple[AsyncMock, MagicMock], team_id: str | None
 ):
     organization, own = wallets
-    block = MagicMock(id="block-1")
-    block.name = "Fixed price"
 
     await utils.charge_for_direct_block_execution(
         "member-1",
-        block,
+        _block(),
         {},
         source="internal",
-        organization_id="org-1",
-        team_id=team_id,
+        execution_context=ExecutionContext(
+            user_id="member-1", organization_id="org-1", team_id=team_id
+        ),
     )
 
     organization.assert_awaited_once()
@@ -58,11 +66,13 @@ async def test_a_block_run_naming_no_organization_is_charged_to_the_caller(
     wallets: tuple[AsyncMock, MagicMock],
 ):
     organization, own = wallets
-    block = MagicMock(id="block-1")
-    block.name = "Fixed price"
 
     await utils.charge_for_direct_block_execution(
-        "member-1", block, {}, source="external"
+        "member-1",
+        _block(),
+        {},
+        source="external",
+        execution_context=ExecutionContext(user_id="member-1"),
     )
 
     own.spend_credits.assert_awaited_once()

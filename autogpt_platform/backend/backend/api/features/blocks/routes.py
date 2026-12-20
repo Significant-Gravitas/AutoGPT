@@ -210,6 +210,16 @@ async def _run_direct_block(
     ctx: RequestContext,
     response: Response,
 ) -> Response:
+    # Direct block execution has no graph: one minimal ExecutionContext, from
+    # the organization and team this request was admitted in, is what the run
+    # is charged to and what the block runs under (with the caller's identity
+    # and timezone, which blocks such as the time blocks read).
+    execution_context = ExecutionContext(
+        user_id=user_id,
+        user_timezone=get_user_timezone_or_utc(user_timezone),
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+    )
     try:
         async with _live_resource_action(
             user_id, ctx, OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
@@ -219,21 +229,10 @@ async def _run_direct_block(
                 block=obj,
                 input_data=data,
                 source="internal",
-                organization_id=ctx.org_id,
-                team_id=ctx.team_id,
+                execution_context=execution_context,
             )
     except InsufficientBalanceError as e:
         raise HTTPException(status_code=HTTP_402_PAYMENT_REQUIRED, detail=str(e)) from e
-
-    # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity, org/team scope and timezone so blocks
-    # that depend on those (e.g. time blocks) get correct data.
-    execution_context = ExecutionContext(
-        user_id=user_id,
-        user_timezone=get_user_timezone_or_utc(user_timezone),
-        organization_id=ctx.org_id,
-        team_id=ctx.team_id,
-    )
 
     start_time = time.time()
     try:

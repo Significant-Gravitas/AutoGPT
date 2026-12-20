@@ -450,8 +450,11 @@ def test_execute_graph_block_forwards_execution_context(
 
 def test_execute_graph_block_charges_when_cost_positive(
     mocker: pytest_mock.MockFixture,
+    test_user_id: str,
 ) -> None:
-    """Paid blocks must charge credits before executing."""
+    """Paid blocks are charged before they run, to the wallet of the
+    organization the request runs them in (`spend_org_credits`, which bills a
+    personal organization's owner), never to the member's own."""
     mock_block = Mock()
     mock_block.disabled = False
     mock_block.input_schema = BlockSchemaInput
@@ -480,10 +483,13 @@ def test_execute_graph_block_charges_when_cost_positive(
         "backend.executor.utils.block_usage_cost",
         return_value=(42, cost_filter),
     )
-    mock_credit_model = mocker.AsyncMock()
+    spend = mocker.patch(
+        "backend.executor.utils.spend_org_credits", new_callable=AsyncMock
+    )
+    own_wallet = mocker.AsyncMock()
     mocker.patch(
         "backend.executor.utils.get_user_credit_model",
-        return_value=mock_credit_model,
+        return_value=own_wallet,
     )
 
     response = client.post(
@@ -491,21 +497,29 @@ def test_execute_graph_block_charges_when_cost_positive(
     )
 
     assert response.status_code == 200
-    mock_credit_model.spend_credits.assert_awaited_once()
-    call_kwargs = mock_credit_model.spend_credits.await_args.kwargs
-    assert call_kwargs["cost"] == 42
-    metadata = call_kwargs["metadata"]
-    assert metadata.block_id == "paid-block"
-    assert metadata.block == "PaidBlock"
-    assert metadata.input == cost_filter
-    assert metadata.reason == "Direct internal block execution of PaidBlock"
+    spend.assert_awaited_once()
+    charged = spend.await_args.kwargs
+    assert (
+        charged["org_id"],
+        charged["team_id"],
+        charged["user_id"],
+        charged["amount"],
+    ) == ("test-org", None, test_user_id, 42)
+    assert charged["metadata"] == {
+        **charged["metadata"],
+        "block_id": "paid-block",
+        "block": "PaidBlock",
+        "input": cost_filter,
+        "reason": "Direct internal block execution of PaidBlock",
+    }
+    own_wallet.spend_credits.assert_not_awaited()
 
 
 def test_execute_graph_block_returns_402_on_insufficient_balance(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
 ) -> None:
-    """If spend_credits raises InsufficientBalanceError, endpoint returns 402."""
+    """A wallet that can't pay refuses the run with a 402 before it starts."""
     mock_block = Mock()
     mock_block.disabled = False
     mock_block.input_schema = BlockSchemaInput
@@ -528,16 +542,16 @@ def test_execute_graph_block_returns_402_on_insufficient_balance(
         return_value=(99, {}),
     )
 
-    mock_credit_model = mocker.AsyncMock()
-    mock_credit_model.spend_credits.side_effect = InsufficientBalanceError(
-        message="Insufficient balance",
-        user_id=test_user_id,
-        balance=10,
-        amount=99,
-    )
-    mocker.patch(
-        "backend.executor.utils.get_user_credit_model",
-        return_value=mock_credit_model,
+    spend = mocker.patch(
+        "backend.executor.utils.spend_org_credits",
+        AsyncMock(
+            side_effect=InsufficientBalanceError(
+                message="Insufficient balance",
+                user_id=test_user_id,
+                balance=10,
+                amount=99,
+            )
+        ),
     )
 
     response = client.post(
@@ -545,7 +559,76 @@ def test_execute_graph_block_returns_402_on_insufficient_balance(
     )
 
     assert response.status_code == 402
+    spend.assert_awaited_once()
     mock_block.execute.assert_not_called()
+
+
+def test_a_direct_run_is_admitted_charged_and_run_in_the_requests_scope(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    """The organization and team the request names are the ones the paywall
+    admits the run in, the live role check holds, the charge goes to and the
+    block runs under: the run's one context, built once."""
+    from autogpt_libs.auth.dependencies import get_request_context
+
+    async def _ctx() -> RequestContext:
+        return RequestContext(
+            user_id=test_user_id,
+            org_id="org-a",
+            team_id="team-a",
+            is_org_owner=False,
+            is_org_admin=False,
+            is_org_billing_manager=False,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            seat_status="ACTIVE",
+        )
+
+    app.dependency_overrides[get_request_context] = _ctx
+    seen: dict[str, object] = {}
+
+    async def admitted(_user_id: str, org_id: str | None, **_kwargs) -> None:
+        seen["admitted"] = org_id
+
+    @asynccontextmanager
+    async def checked(_user_id: str, org_id: str, team_id: str | None, *_args):
+        seen["checked"] = (org_id, team_id)
+        yield True
+
+    async def charged(**kwargs) -> int:
+        seen["charged"] = (kwargs["org_id"], kwargs["team_id"])
+        return 0
+
+    async def execute(*_args, execution_context, **_kwargs):
+        seen["ran"] = (execution_context.organization_id, execution_context.team_id)
+        yield "output", "ok"
+
+    mocker.patch("backend.data.entitlement.enforce_entitlement", side_effect=admitted)
+    mocker.patch(
+        "backend.api.features.blocks.routes.live_resource_permission_barrier", checked
+    )
+    mocker.patch("backend.executor.utils.spend_org_credits", side_effect=charged)
+    mocker.patch("backend.executor.utils.block_usage_cost", return_value=(4, {}))
+    block = Mock(disabled=False, input_schema=BlockSchemaInput, id="paid-block")
+    block.name = "PaidBlock"
+    block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+    block.execute = execute
+    mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
+    mocker.patch(
+        "backend.api.features.blocks.routes.get_user_by_id",
+        return_value=Mock(timezone="UTC"),
+    )
+
+    response = client.post("/blocks/paid-block/execute", json={})
+
+    assert response.status_code == 200, response.text
+    assert seen == {
+        "admitted": "org-a",
+        "checked": ("org-a", "team-a"),
+        "charged": ("org-a", "team-a"),
+        "ran": ("org-a", "team-a"),
+    }
 
 
 def test_execute_graph_block_not_found(
