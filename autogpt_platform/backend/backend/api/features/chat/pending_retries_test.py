@@ -77,6 +77,16 @@ async def pending_client(
         "backend.copilot.pending_message_helpers.require_exact_chat_session_scope",
         AsyncMock(),
     )
+    # A stream checks, before it starts and once a second while it runs, that
+    # the reader may still see the chat; that access holds here too.
+    monkeypatch.setattr(
+        routes,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
+    monkeypatch.setattr(
+        "backend.data.db_accessors.require_exact_chat_session_scope", AsyncMock()
+    )
     redis = await get_redis_async()
     await redis.hset(get_session_meta_key(session_id), mapping={"status": "running"})
     await redis.expire(get_session_meta_key(session_id), 120)
