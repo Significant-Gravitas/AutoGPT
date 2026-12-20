@@ -943,7 +943,6 @@ async def test_file_source_lookup_uses_the_chat_pages_org_scope():
         {
             "OR": [
                 {"organizationId": "shared-org"},
-                {"organizationId": None},
                 {"expertId": {"not": None}},
             ]
         }
