@@ -1690,11 +1690,16 @@ async def test_a_rule_set_in_chat_uses_the_account_picked_there(
                     "inputs": {"input_1": "invoice_no", "input_2": "supplier"},
                 },
             )
+            workflow = await collection_rule_prep.rule_workflow(
+                user_id, entry.id, session_id=session.session_id
+            )
 
     stored = await CollectionRule.prisma().find_many(where={"collectionId": collection})
     assert [(r.name, r.credentials) for r in stored] == [
         ("Chase", {"credentials": picked.model_dump(mode="json")})
     ]
+    # Its estimate prices the version a run takes.
+    assert workflow.graph_version == entry.agentGraphVersion
 
 
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])
