@@ -9,6 +9,7 @@ runs against the real ``IntegrationCredentialsManager.get``, so dropping its
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from autogpt_libs.auth.models import RequestContext
 from pydantic import SecretStr
 
 from backend.api.features.integrations.router import (
@@ -22,6 +23,18 @@ from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 
 USER_ID = "user-a"
+# The request of the ping: the caller's personal scope, as the webhook's.
+CONTEXT = RequestContext(
+    user_id=USER_ID,
+    org_id=None,
+    team_id=None,
+    is_org_owner=True,
+    is_org_admin=True,
+    is_org_billing_manager=False,
+    is_team_admin=False,
+    is_team_billing_manager=False,
+    seat_status="ACTIVE",
+)
 REFUSED = APIKeyCredentials(
     id="linear-default",
     provider="linear",
@@ -141,11 +154,16 @@ async def test_ping_uses_the_stored_key():
     manager = _webhook_manager()
     with (
         patch(f"{path}.get_webhook", AsyncMock(return_value=_webhook())),
+        # The plan of the webhook's organization lets the caller ping it; the
+        # real check would read their account, which isn't stored here.
+        patch(f"{path}.enforce_entitlement", AsyncMock()),
         patch(f"{path}.get_webhook_manager", return_value=manager),
         patch(f"{path}.wait_for_webhook_event", AsyncMock(return_value=True)),
         _redis_free_credential_locks(),
     ):
-        assert await webhook_ping(webhook_id="wh-1", user_id=USER_ID) is True
+        assert (
+            await webhook_ping(webhook_id="wh-1", user_id=USER_ID, ctx=CONTEXT) is True
+        )
 
     manager.trigger_ping.assert_awaited_once()
     assert manager.trigger_ping.await_args.args[1] == REFUSED
