@@ -9,6 +9,7 @@ without configured credentials.
 import json
 from typing import Any, cast
 
+from backend.copilot.context import get_current_sandbox, get_execution_context
 from backend.copilot.model import ChatSession
 from backend.copilot.providers import SUPPORTED_PROVIDERS, get_provider_auth_types
 from backend.copilot.tools.models import (
@@ -116,8 +117,8 @@ class ConnectIntegrationTool(BaseTool):
             "After the user connects the account, retry the operation. "
             "In E2B/cloud sandbox mode the token (GH_TOKEN/GITHUB_TOKEN) is "
             "automatically injected per-command in bash_exec — no manual export needed. "
-            "In local bubblewrap mode network is isolated so GitHub CLI commands "
-            "will still fail after connecting; inform the user of this limitation."
+            "In a network-isolated shell, skip GitHub sign-in and suggest "
+            "a Local PC or E2B instead."
         )
 
     @property
@@ -183,6 +184,25 @@ class ConnectIntegrationTool(BaseTool):
         """
         session_id = session.session_id if session else None
         provider = (provider or "").strip().lower()
+        # A turn without an attached executor uses the network-isolated shell.
+        # Connecting an account cannot enable git or gh there. GitHub blocks
+        # request their own credentials independently through run_capability.
+        if (
+            provider == "github"
+            and get_current_sandbox() is None
+            and get_execution_context()[1] is not None
+        ):
+            return ErrorResponse(
+                message=(
+                    "This shell has no network access, so signing in to GitHub "
+                    "won't let it reach your repository. Use a Local PC chat with "
+                    "GitHub access or ask your administrator to configure "
+                    "E2B_API_KEY for a cloud sandbox."
+                ),
+                error="sandbox_unavailable",
+                session_id=session_id,
+            )
+
         reason = (reason or "").strip()[:500]  # cap LLM-controlled text
         extra_scopes: list[str] = [
             str(s).strip() for s in (scopes or []) if str(s).strip()

@@ -1,7 +1,10 @@
 """Tests for ConnectIntegrationTool."""
 
+from unittest.mock import AsyncMock, Mock, patch
+
 import pytest
 
+from backend.copilot.context import set_execution_context
 from backend.copilot.model import ChatMessage
 
 from ._test_data import make_session
@@ -14,6 +17,39 @@ _TEST_USER_ID = "test-user-connect-integration"
 class TestConnectIntegrationTool:
     def _make_tool(self) -> ConnectIntegrationTool:
         return ConnectIntegrationTool()
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("expert_id", [None, "developer"])
+    async def test_isolated_shell_explains_github_before_setup(self, expert_id):
+        session = make_session(user_id=_TEST_USER_ID, expert_id=expert_id)
+        set_execution_context(_TEST_USER_ID, session, sandbox=None)
+        with patch(
+            "backend.copilot.tools.connect_integration.credentials_for_gaps",
+            AsyncMock(return_value=[]),
+        ) as credentials:
+            result = await self._make_tool()._execute(
+                user_id=_TEST_USER_ID, session=session, provider=" GitHub "
+            )
+        assert isinstance(result, ErrorResponse)
+        assert result.session_id == session.session_id
+        assert "network" in result.message
+        assert "Local PC" in result.message
+        assert "E2B_API_KEY" in result.message
+        credentials.assert_not_awaited()
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_attached_sandbox_can_still_connect_github(self):
+        session = make_session(user_id=_TEST_USER_ID)
+        set_execution_context(_TEST_USER_ID, session, sandbox=Mock())
+        with patch(
+            "backend.copilot.tools.connect_integration.credentials_for_gaps",
+            AsyncMock(return_value=[]),
+        ):
+            result = await self._make_tool()._execute(
+                user_id=_TEST_USER_ID, session=session, provider="github"
+            )
+        assert isinstance(result, SetupRequirementsResponse)
+        assert result.setup_info.agent_id == "connect_github"
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_unknown_provider_returns_error(self):

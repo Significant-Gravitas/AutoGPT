@@ -4355,6 +4355,25 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interview", [False, True])
+async def test_github_guidance_only_for_a_turn_with_a_shell(interview):
+    turn = await _run_baseline_turn(
+        _baseline_session("Clone a repository"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[
+            (f"{_BASELINE}.is_onboarding_interview", dict(return_value=interview)),
+            (
+                "backend.copilot.config.ChatConfig.active_e2b_api_key",
+                dict(new_callable=PropertyMock, return_value=None),
+            ),
+        ],
+    )
+    assert "gh auth status" not in turn.model_input()
+    assert ("E2B_API_KEY" in turn.model_input()) is not interview
+
+
+@pytest.mark.asyncio
 async def test_a_command_runs_with_the_turns_sandbox_bound():
     """A user skill's package is copied into the working directory the
     model's shell uses, so the command expands with the turn's sandbox bound
