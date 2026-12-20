@@ -856,6 +856,7 @@ test.describe("organizations journey: a new employee's onboarding", () => {
         await addMember(owner, { page: theirs, user: joined });
         const homeScopes = recordHomeScopes(theirs);
         const hires = recordPlanHires(theirs);
+        const companyRequests = trackOrgRequests(theirs, team);
 
         await theirs.goto("/onboarding");
         const shown = await walkThroughOnboarding(theirs);
@@ -884,6 +885,9 @@ test.describe("organizations journey: a new employee's onboarding", () => {
           await expertNames(await inOrg(theirs, personal)),
           "none of it should land in their personal organization",
         ).toEqual([]);
+        // Home's reads in the company's organization have been answered, the
+        // paywall's plan read among them, so a plan dialog would be up by now.
+        await companyRequests.settled();
         await expect(
           theirs.getByRole("dialog", { name: "Choose your plan" }),
           "Home should show no plan dialog",

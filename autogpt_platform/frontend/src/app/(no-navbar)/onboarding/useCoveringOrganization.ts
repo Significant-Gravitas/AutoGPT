@@ -22,11 +22,11 @@ export function useCoveringOrganization(
 ) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const asking = !!hasPayment && !!userID;
-  // An answer the read updated after the wizard mounted is fresh. Not
-  // `isFetchedAfterMount`: opening the covering organization switches the
-  // workspace, which remounts the page and resets every query, and the reset
-  // can land after the remounted page's read began counting, so it never
-  // reads as fetched again.
+  // An answer the read updated after the wizard mounted is fresh, judged by
+  // when it was updated. Opening the covering organization switches the
+  // workspace, which remounts the page and resets every query, and that reset
+  // can land after the remounted page's read has begun, so freshness can't
+  // rest on any per-mount flag the reset clears.
   const [mountedAt] = useState(Date.now);
   const query = useGetV2GetPersonalOrganizationContext({
     query: {
