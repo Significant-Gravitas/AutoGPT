@@ -562,16 +562,12 @@ async def get_request_context(
             include=include,
         )
     if org_member is None or org_member.status != "ACTIVE":
-        raise fastapi.HTTPException(
-            status_code=403, detail=NOT_AN_ACTIVE_MEMBER_DETAIL
-        )
+        raise fastapi.HTTPException(status_code=403, detail=NOT_AN_ACTIVE_MEMBER_DETAIL)
     # A soft-deleted org must not remain usable as request context —
     # delete_org keeps the row (deletedAt set) but memberships with it
     # no longer grant access.
     if org_member.Org is not None and org_member.Org.deletedAt is not None:
-        raise fastapi.HTTPException(
-            status_code=403, detail=ORGANIZATION_DELETED_DETAIL
-        )
+        raise fastapi.HTTPException(status_code=403, detail=ORGANIZATION_DELETED_DETAIL)
 
     is_org_owner = org_member.isOwner
     is_org_admin = org_member.isAdmin
