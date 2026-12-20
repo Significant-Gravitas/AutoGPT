@@ -28,8 +28,8 @@ const SECRET_WORDS = new Set([
   "verifier",
 ]);
 // An address is masked wherever it is, so only an exact `email` names one; a
-// collection's search and filter (useCollectionTable.ts) carry what its rows hold.
-const EXACT_SECRET_NAMES = new Set(["email", "search", "where"]);
+// collection's search, filter and drill-down link carry what its rows hold.
+const EXACT_SECRET_NAMES = new Set(["email", "filter", "search", "where"]);
 // Named like a secret, but public: a PKCE challenge, an error's code.
 const PUBLIC_NAMES = new Set([
   "code_challenge",

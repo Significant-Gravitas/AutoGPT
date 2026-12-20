@@ -1,6 +1,7 @@
 import type { StatsBlock } from "@/app/api/__generated__/models/statsBlock";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
+import NextLink from "next/link";
 import { type BlockTone, TEXT_TONE } from "../helpers";
 
 // A faint wash of the tone's colour from the top corner, so a good or bad
@@ -14,13 +15,21 @@ const TILE_TINT: Record<BlockTone, string> = {
 
 interface Props {
   block: StatsBlock;
+  /** Per number, the page listing the rows it counts. */
+  hrefs?: (string | null)[];
 }
 
-export function StatsBlockView({ block }: Props) {
+export function StatsBlockView({ block, hrefs }: Props) {
   return (
     <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
       {block.items.map((item, index) => {
         const tone = item.tone ?? "neutral";
+        const href = hrefs?.[index];
+        const value = (
+          <Text variant="h3" tabular className="break-words">
+            {item.value}
+          </Text>
+        );
         return (
           <div
             key={index}
@@ -40,9 +49,17 @@ export function StatsBlockView({ block }: Props) {
               </Text>
             </dt>
             <dd className="flex flex-col gap-0.5">
-              <Text variant="h3" tabular className="break-words">
-                {item.value}
-              </Text>
+              {href ? (
+                <NextLink
+                  href={href}
+                  aria-label={`See the rows behind ${item.label}`}
+                  className="w-fit rounded-sm hover:underline focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none"
+                >
+                  {value}
+                </NextLink>
+              ) : (
+                value
+              )}
               {item.change ? (
                 <Text
                   variant="small"
