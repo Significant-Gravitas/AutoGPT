@@ -193,11 +193,11 @@ Reddit offers no credential for CI, so none of this runs in Actions. `npx devvit
 Run these in `.github/community/reddit-app/`, signed in to Reddit as u/AutoGPT_Official in your browser.
 
 1. `pnpm install`, then `npx devvit login`.
-2. Create the app on Reddit from a throwaway copy. `devvit init`, and `devvit upload` of an app Reddit doesn't know yet, run `git init` and `npm install` and rewrite `package.json` in the folder they run in. So copy two files to an empty folder outside the repository and run `init` there:
+2. Create the app on Reddit from a throwaway copy. `devvit init`, and `devvit upload` of an app Reddit doesn't know yet, run `git init` and `npm install` and rewrite `package.json` in the folder they run in. So copy two files to an empty folder outside the repository and run `init --force` there. Without `--force`, `init` finds the name in `devvit.json`, says the app is already initialized and stops.
 
    ```sh
    mkdir /tmp/devvit-init && cp devvit.json package.json /tmp/devvit-init && cd /tmp/devvit-init
-   npx --yes devvit@0.15.7 init   # the devvit version in package.json
+   npx --yes devvit@0.15.7 init --force   # the devvit version in package.json
    ```
 
    The browser page it opens names the app. Keep `autogpt-official-bot`: the name is permanent, and it is the account that posts. If Reddit says it's taken, stop and ask the team before picking another. If Reddit asks you to accept its developer terms, accept them; the CLI's own link for that is developers.reddit.com/create-account. Then delete the copy.
