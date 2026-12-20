@@ -1,7 +1,7 @@
 """``get_platform_info`` tells each caller the plan that applies where it asks,
-end to end: the MCP server's own tool handler with a real key, verified as the
-MCP mount verifies one, and Otto's call of the same tool in a real chat, for an
-account and its organizations in Postgres, with payments on.
+end to end: an MCP client over HTTP through the MCP mount with a real key, and
+Otto's call of the same tool in a real chat, for an account and its
+organizations in Postgres, with payments on.
 
 An MCP client's model answers to its own instructions, so it gets the facts
 alone; Otto gets them followed by its guidance. In a team organization the
@@ -12,17 +12,14 @@ a plan of that name.
 import json
 from collections.abc import AsyncIterator
 
+import httpx2
 import pytest
 import pytest_asyncio
-import pytest_mock
 from mcp.client import Client
+from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel
 
-from backend.api.external.v2.mcp_server import (
-    ExternalAPITokenVerifier,
-    TenantedAccessToken,
-    create_mcp_server,
-)
+from backend.api.external.v2.mcp_server import MCPMount
 from backend.api.features.orgs.team_plan_test_support import (
     Account,
     Plan,
@@ -92,29 +89,31 @@ async def world() -> AsyncIterator[World]:
 
 @pytest.mark.parametrize("where", list(FACTS))
 async def test_an_mcp_client_never_gets_ottos_guidance(
-    world: World,
-    mocker: pytest_mock.MockerFixture,
-    real_entitlement: None,
-    set_platform_payment,
-    where: str,
+    world: World, real_entitlement: None, set_platform_payment, where: str
 ):
-    """In every organization its key acts in. Where the organization has no
-    plan, MCP asks for one before any tool runs."""
+    """In every organization its key acts in, over HTTP. Where the
+    organization has no plan, MCP asks for one before any tool runs."""
     set_platform_payment(True)
-    token = await ExternalAPITokenVerifier().verify_token(
-        await make_key(world.account.user_id, world.orgs[where], world.teams[where])
-    )
-    assert isinstance(token, TenantedAccessToken)
-    mocker.patch(
-        "backend.api.external.v2.mcp_server.get_access_token", return_value=token
-    )
+    key = await make_key(world.account.user_id, world.orgs[where], world.teams[where])
+    mount = MCPMount()
 
-    async with Client(create_mcp_server()) as client:
+    async with (
+        mount.running(),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mount),
+            headers={"Authorization": f"Bearer {key}"},
+        ) as http,
+        Client(
+            streamable_http_client("https://mcp.agpt.co/", http_client=http)
+        ) as client,
+    ):
         reply = await client.call_tool("get_platform_info", {"topic": "subscription"})
 
     text = "\n".join(block.text for block in reply.content)
     for phrase in GUIDANCE:
-        assert phrase.lower() not in text.lower(), text
+        assert (
+            phrase.lower() not in text.lower()
+        ), f"An MCP client's model gets the facts alone, never Otto's guidance: {text}"
     if where == "team org without a plan":
         assert reply.is_error, text
         assert "needs an active plan" in text, text
