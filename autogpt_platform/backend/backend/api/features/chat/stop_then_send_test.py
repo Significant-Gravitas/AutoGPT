@@ -625,7 +625,6 @@ def _stub_boundaries(mocker: pytest_mock.MockerFixture, user_id: str) -> _World:
         mocker.patch.object(chat_routes, name, new=AsyncMock(return_value=session))
     for name in (
         "enforce_model_entitlement",
-        "enforce_payment_paywall",
         "enforce_platform_allowance",
         "record_card_decisions",
         "cancel_background_subtasks",

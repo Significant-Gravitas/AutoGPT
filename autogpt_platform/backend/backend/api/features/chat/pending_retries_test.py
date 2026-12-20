@@ -62,7 +62,6 @@ async def pending_client(
     monkeypatch.setattr(
         routes, "chat_message_has_assistant_reply", AsyncMock(return_value=None)
     )
-    monkeypatch.setattr(routes, "enforce_payment_paywall", AsyncMock())
     monkeypatch.setattr(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
         AsyncMock(),
