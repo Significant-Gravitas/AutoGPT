@@ -18,8 +18,14 @@ MAX_FAILED_STARTS = 5
 GIVE_UP_AFTER = timedelta(days=1)
 MAX_RULE_INPUTS = 6
 MAX_RULE_VALUE_CHARS = 200
+# A date rule runs this many days before (negative) or after the date, at most.
+MAX_RULE_DAYS = 365
+# Date rules are checked once a day from this local hour, the briefing's.
+DATE_RULE_HOUR = 7
+# Mornings a date pass missed are caught up this many days back, at most.
+DATE_CATCH_UP_DAYS = 2
 
-RuleEvent = Literal["row_added", "field_changed", "field_set_to"]
+RuleEvent = Literal["row_added", "field_changed", "field_set_to", "date_reached"]
 RuleValue = str | float | bool
 FireStatus = Literal["claimed", "started", "failed"]
 InputSource = Annotated[str, Field(min_length=1, max_length=121)]
@@ -32,6 +38,8 @@ class RuleSpec(BaseModel):
     event: RuleEvent
     field: str | None = None
     value: RuleValue | None = None
+    # date_reached only: days after the date the rule runs, negative for before.
+    days: int | None = Field(default=None, ge=-MAX_RULE_DAYS, le=MAX_RULE_DAYS)
     workflow: str = Field(min_length=1)
     inputs: dict[str, InputSource] = Field(
         default_factory=dict, max_length=MAX_RULE_INPUTS
@@ -75,6 +83,7 @@ class CollectionRuleInfo(BaseModel):
     event: RuleEvent
     field: str | None = None
     value: RuleValue | None = None
+    days: int | None = None
     library_agent_id: str
     workflow_name: str
     inputs: dict[str, str]
