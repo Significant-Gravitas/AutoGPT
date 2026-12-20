@@ -79,6 +79,7 @@ from backend.data.graph import (
     validate_graph_execution_permissions,
 )
 from backend.data.model import CredentialsFieldInfo, SchemaField
+from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import DEFAULT_USER_ID
 from backend.usecases.sample import create_test_user
 from backend.util.exceptions import (
@@ -1365,9 +1366,12 @@ async def _in_library_from_the_marketplace(graph: GraphModel, user_id: str) -> N
             "submissionStatus": SubmissionStatus.APPROVED,
         }
     )
+    # In the user's own library: their personal organization's default team.
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     await LibraryAgent.prisma().create(
         data={
-            "organizationId": "org-test",
+            "organizationId": organization_id,
+            "teamId": team_id,
             "userId": user_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
@@ -3658,7 +3662,10 @@ async def test_get_graph_settings_resolves_against_the_running_version(
             )
 
         settings = await get_graph_settings(
-            user_id=user_id, graph_id=graph_id, graph_version=running_version
+            user_id=user_id,
+            graph_id=graph_id,
+            graph_version=running_version,
+            organization_id="org-test",
         )
 
         assert settings.builder_chat_session_id == expected_session_id
@@ -5075,7 +5082,9 @@ async def test_a_graph_ids_owner_is_the_owner_of_its_first_version(
     owned = await db_create_graph(_graph("owned"), owner.id)
     await AgentGraph.prisma().create(
         data={
-            "organizationId": "org-test",
+            # In the first version's workspace, as every version of a graph is.
+            "organizationId": owned.organization_id,
+            "teamId": owned.team_id,
             "id": owned.id,
             "version": 2,
             "name": "owned",
