@@ -15,11 +15,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import pytest_mock
 from autogpt_libs.auth.models import RequestContext
+from prisma.enums import SubscriptionTier
 
 from backend.api.features.chat import continuation as continuation_routes
 from backend.api.features.chat import routes as chat_routes
 from backend.data import entitlement
 from backend.data.entitlement import paywall_message
+from backend.data.pro_activation import UsageActivationState
 from backend.util.exceptions import UserPaywalledError
 
 EntryPoint = Callable[[pytest_mock.MockerFixture, str, str], Awaitable[object]]
@@ -167,6 +169,7 @@ async def test_a_chat_in_a_personal_org_needs_no_plan(
 )
 async def test_an_experts_new_chat_answers_for_the_experts_organization(
     mocker: pytest_mock.MockerFixture,
+    real_entitlement: None,
     ended_org_plan: str,
     test_user_id: str,
     experts_org: str,
@@ -174,9 +177,32 @@ async def test_an_experts_new_chat_answers_for_the_experts_organization(
     refused: bool,
 ):
     """An expert's chat runs in the organization the expert was hired into,
-    whichever is open: that organization's plan decides."""
+    whichever is open: that organization's plan decides. On the platform's
+    models that is the paywall's own check, run for real here, with the
+    person's own plan active; a refusal names the expert's organization,
+    which isn't the one open."""
     experts_org = ended_org_plan if experts_org == "ended" else experts_org
     open_org = ended_org_plan if open_org == "ended" else open_org
+    mocker.patch.object(
+        entitlement,
+        "org_plan_db",
+        return_value=SimpleNamespace(
+            query_active_membership=AsyncMock(return_value=True),
+            query_renewal_role=AsyncMock(return_value="member"),
+            query_owner_display_name=AsyncMock(return_value=None),
+            query_org_name=AsyncMock(return_value="Lumen Labs"),
+        ),
+    )
+    mocker.patch(
+        "backend.copilot.usage_activation.pro_activation_db",
+        return_value=SimpleNamespace(
+            get_usage_activation_state=AsyncMock(
+                return_value=UsageActivationState(
+                    user_id=test_user_id, tier=SubscriptionTier.PRO, ready=True
+                )
+            )
+        ),
+    )
     mocker.patch.object(
         chat_routes,
         "_new_session_expert",
@@ -196,9 +222,16 @@ async def test_an_experts_new_chat_answers_for_the_experts_organization(
         expert_id="3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     )
 
-    with pytest.raises(UserPaywalledError if refused else _PastTheGate):
+    with pytest.raises(UserPaywalledError if refused else _PastTheGate) as entered:
         await chat_routes.create_session(
             user_id=test_user_id, ctx=_context(test_user_id, open_org), request=request
+        )
+
+    if refused:
+        assert str(entered.value) == (
+            "Lumen Labs's plan has ended, so you can't start chats until it's "
+            "renewed. Its workflows and chats stay open to read. Ask its owner "
+            "to renew it."
         )
 
 
