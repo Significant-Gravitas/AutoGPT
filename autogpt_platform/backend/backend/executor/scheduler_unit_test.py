@@ -72,6 +72,7 @@ from backend.executor.scheduler import (
     execute_nightly_batch_sync,
     execute_skill_learning_sync,
     reconcile_memory_scope_crons,
+    reconcile_paid_top_ups,
     reconcile_stripe_tiers,
     refresh_near_expiry_credentials,
     send_trial_last_calls,
@@ -2021,6 +2022,23 @@ def test_reconcile_stripe_tiers_job_registered_with_interval_and_single_instance
     assert call.kwargs["seconds"] == 6 * 3600
 
 
+def test_paid_top_up_job_registered_on_its_interval_setting_and_single_instance(
+    monkeypatch,
+):
+    """The job that finishes paid top-ups left inactive runs every
+    ``stripe_top_up_reconcile_interval_minutes``, one run at a time."""
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.config.stripe_top_up_reconcile_interval_minutes", 7
+    )
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    [call] = [c for c in calls if c.args and c.args[0] is reconcile_paid_top_ups]
+    assert call.kwargs["id"] == "reconcile_paid_top_ups"
+    assert call.kwargs["trigger"] == "interval"
+    assert call.kwargs["max_instances"] == 1
+    assert call.kwargs["minutes"] == 7
+
+
 def test_trial_last_call_pass_registered_hourly_and_single_instance(monkeypatch):
     """The last-call notice window is seven hours wide, so an hourly pass
     reaches every canceled trial inside it at least once."""
@@ -2944,6 +2962,57 @@ async def test_a_switched_off_routine_does_not_fire_and_its_job_is_removed():
 
 
 @pytest.mark.asyncio
+async def test_a_job_whose_routine_was_deleted_does_not_fire_and_removes_itself():
+    """A switch-off that could not delete a job leaves it off the row, so the
+    routine's later delete misses it. Firing with no row would run the work
+    the owner removed, so the job goes instead."""
+    args = _args(routine_id="routine-1")
+    schedule_turn = AsyncMock()
+    unschedule = AsyncMock()
+    db = MagicMock()
+    db.get_routine = AsyncMock(return_value=None)
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}._best_effort_unschedule", unschedule),
+    ):
+        await _execute_copilot_turn(**args.model_dump())
+
+    schedule_turn.assert_not_awaited()
+    unschedule.assert_awaited_once()
+    assert unschedule.call_args.args == (args.schedule_id, args.user_id)
+
+
+@pytest.mark.asyncio
+async def test_a_routine_that_cannot_be_looked_up_still_fires():
+    """Only a lookup that answers "no such routine" stops the job; one that
+    fails falls back to a muted turn, as before."""
+    args = _args(routine_id="routine-1")
+    schedule_turn = AsyncMock()
+    unschedule = AsyncMock()
+    db = MagicMock()
+    db.get_routine = AsyncMock(side_effect=RuntimeError("db down"))
+    session = MagicMock(
+        archived_at=None,
+        session_id="session-1",
+        expert_id=None,
+        metadata=MagicMock(llm_auth_provider=None, llm_credential_id=None),
+    )
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}._best_effort_unschedule", unschedule),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+    ):
+        await _execute_copilot_turn(**args.model_dump())
+
+    schedule_turn.assert_awaited_once()
+    unschedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_switched_on_routine_still_fires():
     """The guard above must not be the thing that stops every routine."""
     args = _args(routine_id="routine-1")
@@ -3192,7 +3261,10 @@ async def test_a_one_shot_still_over_its_limit_after_waiting_is_dropped(
         owner_gate, datetime.now(tz=timezone.utc) + timedelta(hours=3)
     )
     scheduler_client = AsyncMock()
-    store = MagicMock(get_routine=AsyncMock(return_value=None))
+    routine = ExpertRoutine(
+        id="routine-1", title="check CI", prompt="Check CI.", enabled=True
+    )
+    store = MagicMock(get_routine=AsyncMock(return_value=routine))
     store.mark_routine_unscheduled = AsyncMock()
     with (
         patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=scheduler_client),

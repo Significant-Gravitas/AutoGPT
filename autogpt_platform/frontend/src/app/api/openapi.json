@@ -4003,6 +4003,9 @@
           "422": {
             "description": "Invalid request, or detail `email_undeliverable`: the mail provider won't deliver to this address"
           },
+          "429": {
+            "description": "Too many emails to this address, or in total"
+          },
           "503": {
             "description": "Service-token verification is not configured"
           }
@@ -4123,6 +4126,20 @@
         "tags": ["v1", "auth"],
         "summary": "Get or create user",
         "operationId": "postV1Get or create user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  { "$ref": "#/components/schemas/CookieConsentReport" },
+                  { "type": "null" }
+                ],
+                "title": "Cookie Consent",
+                "description": "The signing-in browser's Cookiebot answer, if it has one"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -4136,6 +4153,14 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
           }
         },
         "security": [{ "HTTPBearerJWT": [] }]
@@ -4166,6 +4191,37 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/auth/user/cookie-consent": {
+      "post": {
+        "tags": ["v1", "auth"],
+        "summary": "Record cookie consent",
+        "description": "Record the signed-in browser's Cookiebot marketing answer, which the\nPostHog person carries as `marketing_consent`.",
+        "operationId": "postV1Record cookie consent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CookieConsentReport" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -4926,6 +4982,7 @@
                       "$ref": "#/components/schemas/SetupRequirementsResponse"
                     },
                     { "$ref": "#/components/schemas/ExecutionStartedResponse" },
+                    { "$ref": "#/components/schemas/ScheduleCreatedResponse" },
                     { "$ref": "#/components/schemas/NeedLoginResponse" },
                     { "$ref": "#/components/schemas/ErrorResponse" },
                     {
@@ -5210,7 +5267,7 @@
       "delete": {
         "tags": ["v2", "chat", "chat"],
         "summary": "Delete Session",
-        "description": "Delete a chat session.\n\nPermanently removes a chat session and all its messages.\nOnly the owner can delete their sessions.\n\nArgs:\n    session_id: The session ID to delete.\n    user_id: The authenticated user's ID.\n\nReturns:\n    204 No Content on success.\n\nRaises:\n    HTTPException: 404 if session not found or not owned by user.",
+        "description": "Delete a chat session.\n\nPermanently removes a chat session and all its messages, stopping its\nrunning or queued task first, as ``POST /sessions/{id}/cancel`` does.\nOnly the owner can delete their sessions.\n\nArgs:\n    session_id: The session ID to delete.\n    user_id: The authenticated user's ID.\n\nReturns:\n    204 No Content on success.\n\nRaises:\n    HTTPException: 404 if session not found or not owned by user.\n    HTTPException: 409 if the session's task could not be stopped.",
         "operationId": "deleteV2DeleteSession",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -5227,6 +5284,7 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "404": { "description": "Session not found or access denied" },
+          "409": { "description": "The session's task could not be stopped" },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -8208,7 +8266,7 @@
       "get": {
         "tags": ["v1"],
         "summary": "Open Desktop Preview",
-        "description": "Redirect the desktop's owner to its live stream.\n\nThe stream URL carries the desktop's password, so it is only ever\ndisclosed here, to the user the token was issued to, and marked\n``no-store`` so no cache or referrer keeps a copy.",
+        "description": "Redirect the desktop's owner to its live stream.\n\nThe stream URL carries the desktop's password, so it is only ever\ndisclosed here, to the user the token was issued to, and marked\n``no-store`` so no cache or referrer keeps a copy.  A link whose stream\nhas stopped goes to a page saying so instead: its URL would wake the\npaused box with nothing to show.",
         "operationId": "getV1OpenDesktopPreview",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -9296,6 +9354,54 @@
         }
       }
     },
+    "/api/experts/{expert_id}/budget/reset": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Reset Expert Budget Window",
+        "description": "Restart one spend window's counter; the weekly one also lifts a pause\nthe weekly budget caused. Billing is unaffected.",
+        "operationId": "reset_expert_budget_window",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertBudgetReset" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Expert" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": { "description": "Could not reach the spend counter" }
+        }
+      }
+    },
     "/api/experts/{expert_id}/computer": {
       "get": {
         "tags": ["v2", "experts", "experts", "private"],
@@ -9750,6 +9856,232 @@
         }
       }
     },
+    "/api/experts/{expert_id}/routines": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "List Expert Routines",
+        "description": "Every routine the expert has, switched on or off.",
+        "operationId": "list_expert_routines",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/ExpertRoutine" },
+                  "title": "Response List Expert Routines"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}": {
+      "delete": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Delete Expert Routine",
+        "operationId": "delete_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": {
+            "description": "It was not removed; it is safe to try again"
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/disable": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Disable Expert Routine",
+        "description": "Switch a routine off, keeping it to switch back on later.",
+        "operationId": "disable_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExpertRoutine" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/enable": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Enable Expert Routine",
+        "description": "Switch a routine back on as it was last set up.",
+        "operationId": "enable_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExpertRoutine" }
+              }
+            }
+          },
+          "400": {
+            "description": "It can't run as it stands, e.g. a past time"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "409": { "description": "It has questions to answer first, in chat" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/routines/{routine_id}/runs": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "List Expert Routine Runs",
+        "description": "The routine's latest runs, newest first, each running, succeeded or\nfailed, with why it failed.",
+        "operationId": "list_expert_routine_runs",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/RoutineRun" },
+                  "title": "Response List Expert Routine Runs"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or routine not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/experts/{expert_id}/runs": {
       "get": {
         "tags": ["v2", "experts", "experts", "private"],
@@ -9828,6 +10160,9 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
+          },
+          "503": {
+            "description": "Could not reset the spend counters; the expert is still paused and it is safe to retry"
           }
         }
       }
@@ -11914,6 +12249,17 @@
               ],
               "title": "Set to native when the mobile app starts the sign-in"
             }
+          },
+          {
+            "name": "server",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "title": "The account's server, for a provider whose sign-in lives on it",
+              "description": "Required by a provider with one server per account, such as Zendesk (yourcompany.zendesk.com, or just yourcompany), and refused by every other. An upgrade (credential_id) signs in to its credential's own server."
+            },
+            "description": "Required by a provider with one server per account, such as Zendesk (yourcompany.zendesk.com, or just yourcompany), and refused by every other. An upgrade (credential_id) signs in to its credential's own server."
           }
         ],
         "responses": {
@@ -22748,6 +23094,10 @@
             "type": "integer",
             "title": "Total Executions",
             "default": 0
+          },
+          "check_after_seconds": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Check After Seconds"
           }
         },
         "type": "object",
@@ -23297,11 +23647,6 @@
             "title": "Has Human In The Loop",
             "readOnly": true
           },
-          "has_sensitive_action": {
-            "type": "boolean",
-            "title": "Has Sensitive Action",
-            "readOnly": true
-          },
           "trigger_setup_info": {
             "anyOf": [
               { "$ref": "#/components/schemas/GraphTriggerInfo" },
@@ -23318,7 +23663,6 @@
           "output_schema",
           "has_external_trigger",
           "has_human_in_the_loop",
-          "has_sensitive_action",
           "trigger_setup_info"
         ],
         "title": "BaseGraph",
@@ -23909,6 +24253,7 @@
           },
           "part_index": {
             "type": "integer",
+            "exclusiveMaximum": 4800.0,
             "minimum": 0.0,
             "title": "Part Index"
           },
@@ -25416,6 +25761,27 @@
         "type": "object",
         "required": ["turn_id"],
         "title": "ContinueSessionResponse"
+      },
+      "CookieConsentReport": {
+        "properties": {
+          "marketing": {
+            "type": "boolean",
+            "title": "Marketing",
+            "description": "Whether the answer allows marketing cookies"
+          },
+          "answered_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Answered At",
+            "description": "When the visitor gave the answer (Cookiebot's `utc`); none when Cookiebot answered for them"
+          }
+        },
+        "type": "object",
+        "required": ["marketing"],
+        "title": "CookieConsentReport",
+        "description": "The browser's Cookiebot answer for marketing cookies."
       },
       "CopilotPermissions": {
         "properties": {
@@ -28584,7 +28950,7 @@
         "type": "object",
         "required": ["message", "execution_id", "graph_id", "graph_name"],
         "title": "ExecutionStartedResponse",
-        "description": "Response for run/schedule actions."
+        "description": "Response for a run that started.\n\nChats saved before schedules got their own reply also hold this shape with\n`status` \"SCHEDULED\" and the schedule's id in `execution_id`; readers of\nsaved messages still treat those as schedules."
       },
       "ExecutorMachine": {
         "properties": {
@@ -28829,6 +29195,38 @@
             "title": "Weekly Spend",
             "default": 0
           },
+          "daily_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Daily Budget"
+          },
+          "daily_spend": {
+            "type": "integer",
+            "title": "Daily Spend",
+            "default": 0
+          },
+          "daily_resets_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Daily Resets At"
+          },
+          "five_hour_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Five Hour Budget"
+          },
+          "five_hour_spend": {
+            "type": "integer",
+            "title": "Five Hour Spend",
+            "default": 0
+          },
+          "five_hour_resets_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Resets At"
+          },
           "schedules_paused_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -29025,6 +29423,19 @@
         "title": "ExpertAvatarUpdate",
         "description": "Swap an expert's picture. ``None`` clears it back to the generated marble."
       },
+      "ExpertBudgetReset": {
+        "properties": {
+          "window": {
+            "type": "string",
+            "enum": ["week", "day", "fivehour"],
+            "title": "Window"
+          }
+        },
+        "type": "object",
+        "required": ["window"],
+        "title": "ExpertBudgetReset",
+        "description": "Restart one spend window's counter. Billing is unaffected."
+      },
       "ExpertBudgetUpdate": {
         "properties": {
           "weekly_budget": {
@@ -29033,11 +29444,25 @@
               { "type": "null" }
             ],
             "title": "Weekly Budget"
+          },
+          "daily_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Daily Budget"
+          },
+          "five_hour_budget": {
+            "anyOf": [
+              { "type": "integer", "maximum": 1000000.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Budget"
           }
         },
         "type": "object",
         "title": "ExpertBudgetUpdate",
-        "description": "Set an expert's weekly spend cap in credits (100 = $1).\n\n``None`` falls back to the platform default; ``0`` disables the cap."
+        "description": "Set an expert's spend caps in credits (100 = $1).\n\nOnly the fields in the request change; omitted ones keep their value.\n``weekly_budget``: ``None`` falls back to the platform default, ``0``\ndisables the cap. ``daily_budget`` and ``five_hour_budget`` are optional\nextra caps: ``None`` or ``0`` removes them."
       },
       "ExpertBundledSkill": {
         "properties": {
@@ -29312,6 +29737,81 @@
         ],
         "title": "ExpertResetResult",
         "description": "What one reset did."
+      },
+      "ExpertRoutine": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "expert_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Expert Id"
+          },
+          "key": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Key"
+          },
+          "title": { "type": "string", "title": "Title" },
+          "prompt": { "type": "string", "title": "Prompt" },
+          "crons": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Crons",
+            "default": []
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At"
+          },
+          "asks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Asks",
+            "default": []
+          },
+          "session_mode": {
+            "type": "string",
+            "title": "Session Mode",
+            "default": "THREAD"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "TEMPLATE"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "customized": {
+            "type": "boolean",
+            "title": "Customized",
+            "default": false
+          },
+          "grants_credentials": {
+            "type": "boolean",
+            "title": "Grants Credentials",
+            "default": false
+          },
+          "credential_pins": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CredentialPin"
+            },
+            "type": "object",
+            "title": "Credential Pins",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "required": ["id", "title", "prompt"],
+        "title": "ExpertRoutine",
+        "description": "Standing work done unattended, as the API and the fire path see it.\n\nA template's row is a proposal; a hire's row is that proposal until\nsomebody switches it on. A row the owner dictated is neither — it is\nalready theirs."
       },
       "ExpertRun": {
         "properties": {
@@ -29630,6 +30130,38 @@
             "type": "integer",
             "title": "Weekly Spend",
             "default": 0
+          },
+          "daily_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Daily Budget"
+          },
+          "daily_spend": {
+            "type": "integer",
+            "title": "Daily Spend",
+            "default": 0
+          },
+          "daily_resets_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Daily Resets At"
+          },
+          "five_hour_budget": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Five Hour Budget"
+          },
+          "five_hour_spend": {
+            "type": "integer",
+            "title": "Five Hour Spend",
+            "default": 0
+          },
+          "five_hour_resets_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Five Hour Resets At"
           },
           "schedules_paused_at": {
             "anyOf": [
@@ -31110,11 +31642,6 @@
             "title": "Has Human In The Loop",
             "readOnly": true
           },
-          "has_sensitive_action": {
-            "type": "boolean",
-            "title": "Has Sensitive Action",
-            "readOnly": true
-          },
           "trigger_setup_info": {
             "anyOf": [
               { "$ref": "#/components/schemas/GraphTriggerInfo" },
@@ -31139,7 +31666,6 @@
           "output_schema",
           "has_external_trigger",
           "has_human_in_the_loop",
-          "has_sensitive_action",
           "trigger_setup_info",
           "credentials_input_schema"
         ],
@@ -31209,11 +31735,6 @@
             "title": "Has Human In The Loop",
             "readOnly": true
           },
-          "has_sensitive_action": {
-            "type": "boolean",
-            "title": "Has Sensitive Action",
-            "readOnly": true
-          },
           "trigger_setup_info": {
             "anyOf": [
               { "$ref": "#/components/schemas/GraphTriggerInfo" },
@@ -31238,7 +31759,6 @@
           "output_schema",
           "has_external_trigger",
           "has_human_in_the_loop",
-          "has_sensitive_action",
           "trigger_setup_info",
           "credentials_input_schema"
         ],
@@ -31306,11 +31826,6 @@
             "type": "boolean",
             "title": "Human In The Loop Safe Mode",
             "default": true
-          },
-          "sensitive_action_safe_mode": {
-            "type": "boolean",
-            "title": "Sensitive Action Safe Mode",
-            "default": false
           },
           "builder_chat_session_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -32758,11 +33273,6 @@
             "title": "Has Human In The Loop",
             "description": "Whether the agent has human-in-the-loop blocks"
           },
-          "has_sensitive_action": {
-            "type": "boolean",
-            "title": "Has Sensitive Action",
-            "description": "Whether the agent has sensitive action blocks"
-          },
           "trigger_setup_info": {
             "anyOf": [
               { "$ref": "#/components/schemas/GraphTriggerInfo" },
@@ -32867,7 +33377,6 @@
           "credentials_input_schema",
           "has_external_trigger",
           "has_human_in_the_loop",
-          "has_sensitive_action",
           "new_output",
           "can_access_graph",
           "is_latest_version",
@@ -38509,6 +39018,39 @@
         "required": ["store_listing_version_id", "is_approved", "comments"],
         "title": "ReviewSubmissionRequest"
       },
+      "RoutineRun": {
+        "properties": {
+          "turn_id": { "type": "string", "title": "Turn Id" },
+          "status": {
+            "type": "string",
+            "enum": ["running", "succeeded", "failed"],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Reason"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ended At"
+          }
+        },
+        "type": "object",
+        "required": ["turn_id", "status", "started_at"],
+        "title": "RoutineRun"
+      },
       "RunningExecutionDetail": {
         "properties": {
           "execution_id": { "type": "string", "title": "Execution Id" },
@@ -38625,6 +39167,63 @@
         "required": ["success", "message"],
         "title": "ScheduleCleanupResponse",
         "description": "Response model for schedule cleanup operations"
+      },
+      "ScheduleCreatedResponse": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ResponseType",
+            "default": "schedule_created"
+          },
+          "message": { "type": "string", "title": "Message" },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "schedule_id": { "type": "string", "title": "Schedule Id" },
+          "next_run_time": { "type": "string", "title": "Next Run Time" },
+          "is_recurring": { "type": "boolean", "title": "Is Recurring" },
+          "already_scheduled": {
+            "type": "boolean",
+            "title": "Already Scheduled",
+            "default": false
+          },
+          "name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Name"
+          },
+          "cron": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Cron"
+          },
+          "timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Timezone"
+          },
+          "graph_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Graph Id"
+          },
+          "graph_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Graph Name"
+          },
+          "library_agent_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Id"
+          },
+          "library_agent_link": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Library Agent Link"
+          },
+          "saved_preset_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Saved Preset Id"
+          }
+        },
+        "type": "object",
+        "required": ["message", "schedule_id", "next_run_time", "is_recurring"],
+        "title": "ScheduleCreatedResponse",
+        "description": "A schedule set up, or found already set up: a chat follow-up, or a\nworkflow's runs."
       },
       "ScheduleCreationRequest": {
         "properties": {
@@ -40286,6 +40885,12 @@
             "type": "integer",
             "title": "Stopped Count",
             "default": 0
+          },
+          "still_stopping": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Still Stopping",
+            "default": []
           },
           "message": { "type": "string", "title": "Message" }
         },
@@ -45024,6 +45629,14 @@
           "expert_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Id"
+          },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "session_title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Title"
           },
           "is_internal": {
             "type": "boolean",

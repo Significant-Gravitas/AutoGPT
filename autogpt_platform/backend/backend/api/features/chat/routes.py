@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.chat.local_create_lock import client_named_local_create
 from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
@@ -71,6 +72,7 @@ from backend.copilot.credential_selection import (
     remember_selection,
 )
 from backend.copilot.db import (
+    PaginatedMessages,
     chat_message_has_assistant_reply,
     get_chat_messages_paginated,
 )
@@ -152,15 +154,9 @@ from backend.copilot.rate_limit import (
     RateLimitExceeded,
     RateLimitUnavailable,
     acquire_reset_lock,
-    check_rate_limit,
-    enforce_payment_paywall,
     get_daily_reset_count,
-    get_global_rate_limits,
-    get_usage_status,
     increment_daily_reset_count,
-    is_user_paywalled,
     release_reset_lock,
-    reset_daily_usage,
 )
 from backend.copilot.reply_timing import is_answer_text, is_model_output
 from backend.copilot.response_model import (
@@ -229,6 +225,7 @@ from backend.copilot.tools.models import (
     MemoryStoreResponse,
     NeedLoginResponse,
     NoResultsResponse,
+    ScheduleCreatedResponse,
     SetupRequirementsResponse,
     SuggestedGoalResponse,
     TaskDecompositionResponse,
@@ -247,6 +244,13 @@ from backend.copilot.transports import (
 from backend.copilot.trial_reads import sharing_trial_reads
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import background_task_db
+from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
+from backend.data.entitlement_limits import (
+    check_rate_limit,
+    get_global_rate_limits,
+    get_usage_status,
+    reset_daily_usage,
+)
 from backend.data.redis_client import get_redis_async
 from backend.data.understanding import get_business_understanding
 from backend.data.workspace import build_files_block
@@ -1444,8 +1448,13 @@ async def create_session(
         raise route
     llm_auth_provider, llm_credential_id = route
 
-    if llm_auth_provider == "platform":
-        await enforce_payment_paywall(user_id)
+    await admit_chat_turn(
+        user_id,
+        None,
+        route=llm_auth_provider,
+        action="start chats",
+        expert=expert is not None,
+    )
 
     logger.info(
         f"Creating session with user_id: "
@@ -1637,7 +1646,10 @@ async def start_session_desktop(
     "/sessions/{session_id}",
     dependencies=[Security(auth.requires_user)],
     status_code=204,
-    responses={404: {"description": "Session not found or access denied"}},
+    responses={
+        404: {"description": "Session not found or access denied"},
+        409: {"description": "The session's task could not be stopped"},
+    },
 )
 async def delete_session(
     session_id: str,
@@ -1647,7 +1659,8 @@ async def delete_session(
     """
     Delete a chat session.
 
-    Permanently removes a chat session and all its messages.
+    Permanently removes a chat session and all its messages, stopping its
+    running or queued task first, as ``POST /sessions/{id}/cancel`` does.
     Only the owner can delete their sessions.
 
     Args:
@@ -1659,6 +1672,7 @@ async def delete_session(
 
     Raises:
         HTTPException: 404 if session not found or not owned by user.
+        HTTPException: 409 if the session's task could not be stopped.
     """
     session_metadata = await get_chat_session_metadata(session_id, user_id)
     if session_metadata is None:
@@ -1666,10 +1680,18 @@ async def delete_session(
             status_code=404,
             detail=f"Session {session_id} not found or access denied",
         )
+    if session_metadata.chat_status != CHAT_STATUS_IDLE:
+        stop = await cancel_session_task(session_id, user_id)
+        # Completed without the executor's word; it may still be writing to the chat.
+        if stop.reason == "cancel_published_not_confirmed":
+            raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
 
     deleted = await delete_chat_session(session_id, user_id, organization_id=ctx.org_id)
 
     if not deleted:
+        current = await get_chat_session_metadata(session_id, user_id)
+        if current is not None and current.chat_status != CHAT_STATUS_IDLE:
+            raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
         raise HTTPException(
             status_code=404,
             detail=f"Session {session_id} not found or access denied",
@@ -1977,10 +1999,6 @@ async def get_session(
     if page.session.archived_at is not None:
         raise await chat_removed_error(page.session)
 
-    messages = [
-        _strip_injected_context(message.model_dump()) for message in page.messages
-    ]
-
     # Only check active stream on initial load (not on "load more" requests)
     active_stream_info = None
     background = BackgroundSessionState()
@@ -1990,6 +2008,10 @@ async def get_session(
             background_task_db().get_session_background_state(session_id, user_id),
         )
         if active_session:
+            if active_session.checkpoint:
+                page = await _with_checkpointed_rows(
+                    page, active_session.checkpoint, user_id, ctx.org_id
+                )
             active_stream_info = ActiveStreamInfo(
                 turn_id=active_session.turn_id,
                 last_message_id=last_message_id,
@@ -2003,6 +2025,10 @@ async def get_session(
             # cleanup so an in-flight ``dispatch_turn`` isn't stomped.
             if await _try_release_orphan_running(session_id, user_id):
                 page.session.chat_status = CHAT_STATUS_IDLE
+
+    messages = [
+        _strip_injected_context(message.model_dump()) for message in page.messages
+    ]
 
     # Skip session metadata on "load more" — frontend only needs messages
     if before_sequence is not None:
@@ -2040,6 +2066,48 @@ async def get_session(
         expert_id=page.session.expert_id,
         background_outcome=background.outcome,
         background_pending=background.pending,
+    )
+
+
+async def _with_checkpointed_rows(
+    page: PaginatedMessages,
+    checkpoint: stream_registry.TurnCheckpoint,
+    user_id: str,
+    organization_id: str | None,
+) -> PaginatedMessages:
+    """Widen ``page`` to hold every row the running turn's checkpoint counts.
+
+    The client seeds the turn from those rows and checks them against the next
+    checkpoint's digest; a turn longer than the page would seed short.
+    """
+    first = checkpoint.sequence
+    oldest = page.oldest_sequence if page.oldest_sequence is not None else first
+    held = {message.sequence for message in page.messages}
+    upper = max(first + checkpoint.rows, oldest)
+    if oldest <= first and upper - 1 in held:
+        return page
+    turn = await get_chat_messages_paginated(
+        page.session.session_id,
+        upper - first,
+        upper,
+        user_id=user_id,
+        organization_id=organization_id,
+        after_sequence=first,
+    )
+    if turn is None:
+        return page
+    rows = [
+        *(m for m in page.messages if (m.sequence or 0) < first),
+        *turn.messages,
+        *(m for m in page.messages if (m.sequence or 0) >= upper),
+    ]
+    oldest_sequence = rows[0].sequence if rows else page.oldest_sequence
+    return PaginatedMessages(
+        messages=rows,
+        # Widened down to the chat's first row, there is nothing older to page to.
+        has_more=page.has_more and oldest_sequence != 0,
+        oldest_sequence=oldest_sequence,
+        session=page.session,
     )
 
 
@@ -2261,6 +2329,7 @@ async def reset_copilot_usage(
 # was still tearing the turn down, so timing out here is a normal outcome.
 _CANCEL_CONFIRM_TIMEOUT_SECONDS = 5.0
 _CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.5
+_TASK_NOT_STOPPED = "This chat's task could not be stopped. Try again."
 
 
 async def _stop_follow_ups_best_effort(session_id: str) -> list[str] | None:
@@ -2603,9 +2672,14 @@ async def stream_chat_post(
         )
 
         is_platform_route = session.metadata.llm_auth_provider == "platform"
-        if is_platform_route and interview_plan is None:
-            await enforce_payment_paywall(user_id)
-        elif session.metadata.llm_auth_provider == "codex":
+        await admit_chat_turn(
+            user_id,
+            None,
+            route=session.metadata.llm_auth_provider,
+            action="send messages",
+            interview=interview_plan is not None,
+        )
+        if session.metadata.llm_auth_provider == "codex":
             await enforce_codex_access_http(user_id)
 
         if request.is_user_message:
@@ -3165,7 +3239,8 @@ async def queue_pending_message(
 ):
     """Queue a follow-up message while the session has an active turn."""
     session = await _validate_and_get_writable_session(session_id, user_id)
-    if is_onboarding_interview(session):
+    interview = is_onboarding_interview(session)
+    if interview:
         await admit_onboarding_interview_turn(
             session,
             user_id,
@@ -3173,9 +3248,14 @@ async def queue_pending_message(
         )
         # An interview's turns carry no page context.
         request = request.model_copy(update={"context": None})
-    elif session.metadata.llm_auth_provider == "platform":
-        await enforce_payment_paywall(user_id)
-    elif session.metadata.llm_auth_provider == "codex":
+    await admit_chat_turn(
+        user_id,
+        None,
+        route=session.metadata.llm_auth_provider,
+        action="send messages",
+        interview=interview,
+    )
+    if not interview and session.metadata.llm_auth_provider == "codex":
         await enforce_codex_access_http(user_id)
     client_message_id = (
         scoped_client_message_id(user_id, session_id, request.message_id)
@@ -3506,6 +3586,7 @@ ToolResponseUnion = (
     | AgentDetailsResponse
     | SetupRequirementsResponse
     | ExecutionStartedResponse
+    | ScheduleCreatedResponse
     | NeedLoginResponse
     | ErrorResponse
     | InputValidationErrorResponse

@@ -508,6 +508,18 @@ def pro_activation_db():
     return get_database_manager_async_client()
 
 
+def cookie_consent_db():
+    if db.is_connected():
+        from backend.data import cookie_consent
+
+        return cookie_consent
+    from backend.util.clients import get_database_manager_async_client
+
+    # Fail fast: the trial events read this inline in Stripe's webhook, and a
+    # read that fails sends false (notifications/trial.py).
+    return get_database_manager_async_client(should_retry=False)
+
+
 def posthog_lifecycle_db():
     if db.is_connected():
         from backend.data import posthog_lifecycle_sync as _posthog_lifecycle_db
@@ -546,3 +558,16 @@ def org_access_db():
         org_access_db = get_database_manager_async_client()
 
     return org_access_db
+
+
+def org_plan_db():
+    if db.is_connected():
+        from backend.data import org_plan as _org_plan_db
+
+        org_plan_db = _org_plan_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        org_plan_db = get_database_manager_async_client()
+
+    return org_plan_db

@@ -31,9 +31,11 @@ from backend.copilot.constants import (
     STREAM_INCOMPLETE_MARKER,
 )
 from backend.copilot.continuation import KEEP_GOING_NOTE
+from backend.copilot.db import PaginatedMessages
 from backend.copilot.model import (
     ONBOARDING_INTERVIEW_KIND,
     AutopilotMode,
+    ChatMessage,
     ChatSession,
     ChatSessionGroup,
     SessionIdConflictError,
@@ -399,7 +401,7 @@ def _mock_stream_internals(
         return_value=None,
     )
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -2517,7 +2519,7 @@ def test_create_session_uses_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2543,7 +2545,7 @@ def test_an_explicit_route_still_beats_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2565,7 +2567,7 @@ def test_a_saved_default_that_vanished_falls_back_instead_of_failing(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3420,7 +3422,7 @@ def test_create_session_codex_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -3450,7 +3452,7 @@ def test_create_session_microsoft_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     codex_gate = mocker.patch.object(
@@ -3492,7 +3494,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     lookup.return_value = [credential]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3504,7 +3506,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     assert mock_create.call_args.kwargs["llm_auth_provider"] == "platform"
     assert mock_create.call_args.kwargs["llm_credential_id"] is None
     lookup.assert_any_await(test_user_id, "codex")
-    mock_paywall.assert_awaited_once_with(test_user_id)
+    mock_paywall.assert_awaited_once_with(test_user_id, None, name_the_owner=True)
 
 
 def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
@@ -3518,7 +3520,7 @@ def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3584,7 +3586,7 @@ def test_create_session_self_hosted_rejects_invalid_codex_as_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3607,7 +3609,7 @@ def test_create_session_self_hosted_requires_selection_for_multiple_codex_routes
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3625,7 +3627,7 @@ def test_create_session_respects_explicit_platform_route(
     lookup = chat_transports.credentials_manager.store.get_creds_by_provider
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3643,7 +3645,7 @@ def test_create_session_platform_route_still_enforces_paywall(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -5984,6 +5986,51 @@ def test_get_session_returns_backward_paginated(
     assert "newest_sequence" not in data
 
 
+@pytest.mark.parametrize("first, has_older", [(1, True), (0, False)])
+def test_get_session_of_a_running_turn_holds_the_rows_its_checkpoint_counts(
+    mocker: pytest_mock.MockerFixture, first: int, has_older: bool
+) -> None:
+    """A turn longer than the page is returned from its checkpoint's first row;
+    one that starts the chat leaves nothing older to page to."""
+    page, mock_paginate = _make_paginated_messages(mocker, has_more=True)
+    page.messages = [ChatMessage(role="assistant", content="hi", sequence=60)]
+    page.oldest_sequence = 60
+    turn_rows = PaginatedMessages(
+        messages=[
+            ChatMessage(role="assistant", content="hi", sequence=sequence)
+            for sequence in range(first, 60)
+        ],
+        has_more=False,
+        oldest_sequence=first,
+        session=page.session,
+    )
+    mock_paginate.side_effect = [page, turn_rows]
+    running = chat_routes.stream_registry.ActiveSession(
+        session_id="sess-1",
+        user_id=TEST_USER_ID,
+        tool_call_id="",
+        tool_name="",
+        turn_id="turn-1",
+        checkpoint=chat_routes.stream_registry.TurnCheckpoint(
+            entry_id="9-0", rows=56, sequence=first
+        ),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.stream_registry.get_active_session",
+        new_callable=AsyncMock,
+        return_value=(running, "9-0"),
+    )
+
+    response = client.get("/sessions/sess-1")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert [m["sequence"] for m in data["messages"]] == list(range(first, 61))
+    assert data["oldest_sequence"] == first
+    assert data["has_more_messages"] is has_older
+    assert mock_paginate.await_args_list[1].kwargs["after_sequence"] == first
+
+
 def test_get_session_reports_background_state_from_the_durable_record(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -7156,7 +7203,11 @@ def test_create_session_replay_keeps_the_mode_it_was_created_with(
     async def _persist(**kwargs):
         if kwargs["session_id"] in store:
             raise DatabaseError("duplicate session id")
-        return SimpleNamespace(expert_id=kwargs["expert_id"])
+        return SimpleNamespace(
+            expert_id=kwargs["expert_id"],
+            organization_id=kwargs["organization_id"],
+            team_id=kwargs["team_id"],
+        )
 
     mock_experts_db = MagicMock()
     mock_experts_db.resolve_private_expert_tenancy = AsyncMock(

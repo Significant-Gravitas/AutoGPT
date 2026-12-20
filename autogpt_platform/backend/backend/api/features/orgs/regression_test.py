@@ -29,6 +29,17 @@ GRAPH_VERSION = 1
 EXEC_ID = "exec-2222"
 SESSION_ID = "session-3333"
 API_KEY_ID = "key-4444"
+PERSONAL_ORG_ID = "org-personal"
+
+
+@pytest.fixture(autouse=True)
+def _personal_org():
+    """A row written without an org takes the user's personal one."""
+    with patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        new=AsyncMock(return_value=(PERSONAL_ORG_ID, "team-default")),
+    ):
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -1048,7 +1059,6 @@ class TestRegressionLibraryAgents:
         mock_original.graph_version = GRAPH_VERSION
         mock_original.settings = MagicMock()
         mock_original.settings.human_in_the_loop_safe_mode = True
-        mock_original.settings.sensitive_action_safe_mode = False
 
         mock_new_graph = MagicMock()
         mock_new_graph.id = "graph-forked"
@@ -1086,12 +1096,18 @@ class TestRegressionLibraryAgents:
 
             result = await fork_library_agent(LIBRARY_AGENT_ID, USER_ID)
 
-        # fork_graph must be called with the caller's user_id
+        # fork_graph must be called with the caller's user_id, and without an
+        # org given, with the personal org the library entry gets too
         mock_fork.assert_called_once_with(
-            GRAPH_ID, GRAPH_VERSION, USER_ID, organization_id=None, team_id=None
+            GRAPH_ID,
+            GRAPH_VERSION,
+            USER_ID,
+            organization_id=PERSONAL_ORG_ID,
+            team_id="team-default",
         )
         # create_library_agent must use the caller's user_id
         assert mock_create_lib.call_args.args[1] == USER_ID
+        assert mock_create_lib.call_args.kwargs["organization_id"] == PERSONAL_ORG_ID
         assert result.id == "lib-forked"
 
     @pytest.mark.asyncio
@@ -1241,6 +1257,7 @@ class TestRegressionStore:
         # Graph lookup must filter by userId
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
+        mock_graph.userId = USER_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
@@ -1838,6 +1855,7 @@ class TestPR10WebhookTenancy:
         mock_review.editable = True
 
         mock_actions = AsyncMock()
+        mock_actions.find_unique = AsyncMock(return_value=None)
         mock_actions.upsert = AsyncMock(return_value=mock_review)
 
         with patch(
@@ -1948,8 +1966,8 @@ class TestPR14APIKeyTenancy:
 
     @pytest.mark.asyncio
     async def test_create_api_key_defaults_to_user_owned(self):
-        """Current behavior: create_api_key sets userId and nothing else
-        for org context. This must keep working."""
+        """A key made without an org is the user's own, in their personal
+        org."""
         key_row = _make_api_key_row()
         self.mock_prisma_actions.create = AsyncMock(return_value=key_row)
 
@@ -1965,7 +1983,8 @@ class TestPR14APIKeyTenancy:
             "data", self.mock_prisma_actions.create.call_args[1].get("data")
         )
         assert create_data["userId"] == USER_ID
-        assert "organizationId" not in create_data
+        assert create_data["organizationId"] == PERSONAL_ORG_ID
+        assert "ownerType" not in create_data
         assert info.user_id == USER_ID
 
     @pytest.mark.asyncio
@@ -2155,6 +2174,7 @@ class TestPR15MarketplaceOrg:
 
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
+        mock_graph.userId = USER_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
@@ -2347,14 +2367,9 @@ class TestPR15MarketplaceOrg:
         assert where_arg["creator_username"] == "testuser"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: owningOrgId still nullable until cutover migration runs"
-    )
     async def test_slug_unique_per_org(self):
         """Slugs should be unique per org, not just globally. The schema
         should enforce a composite unique on (slug, owningOrgId)."""
-        # Currently StoreListing.slug is @unique globally.
-        # Once per-org, the constraint should be @@unique([slug, owningOrgId]).
         import typing
 
         from prisma.types import StoreListingCreateInput
@@ -3126,9 +3141,6 @@ class TestPR18Cutover:
         ), "Route should always set organizationId, not conditionally"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: organizationId still nullable until cutover migration runs"
-    )
     async def test_all_agent_graphs_have_organization_id(self):
         """After cutover, AgentGraph.organizationId should be NOT NULL.
         All existing graphs must have been backfilled."""
@@ -3145,9 +3157,6 @@ class TestPR18Cutover:
         ), f"AgentGraph.organizationId should be non-nullable, got {org_type}"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: organizationId still nullable until cutover migration runs"
-    )
     async def test_all_executions_have_organization_id(self):
         """After cutover, AgentGraphExecution.organizationId should be
         NOT NULL. All existing executions must have been backfilled."""
@@ -3162,9 +3171,6 @@ class TestPR18Cutover:
         ), f"Execution.organizationId should be non-nullable, got {org_type}"
 
     @pytest.mark.asyncio
-    @pytest.mark.xfail(
-        reason="PR18: owningOrgId still nullable until cutover migration runs"
-    )
     async def test_all_store_listings_have_owning_org_id(self):
         """After cutover, StoreListing.owningOrgId should be NOT NULL."""
         import typing
