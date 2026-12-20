@@ -98,6 +98,24 @@ def test_an_sdk_loaded_before_the_package_is_set_up_at_once_and_only_once():
     )
 
 
+def test_an_sdk_another_thread_is_still_importing_keeps_the_key_and_base_url():
+    run_in_fresh_process(
+        "import sys, threading, time\n"
+        "import backend.util.settings\n"
+        "from backend.util.deferred_stripe import defer_stripe\n"
+        "del sys.modules['stripe']\n"
+        "other = threading.Thread(target=__import__, args=('stripe',))\n"
+        "other.start()\n"
+        "while 'stripe' not in sys.modules:\n"
+        "    time.sleep(0)\n"
+        "defer_stripe()\n"
+        "other.join()\n"
+        "sdk = sys.modules['stripe']\n"
+        "assert sdk.api_key == 'sk_test_fake'\n"
+        f"assert sdk.api_base == {FAKE_STRIPE!r}\n"
+    )
+
+
 def test_looking_over_loaded_modules_does_not_load_the_sdk():
     run_in_fresh_process(
         "import importlib.util, inspect, sys\n"

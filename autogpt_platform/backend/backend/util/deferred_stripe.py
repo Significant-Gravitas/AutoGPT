@@ -45,8 +45,9 @@ class _DeferredStripe(ModuleType):
 def defer_stripe() -> None:
     if loaded := sys.modules.get("stripe"):
         # Set up now: whoever imported it may hold it and set a key of their own.
+        # import_module waits for an import another thread has not finished.
         if not isinstance(loaded, _DeferredStripe):
-            _configure(loaded)
+            _configure(importlib.import_module("stripe"), _configuration())
         return
     stand_in = _DeferredStripe("stripe")
     stand_in.__dict__["__spec__"] = importlib.util.find_spec("stripe")
@@ -57,23 +58,28 @@ def _load() -> ModuleType:
     global _sdk
     with _loading:
         if _sdk is None:
+            # Read first, so the SDK is set up the moment others can import it.
+            configuration = _configuration()
             if isinstance(sys.modules.get("stripe"), _DeferredStripe):
                 del sys.modules["stripe"]
             sdk = importlib.import_module("stripe")
-            _configure(sdk)
+            _configure(sdk, configuration)
             _sdk = sdk
         return _sdk
 
 
-def _configure(sdk: Any) -> None:
+def _configuration() -> dict[str, str]:
     from backend.util.settings import Settings
 
     settings = Settings()
-    sdk.api_key = settings.secrets.stripe_api_key
-    if api_base := api_base_override(
-        settings.config.stripe_api_base, settings.secrets.stripe_api_key
-    ):
-        sdk.api_base = api_base
+    api_key = settings.secrets.stripe_api_key
+    api_base = api_base_override(settings.config.stripe_api_base, api_key)
+    return {"api_key": api_key, **({"api_base": api_base} if api_base else {})}
+
+
+def _configure(sdk: ModuleType, configuration: dict[str, str]) -> None:
+    for name, value in configuration.items():
+        setattr(sdk, name, value)
 
 
 def api_base_override(api_base: str, api_key: str) -> str | None:
