@@ -100,6 +100,7 @@ async def _agent(user_id: str, **flags: bool) -> LibraryAgent:
             "name": "Folder Move Test",
             "userId": user_id,
             "isActive": True,
+            "organizationId": "org-a",
         }
     )
     return await LibraryAgent.prisma().create(
@@ -108,13 +109,14 @@ async def _agent(user_id: str, **flags: bool) -> LibraryAgent:
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "isCreatedByUser": True,
+            "organizationId": "org-a",
             **flags,
         }
     )
 
 
 async def _entries_of_one_graph(
-    user_id: str, organizations: list[str | None]
+    user_id: str, organizations: list[str]
 ) -> list[LibraryAgent]:
     """One library entry per version of a new graph, tagged in turn."""
     graph_id = str(uuid.uuid4())
@@ -126,6 +128,7 @@ async def _entries_of_one_graph(
                 "version": version,
                 "name": "Folder Move Test",
                 "userId": user_id,
+                "organizationId": organization_id,
             }
         )
         entries.append(
@@ -188,11 +191,11 @@ async def test_archived_agent_can_be_moved(server: SpinTestServer, by: str):
 @pytest.mark.asyncio(loop_scope="session")
 async def test_organization_moves_only_its_own_entries(server: SpinTestServer):
     """A request in an organization reaches only that organization's entries:
-    one tagged with another organization, or with none, stays where it is."""
+    one tagged with another organization stays where it is."""
     user = await _user()
     org_a, org_b = await _organization(user), await _organization(user)
     folder = await _folder(user, org_a)
-    own, other, untagged = await _entries_of_one_graph(user, [org_a, org_b, None])
+    own, other = await _entries_of_one_graph(user, [org_a, org_b])
 
     moved = await bulk_move_agents_to_folder(
         [own.agentGraphId], folder, user, organization_id=org_a
@@ -200,7 +203,6 @@ async def test_organization_moves_only_its_own_entries(server: SpinTestServer):
 
     assert [a.id for a in moved] == [own.id]
     assert await _folder_of(other.id) is None
-    assert await _folder_of(untagged.id) is None
     with pytest.raises(NotFoundError, match=other.id):
         await bulk_move_agents_to_folder(
             [other.id], folder, user, organization_id=org_a

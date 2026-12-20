@@ -1028,8 +1028,10 @@ model BuilderSearchHistory {
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId String?
-  teamId         String?
+  organizationId String
+
+  // The team the search was made in.
+  teamId String?
 
   @@index([organizationId])
   @@index([organizationId, teamId])
@@ -1081,7 +1083,7 @@ model ChatSession {
   Expert   Expert? @relation(fields: [expertId], references: [id])
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -1360,8 +1362,8 @@ model AgentGraph {
   StoreListingVersions StoreListingVersion[]
   Grants               AgentGraphGrant[]
 
-  // Tenancy columns (nullable until cutover migration backfills existing data)
-  organizationId String?
+  // Tenancy
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -1425,7 +1427,7 @@ model AgentPreset {
   isDeleted Boolean @default(false)
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -1561,7 +1563,7 @@ model UserNotificationBatch {
   Notifications NotificationEvent[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
 
   // Each user can only have one batch of a notification type at a time
@@ -1688,7 +1690,7 @@ model LibraryAgent {
   ExpertWorkflows ExpertWorkflow[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   scopeKey       String             @default("__scope__")
   visibility     ResourceVisibility @default(PRIVATE)
@@ -1723,7 +1725,7 @@ model LibraryFolder {
   LibraryAgents LibraryAgent[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -1793,6 +1795,14 @@ model Expert {
   // Spend is tracked per ISO week in Redis and reconciled from
   // CreditTransaction via the execution's expertId.
   weeklyBudget      Int?
+  // Optional shorter caps in credits, null = no limit. Daily is the UTC day.
+  // Five-hour windows run back to back from the Unix epoch (UTC), so each
+  // is five hours long, their start times move through the day, and one a
+  // day spans midnight. Unlike the weekly cap, hitting one blocks new runs
+  // until the window rolls over (or the owner resets it); it never pauses
+  // the schedules.
+  dailyBudget       Int?
+  fiveHourBudget    Int?
   // Set when a budget breach (or archive) paused this expert's schedules
   // and triggers. Chat is never paused. Cleared by the resume endpoint.
   schedulesPausedAt DateTime?
@@ -2594,8 +2604,8 @@ model AgentGraphExecution {
   ChatLinkedShares     ChatLinkedShare[]
   AlertConditions      AlertCondition[]
 
-  // Tenancy (nullable until cutover migration backfills existing data)
-  organizationId String?
+  // Tenancy
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -2712,7 +2722,7 @@ model PendingHumanReview {
   User User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
 
   @@unique([nodeExecId]) // One pending review per node execution
@@ -2745,7 +2755,7 @@ model IntegrationWebhook {
   AgentPresets AgentPreset[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -2921,6 +2931,10 @@ model CreditTransaction {
 
   runningBalance Int?
 
+  // Inactive top-ups are also indexed by creation time, for the paid top-up
+  // reconciliation job, by a partial index Prisma can't express
+  // ("CreditTransaction_inactive_top_up_createdAt_idx", migration
+  // 20261219080000_credit_transaction_inactive_top_up_index).
   isActive Boolean @default(true)
   metadata Json?
 
@@ -3228,11 +3242,12 @@ model StoreListing {
   // Relations
   Versions StoreListingVersion[] @relation("ListingVersions")
 
-  // Tenancy — owningOrgId will be NOT NULL after cutover migration
-  owningOrgId String?
-  OwningOrg   Organization? @relation("OrgStoreListings", fields: [owningOrgId], references: [id])
+  // Tenancy
+  owningOrgId String
+  OwningOrg   Organization  @relation("OrgStoreListings", fields: [owningOrgId], references: [id])
 
   @@unique([owningUserId, slug])
+  @@unique([owningOrgId, slug])
   // Used in the view query
   @@index([isDeleted, hasApprovedVersion])
   @@index([owningOrgId])
@@ -3299,8 +3314,10 @@ model StoreListingVersion {
   // Use contentType=STORE_AGENT and contentId=storeListingVersionId
 
   // Tenancy
-  organizationId String?
-  teamId         String?
+  organizationId String
+
+  // The team of the listed workflow version.
+  teamId String?
 
   @@unique([storeListingId, version])
   @@index([storeListingId, submissionStatus, isAvailable])
@@ -3598,7 +3615,7 @@ model APIKey {
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId    String?
+  organizationId    String
   teamId            String?
   ownerType         CredentialOwnerType?
   teamIdRestriction String?

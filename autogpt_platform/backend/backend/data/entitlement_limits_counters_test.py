@@ -308,11 +308,11 @@ async def test_work_started_in_a_team_org_counts_there_wherever_it_runs(world):
 
 @pytest.mark.asyncio
 async def test_background_work_counts_in_the_org_it_is_given(world):
-    @org_cost_context.attributed_usage
+    @org_cost_context.attributed_usage(org_param="org_id")
     async def simulate(*, user_id: str, org_id: str | None) -> None:
         await spend(0.25, None)
 
-    @org_cost_context.attributed_usage
+    @org_cost_context.attributed_usage(org_param="organization_id")
     async def dream(user_id: str, *, organization_id: str | None = None) -> None:
         await spend(0.5, None)
 

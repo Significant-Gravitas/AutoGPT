@@ -8,7 +8,7 @@ the pair through ``canonical_personal_scope`` first.
 """
 
 from prisma import Prisma
-from prisma.models import Team
+from prisma.models import OrgMember, Team
 
 from backend.data.db import prisma
 
@@ -36,3 +36,17 @@ async def canonical_personal_scope(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     return organization_id, default_team.id if default_team else None
+
+
+async def personal_org_ids(user_id: str, client: Prisma | None = None) -> list[str]:
+    """*user_id*'s live personal organization, as a list of it or of none:
+    where their personal work is, every row of it carrying an organization."""
+    member = await OrgMember.prisma(client or prisma).find_first(
+        where={
+            "userId": user_id,
+            "isOwner": True,
+            "Org": {"is": {"isPersonal": True, "deletedAt": None}},
+        },
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    )
+    return [member.orgId] if member else []

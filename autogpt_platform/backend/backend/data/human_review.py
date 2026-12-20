@@ -39,6 +39,7 @@ from backend.copilot.constants import (
 )
 from backend.data.db import transaction
 from backend.data.execution import get_graph_execution_meta
+from backend.data.personal_scope import personal_org_ids
 from backend.data.tenancy import tenancy_for_new_row
 from backend.notifications.review_alerts import sync_awaiting_review
 from backend.util.json import SafeJson
@@ -530,7 +531,12 @@ async def get_reviews(
     """
     where: PendingHumanReviewWhereInput = {
         "userId": user_id,
-        **_tenancy_where(organization_id, team_ids, team_id_restriction, personal_only),
+        **_tenancy_where(
+            organization_id,
+            team_ids,
+            team_id_restriction,
+            await personal_org_ids(user_id) if personal_only else None,
+        ),
     }
     if graph_exec_id:
         where["graphExecId"] = graph_exec_id
@@ -586,7 +592,7 @@ async def get_pending_reviews_for_user(
 
     In an org (``organization_id`` from a membership-verified context), only
     that org's reviews: ``team_id_restriction``'s, or else the org-home ones
-    and ``team_ids``'. ``personal_only`` lists untagged reviews only.
+    and ``team_ids``'. ``personal_only`` lists the user's personal org's only.
     """
     reviews, _ = await get_reviews(
         user_id=user_id,
@@ -676,7 +682,7 @@ def _tenancy_where(
     organization_id: str | None,
     team_ids: list[str] | None,
     team_id_restriction: str | None,
-    personal_only: bool,
+    personal_orgs: list[str] | None,
 ) -> PendingHumanReviewWhereInput:
     """The reviews a listing in this org/team context may return.
 
@@ -685,10 +691,10 @@ def _tenancy_where(
     ``team_id_restriction`` keeps one team's reviews, or else ``team_ids``
     keeps the org-home ones and those teams'; None leaves teams unfiltered.
     """
-    if personal_only:
+    if personal_orgs is not None:
         if organization_id is not None or team_id_restriction is not None:
             raise ValueError("personal_only cannot be combined with org/team filters")
-        return {"organizationId": None, "teamId": None}
+        return {"organizationId": {"in": personal_orgs}}
     if organization_id is None:
         return {}
     if team_id_restriction is not None:
@@ -780,7 +786,11 @@ async def _enrich_pending_reviews(
                 "userId": user_id,
                 "agentGraphId": {"in": graph_ids},
                 "isDeleted": False,
-                **({"organizationId": None, "teamId": None} if personal_only else {}),
+                **(
+                    {"organizationId": {"in": await personal_org_ids(user_id)}}
+                    if personal_only
+                    else {}
+                ),
             },
             # @@unique([userId, agentGraphId, agentGraphVersion]) allows
             # several rows per graph; ordering makes "newest version wins"
@@ -858,7 +868,7 @@ async def _node_executions_for(
                 "is": {
                     "userId": user_id,
                     **(
-                        {"organizationId": None, "teamId": None}
+                        {"organizationId": {"in": await personal_org_ids(user_id)}}
                         if personal_only
                         else {}
                     ),
@@ -877,7 +887,11 @@ async def _graph_executions_for(
         where={
             "id": {"in": graph_exec_ids},
             "userId": user_id,
-            **({"organizationId": None, "teamId": None} if personal_only else {}),
+            **(
+                {"organizationId": {"in": await personal_org_ids(user_id)}}
+                if personal_only
+                else {}
+            ),
         },
         include={"Expert": True, "AgentGraph": True},
     )
@@ -892,7 +906,11 @@ async def _chat_sessions_for(
         where={
             "id": {"in": session_ids},
             "userId": user_id,
-            **({"organizationId": None, "teamId": None} if personal_only else {}),
+            **(
+                {"organizationId": {"in": await personal_org_ids(user_id)}}
+                if personal_only
+                else {}
+            ),
         },
         include={"Expert": True},
     )

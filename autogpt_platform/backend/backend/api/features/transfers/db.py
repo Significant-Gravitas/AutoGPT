@@ -8,6 +8,7 @@ from typing import NoReturn, cast
 
 from prisma import Json, Prisma
 from prisma import types as prisma_types
+from prisma.errors import UniqueViolationError
 from prisma.models import TransferRequest
 from prisma.types import TransferRequestWhereInput
 
@@ -15,7 +16,7 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.data import graph as graph_db
 from backend.data.db import TRANSACTION_TIMEOUT, execute_raw_with_schema, prisma
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.json import SafeJson
 
 from .model import TransferResponse
@@ -590,9 +591,7 @@ async def _move_agent_graph(
         versions = await db.storelistingversion.find_many(
             where={"storeListingId": listing.id}
         )
-        if any(
-            version.organizationId not in (None, source_org_id) for version in versions
-        ):
+        if any(version.organizationId != source_org_id for version in versions):
             raise ValueError(
                 "Every StoreListingVersion must belong to the source organization"
             )
@@ -626,13 +625,21 @@ async def _move_agent_graph(
         raise _SourceNoLongerOwnsResource()
 
     if listing is not None:
-        moved_listing = await db.storelisting.update_many(
-            where={"id": listing.id, "owningOrgId": source_org_id},
-            data={
-                "owningUserId": target_owner_user_id,
-                "owningOrgId": target_org_id,
-            },
-        )
+        try:
+            moved_listing = await db.storelisting.update_many(
+                where={"id": listing.id, "owningOrgId": source_org_id},
+                data={
+                    "owningUserId": target_owner_user_id,
+                    "owningOrgId": target_org_id,
+                },
+            )
+        except UniqueViolationError as e:
+            # A listing's slug is unique within its organization. Nothing
+            # moves, and the transfer stays open.
+            raise ConflictError(
+                f"The receiving organization already has a marketplace listing "
+                f"with the slug '{listing.slug}', so this one can't move there"
+            ) from e
         if moved_listing != 1:
             raise _SourceNoLongerOwnsResource()
         await db.storelistingversion.update_many(

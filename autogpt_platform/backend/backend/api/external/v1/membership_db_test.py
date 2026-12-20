@@ -190,8 +190,8 @@ async def test_a_removed_member_can_no_longer_create_in_the_former_organization(
     # The organization kept the workflow and its library entry.
     assert await _owned_by_the_organization(tenants.shared) == (1, 1)
 
-    # Keys for anywhere else, and the colleagues' keys, are untouched.
-    assert (await _row(pre_org_key)).organizationId is None
+    # Keys for anywhere else, and the colleagues' keys, are untouched. A key
+    # made without an organization is the personal org's.
     for key in (personal_key, pre_org_key, owner_key):
         assert await _status(key) == APIKeyStatus.ACTIVE
         assert (await _create(client, key)).status_code == 201
@@ -330,13 +330,6 @@ async def _key(
         organization_id=organization_id,
         team_id_restriction=team_id,
     )
-    if organization_id is None:
-        # Stands in for a key from before organizations, which has no org
-        # and so no team either.
-        await APIKey.prisma().update(
-            where={"id": info.id},
-            data={"organizationId": None, "teamId": None, "teamIdRestriction": None},
-        )
     return Key(id=info.id, plaintext=plaintext)
 
 

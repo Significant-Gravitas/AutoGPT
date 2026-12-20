@@ -55,7 +55,7 @@ class SpeechUnavailable(Exception):
     """No OpenAI key is configured, so voice mode cannot synthesise."""
 
 
-@attributed_usage
+@attributed_usage(org_param="org_id")
 async def synthesize_speech(
     *,
     user_id: str,

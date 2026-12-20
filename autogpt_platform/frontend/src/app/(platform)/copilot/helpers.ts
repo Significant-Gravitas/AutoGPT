@@ -11,6 +11,7 @@ import type { ChatStatus, UIMessage } from "ai";
 
 import { deleteV2DisconnectSessionStream } from "@/app/api/__generated__/endpoints/chat/chat";
 import { TOOL_PART_PREFIX } from "./components/JobStatsBar/constants";
+import { withStoredRowOf } from "./helpers/convertChatSessionToUiMessages";
 import { parseSpecialMarkers } from "./helpers/messageMarkers";
 import { WORKSPACE_FOLDER_PART_TYPE } from "./helpers/workspaceAttachments";
 import { TURN_PAUSED_PART_TYPE } from "./turnPause";
@@ -195,19 +196,22 @@ export function resolveInProgressTools(
     parts: msg.parts.map((part) =>
       "state" in part &&
       (part.state === "input-streaming" || part.state === "input-available")
-        ? outcome === "cancelled"
-          ? {
-              ...part,
-              state: "output-error" as const,
-              input: part.input,
-              errorText: "Cancelled",
-            }
-          : {
-              ...part,
-              state: "output-available" as const,
-              input: part.input,
-              output: "",
-            }
+        ? withStoredRowOf(
+            part,
+            outcome === "cancelled"
+              ? {
+                  ...part,
+                  state: "output-error" as const,
+                  input: part.input,
+                  errorText: "Cancelled",
+                }
+              : {
+                  ...part,
+                  state: "output-available" as const,
+                  input: part.input,
+                  output: "",
+                },
+          )
         : part,
     ),
   }));
@@ -262,15 +266,15 @@ export function resolveInterruptedMessage(messages: UIMessage[]): UIMessage[] {
   const resolvedParts = last.parts.map((part) => {
     if (!("state" in part) || typeof part.state !== "string") return part;
     if (part.state === "input-streaming" || part.state === "input-available") {
-      return {
+      return withStoredRowOf(part, {
         ...part,
         state: "output-error" as const,
         input: part.input,
         errorText: "Interrupted",
-      };
+      });
     }
     if (part.state === "streaming") {
-      return { ...part, state: "done" as const };
+      return withStoredRowOf(part, { ...part, state: "done" as const });
     }
     return part;
   });

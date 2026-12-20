@@ -53,7 +53,9 @@ from backend.integrations.credentials_store import (
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth import CREDENTIALS_BY_PROVIDER, HANDLERS_BY_NAME
+from backend.integrations.oauth.base import BaseOAuthHandler
 from backend.integrations.oauth.microsoft_identity import MICROSOFT_PROVIDERS
+from backend.integrations.oauth.server_scoped import SERVER_METADATA_KEY, bind_server
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import InvalidInputError
 from backend.util.product_analytics import track_integration_connected
@@ -123,6 +125,12 @@ class OAuthInitiateRequest(BaseModel):
     state_metadata: dict[str, Any] = Field(
         default_factory=dict,
         description="Arbitrary metadata to echo back on completion",
+    )
+    server: Optional[str] = Field(
+        default=None,
+        description="The account's server, for a provider whose sign-in lives "
+        "on it: required by Zendesk (yourcompany.zendesk.com, or just "
+        "yourcompany) and refused by every other provider",
     )
 
 
@@ -318,6 +326,19 @@ def _get_oauth_handler_for_external(
     )
 
 
+def _bind_server(
+    handler: BaseOAuthHandler, provider: str, server: Optional[str]
+) -> tuple[BaseOAuthHandler, Optional[str]]:
+    """``bind_server`` (backend.integrations.oauth.server_scoped), with its
+    refusal answered as a 400."""
+    try:
+        return bind_server(handler, provider, server)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+        ) from e
+
+
 # ==================== Endpoints ==================== #
 
 
@@ -437,6 +458,7 @@ async def initiate_oauth(
         provider if isinstance(provider_name, str) else provider_name.value,
         request.callback_url,
     )
+    handler, bound_server = _bind_server(handler, provider, request.server)
 
     # Store state token with external flow metadata
     # Note: initiated_by_api_key_id is only available for API key auth, not OAuth
@@ -451,6 +473,7 @@ async def initiate_oauth(
             callback_url=request.callback_url,
             state_metadata=request.state_metadata,
             initiated_by_api_key_id=api_key_id,
+            server=bound_server,
         )
         login_url = handler.get_login_url(
             request.scopes, state_token, code_challenge=code_challenge
@@ -514,6 +537,7 @@ async def complete_oauth(
 
     # Get OAuth handler with the original callback URL
     handler = _get_oauth_handler_for_external(provider, valid_state.callback_url)
+    handler, bound_server = _bind_server(handler, provider, valid_state.server)
 
     async with _live_credential_action(auth):
         try:
@@ -521,6 +545,12 @@ async def complete_oauth(
             credentials = await handler.exchange_code_for_tokens(
                 request.code, scopes, valid_state.code_verifier
             )
+            if bound_server:
+                # Refresh and revoke find the account's server here.
+                credentials.metadata = {
+                    **(credentials.metadata or {}),
+                    SERVER_METADATA_KEY: bound_server,
+                }
             if len(credentials.scopes) == 1 and " " in credentials.scopes[0]:
                 credentials.scopes = credentials.scopes[0].split(" ")
             if not set(scopes).issubset(set(credentials.scopes)):

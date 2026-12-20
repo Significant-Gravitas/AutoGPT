@@ -96,6 +96,7 @@ def _make_session(
         sharedAt=None,
         autoShareExecutions=False,
         Messages=messages or [],
+        organizationId="org-1",
     )
     return session
 
@@ -1073,6 +1074,7 @@ async def test_list_chat_sessions_by_status_returns_app_models_oldest_first() ->
             sharedAt=None,
             autoShareExecutions=False,
             visibility=ResourceVisibility.PRIVATE,
+            organizationId="org-1",
         ),
         PrismaChatSession(
             id="s2",
@@ -1093,6 +1095,7 @@ async def test_list_chat_sessions_by_status_returns_app_models_oldest_first() ->
             sharedAt=None,
             autoShareExecutions=False,
             visibility=ResourceVisibility.PRIVATE,
+            organizationId="org-1",
         ),
     ]
     find_many = AsyncMock(return_value=rows)

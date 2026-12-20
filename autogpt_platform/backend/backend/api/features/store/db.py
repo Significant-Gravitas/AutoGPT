@@ -1027,8 +1027,7 @@ async def get_store_submissions(
     """Get store submissions for the authenticated user -- not an admin.
 
     With ``organization_id`` (membership-verified RequestContext), the
-    org's submissions are visible to every member; tenant-less rows stay
-    visible to their submitting user.
+    org's submissions are visible to every member.
     """
     logger.debug(
         (
@@ -1065,14 +1064,7 @@ async def get_store_submissions(
                     ],
                 }
             # Nested under AND so it can't collide with the search OR below.
-            where["AND"] = [
-                {
-                    "OR": [
-                        org_scope,
-                        {"user_id": user_id, "organization_id": None},
-                    ]
-                }
-            ]
+            where["AND"] = [org_scope]
         else:
             where["user_id"] = user_id
 
@@ -1171,8 +1163,8 @@ async def delete_store_submission_or_raise(
         user_id: ID of the authenticated user
         store_listing_version_id: StoreListingVersion ID to delete
         organization_id: Caller's active org. When set, the listing must be
-            the caller's own and belong to that org (or be tenant-less) —
-            mirrors ``edit_store_submission``.
+            the caller's own and belong to that org — mirrors
+            ``edit_store_submission``.
         team_id_restriction: When set, the submitted graph must belong to
             this team.
 
@@ -1548,8 +1540,8 @@ async def create_store_submission(
         if "slug" in error_str.lower():
             logger.debug(f"Slug '{slug}' is already in use by graph #{graph_id}")
             raise store_exceptions.SlugAlreadyInUseError(
-                f"The slug '{slug}' is already in use by another one of your workflows. "
-                "Please choose a different slug."
+                f"The slug '{slug}' is already in use by another of your workflows "
+                "or by a workflow in this organization. Please choose a different slug."
             ) from exc
         else:
             # Reraise as a generic database error for other unique violations
@@ -2648,12 +2640,10 @@ async def _approve_sub_agent(
 def _owns_listing(
     listing: prisma.models.StoreListing, user_id: str, organization_id: str | None
 ) -> bool:
-    """With an active org, the listing is that org's or a tenant-less one the
-    user owns personally; without one, the user's own."""
+    """With an active org, the listing is that org's; without one, the user's
+    own."""
     if organization_id is not None:
-        return listing.owningOrgId == organization_id or (
-            listing.owningOrgId is None and listing.owningUserId == user_id
-        )
+        return listing.owningOrgId == organization_id
     return listing.owningUserId == user_id
 
 
@@ -2661,11 +2651,10 @@ def _is_own_listing(
     listing: prisma.models.StoreListing, user_id: str, organization_id: str | None
 ) -> bool:
     """Editing or deleting a submission is its submitting user's alone: the
-    listing must be theirs, and in the active org (or tenant-less) when there
-    is one."""
+    listing must be theirs, and in the active org when there is one."""
     if listing.owningUserId != user_id:
         return False
-    return organization_id is None or listing.owningOrgId in (None, organization_id)
+    return organization_id is None or listing.owningOrgId == organization_id
 
 
 def _format_graph_refs(refs: list[tuple[str, int]]) -> str:

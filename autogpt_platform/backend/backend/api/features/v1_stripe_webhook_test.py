@@ -263,6 +263,15 @@ async def test_stripe_webhook_refund_or_dispute_matching_no_top_up(
             "sk_test",
         ),
     )
+    # The dispute handling reads the dispute first; Stripe has it as delivered.
+    mocker.patch(
+        "stripe.Dispute.retrieve_async",
+        new_callable=AsyncMock,
+        return_value=stripe.Dispute.construct_from(
+            {**data_object, "payment_intent": "pi_non_topup_payment", "amount": 6000},
+            "sk_test",
+        ),
+    )
     mocker.patch(
         f"{_ROUTES}.settings.secrets.stripe_webhook_secret", new=SIGNING_SECRET
     )

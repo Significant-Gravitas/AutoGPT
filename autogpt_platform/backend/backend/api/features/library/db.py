@@ -767,7 +767,7 @@ async def get_library_agent_id_in_tenant(
     getter.
 
     An archived entry counts. With ``organization_id`` only an entry in that
-    organization or an untagged one does, as an External API call sees them;
+    organization does, as an External API call sees them;
     with ``team_id_restriction`` too, only one in that team of it.
     """
     where: prisma.types.LibraryAgentWhereInput = {
@@ -775,11 +775,10 @@ async def get_library_agent_id_in_tenant(
         "isDeleted": False,
         "AND": [await _entries_reached_by(user_id)],
     }
-    if organization_id is not None and team_id_restriction is not None:
+    if organization_id is not None:
         where["organizationId"] = organization_id
-        where["teamId"] = team_id_restriction
-    elif organization_id is not None:
-        where["OR"] = [{"organizationId": organization_id}, {"organizationId": None}]
+        if team_id_restriction is not None:
+            where["teamId"] = team_id_restriction
     agent = await prisma.models.LibraryAgent.prisma().find_first(where=where)
     return agent.id if agent else None
 
@@ -1340,10 +1339,10 @@ async def update_agent_version_in_library(
             organization-home scope.
         library_agent_id: The entry to move; without it, the user's first
             entry for the graph in that scope.
-        organization_ids: Further confine the change to entries tagged with
-            these organizations (None for untagged ones), so that a call acting
-            in one organization moves only its own entry and removes none of
-            another's, and onto none of the user's own versions outside them.
+        organization_ids: Further confine the change to entries in these
+            organizations, so that a call acting in one organization moves only
+            its own entry and removes none of another's, and onto none of the
+            user's own versions outside them.
         version_tenancy: The org and team a save of the entry's own workflow
             put the new version in, which the entry takes in the same write
             when it is elsewhere, as a workflow from before orgs is (an owned
@@ -2115,7 +2114,7 @@ async def _leaves_folder(
     folder = await prisma.models.LibraryFolder.prisma(client).find_unique(
         where={"id": folder_id}
     )
-    return folder is None or folder.organizationId not in (None, to_organization_id)
+    return folder is None or folder.organizationId != to_organization_id
 
 
 async def fork_graph_in_library(
@@ -3885,8 +3884,7 @@ async def bulk_move_agents_to_folder(
             and move every library entry of that graph.
         folder_id: The target folder ID (None for root).
         user_id: The ID of the user.
-        organization_id: If set, only entries of this organization, or
-            untagged ones, are found.
+        organization_id: If set, only entries of this organization are found.
 
     Returns:
         The moved LibraryAgents.
@@ -3919,8 +3917,10 @@ async def bulk_move_agents_to_folder(
             {"agentGraphId": {"in": agent_ids}},
         ],
     }
-    where["organizationId"] = organization_id
-    where["teamId"] = team_id_restriction
+    # A graph ID can name the graph's entries in several organizations.
+    if organization_id is not None:
+        where["organizationId"] = organization_id
+        where["teamId"] = team_id_restriction
     matches = await prisma.models.LibraryAgent.prisma().find_many(where=where)
     found = {a.id for a in matches} | {a.agentGraphId for a in matches}
     missing = [i for i in dict.fromkeys(agent_ids) if i not in found]
@@ -3949,8 +3949,9 @@ async def bulk_move_agents_to_folder(
         "userId": user_id,
         "isDeleted": False,
     }
-    scope["organizationId"] = organization_id
-    scope["teamId"] = team_id_restriction
+    if organization_id is not None:
+        scope["organizationId"] = organization_id
+        scope["teamId"] = team_id_restriction
     async with transaction() as tx:
         await prisma.models.LibraryAgent.prisma(tx).update_many(
             where=scope,
@@ -4909,8 +4910,8 @@ async def migrate_webhook_presets_to_new_version(
     Args:
         user_id: The owner of the presets.
         new_graph: The newly activated graph version to migrate presets to.
-        organization_ids: Further confine the migration to presets tagged
-            with these organizations (None for untagged ones); presets always
+        organization_ids: Further confine the migration to presets in
+            these organizations; presets always
             stay in the new version's exact organization and team.
 
     Returns:

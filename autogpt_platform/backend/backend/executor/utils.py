@@ -1776,13 +1776,15 @@ async def _publish_run_update(
         await get_async_execution_event_bus().publish(graph_exec)
 
 
-async def _enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
-    if prisma.is_connected():
-        await experts_scheduling.enforce_expert_run_budget(user_id, expert_id)
-    else:
-        await get_database_manager_async_client().enforce_expert_run_budget(
-            user_id, expert_id
-        )
+async def _enforce_expert_run_budget(
+    user_id: str, expert_id: str, *, short_windows: bool = True
+) -> None:
+    gate = (
+        experts_scheduling.enforce_expert_run_budget
+        if prisma.is_connected()
+        else get_database_manager_async_client().enforce_expert_run_budget
+    )
+    await gate(user_id, expert_id, short_windows=short_windows)
 
 
 async def _resolve_expert_execution_tenancy(
@@ -2151,8 +2153,10 @@ async def _add_graph_execution(
             organization_id = graph_exec.organization_id
             team_id = graph_exec.team_id
 
-        # A resumed expert execution respects the pause/budget gate too;
-        # bypass_paywall marks admin recovery, which stays exempt.
+        # A resumed expert execution respects the pause and the weekly budget
+        # too; bypass_paywall marks admin recovery, which stays exempt. A spent
+        # daily or 5-hour limit stops only new runs, so it doesn't hold up this
+        # one: an answered review must still start or end the run it waits on.
         if expert_id:
             try:
                 organization_id, team_id = await _resolve_expert_execution_tenancy(
@@ -2173,7 +2177,9 @@ async def _add_graph_execution(
                 team_id = graph_exec.team_id
             await _require_run_entitlement(user_id, organization_id, bypass_paywall)
             if not bypass_paywall:
-                await _enforce_expert_run_budget(user_id, expert_id)
+                await _enforce_expert_run_budget(
+                    user_id, expert_id, short_windows=False
+                )
             if graph_exec.status == ExecutionStatus.REVIEW:
                 decision = await _parked_spend_decision(
                     user_id, expert_id, graph_exec.id

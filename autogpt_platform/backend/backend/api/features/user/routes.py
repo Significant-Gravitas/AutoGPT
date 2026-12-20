@@ -82,7 +82,7 @@ async def get_or_create_user_route(
     result = await get_or_create_user_with_status(
         user_data, cookie_consent=report, reports_signup=True
     )
-    # Whichever request set the account up, this one reports its sign-up.
+    # True only for the call that reported the sign-up (see User.signupReported).
     response.headers[USER_CREATED_HEADER] = str(result.signup_reported).lower()
     user = result.user
     # A sign-up's Google or Microsoft connection waits for the account this

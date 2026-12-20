@@ -56,6 +56,7 @@ from backend.data.alerts import resolve_alert_conditions_for_source_execution
 from backend.data.expert_run_output import reconstruct_run_outputs
 from backend.data.keyed_writes import created_once, inserted_once
 from backend.data.run_visibility import run_access_filters
+from backend.data.expert_spend import SpendReceipt
 from backend.data.sharing.execution_shares import (
     live_execution_share,
     soft_delete_and_unshare_execution,
@@ -2231,6 +2232,12 @@ class NodeExecutionEntry(BaseModel):
     # reconcile, leaving the delta computed against a different number).
     # Excluded from dumps — in-memory only, scoped to a single live execution.
     pre_flight_charge: Optional[int] = Field(default=None, exclude=True)
+    # The expert spend counters `charge_usage` counted that charge in. A refund
+    # from reconciliation comes off those counters only (see
+    # `expert_spend.add_weekly_spend`). A re-dispatched node, rebuilt from its
+    # row after a restart or a review, has none, so its refund leaves the
+    # counters alone. Also exclude=True.
+    pre_flight_spend: Optional[SpendReceipt] = Field(default=None, exclude=True)
     # The status a REVIEW/RUNNING row had when a resumed or redelivered run
     # dispatched it again. Its first dispatch was already charged, so this
     # one must not be (#15272), and the status says what is still billed:

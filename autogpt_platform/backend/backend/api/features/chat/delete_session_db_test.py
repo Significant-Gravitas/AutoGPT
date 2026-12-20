@@ -202,9 +202,13 @@ async def _share(session_id: str) -> str:
 
 
 async def _execution_shared_through(session_id: str, user_id: str) -> str:
-    graph = await AgentGraph.prisma().create(data={"userId": user_id})
+    chat = await ChatSession.prisma().find_unique_or_raise(where={"id": session_id})
+    graph = await AgentGraph.prisma().create(
+        data={"userId": user_id, "organizationId": chat.organizationId}
+    )
     execution = await AgentGraphExecution.prisma().create(
         data={
+            "organizationId": chat.organizationId,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "userId": user_id,

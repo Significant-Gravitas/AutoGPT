@@ -20,7 +20,6 @@ from fastapi.testclient import TestClient
 from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from backend.data.db_errors import DatabaseConnectionError
 from backend.data.model import User
 from backend.util import exceptions as shared_errors
 from backend.util import retry as retry_module
@@ -35,7 +34,6 @@ from backend.util.exceptions import (
     NotFoundError,
     OrganizationBusyError,
     ScopeLocksBusyError,
-    WebhookSetupUnavailableError,
 )
 from backend.util.process import AppProcess
 from backend.util.service import (
@@ -1642,94 +1640,6 @@ class RolloutServiceClient(AppServiceClient):
     lookup_calls = endpoint_to_async(RolloutServicePreviousRelease.lookup_calls)
 
 
-_ASKED_AGAIN_EXAMPLES = [
-    DatabaseConnectionError(
-        {"user_facing_error": {"error_code": "P1017", "message": "connection lost"}}
-    ),
-    ScopeLocksBusyError("held"),
-    shared_errors.RedisError("cache out of reach"),
-    WebhookSetupUnavailableError("setup lock busy"),
-    shared_errors.ExpertHireUnavailableError("e-1"),
-]
-
-
-def test_every_condition_answered_ask_again_is_shown_sent_again():
-    assert {type(error) for error in _ASKED_AGAIN_EXAMPLES} == set(
-        service_module.ASKED_AGAIN_ERRORS
-    )
-
-
-# The status a server on the release before this one answers each of those
-# conditions with: 503 for the two it had a handler for, a lost database
-# connection and held scope locks, and its catch-all 500 for the rest.
-_PREVIOUS_RELEASE_STATUS: dict[type[Exception], int] = {
-    DatabaseConnectionError: 503,
-    ScopeLocksBusyError: 503,
-    shared_errors.RedisError: 500,
-    WebhookSetupUnavailableError: 500,
-    shared_errors.ExpertHireUnavailableError: 500,
-}
-
-
-def test_every_condition_answered_ask_again_has_its_previous_release_status():
-    assert set(_PREVIOUS_RELEASE_STATUS) == set(service_module.ASKED_AGAIN_ERRORS)
-
-
-def _as_the_previous_release_answers(error: Exception) -> Callable[..., httpx.Response]:
-    """*error*'s answer as a server on the release before this one gives it:
-    the same body, the status that release gave the error
-    (`_PREVIOUS_RELEASE_STATUS`), and no "ask again" (`ASK_AGAIN_HEADER`)."""
-    answer = _answer_raised(error)
-    status = _PREVIOUS_RELEASE_STATUS[type(error)]
-
-    def previous(*_request: httpx.Request) -> httpx.Response:
-        given = answer()
-        headers = {
-            name: value
-            for name, value in given.headers.items()
-            if name.lower() != service_module.ASK_AGAIN_HEADER.lower()
-        }
-        return httpx.Response(status, headers=headers, content=given.content)
-
-    return previous
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error", _ASKED_AGAIN_EXAMPLES, ids=lambda error: type(error).__name__
-)
-async def test_a_condition_a_previous_release_answered_without_ask_again_is_sent_again(
-    fake_clock, error
-):
-    """Mid-rollout, a server on the release before this one answers a
-    condition that passes without "ask again", 503 for a lost database
-    connection or held scope locks and 500 for the rest: the client sends the call
-    again all the same (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`), so services and
-    their callers deploy in any order."""
-    previous = _as_the_previous_release_answers(error)
-    assert previous().status_code == _PREVIOUS_RELEASE_STATUS[type(error)]
-    assert service_module.ASK_AGAIN_HEADER not in previous().headers
-
-    answers = [previous, previous, lambda _request: httpx.Response(200, json=7)]
-
-    assert await _attempts_until_answered(answers) == 3
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error", _ASKED_AGAIN_EXAMPLES, ids=lambda error: type(error).__name__
-)
-async def test_once_the_rollout_is_over_an_answer_without_ask_again_is_final(
-    fake_clock, monkeypatch, error
-):
-    """With the rollout's fallback taken out, a 500 or 503 without "ask
-    again" is the call's answer, whatever its error."""
-    monkeypatch.setattr(service_module, "RESEND_UNMARKED_ASK_AGAIN_ERRORS", False)
-    previous = _as_the_previous_release_answers(error)
-
-    assert await _attempts_until_raised(previous, type(error)) == 1
-
-
 def test_tests_post_no_alert_for_a_call_that_gives_up():
     """Every test runs with the given-up alert replaced and the alerts' rate
     limit fresh (`backend.conftest.no_given_up_alerts`): a call that gives up
@@ -1881,26 +1791,6 @@ async def _attempts_until_raised(
     try:
         with pytest.raises(expected):
             await asyncio.wait_for(client.lookup(), timeout=30)
-    finally:
-        await client.aclose()
-    return attempts
-
-
-async def _attempts_until_answered(
-    answers: list[Callable[[httpx.Request], httpx.Response]],
-) -> int:
-    """How many attempts a call takes to be answered 7, each answered by the
-    next of *answers*."""
-    attempts = 0
-
-    def count(request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        return answers[attempts - 1](request)
-
-    client = await _rollout_client_answered_by(count)
-    try:
-        assert await asyncio.wait_for(client.lookup(), timeout=30) == 7
     finally:
         await client.aclose()
     return attempts

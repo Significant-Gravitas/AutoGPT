@@ -8,7 +8,8 @@ org another member is active in, at the org's home or in one of its teams:
 every member of the org (or of the team) can open it
 (`tenancy.visibility_filter`) without a row of their own pointing at it. It
 keeps its org and team, unless that org goes with the account (its personal
-org, say): then it, and its listing, leave the org. Its own listing alone
+org, say): then it, and its listing, move to the "deleted user" account's own
+org. Its own listing alone
 does not make it shared: closing the account took every listing of its own
 down, so nobody can add it any more.
 
@@ -30,9 +31,13 @@ sub-agent, at any depth, because `get_sub_graphs` only loads sub-agents
 owned by the owner of the agent it was asked for, the top one, in its org and
 team: one person takes every agent of an org and team, so they stay together.
 The listings of shared agents go over with them, to whoever takes the agent,
-renamed to a free slug if they already have one, and stay taken down: closing
-the account took every listing of its own down (`close_account`), and nothing
-here puts one back up. Agents nobody else uses are deleted with the account.
+renamed to a free slug if the slug is taken among their listings or in the
+org the listing ends up in (slugs are unique per creator and per org), and stay
+taken down: closing the account took every listing of its own down
+(`close_account`), and nothing here puts one back up. Agents nobody else uses
+are deleted with the account. Listings other, departed members published in an
+org that goes with the account go to each one's personal org, renamed the same
+way.
 
 Removing a member from an org, or from one of its teams, hands over the same
 way, there only (`hand_over_in_org`): what others there use goes to someone
@@ -45,7 +50,14 @@ import logging
 from datetime import timedelta
 
 from prisma import Prisma
-from prisma.models import OrgMember, Profile, StoreListing, Team, TeamMember
+from prisma.models import (
+    OrgMember,
+    Profile,
+    StoreListing,
+    StoreListingVersion,
+    Team,
+    TeamMember,
+)
 from pydantic import BaseModel
 
 from backend.api.features.store.cache import clear_all_caches as clear_store_caches
@@ -57,6 +69,7 @@ from backend.data.account_erasure.deleted_user import (
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.graph import hand_over_graphs, hand_over_graphs_in_org
+from backend.data.org_migration import personal_org_tenancy
 
 logger = logging.getLogger(__name__)
 
@@ -129,30 +142,41 @@ _KEPT_LISTINGS = """
      ORDER BY l."id"
 """
 _TRANSFER_LISTING = """
-    UPDATE {schema_prefix}"StoreListing" SET "owningUserId" = $1, "slug" = $2
-     WHERE "id" = $3 AND "owningUserId" = $4
+    UPDATE {schema_prefix}"StoreListing" SET "owningUserId" = $1, "owningOrgId" = $2,
+           "slug" = $3
+     WHERE "id" = $4 AND "owningUserId" = $5
 """
-# $1 = the account, $2 = the graphs or listings that go over, $3 = its sole
-# orgs. Those orgs go with the account, so what others still use leaves them:
-# their teams are deleted (a graph's team is ON DELETE RESTRICT), and an org
-# resource's owner must be its member, which the placeholder never is.
+# Locked before they are read, so a transfer committing meanwhile is read, not
+# written over. $1 = the listings, $2 = the account.
+_LOCK_KEPT_LISTINGS = """
+    SELECT "id" FROM {schema_prefix}"StoreListing"
+     WHERE "id" = ANY($1::text[]) AND "owningUserId" = $2
+     ORDER BY "id" FOR UPDATE
+"""
+_REHOME_VERSIONS = """
+    UPDATE {schema_prefix}"StoreListingVersion" SET "organizationId" = $1
+     WHERE "storeListingId" = ANY($2::text[])
+"""
+# $1 = the account, $2 = the graphs that go over, $3 = its sole orgs, $4 = the
+# "deleted user" account, $5 and $6 = its own org and that org's default team.
+# Those orgs go with the account, so what others still use leaves them: their
+# teams are deleted (a graph's team is ON DELETE RESTRICT). It goes to the
+# placeholder's own org, in the same statement as to the placeholder, since an
+# org resource's owner must be a member of its org.
 _GRAPHS_LEAVE_SOLE_ORGS = """
-    UPDATE {schema_prefix}"AgentGraph" SET "organizationId" = NULL, "teamId" = NULL
+    UPDATE {schema_prefix}"AgentGraph"
+       SET "userId" = $4, "organizationId" = $5, "teamId" = $6
      WHERE "userId" = $1 AND "id" = ANY($2::text[])
        AND "organizationId" = ANY($3::text[])
 """
-_LISTINGS_LEAVE_SOLE_ORGS = """
-    UPDATE {schema_prefix}"StoreListing" SET "owningOrgId" = NULL
-     WHERE "owningUserId" = $1 AND "id" = ANY($2::text[])
-       AND "owningOrgId" = ANY($3::text[])
-"""
-# The shared agents still in an org, by org and team: the orgs that stay, once
-# the sole ones are left. $1 = the account, $2 = the graphs that go over.
+# The shared agents that stay in an org, by org and team. $1 = the account,
+# $2 = the graphs that go over, $3 = the orgs that go with the account, whose
+# agents leave them instead.
 _GRAPHS_IN_ORGS = """
     SELECT DISTINCT "id", "organizationId", "teamId"
       FROM {schema_prefix}"AgentGraph"
      WHERE "userId" = $1 AND "id" = ANY($2::text[])
-       AND "organizationId" IS NOT NULL
+       AND NOT ("organizationId" = ANY($3::text[]))
      ORDER BY "id"
 """
 # The account's own library entries for the agents that go over in an org go
@@ -217,17 +241,66 @@ async def plan_transfer(
 
 
 async def transfer_shared_agents(subject: Subject, *, dry_run: bool) -> StepReport:
-    if not subject.shared_graph_ids:
-        return _report({"agents": 0, "listings": 0}, dry_run)
+    members_listings = await _other_members_listings(subject)
     counts = {
         "agents": len(subject.shared_graph_ids),
         "listings": len(subject.kept_listing_ids),
-        "library_entries_relabelled": await _count_relabel(subject.user_id),
+        "other_members_listings": len(members_listings),
     }
-    if not dry_run:
+    if subject.shared_graph_ids:
+        counts["library_entries_relabelled"] = await _count_relabel(subject.user_id)
+    if dry_run:
+        return _report(counts, dry_run)
+    if members_listings:
+        await _rehome_other_members_listings(members_listings)
+    if subject.shared_graph_ids:
         await _transfer(subject)
+    if members_listings or subject.shared_graph_ids:
         _clear_store_caches()
     return _report(counts, dry_run)
+
+
+async def _other_members_listings(subject: Subject) -> list[StoreListing]:
+    """Listings other members published in the orgs deleted with the account."""
+    if not subject.sole_org_ids:
+        return []
+    return await StoreListing.prisma().find_many(
+        where={
+            "owningOrgId": {"in": subject.sole_org_ids},
+            "owningUserId": {"not": subject.user_id},
+        },
+        # The hand-over locks in id order too, so two erasures can't deadlock.
+        order={"id": "asc"},
+    )
+
+
+async def _rehome_other_members_listings(listings: list[StoreListing]) -> None:
+    """Each to its owner's personal org, with its versions, under a slug that is
+    free there: a listing transferred into that org may already use its slug."""
+    orgs = {
+        owner: (await personal_org_tenancy(owner))[0]
+        for owner in {listing.owningUserId for listing in listings}
+    }
+    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        for listing in listings:
+            org_id = orgs[listing.owningUserId]
+            slug = await _free_slug(
+                tx, listing.slug, listing.id, listing.owningUserId, org_id
+            )
+            # Only from where it was read: a transfer executed since then stands.
+            moved = await StoreListing.prisma(tx).update_many(
+                where={
+                    "id": listing.id,
+                    "owningOrgId": listing.owningOrgId,
+                    "owningUserId": listing.owningUserId,
+                },
+                data={"owningOrgId": org_id, "slug": slug},
+            )
+            if moved:
+                await StoreListingVersion.prisma(tx).update_many(
+                    where={"storeListingId": listing.id},
+                    data={"organizationId": org_id},
+                )
 
 
 def _clear_store_caches() -> None:
@@ -243,24 +316,24 @@ def _clear_store_caches() -> None:
 
 async def _transfer(subject: Subject) -> None:
     uid = subject.user_id
+    placeholder_profile, placeholder_org_id, placeholder_team_id = (
+        await _placeholder()
+    )
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
-        placeholder_profile = await ensure_deleted_user(tx)
+        heirs = await _hand_over_in_orgs(
+            tx, uid, subject.shared_graph_ids, leaving=subject.sole_org_ids
+        )
         if subject.sole_org_ids:
             await execute_raw_with_schema(
                 _GRAPHS_LEAVE_SOLE_ORGS,
                 uid,
                 subject.shared_graph_ids,
                 subject.sole_org_ids,
+                DELETED_USER_ID,
+                placeholder_org_id,
+                placeholder_team_id,
                 client=tx,
             )
-            await execute_raw_with_schema(
-                _LISTINGS_LEAVE_SOLE_ORGS,
-                uid,
-                subject.kept_listing_ids,
-                subject.sole_org_ids,
-                client=tx,
-            )
-        heirs = await _hand_over_in_orgs(tx, uid, subject.shared_graph_ids)
         await hand_over_graphs(
             subject.shared_graph_ids,
             from_user_id=uid,
@@ -268,7 +341,12 @@ async def _transfer(subject: Subject) -> None:
             tx=tx,
         )
         await _transfer_listings(
-            tx, uid, subject.kept_listing_ids, heirs, others_to=DELETED_USER_ID
+            tx,
+            uid,
+            subject.kept_listing_ids,
+            heirs,
+            others_to=DELETED_USER_ID,
+            rehome=dict.fromkeys(subject.sole_org_ids, placeholder_org_id),
         )
         own_profile = await Profile.prisma(tx).find_unique(where={"userId": uid})
         if own_profile:
@@ -300,23 +378,33 @@ async def _transfer_listings(
     heirs: dict[str, str],
     *,
     others_to: str | None,
+    rehome: dict[str, str] | None = None,
 ) -> None:
     """Each listing to whoever took its agent, else to *others_to* (or kept,
-    when None), under a slug they have free; a submission still waiting for
-    review is withdrawn."""
+    when None), under a slug free both among their listings and in the org it
+    ends up in; one in an org *rehome* names moves, with its versions, to the
+    org it maps that one to. A submission still waiting for review is
+    withdrawn."""
+    await query_raw_with_schema(_LOCK_KEPT_LISTINGS, listing_ids, user_id, client=tx)
     listings = await StoreListing.prisma(tx).find_many(
         where={"id": {"in": listing_ids}, "owningUserId": user_id}
     )
+    moved: dict[str, list[str]] = {}
     for listing in listings:
         owner = heirs.get(listing.agentGraphId, others_to)
         if owner is None:
             continue
-        slug = await _free_slug(tx, listing.slug, listing.id, owner)
+        org_id = (rehome or {}).get(listing.owningOrgId, listing.owningOrgId)
+        slug = await _free_slug(tx, listing.slug, listing.id, owner, org_id)
         await execute_raw_with_schema(
-            _TRANSFER_LISTING, owner, slug, listing.id, user_id, client=tx
+            _TRANSFER_LISTING, owner, org_id, slug, listing.id, user_id, client=tx
         )
+        if org_id != listing.owningOrgId:
+            moved.setdefault(org_id, []).append(listing.id)
     if listing_ids:
         await execute_raw_with_schema(_WITHDRAW_PENDING, listing_ids, client=tx)
+    for org_id, rehomed in moved.items():
+        await execute_raw_with_schema(_REHOME_VERSIONS, org_id, rehomed, client=tx)
 
 
 class _Heir(BaseModel):
@@ -330,12 +418,15 @@ class _Heir(BaseModel):
 
 
 async def _hand_over_in_orgs(
-    tx: Prisma, uid: str, graph_ids: list[str]
+    tx: Prisma, uid: str, graph_ids: list[str], *, leaving: list[str] | None = None
 ) -> dict[str, str]:
     """Give the shared agents that stay in an org to someone there (see the
-    module docstring), with the account's library entries for them. Returns
+    module docstring), with the account's library entries for them; those in
+    the orgs *leaving* names, which go with the account, stay with it. Returns
     who took each agent."""
-    rows = await query_raw_with_schema(_GRAPHS_IN_ORGS, uid, graph_ids, client=tx)
+    rows = await query_raw_with_schema(
+        _GRAPHS_IN_ORGS, uid, graph_ids, leaving or [], client=tx
+    )
     scopes: dict[tuple[str, str | None], list[str]] = {}
     for row in rows:
         scopes.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
@@ -427,19 +518,32 @@ async def _team_members_who_can_own(
     }
 
 
-async def _free_slug(tx: Prisma, slug: str, listing_id: str, owner_id: str) -> str:
-    """The listing's slug, or the first `slug-N` its new owner has free:
-    slugs are unique per creator."""
+async def _free_slug(
+    tx: Prisma, slug: str, listing_id: str, owner_id: str, org_id: str
+) -> str:
+    """The listing's slug, or the first `slug-N` free both among *owner_id*'s
+    listings and in the org it ends up in: slugs are unique per creator and per
+    org."""
     candidate, n = slug, 2
     while await StoreListing.prisma(tx).find_first(
         where={
-            "owningUserId": owner_id,
             "slug": candidate,
+            "OR": [{"owningUserId": owner_id}, {"owningOrgId": org_id}],
             "NOT": [{"id": listing_id}],
         }
     ):
         candidate, n = f"{slug}-{n}", n + 1
     return candidate
+
+
+async def _placeholder() -> tuple[str, str, str | None]:
+    """The placeholder account's Profile ID, and its personal org and that
+    org's default team, all made on first use: the org takes what leaves the
+    orgs deleted with the account."""
+    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        profile_id = await ensure_deleted_user(tx)
+    organization_id, team_id = await personal_org_tenancy(DELETED_USER_ID)
+    return profile_id, organization_id, team_id
 
 
 async def _count_relabel(user_id: str) -> int:

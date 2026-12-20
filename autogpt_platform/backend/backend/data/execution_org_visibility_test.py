@@ -18,10 +18,6 @@ from backend.data.execution import (
 VISIBILITY_AND = [
     {
         "OR": [
-            {
-                "userId": "u-1",
-                "organizationId": None,
-            },
             {"organizationId": "org-1", "teamId": None},
             {"organizationId": "org-1", "teamId": {"in": ["team-a"]}},
         ]

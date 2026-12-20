@@ -10,6 +10,9 @@
     "color": "",
     "credential_count": 0,
     "credential_providers": [],
+    "daily_budget": null,
+    "daily_resets_at": null,
+    "daily_spend": 0,
     "day_one": [
       {
         "description": "Tracks mentions across X, LinkedIn, Reddit, and news.",
@@ -17,6 +20,9 @@
         "title": "Social listening on your brand"
       }
     ],
+    "five_hour_budget": null,
+    "five_hour_resets_at": null,
+    "five_hour_spend": 0,
     "id": "template-1",
     "identity": "You are Maria, a pragmatic marketing specialist.",
     "is_archived": false,

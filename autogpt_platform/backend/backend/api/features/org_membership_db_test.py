@@ -571,7 +571,13 @@ async def _run(
 ) -> str:
     """A run of a new graph of *user_id*'s, stored in *org_id*."""
     graph = await prisma.models.AgentGraph.prisma().create(
-        data={"id": str(uuid.uuid4()), "version": 1, "name": "run", "userId": user_id}
+        data={
+            "id": str(uuid.uuid4()),
+            "version": 1,
+            "name": "run",
+            "userId": user_id,
+            "organizationId": org_id,
+        }
     )
     run = await prisma.models.AgentGraphExecution.prisma().create(
         data={

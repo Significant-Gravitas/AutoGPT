@@ -56,6 +56,7 @@ def _row(session_id: str, expert_id: str | None, minutes_ago: int):
         autoShareExecutions=False,
         visibility=ResourceVisibility.PRIVATE,
         expertId=expert_id,
+        organizationId="org-1",
     )
 
 
@@ -219,6 +220,7 @@ async def _session(
         data=ChatSessionCreateInput(
             id=session_id,
             userId=user_id,
+            organizationId="org-test",
             expertId=expert_id,
             isPinned=pinned,
             createdAt=at,

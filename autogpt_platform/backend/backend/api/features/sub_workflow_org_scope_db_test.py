@@ -85,7 +85,6 @@ async def world() -> AsyncIterator[World]:
         subs = {
             "work workflow": await _workflow(user, work.id, work_team.id),
             "personal workflow": await _workflow(user, personal),
-            "untagged workflow": await _workflow(user, None),
             "marketplace workflow": await _workflow(creator, orgs[1]),
             "published personal workflow": await _workflow(user, personal),
             "submitted personal workflow": await _workflow(user, personal),
@@ -178,7 +177,6 @@ def queue(mocker) -> AsyncMock:
     [
         ("work workflow", True),
         ("personal workflow", False),
-        ("untagged workflow", False),
         ("marketplace workflow", True),
         ("published personal workflow", False),
         ("submitted personal workflow", False),
@@ -279,7 +277,7 @@ async def _no_outputs(self, **kwargs):
 
 
 async def _workflow(
-    user_id: str, org_id: str | None, team_id: str | None = None
+    user_id: str, org_id: str, team_id: str | None = None
 ) -> graph_db.GraphModel:
     graph = await graph_db.create_graph(
         graph_db.make_graph_model(
@@ -298,12 +296,6 @@ async def _workflow(
         organization_id=org_id,
         team_id=team_id,
     )
-    if org_id is None:
-        # Stands in for a workflow from before organizations, which has none.
-        # Its team goes too: a team without its organization is refused.
-        await prisma.agentgraph.update_many(
-            where={"id": graph.id}, data={"organizationId": None, "teamId": None}
-        )
     return graph
 
 
@@ -326,6 +318,8 @@ async def _publish(
     graph: graph_db.GraphModel,
     status: SubmissionStatus = SubmissionStatus.APPROVED,
 ) -> None:
+    organization_id = graph.organization_id
+    assert organization_id is not None
     if await prisma.profile.find_first(where={"userId": user_id}) is None:
         await prisma.profile.create(
             data={

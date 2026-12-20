@@ -670,6 +670,7 @@ class IntegrationCredentialsStore:
         initiated_by_api_key_id: Optional[str] = None,
         credential_id: Optional[str] = None,
         native: bool = False,
+        server: Optional[str] = None,
     ) -> tuple[str, str]:
         token = secrets.token_urlsafe(32)
         if native:
@@ -690,6 +691,7 @@ class IntegrationCredentialsStore:
             callback_url=callback_url,
             state_metadata=state_metadata or {},
             initiated_by_api_key_id=initiated_by_api_key_id,
+            server=server,
         )
         check_storable_size(state)
 

@@ -1977,7 +1977,7 @@ async def get_graph(
             graph is not None
             and organization_id is not None
             and graph.userId == user_id
-            and graph.organizationId not in (organization_id, None)
+            and graph.organizationId != organization_id
         ):
             graph = None
 
@@ -2797,8 +2797,8 @@ async def get_graph_version_owners(
     graph_id: str,
 ) -> set[tuple[str | None, str | None]]:
     """The owning user and the organization of each of a graph's versions:
-    None for the user of a version its team or organization owns, and for
-    the organization of an untagged one. Every owner's versions count."""
+    None for the user of a version its team or organization owns. Every
+    owner's versions count."""
     versions = await AgentGraph.prisma().find_many(where={"id": graph_id})
     return {(version.userId, version.organizationId) for version in versions}
 
@@ -2992,14 +2992,8 @@ def _owned_graph_where(
         where["organizationId"] = organization_id
         where["teamId"] = team_id_restriction
         return where
-    # Scope the delete to the caller's active org. Tenant-less rows
-    # (created before org tagging, not yet backfilled) stay deletable
-    # by their owner — only rows tagged with a DIFFERENT org are
-    # protected from cross-org deletion.
-    where["OR"] = [
-        {"organizationId": organization_id},
-        {"organizationId": None},
-    ]
+    # Rows tagged with another org are protected from cross-org deletion.
+    where["organizationId"] = organization_id
     return where
 
 

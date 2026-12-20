@@ -1383,7 +1383,7 @@ get_user_tier.cache_delete = _fetch_user_tier.cache_delete  # type: ignore[attr-
 async def get_workspace_storage_limit_bytes(user_id: str) -> int:
     """Return the workspace storage cap in bytes for the user's own tier.
 
-    Callers outside ``backend.data.entitlement`` use its org-aware
+    Callers outside ``backend.data.entitlement_limits`` use its org-aware
     ``get_workspace_storage_limit_bytes(user_id, org_id)`` instead.
     """
     return await storage_limit_bytes_for_tier(await get_user_tier(user_id))
@@ -1610,8 +1610,8 @@ async def get_global_rate_limits(
     Returns:
         (daily_cost_limit, weekly_cost_limit, tier) — limits in microdollars.
 
-    The user's own tier; callers outside ``backend.data.entitlement`` use its
-    org-aware ``get_global_rate_limits`` instead.
+    The user's own tier; callers outside ``backend.data.entitlement_limits``
+    use its org-aware ``get_global_rate_limits`` instead.
     """
     tier = await get_user_tier(user_id)
     return await rate_limits_for_tier(user_id, tier, config_daily, config_weekly)

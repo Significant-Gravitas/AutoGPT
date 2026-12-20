@@ -107,9 +107,9 @@ async def get_user_cost_summary(
     otherwise pay for a scan they throw away.
 
     `organization_id` is an exact match: only that organization's runs
-    count, never another organization's or untagged ones, so a run is never
-    counted in two organizations' spend; without one, only untagged runs
-    count. `team_id_restriction` narrows the runs to one team.
+    count, never another organization's, so a run is never counted in two
+    organizations' spend. Every run has an organization, so without one
+    nothing counts. `team_id_restriction` narrows the runs to one team.
     """
     # Hard cap top_runs_limit here too, not just at the FastAPI layer, since
     # this function is callable directly and an unbounded LIMIT would scan

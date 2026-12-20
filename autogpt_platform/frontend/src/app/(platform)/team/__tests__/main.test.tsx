@@ -8,6 +8,7 @@ import {
   getListExpertsMockHandler,
   getListExpertsMockHandler401,
   getResumeExpertSchedulesMockHandler,
+  getResumeExpertSchedulesMockHandler503,
   getUpdateExpertSoulMockHandler,
   getUpdateExpertSoulMockHandler422,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
@@ -23,6 +24,7 @@ import { Expert } from "@/app/api/__generated__/models/expert";
 import { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { getGetV2ListSessionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import {
   fireEvent,
@@ -564,6 +566,34 @@ describe("TeamPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resume schedules" }));
     await waitFor(() => expect(resumeSpy).toHaveBeenCalled());
+  });
+
+  test("a Resume that could not start the counts over says to try again", async () => {
+    const resumeSpy = vi.fn();
+    server.use(
+      getListExpertsMockHandler([
+        {
+          ...hiredMaria,
+          schedules_paused_at: new Date("2026-08-03T12:00:00Z"),
+        },
+      ]),
+      getResumeExpertSchedulesMockHandler503(resumeSpy),
+    );
+
+    render(
+      <>
+        <TeamPage />
+        <Toaster />
+      </>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Resume schedules" }),
+    );
+
+    expect(await screen.findByText("Could not resume schedules")).toBeDefined();
+    expect(screen.getByText("Please try again.")).toBeDefined();
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Schedules paused/)).toBeDefined();
   });
 
   test("opens the current Soul document from the expert card", async () => {

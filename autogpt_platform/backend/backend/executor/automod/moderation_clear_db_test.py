@@ -66,6 +66,7 @@ async def user_and_graph() -> AsyncIterator[tuple[str, str]]:
                 "name": "automod-clear-test",
                 "userId": user_id,
                 "isActive": True,
+                "organizationId": "org-automod",
             }
         )
         # A run is only created for a workflow in its user's library.

@@ -274,6 +274,9 @@ SCHEDULER_DREAM_OPERATION_TIMEOUT_SECONDS = 1800
 # The Stripe tier sweep pages through every active subscription, so it needs a
 # generous ceiling relative to the per-op default.
 STRIPE_RECONCILE_TIMEOUT_SECONDS = 1800  # 30 minutes
+# The paid top-up job lists payments for each customer with an inactive top-up;
+# there are few, and it must end well before its next run.
+TOP_UP_RECONCILE_TIMEOUT_SECONDS = 600
 # The trial last-call pass makes one Stripe round trip per due trial; give it
 # the same ceiling so a slow pass cannot overlap the next hourly one.
 TRIAL_LAST_CALL_TIMEOUT_SECONDS = 1800
@@ -2914,6 +2917,16 @@ def reconcile_stripe_tiers():
     run_async(_reconcile(), timeout=STRIPE_RECONCILE_TIMEOUT_SECONDS)
 
 
+def reconcile_paid_top_ups():
+    """Activate paid top-ups whose credits were never activated."""
+
+    async def _reconcile():
+        db = get_database_manager_async_client()
+        return await db.run_top_up_reconciliation()
+
+    run_async(_reconcile(), timeout=TOP_UP_RECONCILE_TIMEOUT_SECONDS)
+
+
 def send_trial_last_calls():
     """Queue the one-day reminder for trials set not to renew (SECRT-3324)."""
 
@@ -3804,6 +3817,18 @@ class Scheduler(AppService):
                 replace_existing=True,
                 max_instances=1,  # Prevent overlapping sweeps
                 seconds=config.stripe_tier_reconcile_interval_hours * 3600,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # Paid top-ups whose credits were never activated: the activation
+            # failed after the charge. Activates each once Stripe confirms it.
+            system_jobs.add_job(
+                reconcile_paid_top_ups,
+                id="reconcile_paid_top_ups",
+                trigger="interval",
+                replace_existing=True,
+                max_instances=1,
+                minutes=config.stripe_top_up_reconcile_interval_minutes,
                 jobstore=Jobstores.EXECUTION.value,
             )
 

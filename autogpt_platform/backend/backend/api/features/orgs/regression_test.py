@@ -2437,13 +2437,19 @@ class TestPR15MarketplaceOrg:
         assert where_arg["creator_username"] == "testuser"
 
     @pytest.mark.asyncio
-    async def test_slug_unique_per_user(self):
-        """Current behavior: slugs are unique per StoreListing
-        (keyed by agentGraphId). This is the user-level behavior."""
-        # The schema enforces: StoreListing.agentGraphId is @unique
-        # and StoreListing.slug is @unique -- so slugs are globally unique.
-        # This test documents that assumption.
-        assert True  # Verified by schema: StoreListing.slug is @unique
+    async def test_slug_unique_per_org(self):
+        """Slugs should be unique per org, not just globally. The schema
+        should enforce a composite unique on (slug, owningOrgId)."""
+        import typing
+
+        from prisma.types import StoreListingCreateInput
+
+        hints = typing.get_type_hints(StoreListingCreateInput)
+        # owningOrgId must be required (not optional) for per-org uniqueness
+        org_type = hints.get("owningOrgId")
+        assert (
+            org_type is str
+        ), f"StoreListing.owningOrgId should be non-nullable for per-org slug uniqueness, got {org_type}"
 
     @pytest.mark.asyncio
     async def test_fork_graph_to_different_org(self):
@@ -3528,6 +3534,49 @@ class TestPR18Cutover:
         assert (
             "if ctx.org_id" not in route_src
         ), "Route should always set organizationId, not conditionally"
+
+    @pytest.mark.asyncio
+    async def test_all_agent_graphs_have_organization_id(self):
+        """After cutover, AgentGraph.organizationId should be NOT NULL.
+        All existing graphs must have been backfilled."""
+        # Check via prisma schema inspection: organizationId should be required
+        import typing
+
+        from prisma.types import AgentGraphCreateInput
+
+        hints = typing.get_type_hints(AgentGraphCreateInput)
+        org_type = hints.get("organizationId")
+        # After cutover, the type should be `str` (not Optional[str])
+        assert (
+            org_type is str
+        ), f"AgentGraph.organizationId should be non-nullable, got {org_type}"
+
+    @pytest.mark.asyncio
+    async def test_all_executions_have_organization_id(self):
+        """After cutover, AgentGraphExecution.organizationId should be
+        NOT NULL. All existing executions must have been backfilled."""
+        import typing
+
+        from prisma.types import AgentGraphExecutionCreateInput
+
+        hints = typing.get_type_hints(AgentGraphExecutionCreateInput)
+        org_type = hints.get("organizationId")
+        assert (
+            org_type is str
+        ), f"Execution.organizationId should be non-nullable, got {org_type}"
+
+    @pytest.mark.asyncio
+    async def test_all_store_listings_have_owning_org_id(self):
+        """After cutover, StoreListing.owningOrgId should be NOT NULL."""
+        import typing
+
+        from prisma.types import StoreListingCreateInput
+
+        hints = typing.get_type_hints(StoreListingCreateInput)
+        org_type = hints.get("owningOrgId")
+        assert (
+            org_type is str
+        ), f"StoreListing.owningOrgId should be non-nullable, got {org_type}"
 
     @pytest.mark.asyncio
     async def test_creator_view_resolves_org_profile(self):

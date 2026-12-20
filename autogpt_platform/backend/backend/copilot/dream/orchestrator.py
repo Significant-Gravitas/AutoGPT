@@ -438,7 +438,7 @@ async def execute_dream_pass(
     )
 
 
-@attributed_usage
+@attributed_usage(org_param="organization_id")
 async def _execute_dream_pass_async(
     user_id: str,
     *,

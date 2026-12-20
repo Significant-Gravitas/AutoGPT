@@ -289,7 +289,7 @@ async def _open_desktop_locked(
     return _owner_bound(stream, user_id, owner, password), not was_on, shared
 
 
-@attributed_usage
+@attributed_usage(org_param="organization_id")
 async def _charge_box_time(
     owner: SandboxOwner,
     *,
