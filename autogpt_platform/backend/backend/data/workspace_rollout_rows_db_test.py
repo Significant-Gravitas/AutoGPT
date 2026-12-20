@@ -101,21 +101,30 @@ async def test_a_skill_file_an_older_server_writes_is_found_in_the_personal_org(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_another_file_an_older_server_writes_waits_unplaced_as_step_1_leaves_one(
+async def test_another_file_an_older_server_writes_is_found_in_the_personal_org(
     world: World,
 ):
-    file_id = await _older_server_file(world.workspace_id, "/notes.txt")
+    """An upload, or a run's file, from an older server goes where step 1 puts
+    the ones already there: its owner's personal organization."""
+    path = f"/uploads/{uuid.uuid4().hex[:8]}.txt"
 
-    row = await UserWorkspaceFile.prisma().find_unique_or_raise(where={"id": file_id})
-    assert (row.scopeResolved, row.scopeKey) == (False, "__legacy_quarantine__")
+    await _older_server_file(world.workspace_id, path)
+
+    assert await get_workspace_file_by_path(
+        world.workspace_id, path, *world.scopes["personal"]
+    ), "a file an older server writes outside a chat is its owner's to find"
+    assert not await get_workspace_file_by_path(
+        world.workspace_id, path, *world.scopes["team"]
+    ), "and never in an organization others share"
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_file_an_older_server_puts_in_its_new_folder_goes_to_the_root(
+async def test_a_folder_an_older_server_makes_keeps_the_upload_put_in_it(
     world: World,
 ):
-    """Step 1 places a folder by its files, and a new one has none: it waits
-    unplaced, and a file in it goes to the root, where the code finds it."""
+    """The folder goes to its owner's personal organization, with the file in
+    it; a chat's file from another organization put in it goes to the top
+    level of its own scope instead."""
     folder_id = str(uuid.uuid4())
     await execute_raw_with_schema(
         'INSERT INTO {schema_prefix}"UserWorkspaceFolder" '
@@ -124,19 +133,32 @@ async def test_a_file_an_older_server_puts_in_its_new_folder_goes_to_the_root(
         world.workspace_id,
         f"Folder {folder_id[:8]}",
     )
-    path = f"/sessions/{world.chats['personal']}/in-a-folder.txt"
+    upload = f"/uploads/{folder_id[:8]}/in-a-folder.txt"
+    team_chat_file = f"/sessions/{world.chats['team']}/in-a-folder.txt"
 
-    file_id = await _older_server_file(world.workspace_id, path, folder_id)
+    upload_id = await _older_server_file(world.workspace_id, upload, folder_id)
+    chat_file_id = await _older_server_file(
+        world.workspace_id, team_chat_file, folder_id
+    )
 
+    personal_org, personal_team = world.scopes["personal"]
     folder = await UserWorkspaceFolder.prisma().find_unique_or_raise(
         where={"id": folder_id}
     )
-    assert folder.scopeResolved is False
-    row = await UserWorkspaceFile.prisma().find_unique_or_raise(where={"id": file_id})
-    assert row.folderId is None
-    assert await get_workspace_file_by_path(
-        world.workspace_id, path, *world.scopes["personal"]
+    assert (folder.organizationId, folder.teamId, folder.scopeResolved) == (
+        personal_org,
+        personal_team,
+        True,
     )
+    kept = await get_workspace_file_by_path(
+        world.workspace_id, upload, personal_org, personal_team
+    )
+    assert kept is not None and kept.id == upload_id
+    assert kept.folder_id == folder_id, "the upload stays in its folder"
+    moved = await UserWorkspaceFile.prisma().find_unique_or_raise(
+        where={"id": chat_file_id}
+    )
+    assert moved.folderId is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

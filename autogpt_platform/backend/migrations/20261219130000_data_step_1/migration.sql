@@ -15,27 +15,64 @@
 -- still null, and insert the memory rows ON CONFLICT DO NOTHING, as the code
 -- adds a missing one on first use.
 
--- From 20260826180000_scope_workspace_artifacts, lines 16-70.
+-- From 20260826180000_scope_workspace_artifacts, lines 16-70, changed so that
+-- what a chat doesn't place goes to its owner's personal organization instead
+-- of being set aside, and a file keeps its folder.
+--
+-- Every workspace file and folder already there is placed, so none disappears:
+-- - a file under /skills/ becomes the user's own config (data step 2 moves it
+--   into the personal organization's default team);
+-- - a file under /sessions/<chat>/ takes that chat's organization and team. A
+--   chat in a personal organization with no team counts as its default team's,
+--   as data step 2's triggers make every later write there; a chat in a team
+--   organization with no team stays at the organization's home;
+-- - every other file (uploads from the Files page or the API, the files of
+--   runs started outside a chat) goes to its owner's personal organization and
+--   its default team: private to the owner, never an organization others share;
+-- - a folder goes where its files go: with files all in one scope, to that
+--   scope; otherwise (and when empty) to the owner's personal organization's
+--   default team.
+-- A file keeps its folder unless the two ended up in different scopes (a
+-- chat's file in a folder of the owner's uploads); then it moves to the top
+-- level of its own scope. Only a workspace whose owner has no personal
+-- organization stays unplaced. Each statement touches only rows still
+-- unplaced (the last, only rows whose folder is in another scope), so the step
+-- can run again.
 
-UPDATE "UserWorkspaceFile"
+UPDATE "UserWorkspaceFile" file
 SET "scopeResolved" = true,
     "isUserGlobalConfig" = true,
     "scopeKey" = '__user_global__'
-WHERE path LIKE '/skills/%';
+WHERE file.path LIKE '/skills/%'
+  AND NOT file."scopeResolved";
 
 WITH session_files AS (
     SELECT
         file.id,
         session.id AS session_id,
         session."organizationId" AS organization_id,
-        session."teamId" AS team_id
+        COALESCE(session."teamId", personal_default.id) AS team_id
     FROM "UserWorkspaceFile" file
     JOIN "UserWorkspace" workspace ON workspace.id = file."workspaceId"
     JOIN "ChatSession" session
       ON session.id = substring(file.path FROM '^/sessions/([^/]+)/')
      AND session."userId" = workspace."userId"
+    LEFT JOIN LATERAL (
+        SELECT team.id
+        FROM "Organization" org
+        JOIN "Team" team
+          ON team."orgId" = org.id
+         AND team."isDefault"
+         AND team."archivedAt" IS NULL
+        WHERE org.id = session."organizationId"
+          AND org."isPersonal"
+          AND org."deletedAt" IS NULL
+          AND session."teamId" IS NULL
+        ORDER BY team."createdAt", team.id
+        LIMIT 1
+    ) personal_default ON true
     WHERE file.path ~ '^/sessions/[^/]+/'
-      AND file."isUserGlobalConfig" = false
+      AND NOT file."scopeResolved"
 )
 UPDATE "UserWorkspaceFile" file
 SET "organizationId" = session_files.organization_id,
@@ -47,6 +84,30 @@ SET "organizationId" = session_files.organization_id,
 FROM session_files
 WHERE file.id = session_files.id;
 
+WITH owner_scopes AS (
+    SELECT DISTINCT ON (workspace.id)
+        workspace.id AS workspace_id,
+        member."orgId" AS organization_id,
+        team.id AS team_id
+    FROM "UserWorkspace" workspace
+    JOIN "OrgMember" member
+      ON member."userId" = workspace."userId" AND member."isOwner"
+    JOIN "Organization" org
+      ON org.id = member."orgId" AND org."isPersonal" AND org."deletedAt" IS NULL
+    JOIN "Team" team
+      ON team."orgId" = org.id AND team."isDefault" AND team."archivedAt" IS NULL
+    ORDER BY workspace.id, member."createdAt", member.id, team."createdAt", team.id
+)
+UPDATE "UserWorkspaceFile" file
+SET "organizationId" = owner_scopes.organization_id,
+    "teamId" = owner_scopes.team_id,
+    "sessionId" = NULL,
+    "scopeResolved" = true,
+    "scopeKey" = owner_scopes.organization_id || ':' || owner_scopes.team_id
+FROM owner_scopes
+WHERE file."workspaceId" = owner_scopes.workspace_id
+  AND NOT file."scopeResolved";
+
 WITH compatible_folders AS (
     SELECT
         "folderId",
@@ -57,6 +118,7 @@ WITH compatible_folders AS (
     WHERE "folderId" IS NOT NULL
     GROUP BY "folderId"
     HAVING BOOL_AND("scopeResolved")
+       AND BOOL_AND(NOT "isUserGlobalConfig")
        AND COUNT(DISTINCT "scopeKey") = 1
 )
 UPDATE "UserWorkspaceFolder" folder
@@ -65,13 +127,37 @@ SET "organizationId" = compatible_folders.organization_id,
     "scopeKey" = compatible_folders.scope_key,
     "scopeResolved" = true
 FROM compatible_folders
-WHERE folder.id = compatible_folders."folderId";
+WHERE folder.id = compatible_folders."folderId"
+  AND NOT folder."scopeResolved";
+
+WITH owner_scopes AS (
+    SELECT DISTINCT ON (workspace.id)
+        workspace.id AS workspace_id,
+        member."orgId" AS organization_id,
+        team.id AS team_id
+    FROM "UserWorkspace" workspace
+    JOIN "OrgMember" member
+      ON member."userId" = workspace."userId" AND member."isOwner"
+    JOIN "Organization" org
+      ON org.id = member."orgId" AND org."isPersonal" AND org."deletedAt" IS NULL
+    JOIN "Team" team
+      ON team."orgId" = org.id AND team."isDefault" AND team."archivedAt" IS NULL
+    ORDER BY workspace.id, member."createdAt", member.id, team."createdAt", team.id
+)
+UPDATE "UserWorkspaceFolder" folder
+SET "organizationId" = owner_scopes.organization_id,
+    "teamId" = owner_scopes.team_id,
+    "scopeResolved" = true,
+    "scopeKey" = owner_scopes.organization_id || ':' || owner_scopes.team_id
+FROM owner_scopes
+WHERE folder."workspaceId" = owner_scopes.workspace_id
+  AND NOT folder."scopeResolved";
 
 UPDATE "UserWorkspaceFile" file
 SET "folderId" = NULL
 FROM "UserWorkspaceFolder" folder
 WHERE file."folderId" = folder.id
-  AND folder."scopeResolved" = false;
+  AND file."scopeKey" <> folder."scopeKey";
 
 -- From 20261016173000_private_experts_skills_org, lines 8-18.
 

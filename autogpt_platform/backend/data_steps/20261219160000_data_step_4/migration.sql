@@ -12,6 +12,13 @@
 -- Before this step is cut into its own pull request into dev: validate each
 -- key and check added NOT VALID in a file of its own, and fill any
 -- LibraryAgent.scopeKey still null before making it required.
+--
+-- Before enforce_workspace_artifact_scope is created below, every workspace
+-- file and folder must be placed: re-run data step 1's workspace placement
+-- (20261219130000_data_step_1, which touches only rows still unplaced) for
+-- rows an older server wrote during the rollout, or clean up anything still
+-- set aside ("__legacy_quarantine__"). Once the guard stands, a row's scope
+-- can't change, so nothing could place such a row afterwards.
 
 -- From 20260826120000_org_single_owner, lines 71 and 73.
 
@@ -1117,3 +1124,4 @@ DROP TRIGGER IF EXISTS b_resolve_unscoped_workspace_file ON "UserWorkspaceFile";
 DROP TRIGGER IF EXISTS b_resolve_unscoped_workspace_folder ON "UserWorkspaceFolder";
 DROP FUNCTION IF EXISTS resolve_unscoped_workspace_file();
 DROP FUNCTION IF EXISTS resolve_unscoped_workspace_folder();
+DROP FUNCTION IF EXISTS personal_default_scope_of_workspace(TEXT);

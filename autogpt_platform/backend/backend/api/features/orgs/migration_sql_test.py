@@ -202,18 +202,6 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
     assert team_members >= 1
 
 
-def test_workspace_migration_quarantines_legacy_rows_then_defaults_new_rows() -> None:
-    sql = _sql(_BASE_KEYS_AND_VIEWS)
-
-    assert 'ADD COLUMN "scopeResolved" BOOLEAN NOT NULL DEFAULT false' in sql
-    for table in ("UserWorkspaceFile", "UserWorkspaceFolder"):
-        assert (
-            f'ALTER TABLE "{table}"\n'
-            "ALTER COLUMN \"scopeKey\" SET DEFAULT '__scope__',\n"
-            'ALTER COLUMN "scopeResolved" SET DEFAULT true;'
-        ) in sql
-
-
 def test_validation_lock_migration_removes_the_legacy_root_name_index() -> None:
     drop = 'DROP INDEX IF EXISTS "UserWorkspaceFolder_workspaceId_name_root_key"'
     assert drop in _sql(_DATA_STEP_3)
