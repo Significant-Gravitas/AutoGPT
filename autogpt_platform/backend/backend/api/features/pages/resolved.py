@@ -17,6 +17,7 @@ from backend.data.collections.model import (
     CollectionRowRecord,
     Condition,
     FieldType,
+    RowChange,
     Sort,
 )
 from backend.data.execution import ExecutionStatus
@@ -282,6 +283,14 @@ class PageCollectionNumbers(_CollectionSourced):
     block: StatsBlock
 
 
+class PageCollectionActivity(_CollectionSourced):
+    kind: Literal["collection_activity"]
+    columns: list[PageTableColumn] = Field(
+        description="Every field, so a change reads as it does in the row's history."
+    )
+    changes: list[RowChange]
+
+
 class PageNotice(BaseModel):
     """A section left out: its source no longer fits, or it could not be read."""
 
@@ -313,6 +322,7 @@ PageSection = Annotated[
     | PageCollectionBoard
     | PageCollectionCards
     | PageCollectionChart
+    | PageCollectionActivity
     | PageNotice,
     Field(discriminator="kind"),
 ]

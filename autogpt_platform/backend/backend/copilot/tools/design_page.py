@@ -9,6 +9,7 @@ from backend.api.features.pages.design import MAX_SECTIONS, PageDesign
 from backend.api.features.pages.resolve import resolve_page
 from backend.api.features.pages.resolved import (
     PageCards,
+    PageCollectionActivity,
     PageCollectionBoard,
     PageCollectionCards,
     PageCollectionChart,
@@ -33,7 +34,16 @@ from backend.api.features.pages.service import (
 from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
-from backend.data.collections.model import CollectionRowRecord, HeldFrom, LinkRef
+from backend.data.collections.model import (
+    OWNER,
+    ChangeKind,
+    CollectionRowRecord,
+    FieldChange,
+    HeldFrom,
+    LinkRef,
+    RowChange,
+)
+from backend.data.collections.titles import UNTITLED, title_text
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -331,7 +341,45 @@ def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
         elif isinstance(s, (PageCollectionNumbers, PageCollectionChart)):
             parts.append(s.block)
             parts += _outside_names(s, [])
+        elif isinstance(s, PageCollectionActivity):
+            parts += _outside_changes(s.changes)
+            parts += [c.options for c in s.columns if c.options]
+            # A change keeps the name its field had then, or a removed field's.
+            named = {name for change in s.changes for name in change.changes}
+            gone = sorted(named - {c.field for c in s.columns})
+            parts += _outside_names(
+                s, _named_from_outside(sources, s.collection_id) + gone
+            )
     return parts
+
+
+def _outside_changes(changes: list[RowChange]) -> list[Any]:
+    """An activity's titles and values but what the owner typed in the app: the
+    value an edit of theirs replaced may be a workflow's, as may one they accepted."""
+    typed = [
+        c.new
+        for change in changes
+        for c in change.changes.values()
+        if _typed(change, c) and c.new is not None
+    ]
+    mine = {UNTITLED} | {t for v in typed for t in (str(v), title_text(v)) if t}
+    parts: list[Any] = [ch.row_title for ch in changes if ch.row_title not in mine]
+    return parts + [
+        v
+        for change in changes
+        for c in change.changes.values()
+        for v in ((c.old,) if _typed(change, c) else (c.old, c.new))
+        if v is not None
+    ]
+
+
+def _typed(change: RowChange, value: FieldChange) -> bool:
+    """Whether the owner typed *value* in the app; a link's shows other rows' titles."""
+    return (
+        change.writer == OWNER
+        and change.kind in ("created", "changed")
+        and value.stored is None
+    )
 
 
 def _outside_names(
@@ -341,6 +389,7 @@ def _outside_names(
         | PageCollectionBoard
         | PageCollectionNumbers
         | PageCollectionChart
+        | PageCollectionActivity
     ),
     fields: list[str],
 ) -> list[list[str]]:
@@ -394,6 +443,19 @@ def _clipped(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
         )
         for s in page.sections
     ]
+    # No change line reads an option; dropped before _fit compares, it is no cut.
+    sections = [
+        (
+            s.model_copy(
+                update={
+                    "columns": [c.model_copy(update={"options": []}) for c in s.columns]
+                }
+            )
+            if isinstance(s, PageCollectionActivity)
+            else s
+        )
+        for s in sections
+    ]
     return _fit(page.model_copy(update={"sections": sections}))
 
 
@@ -409,6 +471,8 @@ def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
             section = _clip_table(section, own)
         elif isinstance(section, (PageCollectionCards, PageCollectionBoard)):
             section = _clip_cards(section)
+        elif isinstance(section, PageCollectionActivity):
+            section = _clip_activity(section)
         while _size(section) > own and (less := _one_row_less(section)) is not None:
             section = less
         room -= _size(section)
@@ -434,6 +498,9 @@ def _one_row_less(section: Any) -> Any:
     if isinstance(section, PageCollectionCards):
         cut = {"rows": section.rows[:-1]}
         return section.model_copy(update=cut) if section.rows else None
+    if isinstance(section, PageCollectionActivity):
+        cut = {"changes": section.changes[:-1]}
+        return section.model_copy(update=cut) if section.changes else None
     if isinstance(section, PageCollectionBoard):
         return _board_row_less(section)
     blocks = (
@@ -526,6 +593,37 @@ def _clip_row(row: CollectionRowRecord) -> CollectionRowRecord:
             "links": {k: _clip_links(refs) for k, refs in row.links.items()},
             "hops": {k: _clip_cell(v) for k, v in row.hops.items()},
         }
+    )
+
+
+def _clip_activity(activity: PageCollectionActivity) -> PageCollectionActivity:
+    """*activity*'s newest changes, each title and value cut short."""
+    changes = [
+        change.model_copy(
+            update={
+                "row_title": _clip_cell(change.row_title),
+                "changes": {
+                    name: _clip_change(change.kind, value)
+                    for name, value in change.changes.items()
+                },
+            }
+        )
+        for change in activity.changes[:_PREVIEW_ROWS]
+    ]
+    if changes == activity.changes:
+        return activity
+    return activity.model_copy(update={"changes": changes})
+
+
+def _clip_change(kind: ChangeKind, value: FieldChange) -> FieldChange:
+    # The card names a deleted link by diffing old and new, so both keep every title.
+    cut = _clip_each if kind == "link_cleared" else _clip_cell
+    return value.model_copy(update={"old": cut(value.old), "new": cut(value.new)})
+
+
+def _clip_each(value: Any) -> Any:
+    return (
+        [_clip_cell(v) for v in value] if isinstance(value, list) else _clip_cell(value)
     )
 
 

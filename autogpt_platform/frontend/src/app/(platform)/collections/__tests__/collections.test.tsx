@@ -735,6 +735,29 @@ test("the plain view renames a field and exports its rows", async () => {
   );
 });
 
+test("a value waiting in a field the table hides marks the row's Open button", async () => {
+  serve([]);
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={COLUMNS.filter((c) => c.field !== "due")}
+      rows={[KICKOFF]}
+      total={1}
+      waiting={1}
+      readOnly={false}
+    />,
+  );
+
+  expect(
+    screen.getByRole("button", {
+      name: "Open Book Oko Studio's kickoff, 1 update waiting",
+    }),
+  ).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: /wrote a newer due/ }),
+  ).toBeNull();
+});
+
 test("Enter and then Tab before the save lands saves the edit once", async () => {
   mockToast.mockClear();
   const sent: number[] = [];

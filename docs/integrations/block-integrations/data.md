@@ -10,6 +10,40 @@ layout:
 Blocks for creating, reading, and manipulating data structures including lists, dictionaries, spreadsheets, and persistent storage.
 <!-- END MANUAL -->
 
+## Add Note To Collection Row
+
+### What it is
+Adds a note to one row of a collection, found by its key or id. Notes are kept with the row, newest first, and are never edited.
+
+### How it works
+<!-- MANUAL: how_it_works -->
+The row is found in the collection by its key, or by its id. The note is stored with the row as written by this workflow, beside notes from you, Otto and your experts, and shows in the row's view and in what Otto reads about the row. A row keeps its newest 200 notes. A note is never changed afterwards; you can delete one. The block runs only in workflows you made.
+<!-- END MANUAL -->
+
+### Inputs
+
+| Input | Description | Type | Required |
+|-------|-------------|------|----------|
+| collection | The collection's name. | str | Yes |
+| key | The row's value in the key field. | str | No |
+| row_id | Or the row's id. | str | No |
+| note | The note's text, up to 4,000 characters. | str | Yes |
+
+### Outputs
+
+| Output | Description | Type |
+|--------|-------------|------|
+| error | Error message if the operation failed | str |
+| note_id | The note's id. | str |
+| row_id | The row the note is on. | str |
+
+### Possible use case
+<!-- MANUAL: use_case -->
+A research workflow runs on each new deal and adds a note with what it found about the company, so the deal's row carries the research next to its values.
+<!-- END MANUAL -->
+
+---
+
 ## Add To Collection
 
 ### What it is
