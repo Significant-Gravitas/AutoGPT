@@ -77,7 +77,7 @@ from backend.api.rest_api import app
 from backend.copilot import transports
 from backend.copilot.dream.billing import check_dream_budget
 from backend.copilot.model import ChatSession, create_chat_session
-from backend.copilot.turn_queue import TurnRefusal, turn_refusal
+from backend.copilot.turn_queue import TurnCheck, turn_refusal
 from backend.data.user import get_or_create_user
 from backend.executor.utils import add_graph_execution, stop_graph_execution
 from backend.platform_linking.chat import evaluate_turn_gate
@@ -582,7 +582,7 @@ def _dream(budget: tuple[bool, str | None]) -> str:
     return "allowed" if allowed else f"refused: {skip}"
 
 
-async def _turn_refusal(user_id: str) -> TurnRefusal | None:
+async def _turn_refusal(user_id: str) -> TurnCheck:
     # The change asks with the organization a turn runs in; a turn of the
     # account's own names none.
     if "org_id" in inspect.signature(turn_refusal).parameters:
@@ -594,5 +594,6 @@ def _bot_turn(denial: TurnDenial | None) -> str:
     return "allowed" if denial is None else f"refused: {denial.reason}"
 
 
-def _queued_turn(refusal: TurnRefusal | None) -> str:
+def _queued_turn(check: TurnCheck) -> str:
+    refusal = check.refusal
     return "allowed" if refusal is None else f"refused: {refusal.kind}"
