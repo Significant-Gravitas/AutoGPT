@@ -720,8 +720,8 @@ def _text_from_mcp_result(result: dict[str, Any]) -> str:
     )
 
 
-_PARALLEL_ANNOTATION = ToolAnnotations(readOnlyHint=True)
-_MUTATING_ANNOTATION = ToolAnnotations(readOnlyHint=False)
+_PARALLEL_ANNOTATION = ToolAnnotations(read_only_hint=True)
+_MUTATING_ANNOTATION = ToolAnnotations(read_only_hint=False)
 
 
 def _strip_llm_fields(result: dict[str, Any]) -> dict[str, Any]:

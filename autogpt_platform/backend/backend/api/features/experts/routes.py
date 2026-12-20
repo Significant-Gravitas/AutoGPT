@@ -13,7 +13,10 @@ from backend.api.features.experts import routine_routes, scheduling
 from backend.api.features.experts import setup as expert_setup
 from backend.api.features.experts import starter_skills
 from backend.api.features.experts.avatar_generation import GenerationCategory
-from backend.api.features.experts.errors import ExpertScheduleCleanupError
+from backend.api.features.experts.errors import (
+    BudgetResetFailedError,
+    ExpertScheduleCleanupError,
+)
 from backend.api.features.experts.kickoff import (
     SERVER_KICKOFF_SURFACES,
     start_expert_kickoff,
@@ -27,6 +30,7 @@ from backend.api.features.experts.models import (
     Expert,
     ExpertActivity,
     ExpertAvatarUpdate,
+    ExpertBudgetReset,
     ExpertBudgetUpdate,
     ExpertCredentialRef,
     ExpertDetachPreview,
@@ -648,9 +652,44 @@ async def update_expert_budget(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> Expert:
     try:
-        return await experts_db.update_budget(user_id, expert_id, request.weekly_budget)
+        return await experts_db.update_budget(
+            user_id,
+            expert_id,
+            request.weekly_budget,
+            daily_budget=request.daily_budget,
+            five_hour_budget=request.five_hour_budget,
+            fields=set(request.model_fields_set),
+        )
     except experts_db.ExpertNotFoundError as e:
         raise fastapi.HTTPException(status_code=404, detail=str(e))
+
+
+@router.post(
+    "/{expert_id}/budget/reset",
+    # A reset lets the expert spend again at once, and the weekly one lifts
+    # the budget pause, as the paywalled Resume does.
+    dependencies=[Depends(enforce_payment_paywall)],
+    operation_id="reset_expert_budget_window",
+    responses={
+        404: {"description": "Expert not found"},
+        503: {"description": "Could not reach the spend counter"},
+    },
+)
+async def reset_expert_budget_window(
+    expert_id: str,
+    request: ExpertBudgetReset,
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> Expert:
+    """Restart one spend window's counter; the weekly one also lifts a pause
+    the weekly budget caused. Billing is unaffected."""
+    try:
+        return await experts_db.reset_budget_window(user_id, expert_id, request.window)
+    except experts_db.ExpertNotFoundError as e:
+        raise fastapi.HTTPException(status_code=404, detail=str(e))
+    except BudgetResetFailedError:
+        raise fastapi.HTTPException(
+            status_code=503, detail="Could not reset the spend counter, try again."
+        )
 
 
 @router.patch(
@@ -750,14 +789,26 @@ async def get_expert_detach_preview(
     "/{expert_id}/schedules/resume",
     dependencies=[Depends(enforce_payment_paywall)],
     operation_id="resume_expert_schedules",
-    responses={404: {"description": "Expert not found"}},
+    responses={
+        404: {"description": "Expert not found"},
+        503: {
+            "description": "Could not reset the spend counters; the expert is "
+            "still paused and it is safe to retry"
+        },
+    },
 )
 async def resume_expert_schedules(
     expert_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> Expert:
     """One-click reversal of a budget/archive pause."""
-    resumed = await scheduling.resume_expert_schedules(user_id, expert_id)
+    try:
+        resumed = await scheduling.resume_expert_schedules(user_id, expert_id)
+    except BudgetResetFailedError:
+        raise fastapi.HTTPException(
+            status_code=503,
+            detail="Could not reset the spend counters, try again.",
+        )
     if not resumed:
         raise fastapi.HTTPException(status_code=404, detail="Expert not found")
     expert = await experts_db.get_expert(user_id, expert_id)

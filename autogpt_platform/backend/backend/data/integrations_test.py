@@ -87,16 +87,26 @@ async def _user() -> str:
 
 
 async def _graph(user_id: str) -> str:
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     graph = await prisma.models.AgentGraph.prisma().create(
-        data={"id": str(uuid.uuid4()), "version": 1, "userId": user_id}
+        data={
+            "id": str(uuid.uuid4()),
+            "version": 1,
+            "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        }
     )
     return graph.id
 
 
 async def _webhook(user_id: str) -> str:
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     webhook = await prisma.models.IntegrationWebhook.prisma().create(
         data={
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "provider": "telegram",
             "credentialsId": "",
             "webhookType": "bot",
@@ -111,11 +121,14 @@ async def _webhook(user_id: str) -> str:
 
 
 async def _preset(user_id: str, graph_id: str, webhook_id: str, topic: str) -> str:
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     preset = await prisma.models.AgentPreset.prisma().create(
         data={
             "name": "p",
             "description": "",
             "userId": user_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
             "webhookId": webhook_id,

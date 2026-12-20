@@ -78,6 +78,7 @@ export function ExpertConnectServiceDialog({
     showContinue,
     isContinueDisabled,
     isConnecting,
+    oauthServer,
     handleSelect,
     handleBackToList,
     handleContinue,
@@ -125,6 +126,7 @@ export function ExpertConnectServiceDialog({
                       onSelectMethod={setSelectedMethod}
                       apiKeyForm={apiKeyForm}
                       onApiKeySubmit={handleApiKeySubmit}
+                      oauthServer={oauthServer}
                       onInlineConnectSuccess={handleSuccess}
                       mcpSignIn={{
                         showNative,

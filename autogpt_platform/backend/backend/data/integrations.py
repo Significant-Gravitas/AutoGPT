@@ -302,14 +302,14 @@ async def find_webhook_by_graph_and_props(
 async def set_webhook_tenancy(
     webhook_id: str,
     *,
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
 ) -> Webhook:
     """Move a webhook to the tenant of the graph/preset it triggers.
 
     ⚠️ No `user_id` check: DO NOT USE without check in user-facing endpoints.
-    Both fields are always overwritten (resource-follows-parent), so passing
-    ``None`` clears the corresponding column.
+    Both fields are always overwritten (resource-follows-parent), so a
+    ``team_id`` of ``None`` puts the webhook at the org's home.
     """
     updated_webhook = await IntegrationWebhook.prisma().update(
         where={"id": webhook_id},
