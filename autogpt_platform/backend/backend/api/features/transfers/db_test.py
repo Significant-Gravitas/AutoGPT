@@ -6,11 +6,13 @@ was invisible to tests that mock ``prisma.auditlog.create``.
 
 import asyncio
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
-from prisma.models import AgentGraph, AuditLog, StoreListing, TransferRequest
+from prisma.models import AgentGraph, AuditLog, Profile, StoreListing, TransferRequest
 
 from backend.api.features.transfers import db as transfers_db
+from backend.util.exceptions import ConflictError
 
 
 async def _approved_transfer(world: dict, target_org: str) -> str:
@@ -251,3 +253,57 @@ async def test_execute_claim_rechecks_status_after_stale_read(transfer_world):
     assert await _resource_orgs(world) == {world["org_a"]}
     assert await _status(t1) == "REJECTED"
     assert await AuditLog.prisma().count(where={"entityId": t1}) == 0
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("transfer_world", ["StoreListing"], indirect=True)
+async def test_a_listing_moves_only_to_an_org_without_its_slug(transfer_world):
+    """A listing's slug is unique within its org, not across orgs: the target
+    org may hold a listing with the same slug, and moving this one there is
+    then a conflict (409) that moves nothing and leaves the transfer open, to
+    run again once one of the two has another slug."""
+    world = transfer_world
+    listing = await StoreListing.prisma().find_unique_or_raise(
+        where={"id": world["resource_id"]}
+    )
+    other_graph_id = str(uuid4())
+    await AgentGraph.prisma().create(
+        data={
+            "id": other_graph_id,
+            "version": 1,
+            "userId": world["target_user"],
+            "organizationId": world["org_b"],
+        }
+    )
+    await Profile.prisma().create(
+        data={
+            "userId": world["target_user"],
+            "name": "Transfer target",
+            "username": f"transfer-{uuid4()}",
+            "description": "",
+            "links": [],
+        }
+    )
+    try:
+        await StoreListing.prisma().create(
+            data={
+                "agentGraphId": other_graph_id,
+                "owningUserId": world["target_user"],
+                "owningOrgId": world["org_b"],
+                "slug": listing.slug,
+            }
+        )
+        t1 = await _approved_transfer(world, world["org_b"])
+
+        with pytest.raises(ConflictError, match=listing.slug):
+            await transfers_db.execute_transfer(
+                t1, world["source_user"], world["org_a"]
+            )
+
+        assert await _resource_orgs(world) == {world["org_a"]}
+        assert await _status(t1) == "SOURCE_APPROVED"
+        assert await AuditLog.prisma().count(where={"entityId": t1}) == 0
+    finally:
+        await StoreListing.prisma().delete_many(where={"agentGraphId": other_graph_id})
+        await AgentGraph.prisma().delete_many(where={"id": other_graph_id})
+        await Profile.prisma().delete_many(where={"userId": world["target_user"]})

@@ -558,3 +558,16 @@ def org_access_db():
         org_access_db = get_database_manager_async_client()
 
     return org_access_db
+
+
+def org_plan_db():
+    if db.is_connected():
+        from backend.data import org_plan as _org_plan_db
+
+        org_plan_db = _org_plan_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        org_plan_db = get_database_manager_async_client()
+
+    return org_plan_db

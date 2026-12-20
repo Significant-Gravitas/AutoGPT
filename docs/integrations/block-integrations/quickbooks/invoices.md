@@ -1,6 +1,13 @@
+---
+description: Blocks for creating, finding, reading and emailing a QuickBooks Online company's invoices.
+layout:
+  description:
+    visible: false
+---
+
 # Quickbooks Invoices
 <!-- MANUAL: file_description -->
-_Add a description of this category of blocks._
+Blocks for creating, finding, reading and emailing a QuickBooks Online company's invoices. Each block works on the QuickBooks company you connected through Intuit's sign-in; self-hosted AutoGPT needs an Intuit app's `QUICKBOOKS_CLIENT_ID` and `QUICKBOOKS_CLIENT_SECRET` (see the backend's `.env.default`), or the blocks stay disabled.
 <!-- END MANUAL -->
 
 ## Quick Books Create Invoice
@@ -10,7 +17,7 @@ Create a QuickBooks Online invoice for a customer from product or service lines,
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-_Add technical explanation here._
+Creates the invoice through QuickBooks' API, working out each line's amount as quantity times unit price, and does not email it. `lines` needs at least one entry, each an `item_id` from Find QuickBooks Products and Services and a `unit_price` of 0 or more, with an optional `quantity` above 0 (default 1) and `description`, e.g. `{"item_id": "5", "quantity": 2, "unit_price": 275.00}`. With multicurrency on, the invoice is booked in the customer's currency at QuickBooks' exchange rate for the day, and the block fails if QuickBooks has no rate for that day.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -35,7 +42,11 @@ _Add technical explanation here._
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-_Add practical use case examples here._
+**Invoice on Completion**: Bill a customer when a job is marked done in another tool.
+
+**Monthly Services**: Invoice a fixed monthly service from a schedule.
+
+**Accepted Quotes**: Turn an accepted quote's lines into an invoice for the same customer.
 <!-- END MANUAL -->
 
 ---
@@ -47,7 +58,7 @@ Find QuickBooks Online invoices that are unpaid, overdue or paid, for one custom
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-_Add technical explanation here._
+Runs a QuickBooks query on invoices, filtered by status, customer and due date and sorted by due date; an invoice number finds that one invoice whatever its status. With no `status` set it finds unpaid invoices, and it returns at most `limit` (100 by default, up to 1,000), so `total_balance`, converted to the company's home currency at each invoice's exchange rate, counts only the invoices returned.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -71,7 +82,11 @@ _Add technical explanation here._
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-_Add practical use case examples here._
+**Overdue Follow-up**: List overdue invoices each morning and draft a reminder to each customer.
+
+**Receivables Snapshot**: Report what customers still owe, in the home currency.
+
+**Customer Statement**: List one customer's unpaid invoices to tell them what they owe.
 <!-- END MANUAL -->
 
 ---
@@ -83,7 +98,7 @@ Get one QuickBooks Online invoice, with its lines and what is still owed.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-_Add technical explanation here._
+Reads one invoice by its QuickBooks id, with its lines and its balance; QuickBooks' own subtotal line is left out.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -101,7 +116,11 @@ _Add technical explanation here._
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-_Add practical use case examples here._
+**Customer Questions**: Read an invoice's lines to answer a customer asking what they were billed for.
+
+**Balance Check**: See what is still owed on one invoice before chasing it.
+
+**Line Review**: Check an invoice's lines and amounts before emailing it with Send QuickBooks Invoice.
 <!-- END MANUAL -->
 
 ---
@@ -113,7 +132,7 @@ Email a QuickBooks Online invoice to the customer, with QuickBooks' link to view
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-_Add technical explanation here._
+Asks QuickBooks to email the invoice; an address given here is where it goes, and QuickBooks keeps it as the invoice's billing email. The request is made once and never retried, so a slow reply cannot send the invoice twice.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -133,7 +152,11 @@ _Add technical explanation here._
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-_Add practical use case examples here._
+**Create and Send**: Email an invoice as soon as Create QuickBooks Invoice makes it.
+
+**Resend**: Send an invoice again to a new address the customer gives.
+
+**Reminders**: Send an overdue invoice again from a reminder workflow.
 <!-- END MANUAL -->
 
 ---

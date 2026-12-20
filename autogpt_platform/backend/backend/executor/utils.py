@@ -28,7 +28,7 @@ from backend.blocks._platform_credentials import (
     is_platform_credential,
     platform_credentials_refused_message,
 )
-from backend.copilot.rate_limit import UserPaywalledError, is_user_paywalled
+from backend.copilot.rate_limit import UserPaywalledError
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data import human_review as human_review_db
@@ -46,6 +46,7 @@ from backend.data.db_accessors import credit_db
 from backend.data.db_accessors import experts_db as get_experts_db
 from backend.data.db_accessors import spend_approval_db
 from backend.data.dynamic_fields import apply_input_defaults, merge_execution_input
+from backend.data.entitlement import is_user_paywalled
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,

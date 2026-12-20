@@ -26,11 +26,11 @@ from backend.blocks import get_block, get_blocks
 from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.mcp.block import MCPToolBlock
-from backend.copilot.rate_limit import platform_spend_refusal
 from backend.data import redis_client as redis
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import experts_db
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
+from backend.data.entitlement_limits import platform_spend_refusal
 from backend.data.execution import (
     STARTABLE_GRAPH_EXECUTION_STATUSES,
     TERMINAL_GRAPH_EXECUTION_STATUSES,

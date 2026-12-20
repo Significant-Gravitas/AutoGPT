@@ -80,6 +80,7 @@ from backend.data import db
 from backend.data import dream_pass as dream_pass_db
 from backend.data import memory_schedule as memory_schedule_db
 from backend.data import org_access as org_access_db
+from backend.data import org_plan as org_plan_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
 from backend.data import skill_publication as skill_publication_data
@@ -227,6 +228,7 @@ from backend.data.subscription_trial import (
     list_trials_ending_unrenewed,
     record_subscription_trial_cost,
 )
+from backend.data.top_up_reconciliation import run_top_up_reconciliation
 from backend.data.understanding import (
     get_business_understanding,
     upsert_business_understanding,
@@ -670,6 +672,7 @@ class DatabaseManager(AppService):
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
+    run_top_up_reconciliation = _(run_top_up_reconciliation)
     # Per-user lazy reconcile, exposed so Prisma-less processes
     # (scheduler-server, copilot-executor) can self-heal a stale NO_TIER
     # row via db_accessors.credit_db() instead of crashing on direct Prisma.
@@ -685,6 +688,11 @@ class DatabaseManager(AppService):
     get_user_default_team = _(get_user_default_team)
     query_org_access = _(org_access_db.query_org_access)
     query_own_org_access = _(org_access_db.query_own_org_access)
+    query_org_plan_snapshot = _(org_plan_db.query_org_plan_snapshot)
+    query_active_membership = _(org_plan_db.query_active_membership)
+    query_renewal_role = _(org_plan_db.query_renewal_role)
+    query_owner_display_name = _(org_plan_db.query_owner_display_name)
+    query_member_org_ids = _(org_plan_db.query_member_org_ids)
     is_active_member = _(is_active_member)
     resolve_default_tenancy = _(resolve_default_tenancy)
     resolve_member_tenancy = _(resolve_member_tenancy)
@@ -1322,6 +1330,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers
+    run_top_up_reconciliation = d.run_top_up_reconciliation
     reconcile_stripe_tier_for_user = d.reconcile_stripe_tier_for_user
     start_posthog_lifecycle_sweep = d.start_posthog_lifecycle_sweep
     start_account_erasure_sweep = d.start_account_erasure_sweep
@@ -1333,6 +1342,11 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_default_team = d.get_user_default_team
     query_org_access = d.query_org_access
     query_own_org_access = d.query_own_org_access
+    query_org_plan_snapshot = d.query_org_plan_snapshot
+    query_active_membership = d.query_active_membership
+    query_renewal_role = d.query_renewal_role
+    query_owner_display_name = d.query_owner_display_name
+    query_member_org_ids = d.query_member_org_ids
     is_active_member = d.is_active_member
     resolve_default_tenancy = d.resolve_default_tenancy
     resolve_member_tenancy = d.resolve_member_tenancy

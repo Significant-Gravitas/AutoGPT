@@ -1,6 +1,13 @@
+---
+description: Blocks for reading the bills a QuickBooks Online company owes its suppliers.
+layout:
+  description:
+    visible: false
+---
+
 # Quickbooks Bills
 <!-- MANUAL: file_description -->
-_Add a description of this category of blocks._
+Blocks for reading the bills a QuickBooks Online company owes its suppliers. Each block works on the QuickBooks company you connected through Intuit's sign-in; self-hosted AutoGPT needs an Intuit app's `QUICKBOOKS_CLIENT_ID` and `QUICKBOOKS_CLIENT_SECRET` (see the backend's `.env.default`), or the blocks stay disabled.
 <!-- END MANUAL -->
 
 ## Quick Books Find Bills
@@ -10,7 +17,7 @@ Find QuickBooks Online bills from suppliers that are unpaid, overdue or paid, fo
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-_Add technical explanation here._
+Runs a QuickBooks query on bills, filtered by status, vendor and due date and sorted by due date; a bill number finds that one bill whatever its status. The total owed is converted to the company's home currency at each bill's exchange rate.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -34,7 +41,11 @@ _Add technical explanation here._
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-_Add practical use case examples here._
+**Bills Due Soon**: List the unpaid bills due in the next seven days so they are paid on time.
+
+**Supplier Balance**: Total what is still owed to one vendor before placing a new order, raising `limit` (100 by default, up to 1,000) when they have more bills, since `total_balance` counts only the bills returned.
+
+**Overdue Alerts**: Post the overdue bills to a team channel each morning.
 <!-- END MANUAL -->
 
 ---
@@ -46,7 +57,7 @@ Get one QuickBooks Online bill, with its lines, expense accounts and what is sti
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-_Add technical explanation here._
+Reads one bill by its QuickBooks id, with its lines and its balance. An account-based line names the expense account it is booked to (`account_name`), while an item-based line names its product or service, quantity and unit price instead. The id must be QuickBooks' own number for the bill, such as `130`, not the bill number; anything but digits is refused before QuickBooks is called.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -64,7 +75,11 @@ _Add technical explanation here._
 
 ### Possible use case
 <!-- MANUAL: use_case -->
-_Add practical use case examples here._
+**Bill Review**: Read a bill's lines before approving it for payment.
+
+**Expense Coding**: Check which expense account each account-based line was booked to.
+
+**Payment Scheduling**: Read a bill's due date and what is still owed to schedule its payment.
 <!-- END MANUAL -->
 
 ---
