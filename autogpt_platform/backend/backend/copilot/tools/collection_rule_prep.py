@@ -85,6 +85,7 @@ async def rule_workflow(
         required_inputs=sorted(schema.get("required", [])),
         credentials={k: v.model_dump(mode="json") for k, v in credentials.items()},
         graph_id=graph.id,
+        graph_version=graph.version,
         # A credit is a cent.
         preflight_cents=graph_cost_credits(graph),
         expert_id=expert_id,
@@ -104,7 +105,11 @@ async def rule_graph(user_id: str, library_agent_id: str) -> GraphModel | None:
 
 
 async def accounts_card(
-    user_id: str, expert_id: str | None, missing: AccountsMissing, session_id: str
+    user_id: str,
+    expert_id: str | None,
+    missing: AccountsMissing,
+    session_id: str,
+    then: str = "set the rule again",
 ) -> SetupRequirementsResponse:
     """The card run_agent shows for the same gap, so the user picks or connects
     the account in this chat and the rule is set with it."""
@@ -115,8 +120,7 @@ async def accounts_card(
     return SetupRequirementsResponse(
         message=(
             f"No rule was set: {missing.name} needs an account picked or "
-            "connected first. Ask the user with the card below, then set the "
-            "rule again."
+            f"connected first. Ask the user with the card below, then {then}."
         ),
         session_id=session_id,
         setup_info=SetupInfo(
