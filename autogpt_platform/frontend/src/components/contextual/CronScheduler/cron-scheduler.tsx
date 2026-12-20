@@ -15,6 +15,7 @@ import {
   CUSTOM_INTERVAL_MAX,
   makeCronExpression,
   parseCustomInterval,
+  safeHumanizeCronExpression,
 } from "@/lib/cron-expression-utils";
 import {
   type CustomIntervalDraft,
@@ -70,6 +71,22 @@ export function CronScheduler({
     onChange: setCustomInterval,
   });
   const intervalErrorId = useId();
+  // Existing cron steps like */45 have a valid clock schedule. Preserve it
+  // while unchanged, without offering it as a new fixed interval.
+  const savedStep = initialCronExpression
+    ?.trim()
+    .match(/^\*\/(\d+)\s+\*\s+\*\s+\*\s+\*$/);
+  const savedMinutes = Number(savedStep?.[1]);
+  const preservedCron =
+    frequency === "custom" &&
+    customInterval.unit === "minutes" &&
+    savedMinutes > 0 &&
+    savedMinutes < 60 &&
+    60 % savedMinutes !== 0 &&
+    customInterval.value === String(savedMinutes)
+      ? initialCronExpression
+      : undefined;
+  const intervalError = preservedCron ? undefined : intervalField.error;
 
   // Parse initial cron expression and set state
   useEffect(() => {
@@ -230,8 +247,9 @@ export function CronScheduler({
             }
           : { unit: "minutes", value: 1 },
     });
-    onCronExpressionChange(cronExpr);
+    onCronExpressionChange(preservedCron ?? cronExpr);
   }, [
+    preservedCron,
     frequency,
     selectedMinute,
     selectedTime,
@@ -304,9 +322,9 @@ export function CronScheduler({
                 value={customInterval.value}
                 onChange={intervalField.handleValueChange}
                 onBlur={intervalField.handleBlur}
-                aria-invalid={intervalField.error ? true : undefined}
+                aria-invalid={intervalError ? true : undefined}
                 aria-describedby={
-                  intervalField.error ? intervalErrorId : undefined
+                  intervalError || preservedCron ? intervalErrorId : undefined
                 }
               />
               <Select
@@ -323,14 +341,16 @@ export function CronScheduler({
                 </SelectContent>
               </Select>
             </div>
-            {intervalField.error && (
+            {(intervalError || preservedCron) && (
               <Text
                 id={intervalErrorId}
                 variant="body"
                 leading="5"
-                tone="error"
+                tone={intervalError ? "error" : "muted"}
               >
-                {intervalField.error}
+                {preservedCron
+                  ? safeHumanizeCronExpression(preservedCron)
+                  : intervalError}
               </Text>
             )}
           </div>

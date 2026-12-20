@@ -11,6 +11,8 @@ import {
 
 describe("humanizeCronExpression", () => {
   it.each([
+    ["*/1", "Every minute"],
+    ["45-45/1", "At minute 45 of every hour"],
     ["*/15", "Every 15 minutes"],
     ["*/45", "At minutes 00 and 45 of every hour"],
     ["*/25", "At minutes 00, 25, and 50 of every hour"],

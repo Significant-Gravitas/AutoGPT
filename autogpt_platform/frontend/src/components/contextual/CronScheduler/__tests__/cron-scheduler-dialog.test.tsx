@@ -49,10 +49,32 @@ describe("CronExpressionDialog", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("0 * * * *");
   });
 
+  test("keeps an existing uneven cron unchanged when Done is clicked", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const cron = "*/45 * * * *";
+    render(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression={cron}
+      />,
+    );
+    const field = await screen.findByRole<HTMLInputElement>("spinbutton");
+    expect(field.value).toBe("45");
+    expect(field.getAttribute("aria-invalid")).toBeNull();
+    expect(
+      screen.getByText("At minutes 00 and 45 of every hour"),
+    ).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(cron);
+  });
+
   test("won't submit an uneven interval or the last valid value (#17731)", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
-    render(
+    const { rerender } = render(
       <CronExpressionDialog
         open
         setOpen={vi.fn()}
@@ -66,6 +88,14 @@ describe("CronExpressionDialog", () => {
     expect(field.value).toBe("45");
     expect(field.getAttribute("aria-describedby")).toBe(
       screen.getByText("Try 15 or 30 minutes").id,
+    );
+    rerender(
+      <CronExpressionDialog
+        open
+        setOpen={vi.fn()}
+        onSubmit={onSubmit}
+        defaultCronExpression="*/15 * * * *"
+      />,
     );
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(onSubmit).not.toHaveBeenCalled();
