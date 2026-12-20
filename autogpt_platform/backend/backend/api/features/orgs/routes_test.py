@@ -1322,6 +1322,14 @@ class TestOrgAvatarUpload:
         assert org_id_arg == ORG_ID
         assert update_data.avatar_url == expected_url
 
+    def test_an_avatar_over_5_mb_is_refused_before_it_is_stored(self):
+        self._authenticate_as(_owner_ctx())
+
+        resp = self._post_avatar(content=self.PNG_BYTES + b"\x00" * (5 * 1024 * 1024))
+
+        assert resp.status_code == 413
+        self.mock_upload.assert_not_awaited()
+
     def test_plain_member_upload_returns_403(self):
         self._authenticate_as(_member_ctx())
 

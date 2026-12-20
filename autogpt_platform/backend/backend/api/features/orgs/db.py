@@ -1190,10 +1190,11 @@ async def finalize_org_member_removal(
     requesting_user_id: str,
 ) -> None:
     """End the suspended membership once nothing of theirs is left in the
-    organization: their invitations are revoked, their memberships go, and
-    the keys they made there are revoked with them, in the same transaction,
-    so a removal that ends, however it ends, leaves none of their keys
-    acting in the organization."""
+    organization: the invitations sent to them and those they sent are
+    revoked, their memberships go, and the keys they made there are revoked
+    with them, in the same transaction, so a removal that ends, however it
+    ends, leaves none of their keys or invitations acting in the
+    organization."""
     user = await prisma.user.find_unique(where={"id": user_id})
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         await _lock_authorized_org_action(
@@ -1213,7 +1214,10 @@ async def finalize_org_member_removal(
             raise ValueError("Cannot remove the org owner. Transfer ownership first.")
         await assert_not_last_team_admin(tx, org_id, user_id)
         await assert_no_owned_resources(tx, org_id, user_id)
-        invitation_identity: list[dict[str, object]] = [{"targetUserId": user_id}]
+        invitation_identity: list[dict[str, object]] = [
+            {"targetUserId": user_id},
+            {"invitedByUserId": user_id},
+        ]
         if user is not None and user.email:
             invitation_identity.append(
                 {"email": {"equals": user.email, "mode": "insensitive"}}

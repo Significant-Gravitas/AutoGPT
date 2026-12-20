@@ -1,6 +1,7 @@
 """Pydantic request/response models for organization management."""
 
 from datetime import datetime
+from email.utils import getaddresses
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -209,11 +210,27 @@ class CreateInvitationRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def _normalize_email(cls, email: str) -> str:
-        # Stored lowercase so the invitee's pending list can match it exactly.
+        # One address, stored lowercase: it goes to the email provider's To
+        # field as it is, and the invitee's pending list matches it exactly.
         email = email.strip().lower()
         if not email:
             raise ValueError("email must not be blank")
+        if not _one_address(email):
+            raise ValueError("email must be one email address")
         return email
+
+
+def _one_address(email: str) -> bool:
+    """*email* is one plain address: no list, display name, quoting or line
+    break. Any domain, reserved ones such as ``.local`` included, as a
+    self-hosted deployment's accounts may use them."""
+    local, at, domain = email.partition("@")
+    return (
+        bool(local and at and domain)
+        and "@" not in domain
+        and not any(ch.isspace() or ch in ',;<>()[]"\\' for ch in email)
+        and getaddresses([email]) == [("", email)]
+    )
 
 
 class InvitationResponse(BaseModel):

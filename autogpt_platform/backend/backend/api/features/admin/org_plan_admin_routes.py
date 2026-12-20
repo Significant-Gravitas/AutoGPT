@@ -9,7 +9,7 @@ invoice so adding them twice adds them once.
 import asyncio
 import functools
 
-from autogpt_libs.auth import get_user_id, requires_admin_user
+from autogpt_libs.auth import User, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,8 @@ router = APIRouter(
     tags=["admin"],
     dependencies=[Security(requires_admin_user)],
 )
+# The writes record the admin the token is for (``admin.user_id``), never the
+# account an admin acts as with X-Act-As-User-Id.
 # The renewal resumes under way in this process, by organization, and the
 # organizations whose plan changed again while theirs ran.
 _resuming: dict[str, asyncio.Task] = {}
@@ -72,12 +74,12 @@ async def get_team_org_plan(org_id: str) -> OrgPlanSummary:
 async def put_team_org_plan(
     org_id: str,
     request: OrgPlanInput,
-    admin_user_id: str = Security(get_user_id),
+    admin: User = Security(requires_admin_user),
 ) -> OrgPlanSummary:
     """Set the plan's tier, seats, end date, status and note. Its members use
     paid features under the tier while the plan is active and not past its end
     date. Admin-only."""
-    summary = await set_org_plan(org_id, admin_user_id, request)
+    summary = await set_org_plan(org_id, admin.user_id, request)
     # A renewal lets the chat turns an ended plan held start now.
     _resume_queued_turns_in_background(org_id)
     return summary
@@ -121,10 +123,10 @@ def _forget_resume(org_id: str, task: asyncio.Task) -> None:
 async def add_team_org_credits(
     org_id: str,
     request: AddOrgCreditsRequest,
-    admin_user_id: str = Security(get_user_id),
+    admin: User = Security(requires_admin_user),
 ) -> OrgCreditGrantResult:
     """Add credits to the organization's wallet. Repeating a reference adds
     nothing and answers with ``granted`` false. Admin-only."""
     return await grant_org_credits(
-        org_id, admin_user_id, request.amount, request.reference, request.note
+        org_id, admin.user_id, request.amount, request.reference, request.note
     )

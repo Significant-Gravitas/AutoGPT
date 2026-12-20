@@ -206,6 +206,8 @@ async def update_org(
 
 
 _AVATAR_ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+# As for a person's or an expert's picture (`store_media.upload_media`).
+_AVATAR_MAX_BYTES = 5 * 1024 * 1024
 _AVATAR_EXTENSIONS_BY_CONTENT_TYPE = {
     "image/jpeg": {".jpg", ".jpeg"},
     "image/png": {".png"},
@@ -271,6 +273,8 @@ async def upload_org_avatar(
                 400,
                 detail="Avatar file extension does not match its content type",
             )
+        if file.size is not None and file.size > _AVATAR_MAX_BYTES:
+            raise HTTPException(413, detail="An avatar must be 5 MB or smaller.")
 
         try:
             avatar_url = await store_media.upload_media(

@@ -95,8 +95,13 @@ _SUMMARY = {
 }
 
 
+# An admin acting as a customer is still the one recorded.
+_ACTING_AS = {"X-Act-As-User-Id": "customer-1"}
+
+
+@pytest.mark.parametrize("headers", [{}, _ACTING_AS], ids=["as-self", "acting-as"])
 def test_setting_a_plan_passes_the_admin_and_the_plan(
-    mocker: pytest_mock.MockerFixture, admin_user_id: str
+    mocker: pytest_mock.MockerFixture, admin_user_id: str, headers: dict[str, str]
 ):
     write = mocker.patch(f"{_ROUTES}.set_org_plan", AsyncMock())
     write.return_value = _SUMMARY
@@ -104,6 +109,7 @@ def test_setting_a_plan_passes_the_admin_and_the_plan(
     response = client.put(
         "/admin/org-plans/orgs/org-1",
         json={"tier": "BUSINESS", "seats": 5, "note": "INV-7"},
+        headers=headers,
     )
 
     assert response.status_code == 200, response.text
@@ -268,8 +274,9 @@ async def _finish(done: asyncio.Event, spawned: list[asyncio.Task]) -> None:
         await asyncio.gather(*spawned)
 
 
+@pytest.mark.parametrize("headers", [{}, _ACTING_AS], ids=["as-self", "acting-as"])
 def test_credits_carry_their_reference(
-    mocker: pytest_mock.MockerFixture, admin_user_id: str
+    mocker: pytest_mock.MockerFixture, admin_user_id: str, headers: dict[str, str]
 ):
     grant = mocker.patch(
         f"{_ROUTES}.grant_org_credits",
@@ -283,6 +290,7 @@ def test_credits_carry_their_reference(
     response = client.post(
         "/admin/org-plans/orgs/org-1/credits",
         json={"amount": 500, "reference": "INV-7"},
+        headers=headers,
     )
 
     assert response.status_code == 200

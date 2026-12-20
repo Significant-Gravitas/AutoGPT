@@ -11,7 +11,10 @@ Shared memory and shared chats stay off even then (see
 1. **Installation override.** `FORCE_FLAG_SHOW_ORG_SETTINGS=true` or `false` on
    the backend decides for every account; build the frontend with the matching
    `NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS`. Leave both unset to decide per
-   account.
+   account. Set the two together or neither: the frontend's variable only
+   shows or hides the organization screens, so with it on and the backend's
+   gate off for an account, those screens show and their requests fail with a
+   403.
 2. **An admin's grant.** **Admin → Organization Access** turns organizations on
    for one account, found by its sign-in email, with an optional note such as the
    plan. The Users page shows the same switch for the account being looked up.
@@ -285,18 +288,25 @@ tenant columns without the trigger; add it there, or list the table in
 
 ## API keys and OAuth apps
 
-Until credentials get their own design for shared organizations, API keys and
-OAuth tokens act only in their owner's personal organization and its default
-team, whether or not organizations are on for the account
-(`require_personal_scope` in `backend/api/org_rollout.py`):
+An API key or OAuth token acts in the organization it was issued in, in the
+team it is pinned to or at the organization's home
+(`resolve_credential_scope` in `backend/api/org_rollout.py`). One that names no
+organization (made before organizations existed), or names the personal
+organization but no team, acts in the personal organization's default team,
+where personal rows live.
 
-- A key or OAuth application tagged with a team organization gets a 403 on v1
-  and v2 and is refused by the MCP server, as is an `X-Team-Id` naming any
-  other team.
-- New keys are made in the personal organization's default team only. The API
-  keys page lists those keys, whichever organization is selected.
-- Keys made in a team organization before this still exist. Revoke one with
-  `DELETE /api/api-keys/{key_id}`, sent with that organization's `X-Org-Id`.
+Every request re-checks the owner's membership there, so a credential stops
+working the moment its owner stops being an active member:
+
+- v1, v2 and the MCP server check that the owner is still an active member of
+  the credential's organization, and of the team it is pinned to
+  (`resolve_credential_scope_of` in `backend/api/external/v2/tenancy.py`); an
+  organization deleted since refuses it too.
+- On v2, a credential not pinned to a team may pick one of its organization's
+  teams per request with `X-Team-Id`, and the owner's active membership of
+  that team is checked the same way; a pinned credential refuses the header.
+- Removing a member from an organization revokes the keys they made there
+  (`finalize_org_member_removal`); their keys for other organizations stay.
 
 ## Release checks
 
