@@ -56,6 +56,7 @@ from backend.util.exceptions import (
     InvalidInputError,
     MissingConfigError,
     NotFoundError,
+    OrgAccessRefusedError,
     ScheduleCreatorAccessRevoked,
     UserPaywalledError,
 )
@@ -1169,6 +1170,12 @@ class RunAgentTool(BaseTool):
             # replacement, so it goes to the user as it is.
             return ErrorResponse(
                 message=str(e), error="step_disabled", session_id=session_id
+            ).from_outside()
+        except OrgAccessRefusedError as e:
+            # Not a member there any more, or the organization is deleted or
+            # archived: no plan would let this run.
+            return ErrorResponse(
+                message=str(e), error="org_access_refused", session_id=session_id
             ).from_outside()
         except UserPaywalledError as e:
             logger.info(f"run_agent refused for user {user_id}: no subscription")

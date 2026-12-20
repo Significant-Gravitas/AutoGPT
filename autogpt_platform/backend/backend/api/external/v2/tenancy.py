@@ -31,7 +31,10 @@ membership-verified tenant.
 from collections.abc import Iterable
 from typing import Literal, Optional, Protocol, TypeVar
 
-from autogpt_libs.auth.dependencies import TEAM_HEADER_NAME
+from autogpt_libs.auth.dependencies import (
+    ORGANIZATION_DELETED_DETAIL,
+    TEAM_HEADER_NAME,
+)
 from fastapi import Header, HTTPException, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from prisma.enums import APIKeyPermission, GrantCapability
@@ -385,7 +388,7 @@ async def _assert_active_org_member(user_id: str, organization_id: str) -> None:
             "member of"
         )
     if member.Org is not None and member.Org.deletedAt is not None:
-        raise NotAuthorizedError("This organization has been deleted")
+        raise NotAuthorizedError(ORGANIZATION_DELETED_DETAIL)
 
 
 async def _assert_active_team_member(

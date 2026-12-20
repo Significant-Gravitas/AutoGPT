@@ -29,7 +29,11 @@ import logging
 from typing import Literal
 
 import fastapi
-from autogpt_libs.auth.dependencies import get_request_context
+from autogpt_libs.auth.dependencies import (
+    NOT_AN_ACTIVE_MEMBER_DETAIL,
+    ORGANIZATION_DELETED_DETAIL,
+    get_request_context,
+)
 from autogpt_libs.auth.models import RequestContext
 from pydantic import BaseModel
 
@@ -43,7 +47,12 @@ from backend.util.platform_payment import is_platform_payment_enabled
 logger = logging.getLogger(__name__)
 
 PaywallReason = Literal[
-    "no_plan", "org_plan_required", "org_plan_ended", "not_member", "org_inactive"
+    "no_plan",
+    "org_plan_required",
+    "org_plan_ended",
+    "not_member",
+    "org_inactive",
+    "org_archived",
 ]
 
 _REFUSALS: dict[PaywallReason, str] = {
@@ -56,8 +65,13 @@ _REFUSALS: dict[PaywallReason, str] = {
         "This organization's plan has ended, so you can't {action} until it's "
         "renewed. Its workflows and chats stay open to read. {renewal}"
     ),
-    "not_member": "You aren't an active member of this organization.",
-    "org_inactive": "This organization is no longer active.",
+    # The request context's own words, so the web app opens the person's
+    # personal organization, as it does when the request context refuses.
+    "not_member": NOT_AN_ACTIVE_MEMBER_DETAIL,
+    "org_inactive": ORGANIZATION_DELETED_DETAIL,
+    # An archived organization stays open to read, and the web app shows these
+    # exact words (`lost-organization.ts`) rather than leaving it.
+    "org_archived": "This organization is archived, so nothing new can start in it.",
 }
 # Whom an ended plan's refusal sends its reader to. Those who can renew it
 # (its owners, admins and billing managers, whom the banner offers Renew)
@@ -272,9 +286,10 @@ def _refusal(
     message: str, reason: PaywallReason, org_id: str | None
 ) -> UserPaywalledError:
     """The refusal for *reason*: one that says the person may not act in the
-    organization at all is an :class:`OrgAccessRefusedError`, which routes
-    answer 403; a plan refusal is answered 402."""
-    if reason in ("not_member", "org_inactive"):
+    organization at all (not a member, or it is deleted or archived) is an
+    :class:`OrgAccessRefusedError`, which routes answer 403; a plan refusal is
+    answered 402."""
+    if reason in ("not_member", "org_inactive", "org_archived"):
         return OrgAccessRefusedError(message, reason=reason, org_id=org_id)
     return UserPaywalledError(message, reason=reason, org_id=org_id)
 
@@ -355,8 +370,10 @@ async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:
 async def _org_paywall_reason(
     user_id: str, team: OrgPlanSnapshot
 ) -> PaywallReason | None:
-    if not team.exists or not team.is_live:
+    if not team.exists or team.is_deleted:
         return "org_inactive"
+    if not team.is_live:
+        return "org_archived"
     if not await org_plan_db().query_active_membership(team.org_id, user_id):
         return "not_member"
     if team.counting_plan() is not None:

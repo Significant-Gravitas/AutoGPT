@@ -1,22 +1,35 @@
+import { ORG_HEADER_NAME } from "./header-names";
 import { useOrgTeamStore } from "./store";
 
 // The backend's refusals of a request in an organization the caller can no
-// longer act in (`get_request_context`, autogpt_libs/auth/dependencies.py):
-// their membership is suspended or gone (removal suspends it first), or the
-// organization was deleted.
+// longer act in (`get_request_context`, autogpt_libs/auth/dependencies.py,
+// whose words the paid-feature check reuses): their membership is suspended or
+// gone (removal suspends it first), or the organization was deleted.
 const LOST_ORGANIZATION_DETAILS = [
   "User is not an active member of this organization",
   "This organization has been deleted",
 ];
 
+// The paid-feature check's refusal in an archived organization
+// (backend/data/entitlement.py). It stays open to read, so the refusal is
+// shown and the organization stays open.
+const ARCHIVED_ORGANIZATION_DETAIL =
+  "This organization is archived, so nothing new can start in it.";
+
 export function isLostOrganizationResponse(status: number, body: unknown) {
-  if (status !== 403 || typeof body !== "object" || body === null) {
-    return false;
-  }
-  const detail = (body as { detail?: unknown }).detail;
-  return (
-    typeof detail === "string" && LOST_ORGANIZATION_DETAILS.includes(detail)
-  );
+  const detail = refusalDetail(status, body);
+  return detail !== undefined && LOST_ORGANIZATION_DETAILS.includes(detail);
+}
+
+/** The backend's words for a refusal of work in an organization: one the
+ *  caller can no longer act in, or an archived one. */
+export function organizationRefusalDetail(status: number, body: unknown) {
+  const detail = refusalDetail(status, body);
+  if (detail === undefined) return undefined;
+  const isOrganizationRefusal =
+    LOST_ORGANIZATION_DETAILS.includes(detail) ||
+    detail === ARCHIVED_ORGANIZATION_DETAIL;
+  return isOrganizationRefusal ? detail : undefined;
 }
 
 /**
@@ -33,4 +46,37 @@ export function handleRefusedOrganization(
 ) {
   if (!orgID || !isLostOrganizationResponse(status, body)) return;
   useOrgTeamStore.getState().loseOrg(orgID);
+}
+
+/**
+ * `fetch` with the API client's handling of a refused request
+ * (`handleRefusedOrganization`), for requests made outside it, such as a
+ * chat's stream: the organization refused is the one the request named.
+ */
+export function withLostOrganizationHandling(
+  inner: typeof fetch,
+): typeof fetch {
+  return async (input, init) => {
+    const response = await inner(input, init);
+    if (response.status === 403) {
+      const body: unknown = await response
+        .clone()
+        .json()
+        .catch(() => null);
+      handleRefusedOrganization(
+        response.status,
+        body,
+        new Headers(init?.headers).get(ORG_HEADER_NAME) ?? undefined,
+      );
+    }
+    return response;
+  };
+}
+
+function refusalDetail(status: number, body: unknown) {
+  if (status !== 403 || typeof body !== "object" || body === null) {
+    return undefined;
+  }
+  const detail = (body as { detail?: unknown }).detail;
+  return typeof detail === "string" ? detail : undefined;
 }

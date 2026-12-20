@@ -2,27 +2,50 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { isLostOrganizationResponse } from "../lost-organization";
+import {
+  isLostOrganizationResponse,
+  organizationRefusalDetail,
+} from "../lost-organization";
+
+const PLATFORM = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../../..",
+);
+
+function read(path: string) {
+  return readFileSync(resolve(PLATFORM, path), "utf8");
+}
+
+// The value of a module-level string constant in Python source.
+function constant(source: string, name: string) {
+  const found = source.match(new RegExp(`^${name} = "([^"]+)"$`, "m"));
+  expect(found, name).not.toBeNull();
+  return found![1];
+}
 
 // The 403s the backend refuses a request's organization with, read from its
-// own source (`get_request_context`, step 3), so rewording either side fails
-// here, not as a removed member's app that keeps asking in the organization.
+// own source (`get_request_context`, step 3; the paid-feature check reuses
+// them), so rewording either side fails here, not as a removed member's app
+// that keeps asking in the organization.
 function organizationRefusals() {
-  const source = readFileSync(
-    resolve(
-      dirname(fileURLToPath(import.meta.url)),
-      "../../../../../autogpt_libs/autogpt_libs/auth/dependencies.py",
-    ),
-    "utf8",
-  );
+  const source = read("autogpt_libs/autogpt_libs/auth/dependencies.py");
   const start = source.indexOf("# --- 3. validate OrgMember");
   const end = source.indexOf("# --- 4. team_id");
   expect(start, "step 3 of get_request_context").toBeGreaterThanOrEqual(0);
   expect(end, "step 4 after it").toBeGreaterThan(start);
   return Array.from(
-    source.slice(start, end).matchAll(/status_code=403,\s*detail="([^"]+)"/g),
-    (match) => match[1],
+    source.slice(start, end).matchAll(/status_code=403,\s*detail=([A-Z_]+)/g),
+    (match) => constant(source, match[1]),
   );
+}
+
+// The paid-feature check's refusal in an archived organization, read from its
+// own source.
+function archivedRefusal() {
+  const source = read("backend/backend/data/entitlement.py");
+  const found = source.match(/"org_archived": "([^"]+)"/);
+  expect(found, "the archived organization's refusal").not.toBeNull();
+  return found![1];
 }
 
 describe("isLostOrganizationResponse", () => {
@@ -34,7 +57,15 @@ describe("isLostOrganizationResponse", () => {
     expect(refusals).toHaveLength(2);
     for (const detail of refusals) {
       expect(isLostOrganizationResponse(403, { detail }), detail).toBe(true);
+      expect(organizationRefusalDetail(403, { detail }), detail).toBe(detail);
     }
+  });
+
+  it("shows an archived organization's refusal without losing the organization", () => {
+    const detail = archivedRefusal();
+
+    expect(isLostOrganizationResponse(403, { detail })).toBe(false);
+    expect(organizationRefusalDetail(403, { detail })).toBe(detail);
   });
 
   it("leaves a refused team, another status and other refusals alone", () => {
@@ -50,5 +81,8 @@ describe("isLostOrganizationResponse", () => {
       isLostOrganizationResponse(403, { detail: { code: "account_banned" } }),
     ).toBe(false);
     expect(isLostOrganizationResponse(403, null)).toBe(false);
+    expect(
+      organizationRefusalDetail(403, { detail: "Resource scope is inactive" }),
+    ).toBeUndefined();
   });
 });

@@ -1,5 +1,10 @@
 import { signOutIfRefused } from "@/lib/auth/account-banned";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
+import {
+  organizationRefusalDetail,
+  withLostOrganizationHandling,
+} from "@/services/org-team/lost-organization";
 import { v4 as uuidv4 } from "uuid";
 
 import { getCopilotAuthHeaders, type CopilotTenantScope } from "../helpers";
@@ -36,7 +41,7 @@ export async function queueFollowUpMessage(
   scope?: CopilotTenantScope,
 ): Promise<QueueFollowUpResult> {
   const url = `${environment.getAGPTServerBaseUrl()}/api/chat/sessions/${sessionId}/messages/pending`;
-  const res = await fetch(url, {
+  const res = await withLostOrganizationHandling(fetch)(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -66,7 +71,14 @@ export async function queueFollowUpMessage(
   }
 
   if (res.status === 401 || res.status === 403) {
-    signOutIfRefused(res.status, await res.json().catch(() => null));
+    const refusal: unknown = await res.json().catch(() => null);
+    signOutIfRefused(res.status, refusal);
+    // An organization the sender lost, or an archived one, in the backend's
+    // words, for the composer's toast.
+    const organizationRefusal = organizationRefusalDetail(res.status, refusal);
+    if (organizationRefusal) {
+      throw new ApiError(organizationRefusal, res.status, refusal);
+    }
   }
 
   if (res.status === 503) {

@@ -34,6 +34,12 @@ ACCOUNT_BANNED_DETAIL = {
     "message": "This account has been banned.",
 }
 
+# A request in an organization the caller can no longer act in: the frontend
+# opens their personal organization on these exact words
+# (`lost-organization.ts`), and the paid-feature check refuses with them too.
+NOT_AN_ACTIVE_MEMBER_DETAIL = "User is not an active member of this organization"
+ORGANIZATION_DELETED_DETAIL = "This organization has been deleted"
+
 logger = logging.getLogger(__name__)
 
 # Recently settled self-heals, id -> monotonic expiry: a confirmed row for the
@@ -557,16 +563,14 @@ async def get_request_context(
         )
     if org_member is None or org_member.status != "ACTIVE":
         raise fastapi.HTTPException(
-            status_code=403,
-            detail="User is not an active member of this organization",
+            status_code=403, detail=NOT_AN_ACTIVE_MEMBER_DETAIL
         )
     # A soft-deleted org must not remain usable as request context —
     # delete_org keeps the row (deletedAt set) but memberships with it
     # no longer grant access.
     if org_member.Org is not None and org_member.Org.deletedAt is not None:
         raise fastapi.HTTPException(
-            status_code=403,
-            detail="This organization has been deleted",
+            status_code=403, detail=ORGANIZATION_DELETED_DETAIL
         )
 
     is_org_owner = org_member.isOwner
