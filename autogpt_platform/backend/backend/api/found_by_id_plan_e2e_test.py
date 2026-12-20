@@ -262,7 +262,8 @@ def _legacy_chat() -> list[Row]:
     """A legacy chat with no organization, with the company's organization
     open. Its desktop opens with no organization, so their own plan decides
     and refuses. A turn set for the reset runs in the organization open, so
-    the company's plan decides and lets it through."""
+    the company's plan decides and lets it through; the route then answers
+    that the reset it would wait for, their own allowance's, never comes."""
     return [
         Row(
             route="chat desktop",
@@ -270,7 +271,12 @@ def _legacy_chat() -> list[Row]:
             open="company",
             expect=(402, PERSONAL_FROM_THE_COMPANY),
         ),
-        Row(route="at-reset", lives_in="legacy", open="company", expect=_let("at-reset")),
+        Row(
+            route="at-reset",
+            lives_in="legacy",
+            open="company",
+            expect=(409, "no_reset"),
+        ),
     ]
 
 
@@ -418,9 +424,10 @@ async def world(server: SpinTestServer) -> AsyncIterator[World]:
             chats[place] = chat.session_id
             experts[place] = await _expert(member, orgs[place], teams[place])
             webhooks[place] = await _webhook(member, orgs[place], teams[place])
-        # A chat from before chats had an organization.
-        legacy_chat = await create_chat_session(member.user_id, dry_run=False)
-        chats["legacy"] = legacy_chat.session_id
+        # A chat from before chats had an organization, as one is stored:
+        # making a chat now gives it the personal organization.
+        legacy_chat = await prisma.chatsession.create(data={"userId": member.user_id})
+        chats["legacy"] = legacy_chat.id
         scheduler = get_scheduler_client()
         for place, org_id, team_id in (
             ("company", company, company_team),
