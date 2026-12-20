@@ -9,6 +9,9 @@ from backend.api.features.pages.design import MAX_SECTIONS, PageDesign
 from backend.api.features.pages.resolve import resolve_page
 from backend.api.features.pages.resolved import (
     PageCards,
+    PageCollectionBoard,
+    PageCollectionCards,
+    PageCollectionChart,
     PageCollectionNumbers,
     PageCollectionTable,
     PageExpertLearned,
@@ -30,7 +33,7 @@ from backend.api.features.pages.service import (
 from backend.api.features.pages.sources import PageSources
 from backend.copilot.gate.subject import NO_OP, Subject
 from backend.copilot.model import ChatSession
-from backend.data.collections.model import CollectionInfo, CollectionRowRecord
+from backend.data.collections.model import CollectionRowRecord
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
 
@@ -75,7 +78,7 @@ class DesignPageTool(BaseTool):
             "Compose a page the user opens from Pages, from any mix of their "
             "workflows, experts and collections: forms to run workflows, latest "
             "results, run history, schedules, what an expert is doing and has "
-            "learned, approvals waiting on them, and a collection shown as a table or as numbers. "
+            "learned, approvals waiting on them, and a collection shown as a table, board, cards, numbers or a chart. "
             "Call with no arguments first for the "
             "section catalogue; with page_id alone to read a stored page. Show a "
             "preview (save false) and save only once the user applies it, passing "
@@ -252,9 +255,11 @@ def catalogue() -> dict[str, Any]:
             "A row button or a from_output field names a workflow that has its own "
             "section on the page.",
             "'cards' holds fixed content you write; everything else is read live.",
-            "collection_table and collection_numbers show one of the user's "
-            "collections (the collection tool lists them): source "
-            "{type: 'collection', id}, naming its fields exactly.",
+            "collection_table, _board, _cards, _numbers and _chart show one of "
+            "the user's collections (the collection tool lists them): source "
+            "{type: 'collection', id}, naming its fields exactly. A board groups "
+            "by a select field. A row button runs a workflow on this page with "
+            "the row's fields as its inputs.",
             "Lead with what the user checks most: the result or number they asked "
             "about, then what they act on.",
             "Put a run form or a row button beside the result or rows it changes.",
@@ -308,17 +313,34 @@ def _outside_parts(page: ResolvedPage, sources: PageSources) -> list[Any]:
         elif isinstance(s, PageCollectionTable):
             parts += [p for row in s.rows for p in _outside_row(row, s.key_field)]
             parts += [c.options for c in s.columns if c.options]
-            # Its rows name every field they were edited in, not only its columns.
-            collection = sources.collections.get(s.collection_id)
-            parts += _outside_names(s, _named_from_outside(collection))
-        elif isinstance(s, PageCollectionNumbers):
+            parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
+        elif isinstance(s, PageCollectionCards):
+            parts += [p for row in s.rows for p in _outside_row(row, None)]
+            parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
+            parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
+        elif isinstance(s, PageCollectionBoard):
+            # A column is one of the grouping field's learned options.
+            parts.append([c.option for c in s.columns if c.option])
+            parts += [
+                p for c in s.columns for r in c.rows for p in _outside_row(r, None)
+            ]
+            parts += [c.options for c in (s.card_title, *s.card_fields) if c.options]
+            parts += _outside_names(s, _named_from_outside(sources, s.collection_id))
+        elif isinstance(s, (PageCollectionNumbers, PageCollectionChart)):
             parts.append(s.block)
             parts += _outside_names(s, [])
     return parts
 
 
 def _outside_names(
-    section: PageCollectionTable | PageCollectionNumbers, fields: list[str]
+    section: (
+        PageCollectionTable
+        | PageCollectionCards
+        | PageCollectionBoard
+        | PageCollectionNumbers
+        | PageCollectionChart
+    ),
+    fields: list[str],
 ) -> list[list[str]]:
     """The collection's name and those of *fields* the section shows, where
     someone other than the owner gave them."""
@@ -330,7 +352,9 @@ def _outside_names(
     return [named + fields] if named or fields else []
 
 
-def _named_from_outside(collection: CollectionInfo | None) -> list[str]:
+def _named_from_outside(sources: PageSources, collection_id: str) -> list[str]:
+    # A shown row names every field it was edited in, not only the shown ones.
+    collection = sources.collections.get(collection_id)
     fields = collection.fields if collection else []
     return [f.name for f in fields if f.named_from_outside]
 
@@ -379,6 +403,8 @@ def _fit(page: ResolvedPage) -> tuple[ResolvedPage, bool]:
         own = room - sum(least[at + 1 :])
         if isinstance(section, PageCollectionTable):
             section = _clip_table(section, own)
+        elif isinstance(section, (PageCollectionCards, PageCollectionBoard)):
+            section = _clip_cards(section)
         while _size(section) > own and (less := _one_row_less(section)) is not None:
             section = less
         room -= _size(section)
@@ -401,6 +427,11 @@ def _one_row_less(section: Any) -> Any:
     if isinstance(section, PageCollectionTable):
         cut = {"rows": section.rows[:-1], "read_only": True}
         return section.model_copy(update=cut) if section.rows else None
+    if isinstance(section, PageCollectionCards):
+        cut = {"rows": section.rows[:-1]}
+        return section.model_copy(update=cut) if section.rows else None
+    if isinstance(section, PageCollectionBoard):
+        return _board_row_less(section)
     blocks = (
         section.blocks if isinstance(section, (PageLatestResult, PageCards)) else []
     )
@@ -435,19 +466,22 @@ def _one_row_less(section: Any) -> Any:
     return section.model_copy(update=update)
 
 
+def _board_row_less(board: PageCollectionBoard) -> PageCollectionBoard | None:
+    full = [c for c in board.columns if c.rows]
+    if not full:
+        return None
+    longest = max(full, key=_size)
+    columns = [
+        c.model_copy(update={"rows": c.rows[:-1]}) if c is longest else c
+        for c in board.columns
+    ]
+    return board.model_copy(update={"columns": columns, "read_only": True})
+
+
 def _clip_table(table: PageCollectionTable, room: int) -> PageCollectionTable:
     """*table*'s first rows with their cells cut short, keeping only the options
     shown rows use when every option would not fit in *room* characters."""
-    rows = [
-        row.model_copy(
-            update={
-                "key": _clip_cell(row.key),
-                "values": {k: _clip_cell(v) for k, v in row.values.items()},
-                "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
-            }
-        )
-        for row in table.rows[:_PREVIEW_ROWS]
-    ]
+    rows = [_clip_row(row) for row in table.rows[:_PREVIEW_ROWS]]
     columns = table.columns
     if sum(_size(c) for c in columns) > room:
         columns = _used_options(columns, rows)
@@ -457,6 +491,34 @@ def _clip_table(table: PageCollectionTable, room: int) -> PageCollectionTable:
     # a select cut to the options shown would offer only those.
     return table.model_copy(
         update={"rows": rows, "columns": columns, "read_only": True}
+    )
+
+
+def _clip_cards(
+    section: PageCollectionCards | PageCollectionBoard,
+) -> PageCollectionCards | PageCollectionBoard:
+    """*section* with its cards' cells cut short, as a table's are."""
+    if isinstance(section, PageCollectionCards):
+        rows = [_clip_row(row) for row in section.rows]
+        if rows == section.rows:
+            return section
+        return section.model_copy(update={"rows": rows})
+    columns = [
+        c.model_copy(update={"rows": [_clip_row(row) for row in c.rows]})
+        for c in section.columns
+    ]
+    if columns == section.columns:
+        return section
+    return section.model_copy(update={"columns": columns, "read_only": True})
+
+
+def _clip_row(row: CollectionRowRecord) -> CollectionRowRecord:
+    return row.model_copy(
+        update={
+            "key": _clip_cell(row.key),
+            "values": {k: _clip_cell(v) for k, v in row.values.items()},
+            "pending": {k: _clip_cell(v) for k, v in row.pending.items()},
+        }
     )
 
 

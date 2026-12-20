@@ -6,8 +6,9 @@ import json
 import logging
 import math
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
@@ -38,12 +39,8 @@ from backend.data.db_accessors import (
 from backend.data.execution import ExecutionStatus, GraphExecution, GraphExecutionMeta
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
-from .collection_design import (
-    CollectionNumbersSection,
-    CollectionTableSection,
-    section_collection,
-)
-from .collection_resolve import resolve_numbers, resolve_table
+from .collection_design import section_collection
+from .collection_resolve import resolve_collection
 from .design import (
     UNAVAILABLE,
     Card,
@@ -222,17 +219,14 @@ async def _resolve(
     if collection := section_collection(section):
         info = sources.collections[collection]
         assert info is not None
-        if isinstance(section, CollectionTableSection):
-            return await resolve_table(
-                index,
-                section,
-                CollectionRowSource(info),
-                reader.user_id,
-                await reader.zone(),
-            )
-        assert isinstance(section, CollectionNumbersSection)
-        return await resolve_numbers(
-            index, section, CollectionRowSource(info), reader.user_id
+        return await resolve_collection(
+            index,
+            section,
+            CollectionRowSource(info),
+            sources,
+            reader.user_id,
+            await reader.today(),
+            await reader.zone(),
         )
     workflow, expert = section_workflow(section), section_expert(section)
     if workflow:
@@ -258,6 +252,10 @@ class _Reader:
         self.user_id = user_id
         self._followed = {run.graph_id: run for run in followed}
         self._tasks: dict[tuple[str, str], asyncio.Future[Any]] = {}
+
+    def today(self) -> Awaitable[date]:
+        """The owner's date where they are, for filters like "due today"."""
+        return self._once(("today", ""), lambda: owner_today(self.user_id))
 
     def zone(self) -> Awaitable[str]:
         """The owner's time zone, which a collection's times are shown in."""
@@ -1031,6 +1029,11 @@ def _first(*values: Any) -> Any:
 def _later(run: GraphExecutionMeta, than: GraphExecutionMeta) -> bool:
     never = datetime.min.replace(tzinfo=UTC)
     return (run.started_at or never) > (than.started_at or never)
+
+
+async def owner_today(user_id: str) -> date:
+    """The owner's date where they are; UTC's when their time zone is unknown."""
+    return datetime.now(ZoneInfo(await owner_zone(user_id))).date()
 
 
 async def owner_zone(user_id: str) -> str:

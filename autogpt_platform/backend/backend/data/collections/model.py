@@ -1,6 +1,6 @@
 """What a collection holds, the limits on it, and the errors a write can meet."""
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import Annotated, Any, Literal
 
@@ -128,7 +128,21 @@ class CollectionRowRecord(BaseModel):
 
 
 ConditionOp = Literal[
-    "is", "is_not", "contains", "gt", "lt", "gte", "lte", "empty", "not_empty"
+    "is",
+    "is_not",
+    "contains",
+    "gt",
+    "lt",
+    "gte",
+    "lte",
+    "empty",
+    "not_empty",
+    # Dates against the reader's own day; last_days and next_days take a count.
+    "today",
+    "before_today",
+    "last_days",
+    "next_days",
+    "this_month",
 ]
 # int before float: pydantic would read 1042 as 1042.0, and a long id would lose digits.
 Scalar = Annotated[str, Field(max_length=500)] | int | float | bool | None
@@ -146,7 +160,10 @@ class Sort(BaseModel):
 
 
 class RowQuery(BaseModel):
-    conditions: list[Condition] = Field(default_factory=list, max_length=MAX_CONDITIONS)
+    # One past what a person sets: a board column adds its own condition.
+    conditions: list[Condition] = Field(
+        default_factory=list, max_length=MAX_CONDITIONS + 1
+    )
     sort: Sort | None = None
     search: str | None = Field(default=None, max_length=200)
     # Field -> options, from the chips a person flips; ORed within a field.
@@ -155,6 +172,9 @@ class RowQuery(BaseModel):
     waiting_only: bool = False
     limit: int = Field(default=50, ge=1, le=MAX_QUERY_LIMIT)
     offset: int = Field(default=0, ge=0, le=MAX_ROWS)
+    today: date | None = Field(
+        default=None, description="The reader's date; UTC's when not given."
+    )
 
 
 class RowPage(BaseModel):
@@ -170,6 +190,14 @@ AggregateOp = Literal["count", "sum", "average", "min", "max"]
 class Aggregate(BaseModel):
     op: AggregateOp
     field: str | None = Field(default=None, max_length=MAX_FIELD_NAME_CHARS)
+
+
+Bucket = Literal["day", "week", "month"]
+
+
+class GroupValue(BaseModel):
+    label: str | None
+    value: float | None
 
 
 class WriteResult(BaseModel):

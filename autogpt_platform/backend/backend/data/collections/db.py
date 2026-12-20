@@ -6,13 +6,16 @@ parallel writers to one collection take turns: two upserts of one key make one
 row, and parallel adds cannot pass the row limit together.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from prisma.models import Collection, CollectionRow
 
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.user import get_user_by_id
 from backend.util.json import SafeJson
+from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .fields import (
     FieldSet,
@@ -37,6 +40,7 @@ from .model import (
     MAX_ROWS,
     OWNER,
     Aggregate,
+    Bucket,
     CollectionError,
     CollectionField,
     CollectionInfo,
@@ -44,6 +48,8 @@ from .model import (
     CollectionRowRecord,
     Condition,
     FieldSpec,
+    FieldType,
+    GroupValue,
     HeldFrom,
     RowNotFoundError,
     RowPage,
@@ -52,10 +58,20 @@ from .model import (
     Writer,
     WriteResult,
 )
-from .query import Params, aggregate_expr, order_clause, where_clause, where_conditions
+from .query import (
+    RELATIVE_OPS,
+    Params,
+    aggregate_expr,
+    group_expr,
+    order_clause,
+    where_clause,
+    where_conditions,
+)
 from .schema import SchemaChange, apply_schema_change
 from .writers import name_held
 from .zones import owner_zone
+
+MAX_GROUPS = 100
 
 
 async def list_collections(user_id: str) -> list[CollectionInfo]:
@@ -231,7 +247,8 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
     if found is None:
         raise CollectionNotFoundError(f"No collection named '{collection}'")
     fields = FieldSet(_fields(found))
-    params = Params(user_id, found.id, zone=await owner_zone(user_id))
+    today = await _reading_day(user_id, query.today, query.conditions)
+    params = Params(user_id, found.id, today=today, zone=await owner_zone(user_id))
     where = where_clause(fields, query, params)
     order = order_clause(fields, query.sort, params)
     limit, offset = params.add(query.limit), params.add(query.offset)
@@ -240,7 +257,7 @@ async def query_rows(user_id: str, collection: str, query: RowQuery) -> RowPage:
         f"ORDER BY {order} LIMIT {limit} OFFSET {offset}",
         *params.values,
     )
-    total, waiting = await _count_where(fields, query, user_id, found.id)
+    total, waiting = await _count_where(fields, query, user_id, found.id, today)
     ordered = [row["id"] for row in ids]
     rows = (
         await CollectionRow.prisma().find_many(
@@ -260,6 +277,7 @@ async def aggregate_rows(
     collection: str,
     aggregates: list[Aggregate],
     conditions: list[Condition] | None = None,
+    today: date | None = None,
 ) -> list[float | None]:
     """Each aggregate over the rows that meet *conditions*, in one query."""
     found = await _find(user_id, collection)
@@ -268,7 +286,8 @@ async def aggregate_rows(
     if not aggregates:
         return []
     fields = FieldSet(_fields(found))
-    params = Params(user_id, found.id, zone=await owner_zone(user_id))
+    today = await _reading_day(user_id, today, conditions or [])
+    params = Params(user_id, found.id, today=today, zone=await owner_zone(user_id))
     where = where_conditions(fields, conditions or [], params)
     columns = ", ".join(
         f"{aggregate_expr(fields, a, params)} AS a{i}" for i, a in enumerate(aggregates)
@@ -278,6 +297,46 @@ async def aggregate_rows(
         *params.values,
     )
     return [_float(row[f"a{i}"]) for i in range(len(aggregates))]
+
+
+async def group_rows(
+    user_id: str,
+    collection: str,
+    group_by: str,
+    aggregate: Aggregate,
+    *,
+    bucket: Bucket | None = None,
+    conditions: list[Condition] | None = None,
+    today: date | None = None,
+) -> list[GroupValue]:
+    """*aggregate* per group, in label order, a select's in its options' order;
+    for a date, the newest MAX_GROUPS of them."""
+    found = await _find(user_id, collection)
+    if found is None:
+        raise CollectionNotFoundError(f"No collection named '{collection}'")
+    fields = FieldSet(_fields(found))
+    field = fields.require(group_by)
+    today = await _reading_day(user_id, today, conditions or [])
+    params = Params(user_id, found.id, today=today, zone=await owner_zone(user_id))
+    label = group_expr(field, bucket, params)
+    value = aggregate_expr(fields, aggregate, params)
+    where = where_conditions(fields, conditions or [], params)
+    # A date keeps its newest groups, so a chart past the cap still reaches today.
+    newest = field.type is FieldType.DATE
+    order = "1 DESC NULLS FIRST" if newest else "1 NULLS LAST"
+    rows = await query_raw_with_schema(
+        f"SELECT {label} AS label, {value} AS value "
+        f'FROM {{schema_prefix}}"CollectionRow" r WHERE {where} '
+        f"GROUP BY 1 ORDER BY {order} LIMIT {MAX_GROUPS}",
+        *params.values,
+    )
+    if newest:
+        rows.reverse()
+    groups = [GroupValue(label=r["label"], value=_float(r["value"])) for r in rows]
+    if field.options:
+        order = {option: i for i, option in enumerate(field.options)}
+        groups.sort(key=lambda g: order.get(g.label or "", len(order)))
+    return groups
 
 
 async def add_row(
@@ -388,11 +447,14 @@ async def change_schema(
     user_id: str, collection: str, change: SchemaChange, *, writer: Writer
 ) -> CollectionInfo:
     """A change to a collection's name, fields or key, by the owner or Otto."""
+    zone = await owner_zone(user_id)
     async with transaction() as tx:
         locked = await _lock(tx, user_id, collection, create=False)
         if change.rename and _name_key(change.rename) != locked.nameKey:
             await _refuse_taken_name(tx, user_id, change.rename)
-        updated = await apply_schema_change(tx, locked, change, outside=writer != OWNER)
+        updated = await apply_schema_change(
+            tx, locked, change, outside=writer != OWNER, zone=zone
+        )
         count = await CollectionRow.prisma(tx).count(where={"collectionId": locked.id})
     return _info(updated, count)
 
@@ -612,10 +674,14 @@ async def _store_fields(tx: Any, locked: Collection, fields: FieldSet) -> Collec
 
 
 async def _count_where(
-    fields: FieldSet, query: RowQuery, user_id: str, collection_id: str
+    fields: FieldSet,
+    query: RowQuery,
+    user_id: str,
+    collection_id: str,
+    today: date | None,
 ) -> tuple[int, int]:
     """The rows *query* matches, and the held values on them."""
-    params = Params(user_id, collection_id, zone=await owner_zone(user_id))
+    params = Params(user_id, collection_id, today=today, zone=await owner_zone(user_id))
     where = where_clause(fields, query, params)
     (row,) = await query_raw_with_schema(
         "SELECT count(*)::int AS n, coalesce(sum(held.n), 0)::int AS waiting "
@@ -625,6 +691,17 @@ async def _count_where(
         *params.values,
     )
     return int(row["n"]), int(row["waiting"])
+
+
+async def _reading_day(
+    user_id: str, today: date | None, conditions: list[Condition]
+) -> date | None:
+    """*today*; or where a condition counts from today and none was given, the
+    owner's day where they are, UTC's when their time zone is unknown."""
+    if today is not None or not any(c.op in RELATIVE_OPS for c in conditions):
+        return today
+    user = await get_user_by_id(user_id)
+    return datetime.now(ZoneInfo(get_user_timezone_or_utc(user.timezone))).date()
 
 
 async def _row_counts(user_id: str, ids: list[str]) -> dict[str, int]:
