@@ -142,6 +142,14 @@ You can have up to 1,000 folders in your library, nested at most 32 levels deep.
 - **What you see:** `400` and "You can have at most 1,000 folders. Delete the ones you no longer need to make room." or "Folders cannot be nested more than 32 levels deep".
 - Not configurable.
 
+### Collections
+
+You can keep up to 50 collections. Each one holds up to 5,000 rows and 30 fields, and each row up to 8 KB. A write that would go past one of these is refused, whether a workflow step, Otto or you made it, and nothing from that write is kept; delete rows, fields or a collection to make room.
+
+- **Counted per:** account for collections; collection for rows and fields; row for its size.
+- **What you see:** the step fails, Otto tells you, or the page shows the message: "You have the most collections one account can keep (50)", "'Leads' holds the most rows a collection takes (5,000)", "A collection holds at most 30 fields; 'notes' would be one more" or "A row holds at most 8 KB; this one is 9 KB".
+- Not configurable.
+
 ### Generated workflow images
 
 The Platform generates a picture for each workflow you add to your library, sub-workflows included, and for a marketplace listing when you ask it to. It generates up to 25 a day.

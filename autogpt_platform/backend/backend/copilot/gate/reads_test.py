@@ -18,9 +18,11 @@ import pytest
 from prisma.enums import ReviewStatus
 
 from backend.api.features.pages.resolved import (
+    PageCollectionTable,
     PageField,
     PageLatestResult,
     PageRunForm,
+    PageTableColumn,
     ResolvedPage,
 )
 from backend.api.features.pages.sources import PageSources
@@ -46,6 +48,7 @@ from backend.copilot.sdk.tool_adapter import (
     set_execution_context,
 )
 from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.collections_tool import CollectionTool
 from backend.copilot.tools.design_page import DesignPageTool
 from backend.copilot.tools.find_library_agent import FindLibraryAgentTool
 from backend.copilot.tools.models import ResponseType, ToolResponseBase
@@ -54,6 +57,13 @@ from backend.copilot.trial_cost_context import (
     TrialCostContext,
     capture_cost_context,
     restore_cost_context,
+)
+from backend.data.collections.model import (
+    CollectionField,
+    CollectionInfo,
+    CollectionRowRecord,
+    FieldType,
+    RowPage,
 )
 from backend.data.graph import GraphModel, NodeModel
 from backend.util.json import sanitize_json
@@ -1526,6 +1536,171 @@ async def test_a_page_is_judged_on_what_its_workflows_returned(rows, section):
     judge.assert_awaited_once()
     assert _MARKER in judge.await_args.kwargs["text"]
     assert _MARKER not in result.output and len(rows.rows) == 1
+
+
+@pytest.mark.parametrize(
+    "writer",
+    ["workflow:graph-1", "otto"],
+    ids=["a workflow's row", "Otto's row"],
+)
+async def test_a_collection_read_is_judged_on_its_rows(rows, writer):
+    judge = _judge(_HELD)
+    row = _row(written_by=writer, values={"note": _MARKER})
+    with patch(f"{_READS}.judge_content", judge), _collections(_LEADS, [row]):
+        result = await _call(
+            CollectionTool(), _session(), {"action": "find", "collection": "Leads"}
+        )
+
+    judge.assert_awaited_once()
+    assert _MARKER in judge.await_args.kwargs["text"]
+    assert _MARKER not in result.output and len(rows.rows) == 1
+    assert json.loads(result.output)["ask"] == "Read what the collection returned"
+
+
+async def test_a_row_only_its_owner_typed_is_handed_over_unjudged(rows):
+    judge = _judge(_HELD)
+    row = _row(values={"note": _MARKER}, manual_fields=["note"], typed_fields=["note"])
+    with patch(f"{_READS}.judge_content", judge), _collections(_LEADS, [row]):
+        result = await _call(
+            CollectionTool(), _session(), {"action": "find", "collection": "Leads"}
+        )
+
+    judge.assert_not_awaited()
+    assert _MARKER in result.output and rows.rows == {}
+
+
+async def test_a_page_is_judged_on_the_keys_of_its_collection_rows(rows):
+    judge = _judge(_HELD)
+    # The key's field is not a column, so the key is the only place it shows.
+    table = _table(rows=[_row(key=_MARKER, values={"amount": 5})])
+    with patch(f"{_READS}.judge_content", judge), _drawn(table):
+        result = await _call(
+            DesignPageTool(),
+            _session(),
+            {"page": {"title": "Leads", "sections": [{"kind": "text", "body": "Hi"}]}},
+        )
+
+    judge.assert_awaited_once()
+    assert _MARKER in judge.await_args.kwargs["text"]
+    assert _MARKER not in result.output and len(rows.rows) == 1
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"action": "list"},
+        {"action": "describe", "collection": "Leads"},
+        {
+            "action": "change_schema",
+            "collection": "Leads",
+            "change": {"rename": "Deals"},
+        },
+    ],
+    ids=lambda args: args["action"],
+)
+async def test_a_collection_is_judged_on_the_options_its_writes_taught_it(rows, args):
+    judge = _judge(_HELD)
+    with patch(f"{_READS}.judge_content", judge), _collections(_TAUGHT, []):
+        result = await _call(CollectionTool(), _session(), args)
+
+    judge.assert_awaited_once()
+    assert _MARKER in judge.await_args.kwargs["text"]
+    assert _MARKER not in result.output and len(rows.rows) == 1
+
+
+async def test_a_page_is_judged_on_the_options_its_collection_learned(rows):
+    judge = _judge(_HELD)
+    stage = PageTableColumn(field="stage", type=FieldType.SELECT, options=[_MARKER])
+    with patch(f"{_READS}.judge_content", judge), _drawn(_table(columns=[stage])):
+        result = await _call(
+            DesignPageTool(),
+            _session(),
+            {"page": {"title": "Leads", "sections": [{"kind": "text", "body": "Hi"}]}},
+        )
+
+    judge.assert_awaited_once()
+    assert _MARKER in judge.await_args.kwargs["text"]
+    assert _MARKER not in result.output and len(rows.rows) == 1
+
+
+def _table(**update: Any) -> PageCollectionTable:
+    table = PageCollectionTable(
+        kind="collection_table",
+        index=0,
+        collection_id="collection-1",
+        collection_name="Leads",
+        columns=[PageTableColumn(field="amount", type=FieldType.NUMBER)],
+        rows=[],
+        total=1,
+        read_only=False,
+    )
+    return table.model_copy(update=update)
+
+
+def _drawn(*sections: Any):
+    """``design_page`` drawing a page of *sections*, whatever design it is given."""
+    design = "backend.copilot.tools.design_page"
+    page = ResolvedPage(title="Leads", sections=list(sections))
+    stack = ExitStack()
+    stack.enter_context(
+        patch(f"{design}.is_feature_enabled", AsyncMock(return_value=True))
+    )
+    stack.enter_context(
+        patch(f"{design}.check", AsyncMock(return_value=(PageSources(), [])))
+    )
+    stack.enter_context(patch(f"{design}.resolve_page", AsyncMock(return_value=page)))
+    return stack
+
+
+_LEADS = CollectionInfo(
+    id="collection-1",
+    name="Leads",
+    fields=[CollectionField(name="note", type=FieldType.TEXT)],
+    revision=1,
+    row_count=1,
+    updated_at=datetime.now(UTC),
+)
+
+
+# A select option a workflow's value added, as automated writes do.
+_TAUGHT = _LEADS.model_copy(
+    update={
+        "fields": [
+            CollectionField(name="stage", type=FieldType.SELECT, options=[_MARKER])
+        ]
+    }
+)
+
+
+def _row(**update: Any) -> CollectionRowRecord:
+    now = datetime.now(UTC)
+    row = CollectionRowRecord(
+        id="row-1",
+        values={},
+        written_by="user",
+        revision=1,
+        created_at=now,
+        updated_at=now,
+    )
+    return row.model_copy(update=update)
+
+
+def _collections(collection: CollectionInfo, found: list[CollectionRowRecord]):
+    """The collection tool on a store holding *collection* and its rows *found*."""
+    store = SimpleNamespace(
+        list_collections=AsyncMock(return_value=[collection]),
+        get_collection=AsyncMock(return_value=collection),
+        query_rows=AsyncMock(return_value=RowPage(rows=found, total=len(found))),
+        create_collection=AsyncMock(return_value=collection),
+        change_schema=AsyncMock(return_value=collection),
+    )
+    tool = "backend.copilot.tools.collections_tool"
+    stack = ExitStack()
+    stack.enter_context(patch(f"{tool}.collections_db", lambda: store))
+    stack.enter_context(
+        patch(f"{tool}.is_feature_enabled", AsyncMock(return_value=True))
+    )
+    return stack
 
 
 @pytest.mark.parametrize("lookup", [{"agent_id": "graph-1"}, {"query": "digest"}])
