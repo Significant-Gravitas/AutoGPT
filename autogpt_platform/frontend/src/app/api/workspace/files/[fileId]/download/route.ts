@@ -1,3 +1,7 @@
+import {
+  buildSafeWorkspaceDownloadHeaders,
+  fetchWorkspaceDownloadOnce,
+} from "@/app/api/proxy/[...path]/route.helpers";
 import { getServerAuthToken } from "@/lib/auth/server/getServerAuthToken";
 import { environment } from "@/services/environment";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
@@ -25,20 +29,21 @@ export async function GET(
   if (organizationId) headers.set(ORG_HEADER_NAME, organizationId);
   if (teamId !== null) headers.set(TEAM_HEADER_NAME, teamId);
 
-  const response = await fetch(backendUrl, { headers });
+  // Served as the proxy serves a workspace download: the backend's redirect
+  // followed by hand, and the file always sent as a download.
+  const response = await fetchWorkspaceDownloadOnce(
+    backendUrl.toString(),
+    headers,
+  );
   const body = await response.arrayBuffer();
-  const responseHeaders = new Headers();
-  const contentType = response.headers.get("content-type");
-  const contentDisposition = response.headers.get("content-disposition");
-  if (contentType) responseHeaders.set("content-type", contentType);
-  if (contentDisposition) {
-    responseHeaders.set("content-disposition", contentDisposition);
-  }
-  responseHeaders.set("content-length", String(body.byteLength));
 
   return new NextResponse(body, {
     status: response.status,
     statusText: response.statusText,
-    headers: responseHeaders,
+    headers: buildSafeWorkspaceDownloadHeaders(
+      response.headers.get("content-type"),
+      response.headers.get("content-disposition"),
+      body.byteLength,
+    ),
   });
 }
