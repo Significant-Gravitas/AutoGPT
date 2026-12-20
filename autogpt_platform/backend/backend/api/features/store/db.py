@@ -2651,7 +2651,15 @@ async def _approve_sub_agent(
             )
         return
 
-    # Use a hidden version so a concurrent submission stays pending.
+    # A matching submission appeared while this review waited. Publishing it
+    # or creating a separate approval would make unreviewed work executable.
+    # Roll the parent verdict back and use the existing review-conflict response.
+    if matching_versions:
+        raise ConflictError(
+            f"The submission for sub-workflow #{sub_graph.id} v{sub_graph.version} "
+            "changed during review. Refresh the listing before retrying."
+        )
+
     next_version = max((v.version for v in listing.Versions or []), default=0) + 1
     await prisma.models.StoreListingVersion.prisma(tx).create(
         data={
@@ -2854,9 +2862,7 @@ async def get_admin_listings_with_versions(
         "isDeleted": False,
     }
     if status:
-        store_listing_filter["Versions"] = {
-            "some": {"submissionStatus": status, "isDeleted": False}
-        }
+        store_listing_filter["Versions"] = {"some": {"submissionStatus": status}}
 
     if search_query:
         search_query = escape_like(search_query)
@@ -2934,12 +2940,8 @@ async def get_admin_listings_with_versions(
                 store_model.StoreSubmissionAdminView.from_listing_version(version)
             )
 
-        # A newer hidden dependency approval can coexist with the creator's
-        # pending submission. Point review actions at the newest match while
-        # keeping the complete history in descending order.
-        latest_version = next(
-            (v for v in versions if status is None or v.status == status), None
-        )
+        # Get the latest version (first in the sorted list)
+        latest_version = versions[0] if versions else None
 
         creator_email = listing.OwningUser.email if listing.OwningUser else None
 

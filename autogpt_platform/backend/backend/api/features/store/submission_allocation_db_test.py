@@ -24,6 +24,7 @@ from backend.api.features.store.marketplace_db_test_helpers import (
 )
 from backend.data.db import transaction
 from backend.data.graph import Graph, create_graph
+from backend.util.exceptions import ConflictError
 
 
 async def _overlap_submission(monkeypatch, owner, graph_id, second):
@@ -113,42 +114,33 @@ async def test_parent_review_keeps_the_concurrent_submission_pending(
         await add_dependency(parent, child)
         monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
 
+        async def review_parent():
+            with pytest.raises(ConflictError, match="changed during review"):
+                await approve(parent_id, owner)
+
         submitted, _ = await _overlap_submission(
-            monkeypatch, owner, child, lambda: approve(parent_id, owner)
+            monkeypatch, owner, child, review_parent
         )
-        pending, dependency = await versions.find_many(
-            where={"agentGraphId": child, "isDeleted": False}, order={"version": "asc"}
+        [pending] = await versions.find_many(
+            where={"agentGraphId": child, "isDeleted": False}
         )
         assert pending.id == submitted.listing_version_id
         assert pending.submissionStatus == PENDING
         assert pending.isAvailable
-        assert dependency.version == pending.version + 1
-        assert dependency.agentGraphVersion == pending.agentGraphVersion
-        assert dependency.submissionStatus == APPROVED
-        assert not dependency.isAvailable
-        for version in (pending, dependency):
-            assert not await is_store_listing_version_available_for_install(version.id)
+        assert not await is_store_listing_version_available_for_install(pending.id)
+        original = await versions.find_unique_or_raise(where={"id": parent_id})
+        assert original.submissionStatus == PENDING
+
+        # The creator's verdict now satisfies the next parent review without
+        # creating a second approval or hiding the original submission.
+        await approve(pending.id, owner)
+        await approve(parent_id, owner)
+        assert await is_store_listing_version_available_for_install(pending.id)
         assert (
             await store_db.get_store_agent_details(owner, parent)
         ).active_version_id == parent_id
-
-        # Only an explicit review of the creator's submission can release it.
-        queue = await store_db.get_admin_listings_with_versions(
-            status=PENDING, search_query=child
+        assert (
+            await versions.count(where={"agentGraphId": child, "isDeleted": False}) == 1
         )
-        [listing] = queue.listings
-        assert listing.latest_version is not None
-        assert listing.latest_version.listing_version_id == pending.id
-        assert [v.listing_version_id for v in listing.versions] == [
-            dependency.id,
-            pending.id,
-        ]
-        await approve(pending.id, owner)
-        reviewed = await store_db.get_admin_listings_with_versions(
-            status=PENDING, search_query=child
-        )
-        assert reviewed.listings == []
-        assert await is_store_listing_version_available_for_install(pending.id)
-        assert not await is_store_listing_version_available_for_install(dependency.id)
     finally:
         await clean_up(owner, [parent, child])

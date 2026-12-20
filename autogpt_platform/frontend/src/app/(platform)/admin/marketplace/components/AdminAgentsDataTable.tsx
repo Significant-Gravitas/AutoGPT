@@ -5,11 +5,26 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/molecules/Table/components/TablePrimitives";
+import type { StoreSubmissionAdminView } from "@/app/api/__generated__/models/storeSubmissionAdminView";
 import type { SubmissionStatus } from "@/app/api/__generated__/models/submissionStatus";
 import { PaginationControls } from "@/components/molecules/PaginationControls/PaginationControls";
 import { getAdminListingsWithVersions } from "@/app/(platform)/admin/marketplace/actions";
 import { ExpandableRow } from "./ExpandleRow";
 import { SearchAndFilterAdminMarketplace } from "./SearchFilterForm";
+
+// Helper function to get the latest version by version number
+const getLatestVersionByNumber = (
+  versions: StoreSubmissionAdminView[] | undefined,
+): StoreSubmissionAdminView | null => {
+  if (!versions || versions.length === 0) return null;
+  return versions.reduce(
+    (latest, current) =>
+      (current.listing_version ?? 0) > (latest.listing_version ?? 1)
+        ? current
+        : latest,
+    versions[0],
+  );
+};
 
 export async function AdminAgentsDataTable({
   initialPage = 1,
@@ -58,13 +73,19 @@ export async function AdminAgentsDataTable({
                 </td>
               </TableRow>
             ) : (
-              listings.map((listing) => (
-                <ExpandableRow
-                  key={listing.listing_id}
-                  listing={listing}
-                  latestVersion={listing.latest_version ?? null}
-                />
-              ))
+              listings.map((listing) => {
+                const latestVersion = getLatestVersionByNumber(
+                  listing.versions,
+                );
+
+                return (
+                  <ExpandableRow
+                    key={listing.listing_id}
+                    listing={listing}
+                    latestVersion={latestVersion}
+                  />
+                );
+              })
             )}
           </TableBody>
         </Table>
