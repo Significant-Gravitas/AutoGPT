@@ -58,6 +58,11 @@ x-store-media-volume: &store-media-volume store-media-data:/app/autogpt_platform
 x-codex-tmpfs: &codex-tmpfs
   - /run/autogpt-codex:rw,nosuid,nodev,noexec,mode=0700,size=128m
 
+# How long a service that answers RPC calls gets to stop: told to stop, it
+# answers the calls it has for up to 45 s (RPC_GRACEFUL_SHUTDOWN_SECONDS in
+# backend/util/service.py), and compose would kill it after its default 10 s.
+x-rpc-stop-grace-period: &rpc-stop-grace-period 60s
+
 # Shared base for the three Redis Cluster shards + one-shot init sidecar.
 # The anchor absorbs image + network + server command so each service body
 # collapses to its hostname + port + (for the seed) healthcheck.
@@ -461,6 +466,10 @@ services:
 
   database_manager:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
+    # Two RPC services stop in this container, one after the other: the
+    # database manager, then the credential swap service beside it
+    # (backend/db.py), each with its 45 s drain.
+    stop_grace_period: 120s
     build:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
@@ -496,6 +505,7 @@ services:
 
   scheduler_server:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
+    stop_grace_period: *rpc-stop-grace-period
     build:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
@@ -533,6 +543,7 @@ services:
 
   notification_server:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
+    stop_grace_period: *rpc-stop-grace-period
     build:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
@@ -567,6 +578,7 @@ services:
         max-file: "3"
   platform_linking_manager:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
+    stop_grace_period: *rpc-stop-grace-period
     profiles: ["bot"]
     build:
       context: ../

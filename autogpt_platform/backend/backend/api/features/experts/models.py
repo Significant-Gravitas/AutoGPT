@@ -327,6 +327,14 @@ class Expert(BaseModel):
     # and the pause flag set on budget breach or archive.
     weekly_budget: int | None = None
     weekly_spend: int = 0
+    # Optional shorter caps (None = no limit) with their current-window
+    # spend, and when each window next starts from zero on its own.
+    daily_budget: int | None = None
+    daily_spend: int = 0
+    daily_resets_at: datetime | None = None
+    five_hour_budget: int | None = None
+    five_hour_spend: int = 0
+    five_hour_resets_at: datetime | None = None
     schedules_paused_at: datetime | None = None
     # Set while the owner has paused nightly skill learning for this expert.
     # Existing skills stay usable; only future automated learning stops.
@@ -588,12 +596,25 @@ class ExpertSoulUpdate(BaseModel):
 
 
 class ExpertBudgetUpdate(BaseModel):
-    """Set an expert's weekly spend cap in credits (100 = $1).
+    """Set an expert's spend caps in credits (100 = $1).
 
-    ``None`` falls back to the platform default; ``0`` disables the cap.
+    Only the fields in the request change; omitted ones keep their value.
+    ``weekly_budget``: ``None`` falls back to the platform default, ``0``
+    disables the cap. ``daily_budget`` and ``five_hour_budget`` are optional
+    extra caps: ``None`` or ``0`` removes them.
     """
 
     weekly_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+    daily_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+    five_hour_budget: int | None = Field(
+        default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS
+    )
+
+
+class ExpertBudgetReset(BaseModel):
+    """Restart one spend window's counter. Billing is unaffected."""
+
+    window: Literal["week", "day", "fivehour"]
 
 
 class ExpertModeUpdate(BaseModel):

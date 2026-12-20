@@ -300,6 +300,8 @@ async def main():
                 name=faker.name(),
                 metadata=prisma.Json({}),
                 integrations="",
+                # Seeded, not signed up: never reported as a sign-up.
+                signupReported=True,
             )
         )
         users.append(user)

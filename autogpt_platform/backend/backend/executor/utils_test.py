@@ -1561,7 +1561,8 @@ async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_writ
     mocker: MockerFixture,
 ):
     """A child the cascade stops gets the same stop as a run stopped directly:
-    written TERMINATED, then cancelled again, before the parent's cancel."""
+    written TERMINATED, then cancelled again, after the parent's own cancel,
+    which nothing about its children holds up."""
     from backend.data.execution import ExecutionStatus
     from backend.executor import utils
 
@@ -1599,10 +1600,10 @@ async def test_a_queued_child_stopped_by_its_parent_is_cancelled_again_once_writ
     await utils.stop_graph_execution(user_id="u", graph_exec_id="parent")
 
     assert events == [
+        ("cancel", "parent"),
         ("cancel", "child"),
         ("TERMINATED", "child"),
         ("cancel", "child"),
-        ("cancel", "parent"),
     ]
 
 
@@ -3276,7 +3277,7 @@ async def test_expert_requeue_keeps_persisted_expert_and_personal_tenancy(
     expert_store.resolve_private_expert_tenancy.assert_awaited_once_with(
         "owner", "expert-1"
     )
-    enforce_budget.assert_awaited_once_with("owner", "expert-1")
+    enforce_budget.assert_awaited_once_with("owner", "expert-1", short_windows=False)
     context = captured["execution_context"]
     assert context.organization_id == "personal-org"
     assert context.team_id == "personal-team"
@@ -3409,7 +3410,7 @@ async def test_expert_requeue_uses_current_tenancy_after_conversion(
     expert_store.resolve_private_expert_tenancy.assert_awaited_once_with(
         "owner", "expert-1"
     )
-    enforce_budget.assert_awaited_once_with("owner", "expert-1")
+    enforce_budget.assert_awaited_once_with("owner", "expert-1", short_windows=False)
     context = captured["execution_context"]
     assert context.organization_id == "current-personal-org"
     assert context.team_id == "current-personal-team"
