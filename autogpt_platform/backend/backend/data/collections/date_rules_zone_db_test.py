@@ -19,6 +19,9 @@ from .date_rules_db_test import (
 )
 from .rule_model import RuleUpdate, RuleWorkflow
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 __all__ = ["collections_on", "invoices", "user_id", "workflow"]
@@ -87,7 +90,7 @@ async def test_moving_west_across_a_date_runs_none_twice_nor_pauses(
 
     # 07:30 on 15 Dec in Los Angeles: the 15th is looked at again.
     assert await _invoices(LA_MORNING + timedelta(days=1), user_id) == []
-    (rule,) = await rule_store.list_rules(user_id, "Invoices")
+    (rule,) = await rule_store.list_rules(user_id, "Invoices", organization_id=ORG)
     assert rule.paused_reason is None
 
 
@@ -103,11 +106,19 @@ async def test_a_rule_that_was_off_replays_nothing_once_it_is_back(
 
     if off == "switch":
         await rule_store.update_rule(
-            user_id, "Invoices", created.id, RuleUpdate(enabled=False)
+            user_id,
+            "Invoices",
+            created.id,
+            RuleUpdate(enabled=False),
+            organization_id=ORG,
         )
         assert await _invoices(on_the_27th, user_id) == []
         await rule_store.update_rule(
-            user_id, "Invoices", created.id, RuleUpdate(enabled=True)
+            user_id,
+            "Invoices",
+            created.id,
+            RuleUpdate(enabled=True),
+            organization_id=ORG,
         )
     else:
         with patch.object(

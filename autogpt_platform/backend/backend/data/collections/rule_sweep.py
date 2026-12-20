@@ -78,7 +78,7 @@ async def restart_lost_rule_starts(
         if found is not None:
             taken.append(found)
     # Read once committed, as the dispatcher reads a link's other row.
-    return await rule_dispatch.with_inputs(taken)
+    return await rule_dispatch.with_inputs(await rule_dispatch._without_departed(taken))
 
 
 async def _retake(fire_id: str, now: datetime, owner_on: bool | None) -> _Taken | None:
@@ -168,8 +168,8 @@ async def _claim_again(
         inputs={},
         credentials=rule_dispatch._as_dict(rule.credentials),
         expert_id=rule.expertId,
-        organization_id=agent.organizationId,
-        team_id=agent.teamId,
+        organization_id=rule.Collection.organizationId,
+        team_id=rule.Collection.teamId,
     )
     return start, row, rule
 

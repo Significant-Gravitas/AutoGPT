@@ -154,7 +154,12 @@ async def apply_schema_change(
         await _refuse_a_row_past_its_size(tx, locked.id, fields)
     for spec in change.add_fields:
         field = await links.link_field(
-            tx, user_id, spec, self_id=locked.id, self_name=locked.name
+            tx,
+            user_id,
+            spec,
+            self_id=locked.id,
+            self_name=locked.name,
+            organization_id=locked.organizationId,
         )
         field.named_from_outside = outside
         fields.add(field)
@@ -178,7 +183,9 @@ async def apply_schema_change(
         # A key retyped into a type that can't be a key is refused like choosing one.
         check_key_field(fields, key_field)
     name = " ".join(change.rename.split()) if change.rename else locked.name
-    await computed.check_change(tx, user_id, locked.id, name, fields)
+    await computed.check_change(
+        tx, user_id, locked.id, name, fields, locked.organizationId
+    )
     if change.clear_title:
         title_field = None
     if change.title_field:

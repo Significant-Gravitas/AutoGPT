@@ -21,12 +21,15 @@ from prisma.models import (
 
 from backend.data.user import get_or_create_user
 from backend.util.feature_flag import Flag
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_org
 
 from . import db, history, rule_dispatch, rule_store, rule_sweep
 from .model import OWNER, FieldSpec, FieldType, workflow_writer
 from .rule_model import RuleSpec, RuleStart, RuleWorkflow
 from .rules import RULE_TRIGGER
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -55,8 +58,13 @@ async def user_id(server: SpinTestServer) -> str:
             "name": "Ines",
         }
     )
+    await join_org(user.id, ORG)
     await db.create_collection(
-        user.id, "Deals", [FieldSpec(name="deal", type=FieldType.TEXT)], writer=OWNER
+        user.id,
+        "Deals",
+        [FieldSpec(name="deal", type=FieldType.TEXT)],
+        writer=OWNER,
+        organization_id=ORG,
     )
     return user.id
 
@@ -256,10 +264,12 @@ async def _lost_claims(
             "inputs": {"deal": "deal"},
         }
     )
-    await rule_store.set_rule(user_id, "Deals", spec, workflow)
+    await rule_store.set_rule(user_id, "Deals", spec, workflow, organization_id=ORG)
     while await CollectionRowChange.prisma().count(where={"ruleCheck": True}):
         await rule_dispatch.claim_rule_starts(now=DRAINED)
-    await db.write_rows(user_id, "Deals", [{"deal": d} for d in deals], writer=SYNC)
+    await db.write_rows(
+        user_id, "Deals", [{"deal": d} for d in deals], writer=SYNC, organization_id=ORG
+    )
     return await rule_dispatch.claim_rule_starts(now=CLAIMED)
 
 

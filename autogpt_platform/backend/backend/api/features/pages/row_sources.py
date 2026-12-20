@@ -57,7 +57,8 @@ class RowSource(Protocol):
 
 
 class CollectionRowSource:
-    def __init__(self, info: CollectionInfo):
+    def __init__(self, info: CollectionInfo, organization_id: str):
+        self.organization_id = organization_id
         self.id = info.id
         self.name = info.name
         self.fields = info.fields
@@ -67,10 +68,14 @@ class CollectionRowSource:
         self.named_from_outside = info.named_from_outside
 
     async def query(self, user_id: str, query: RowQuery) -> RowPage:
-        return await collections_db().query_rows(user_id, self.id, query)
+        return await collections_db().query_rows(
+            user_id, self.id, query, organization_id=self.organization_id
+        )
 
     async def activity(self, user_id: str, limit: int) -> list[RowChange]:
-        return await collections_db().collection_activity(user_id, self.id, limit)
+        return await collections_db().collection_activity(
+            user_id, self.id, limit, organization_id=self.organization_id
+        )
 
     async def paused_rules(self, user_id: str) -> list[PausedRule]:
         return await collection_rules_db().paused_rules(user_id, self.id)
@@ -83,7 +88,12 @@ class CollectionRowSource:
         today: date | None = None,
     ) -> list[float | None]:
         return await collections_db().aggregate_rows(
-            user_id, self.id, aggregates, conditions, today
+            user_id,
+            self.id,
+            aggregates,
+            conditions,
+            today,
+            organization_id=self.organization_id,
         )
 
     async def group(
@@ -104,4 +114,5 @@ class CollectionRowSource:
             bucket=bucket,
             conditions=conditions,
             today=today,
+            organization_id=self.organization_id,
         )

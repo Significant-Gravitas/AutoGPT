@@ -26,6 +26,9 @@ from .model import (
 )
 from .schema import FieldRename, SchemaChange
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 INVOICES = b"""invoice,supplier,amount,status,paid,phone
@@ -54,7 +57,7 @@ async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
     ran_on: list[threading.Thread] = []
     for name in ("guess", "_could_be_key"):
         monkeypatch.setattr(importing, name, _noting(getattr(importing, name), ran_on))
-    preview = await importing.preview(user_id, INVOICES, None)
+    preview = await importing.preview(user_id, INVOICES, None, organization_id=ORG)
     assert ran_on and threading.current_thread() not in ran_on
 
     assert [(c.name, c.type) for c in preview.columns] == [
@@ -70,11 +73,16 @@ async def test_the_preview_guesses_each_column_and_names_the_key_candidates(
     assert preview.key_candidates == ["invoice", "amount"]
     assert set(preview.key_types) == KEY_TYPES
     cased = await importing.preview(
-        user_id, b"sku,name,mail\nab-1,Oko,Ann@Oko.io\nAB-1,Lumen,ann@oko.io\n", None
+        user_id,
+        b"sku,name,mail\nab-1,Oko,Ann@Oko.io\nAB-1,Lumen,ann@oko.io\n",
+        None,
+        organization_id=ORG,
     )
     assert cased.key_candidates == ["sku", "name"]
     ran_on.clear()
-    await importing.import_csv(user_id, INVOICES, ImportSettings(name="Invoices"))
+    await importing.import_csv(
+        user_id, INVOICES, ImportSettings(name="Invoices"), organization_id=ORG
+    )
     assert ran_on and threading.current_thread() not in ran_on
 
 
@@ -92,6 +100,7 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
             ],
             key="invoice",
         ),
+        organization_id=ORG,
     )
 
     assert (result.added, result.skipped, result.stopped) == (4, 0, None)
@@ -102,7 +111,9 @@ async def test_a_file_becomes_a_new_collection_with_the_chosen_types_and_key(
     assert types["supplier"] is FieldType.SELECT
     assert types["amount"] is FieldType.NUMBER
     assert types["phone"] is FieldType.PHONE
-    rows = await db.query_rows(user_id, info.id, RowQuery(limit=10))
+    rows = await db.query_rows(
+        user_id, info.id, RowQuery(limit=10), organization_id=ORG
+    )
     by_key = {r.values["invoice"]: r.values for r in rows.rows}
     assert by_key["INV-1"]["amount"] == 1200
     assert by_key["INV-1"]["paid"] is True
@@ -124,10 +135,10 @@ async def test_a_key_with_a_repeated_value_is_refused_before_anything_is_made(
 ) -> None:
     with pytest.raises(CollectionError, match=message):
         await importing.import_csv(
-            user_id, file, ImportSettings(name="Invoices", key=key)
+            user_id, file, ImportSettings(name="Invoices", key=key), organization_id=ORG
         )
 
-    assert await db.get_collection(user_id, "Invoices") is None
+    assert await db.get_collection(user_id, "Invoices", organization_id=ORG) is None
 
 
 async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
@@ -143,6 +154,7 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
         ],
         key_field="invoice",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.write_rows(
         user_id,
@@ -152,22 +164,33 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
             {"invoice": "INV-2", "amount": 2},
         ],
         writer=OTTO,
+        organization_id=ORG,
     )
-    rows = await db.query_rows(user_id, created.id, RowQuery(limit=10))
+    rows = await db.query_rows(
+        user_id, created.id, RowQuery(limit=10), organization_id=ORG
+    )
     second = next(r for r in rows.rows if r.values["invoice"] == "INV-2")
     await db.edit_row(
-        user_id, created.id, second.id, {"amount": 222}, based_on=second.revision
+        user_id,
+        created.id,
+        second.id,
+        {"amount": 222},
+        based_on=second.revision,
+        organization_id=ORG,
     )
     # The blank line before the keyless row still counts toward its number.
     file = b"invoice,amount,note,city\nINV-1,10,,Leiden\nINV-2,20,,\nINV-9,90,new,Delft\n\n,5,no key,\n"
 
-    preview = await importing.preview(user_id, file, created.id)
+    preview = await importing.preview(user_id, file, created.id, organization_id=ORG)
     assert preview.key_field == "invoice"
     assert [c.field for c in preview.columns] == ["invoice", "amount", "note", None]
     await Collection.prisma().update(where={"id": created.id}, data={"activeRules": 1})
 
     result = await importing.import_csv(
-        user_id, file, ImportSettings(collection_id=created.id)
+        user_id,
+        file,
+        ImportSettings(collection_id=created.id),
+        organization_id=ORG,
     )
 
     assert (result.added, result.updated, result.held) == (1, 2, 1)
@@ -178,7 +201,9 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     assert result.skipped == 1
     assert result.skipped_rows[0].line == 6
     assert "invoice" in result.skipped_rows[0].reason
-    rows = await db.query_rows(user_id, created.id, RowQuery(limit=10))
+    rows = await db.query_rows(
+        user_id, created.id, RowQuery(limit=10), organization_id=ORG
+    )
     by_key = {r.values["invoice"]: r for r in rows.rows}
     assert by_key["INV-1"].values == {
         "invoice": "INV-1",
@@ -191,7 +216,9 @@ async def test_an_import_updates_matching_rows_adds_the_rest_and_clears_nothing(
     held = by_key["INV-2"].pending_from["amount"]
     assert (held.writer, held.writer_name) == ("import", "Your import")
     assert by_key["INV-9"].values["city"] == "Delft"
-    history = await db.collection_history(user_id, created.id, writer="import")
+    history = await db.collection_history(
+        user_id, created.id, writer="import", organization_id=ORG
+    )
     assert {c.row_title for c in history.changes} == {"INV-1", "INV-2", "INV-9"}
     assert ("import", "Your import") in {(w.writer, w.label) for w in history.writers}
 
@@ -202,12 +229,14 @@ async def test_two_columns_that_fill_one_field_are_refused(user_id: str) -> None
         "Invoices",
         [FieldSpec(name="invoice", type=FieldType.TEXT)],
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.change_schema(
         user_id,
         created.id,
         SchemaChange(rename_fields=[FieldRename(field="invoice", to="invoice_no")]),
         writer=OWNER,
+        organization_id=ORG,
     )
 
     with pytest.raises(CollectionError, match="both fill invoice_no"):
@@ -215,9 +244,14 @@ async def test_two_columns_that_fill_one_field_are_refused(user_id: str) -> None
             user_id,
             b"invoice,invoice_no\nA,B\n",
             ImportSettings(collection_id=created.id),
+            organization_id=ORG,
         )
 
-    assert (await db.query_rows(user_id, created.id, RowQuery(limit=10))).rows == []
+    assert (
+        await db.query_rows(
+            user_id, created.id, RowQuery(limit=10), organization_id=ORG
+        )
+    ).rows == []
 
 
 async def test_a_full_collection_stops_the_import_and_keeps_the_batches_before_it(
@@ -228,11 +262,15 @@ async def test_a_full_collection_stops_the_import_and_keeps_the_batches_before_i
         patch.object(importing, "IMPORT_BATCH", 2),
         patch("backend.data.collections.limits.MAX_ROWS", 3),
     ):
-        result = await importing.import_csv(user_id, file, ImportSettings(name="Names"))
+        result = await importing.import_csv(
+            user_id, file, ImportSettings(name="Names"), organization_id=ORG
+        )
 
     assert result.added == 2
     assert result.stopped is not None and "holds the most rows" in result.stopped
-    rows = await db.query_rows(user_id, result.collection.id, RowQuery(limit=10))
+    rows = await db.query_rows(
+        user_id, result.collection.id, RowQuery(limit=10), organization_id=ORG
+    )
     assert len(rows.rows) == 2
 
 
@@ -245,12 +283,14 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
         [FieldSpec(name="domain", type=FieldType.TEXT)],
         key_field="domain",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.write_rows(
         user_id,
         "Companies",
         [{"domain": "oko.studio"}, {"domain": "lumen.io"}],
         writer=OTTO,
+        organization_id=ORG,
     )
     deals = await db.create_collection(
         user_id,
@@ -260,6 +300,7 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
             FieldSpec(name="company", type=FieldType.LINK, target="Companies"),
         ],
         writer=OWNER,
+        organization_id=ORG,
     )
     # Batches of 3: the bad reference is mid-batch, and two rows follow in the next.
     file = (
@@ -268,13 +309,15 @@ async def test_a_row_naming_a_missing_row_is_skipped_and_every_other_row_lands(
     )
     with patch.object(importing, "IMPORT_BATCH", 3):
         result = await importing.import_csv(
-            user_id, file, ImportSettings(collection_id=deals.id)
+            user_id, file, ImportSettings(collection_id=deals.id), organization_id=ORG
         )
 
     assert (result.added, result.skipped, result.stopped) == (4, 1, None)
     assert result.skipped_rows[0].line == 3
     assert "acme.example" in result.skipped_rows[0].reason
-    rows = await db.query_rows(user_id, deals.id, RowQuery(limit=10))
+    rows = await db.query_rows(
+        user_id, deals.id, RowQuery(limit=10), organization_id=ORG
+    )
     assert {r.values["deal"] for r in rows.rows} == {
         "Pilot",
         "Audit",
@@ -296,6 +339,7 @@ async def test_a_table_otto_showed_is_kept_with_its_types_guessed(
             ["Oko Studio", "$1,200", "https://oko.example"],
             ["Lumen", "$340", "https://lumen.example"],
         ],
+        organization_id=ORG,
     )
 
     types = {f.name: f.type for f in result.collection.fields}

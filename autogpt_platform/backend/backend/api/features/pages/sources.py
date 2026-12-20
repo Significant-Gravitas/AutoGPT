@@ -30,22 +30,29 @@ class PageSources(BaseModel):
     experts: dict[str, Expert | None] = Field(default_factory=dict)
     collections: dict[str, CollectionInfo | None] = Field(default_factory=dict)
     failed: set[str] = Field(default_factory=set)
+    # Where the page lives; its collections are read in this organization only.
+    organization_id: str
 
 
 async def load_sources(
-    user_id: str, design: PageDesign, *, extra_workflows: Sequence[str] = ()
+    user_id: str,
+    design: PageDesign,
+    *,
+    organization_id: str,
+    extra_workflows: Sequence[str] = (),
 ) -> PageSources:
-    """Load every source *design* names, through readers scoped to *user_id*."""
+    """Load every source *design* names, through readers scoped to *user_id*
+    in *organization_id*."""
     workflow_ids = list(dict.fromkeys([*design.workflow_ids(), *extra_workflows]))
     expert_ids = design.expert_ids()
     collection_ids = design.collection_ids()
     loaded = await asyncio.gather(
-        *(_load_workflow(user_id, ref) for ref in workflow_ids),
+        *(_load_workflow(user_id, ref, organization_id) for ref in workflow_ids),
         *(_load_expert(user_id, ref) for ref in expert_ids),
-        *(_load_collection(user_id, ref) for ref in collection_ids),
+        *(_load_collection(user_id, ref, organization_id) for ref in collection_ids),
         return_exceptions=True,
     )
-    sources = PageSources()
+    sources = PageSources(organization_id=organization_id)
     targets: list[dict[str, Any]] = [
         *(sources.workflows for _ in workflow_ids),
         *(sources.experts for _ in expert_ids),
@@ -63,17 +70,27 @@ async def load_sources(
     return sources
 
 
-async def _load_workflow(user_id: str, library_agent_id: str) -> LibraryAgent | None:
+async def _load_workflow(
+    user_id: str, library_agent_id: str, organization_id: str
+) -> LibraryAgent | None:
     try:
-        return await library_db().get_library_agent(library_agent_id, user_id)
+        agent = await library_db().get_library_agent(library_agent_id, user_id)
     except NotFoundError:
         return None
+    # An entry the startup bootstrap has not tagged yet is the owner's, as the library list reads it.
+    if agent.organization_id not in (None, organization_id):
+        return None
+    return agent
 
 
-async def _load_collection(user_id: str, collection_id: str) -> CollectionInfo | None:
+async def _load_collection(
+    user_id: str, collection_id: str, organization_id: str
+) -> CollectionInfo | None:
     if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
         return None
-    found = await collections_db().get_collection(user_id, collection_id)
+    found = await collections_db().get_collection(
+        user_id, collection_id, organization_id=organization_id
+    )
     # By id only: a section never names a collection by its name.
     return found if found is not None and found.id == collection_id else None
 

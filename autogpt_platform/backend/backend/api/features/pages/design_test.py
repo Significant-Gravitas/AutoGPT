@@ -10,6 +10,9 @@ from backend.data.graph import Graph, Node
 from .design import PageDesign, check_design
 from .sources import PageSources
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 
 def agent(
     library_id: str,
@@ -37,7 +40,7 @@ IDEAS = agent(
 DRAFT = agent(
     "draft", {"keyword": {"type": "string"}}, {"title": {}, "draft": {}}, ["keyword"]
 )
-SOURCES = PageSources(workflows={"ideas": IDEAS, "draft": DRAFT})
+SOURCES = PageSources(workflows={"ideas": IDEAS, "draft": DRAFT}, organization_id=ORG)
 
 
 def page(*sections: dict[str, Any]) -> PageDesign:
@@ -151,7 +154,10 @@ def test_a_section_that_does_not_fit_its_source_is_reported(
 def test_a_trend_on_an_output_declared_as_a_list_is_refused(
     declared: dict[str, Any], expected: str | None
 ) -> None:
-    sources = PageSources(workflows={"stats": agent("stats", outputs={"n": declared})})
+    sources = PageSources(
+        workflows={"stats": agent("stats", outputs={"n": declared})},
+        organization_id=ORG,
+    )
     trend = {"kind": "run_trend", "workflow": "stats", "value": "output", "output": "n"}
 
     found = problems(page(trend), sources)
@@ -201,7 +207,9 @@ def test_a_row_button_cannot_run_a_workflow_that_needs_another_input() -> None:
         "workflow": "draft",
         "fields": [{"input": "keyword"}, {"input": "language"}],
     }
-    sources = PageSources(workflows={"ideas": IDEAS, "draft": strict})
+    sources = PageSources(
+        workflows={"ideas": IDEAS, "draft": strict}, organization_id=ORG
+    )
 
     assert problems(page(table(input="keyword", column="keyword"), form), sources) == [
         (0, "the row button's workflow also needs 'language', which a row can't give")
@@ -226,7 +234,9 @@ def test_a_bound_field_must_read_an_output_of_a_workflow_on_the_page() -> None:
 
 
 def test_a_source_that_could_not_be_read_is_not_a_design_problem() -> None:
-    sources = PageSources(workflows={"draft": None}, failed={"draft"})
+    sources = PageSources(
+        workflows={"draft": None}, failed={"draft"}, organization_id=ORG
+    )
 
     assert problems(page(DRAFT_FORM), sources) == []
 
@@ -279,7 +289,8 @@ def test_a_default_is_checked_against_the_input_a_real_block_declares(
         "fields": [{"input": "topic", "default": default}],
     }
     sources = PageSources(
-        workflows={"ideas": agent("ideas", graph.input_schema["properties"])}
+        workflows={"ideas": agent("ideas", graph.input_schema["properties"])},
+        organization_id=ORG,
     )
 
     expected = [] if fits else [(0, "the default for 'topic' does not fit that input")]

@@ -47,8 +47,9 @@ from backend.data.collections.model import (
 )
 from backend.data.collections.rule_model import PausedRule
 from backend.data.collections.rules import removed_reason
+from backend.data.collections.tenancy import Tenancy
 
-from . import flag_disabled_tools, get_available_tools
+from . import design_page, flag_disabled_tools, get_available_tools
 from .design_page import (
     _PREVIEW_CELL_CHARS,
     _PREVIEW_CHARS,
@@ -62,7 +63,20 @@ from .design_page import (
     pages_disabled_tools,
 )
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 _FLAG = "backend.copilot.tools.design_page.is_feature_enabled"
+
+
+@pytest.fixture(autouse=True)
+def in_the_test_organization(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The tool acts in the chat's organization; these tests have no database.
+    monkeypatch.setattr(
+        design_page,
+        "acting_tenancy",
+        AsyncMock(return_value=Tenancy(organization_id=ORG)),
+    )
 
 
 def _session(**metadata: object) -> ChatSession:
@@ -158,7 +172,10 @@ async def _preview(page: ResolvedPage) -> PageResponse:
     design = "backend.copilot.tools.design_page"
     with (
         patch(_FLAG, AsyncMock(return_value=True)),
-        patch(f"{design}.check", AsyncMock(return_value=(PageSources(), []))),
+        patch(
+            f"{design}.check",
+            AsyncMock(return_value=(PageSources(organization_id=ORG), [])),
+        ),
         patch(f"{design}.resolve_page", AsyncMock(return_value=page)),
         patch(
             "backend.copilot.tools.base._persist_and_summarize",
@@ -362,7 +379,11 @@ async def test_a_previewed_rows_links_and_hops_are_cut_and_still_judged(
         (await _preview(page.model_copy(update={"sections": [s]}))).page
         for s in (table, cards)
     ]
-    judged = str(_page_response("", "s1", page, PageSources(), saved=False).outside)
+    judged = str(
+        _page_response(
+            "", "s1", page, PageSources(organization_id=ORG), saved=False
+        ).outside
+    )
 
     kept = [p.sections[0].rows for p in shown if p is not None]
     assert [len(rows) for rows in kept] == [1, 1]
@@ -460,7 +481,7 @@ def test_a_page_declares_the_names_someone_else_gave_its_collection(
 
     parts = _outside_parts(
         ResolvedPage(title="Leads", sections=[table, numbers]),
-        PageSources(collections={"c0": pipeline}),
+        PageSources(collections={"c0": pipeline}, organization_id=ORG),
     )
 
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
@@ -518,7 +539,7 @@ def test_cards_a_board_and_a_chart_declare_the_names_someone_else_gave(
 
     parts = _outside_parts(
         ResolvedPage(title="Leads", sections=[cards, board, chart]),
-        PageSources(collections={"c1": pipeline}),
+        PageSources(collections={"c1": pipeline}, organization_id=ORG),
     )
 
     names = [p for p in parts if isinstance(p, list) and "Pipeline" in p]
@@ -565,7 +586,7 @@ async def test_an_activity_shrinks_and_declares_all_but_what_its_owner_typed() -
     pipeline = _pipeline("c1", {"deal": False, "memo": True}, False)
     parts = _outside_parts(
         ResolvedPage(title="Deals", sections=[activity]),
-        PageSources(collections={"c1": pipeline}),
+        PageSources(collections={"c1": pipeline}, organization_id=ORG),
     )
 
     text = str(parts)
@@ -593,7 +614,11 @@ async def test_an_activity_shrinks_and_declares_all_but_what_its_owner_typed() -
     )
 
     shown = (await _preview(page)).page
-    judged = str(_page_response("", "s1", page, PageSources(), saved=False).outside)
+    judged = str(
+        _page_response(
+            "", "s1", page, PageSources(organization_id=ORG), saved=False
+        ).outside
+    )
 
     assert shown is not None
     rows, shrunk = shown.sections
@@ -716,7 +741,8 @@ def test_a_paused_rules_reason_is_judged(kind: str) -> None:
     section.paused_rules = paused
 
     parts = _outside_parts(
-        ResolvedPage(title="Deals", sections=[section]), PageSources()
+        ResolvedPage(title="Deals", sections=[section]),
+        PageSources(organization_id=ORG),
     )
 
     assert [reason] in parts
@@ -754,7 +780,8 @@ def test_learned_card_options_are_judged_even_when_no_row_matches() -> None:
 
     for section in (cards, board):
         parts = _outside_parts(
-            ResolvedPage(title="Leads", sections=[section]), PageSources()
+            ResolvedPage(title="Leads", sections=[section]),
+            PageSources(organization_id=ORG),
         )
         assert ["Learned stage"] in parts, section.kind
 

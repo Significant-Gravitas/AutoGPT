@@ -18,6 +18,7 @@ from backend.copilot.tools.models import SetupInfo, SetupRequirementsResponse
 from backend.data.collections.model import CollectionError
 from backend.data.collections.rule_cost import RuleEstimate
 from backend.data.collections.rule_model import CollectionRuleInfo, RuleWorkflow
+from backend.data.collections.tenancy import Tenancy
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -46,7 +47,13 @@ class _Rules:
         self.set: list[str] = []
 
     async def set_rule(
-        self, user_id: str, collection: str, spec: Any, workflow: Any
+        self,
+        user_id: str,
+        collection: str,
+        spec: Any,
+        workflow: Any,
+        *,
+        organization_id: str,
     ) -> CollectionRuleInfo:
         self.set.append(spec.name)
         return CollectionRuleInfo(
@@ -64,7 +71,14 @@ class _Rules:
         )
 
     async def estimate_rule(
-        self, user_id: str, collection: str, spec: Any, workflow: Any, per_day: Any
+        self,
+        user_id: str,
+        collection: str,
+        spec: Any,
+        workflow: Any,
+        per_day: Any,
+        *,
+        organization_id: str,
     ) -> RuleEstimate:
         self.asked.append((collection, per_day))
         if isinstance(self.estimate, Exception):
@@ -78,7 +92,7 @@ def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
         return True
 
     async def workflow(
-        _user_id: str, library_agent_id: str, *_chat: str | None
+        _user_id: str, library_agent_id: str, *_chat: str | None, **_org: str
     ) -> RuleWorkflow:
         return RuleWorkflow(
             library_agent_id=library_agent_id,
@@ -87,8 +101,12 @@ def collections_on(monkeypatch: pytest.MonkeyPatch) -> None:
             required_inputs=[],
         )
 
+    async def tenancy(*_args: object) -> Tenancy:
+        return Tenancy(organization_id="org-cost-test")
+
     monkeypatch.setattr(collections_tool, "is_feature_enabled", enabled)
     monkeypatch.setattr(collections_tool, "rule_workflow", workflow)
+    monkeypatch.setattr(collections_tool, "acting_tenancy", tenancy)
 
 
 async def test_setting_a_rule_shows_its_cost_on_the_card_whatever_the_model_passed(
@@ -126,8 +144,10 @@ async def test_a_rules_cost_is_worked_out_for_the_workflow_set_rule_would_take(
 ):
     asked: list[tuple[str | None, ...]] = []
 
-    async def workflow(_user_id: str, agent_id: str, *chat: str | None):
-        asked.append(chat)
+    async def workflow(
+        _user_id: str, agent_id: str, *chat: str | None, organization_id: str
+    ):
+        asked.append((*chat, organization_id))
         raise AccountsMissing("Gmail isn't connected", "Send welcome pack", None, {})  # type: ignore[arg-type]
 
     async def card(_user_id: str, *_args: object, then: str) -> str:
@@ -145,7 +165,7 @@ async def test_a_rules_cost_is_worked_out_for_the_workflow_set_rule_would_take(
     )
 
     assert shown == "the accounts card, then estimate the rule again"
-    assert asked == [("expert-1", session.session_id)]
+    assert asked == [("expert-1", session.session_id, "org-cost-test")]
 
 
 async def test_otto_is_told_to_ask_how_often_when_the_rate_is_unknown(

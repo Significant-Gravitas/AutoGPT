@@ -16,6 +16,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.permissions import denied_tool_names
 from backend.copilot.service import PAGE_SUGGESTION_TAG
 from backend.copilot.session_permissions import resolve_session_permissions
+from backend.data.collections.tenancy import acting_tenancy
 from backend.data.db_accessors import pages_db
 
 from .design_page import DESIGN_PAGE_TOOL, pages_disabled_tools
@@ -40,7 +41,12 @@ async def build_page_suggestion_notice(
         if DESIGN_PAGE_TOOL in hidden | await pages_disabled_tools(session):
             return ""
         since = datetime.now(timezone.utc) - WINDOW
-        found = await pages_db().repeated_workflows(user_id, since, EARLIER_USES)
+        tenancy = await acting_tenancy(
+            user_id, session.organization_id, session.team_id
+        )
+        found = await pages_db().repeated_workflows(
+            user_id, since, EARLIER_USES, organization_id=tenancy.organization_id
+        )
     except Exception:
         logger.warning("Could not count the user's repeated workflows", exc_info=True)
         return ""

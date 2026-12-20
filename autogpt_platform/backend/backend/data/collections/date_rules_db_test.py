@@ -9,12 +9,15 @@ import pytest
 from prisma.models import AgentGraph, Collection, CollectionRule, LibraryAgent, User
 
 from backend.data.user import get_or_create_user
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_org
 
 from . import db, rule_dispatch, rule_store, rule_sweep
 from .model import OWNER, CollectionError, FieldSpec, FieldType, workflow_writer
 from .rule_model import RuleSpec, RuleStart, RuleUpdate, RuleWorkflow
 from .schema import SchemaChange, TypeChange
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -42,6 +45,7 @@ async def user_id(server: SpinTestServer) -> str:
             "name": "Ines",
         }
     )
+    await join_org(user.id, ORG)
     return user.id
 
 
@@ -57,6 +61,7 @@ async def invoices(user_id: str) -> str:
         ],
         key_field="invoice",
         writer=OWNER,
+        organization_id=ORG,
     )
     return created.id
 
@@ -112,7 +117,12 @@ async def test_a_moved_date_runs_again_on_its_new_day(
     assert await _invoices(MORNING, user_id) == ["INV-1"]
 
     await db.update_row(
-        user_id, "Invoices", {"due": "2026-11-29"}, writer=SYNC, key="INV-1"
+        user_id,
+        "Invoices",
+        {"due": "2026-11-29"},
+        writer=SYNC,
+        key="INV-1",
+        organization_id=ORG,
     )
     assert await _invoices(NEXT_MORNING, user_id) == ["INV-1"]
 
@@ -148,10 +158,12 @@ async def test_a_rule_whose_date_field_went_pauses_and_says_so(
     reason: str,
 ):
     await _rule(user_id, workflow, days=0)
-    await db.change_schema(user_id, "Invoices", change, writer=OWNER)
+    await db.change_schema(
+        user_id, "Invoices", change, writer=OWNER, organization_id=ORG
+    )
 
     assert await _invoices(MORNING, user_id) == []
-    (rule,) = await rule_store.list_rules(user_id, "Invoices")
+    (rule,) = await rule_store.list_rules(user_id, "Invoices", organization_id=ORG)
     assert rule.paused_reason == reason
 
 
@@ -163,7 +175,7 @@ async def test_a_date_rule_over_its_hourly_cap_pauses(
     await _rule(user_id, workflow, days=0, hourly_cap=1)
 
     assert await _invoices(MORNING, user_id) == ["INV-1"]
-    (rule,) = await rule_store.list_rules(user_id, "Invoices")
+    (rule,) = await rule_store.list_rules(user_id, "Invoices", organization_id=ORG)
     assert rule.paused_reason == "Ran 1 times in an hour, its limit"
 
 
@@ -187,6 +199,7 @@ async def test_a_rule_that_fails_its_claim_leaves_the_others_runs_started(
             inputs={"invoice": "invoice"},
         ),
         workflow,
+        organization_id=ORG,
     )
     claim = rule_dispatch._claim_dated
 
@@ -226,7 +239,11 @@ async def test_a_switched_off_date_rule_runs_nothing(
     await _add(user_id, "INV-1", "2026-11-28")
     rule = await _rule(user_id, workflow, days=0)
     await rule_store.update_rule(
-        user_id, "Invoices", rule.id, RuleUpdate(enabled=False)
+        user_id,
+        "Invoices",
+        rule.id,
+        RuleUpdate(enabled=False),
+        organization_id=ORG,
     )
 
     assert await _invoices(MORNING, user_id) == []
@@ -260,13 +277,14 @@ async def test_a_date_rule_replaced_mid_pass_neither_runs_nor_pauses(
                     }
                 ),
                 workflow,
+                organization_id=ORG,
             )
         return await claim(rule_id, today, now)
 
     monkeypatch.setattr(rule_dispatch, "_claim_dated", replaced_first)
 
     assert await _invoices(MORNING, user_id) == []
-    (rule,) = await rule_store.list_rules(user_id, "Invoices")
+    (rule,) = await rule_store.list_rules(user_id, "Invoices", organization_id=ORG)
     assert (rule.event, rule.paused_reason) == (event, None)
 
 
@@ -280,14 +298,23 @@ async def test_a_date_rule_waits_for_its_morning_not_for_a_change(
         "Invoices",
         RuleSpec(name="Log", event="row_added", workflow="w", inputs={}),
         other,
+        organization_id=ORG,
     )
     await _add(user_id, "INV-1", "2026-11-27")
     await db.update_row(
-        user_id, "Invoices", {"due": "2026-11-28"}, writer=SYNC, key="INV-1"
+        user_id,
+        "Invoices",
+        {"due": "2026-11-28"},
+        writer=SYNC,
+        key="INV-1",
+        organization_id=ORG,
     )
 
     starts = await rule_dispatch.claim_rule_starts(now=MORNING)
-    names = {r.id: r.name for r in await rule_store.list_rules(user_id, "Invoices")}
+    names = {
+        r.id: r.name
+        for r in await rule_store.list_rules(user_id, "Invoices", organization_id=ORG)
+    }
     assert [names[s.rule_id] for s in starts if s.user_id == user_id] == ["Log"]
 
 
@@ -328,6 +355,7 @@ async def test_a_date_rule_is_checked_when_set(
             "Invoices",
             RuleSpec.model_validate({"name": "Remind", "workflow": "w", **spec}),
             workflow,
+            organization_id=ORG,
         )
 
 
@@ -355,6 +383,7 @@ async def _rule(
             hourly_cap=hourly_cap,
         ),
         workflow,
+        organization_id=ORG,
     )
 
 
@@ -378,7 +407,11 @@ async def _lost(now: datetime, user_id: str, *, dated: bool) -> list[str]:
 
 async def _add(user_id: str, invoice: str, due: str) -> None:
     await db.write_rows(
-        user_id, "Invoices", [{"invoice": invoice, "due": due}], writer=SYNC
+        user_id,
+        "Invoices",
+        [{"invoice": invoice, "due": due}],
+        writer=SYNC,
+        organization_id=ORG,
     )
 
 

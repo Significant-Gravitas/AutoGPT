@@ -26,6 +26,9 @@ from .resolve import _EXPERT_KINDS, COULD_NOT_LOAD, GONE, resolve_page
 from .resolved import ResolvedPage
 from .sources import PageSources
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 _MODULE = "backend.api.features.pages.resolve"
 NOW = datetime(2026, 11, 21, 12, tzinfo=UTC)
 EXPERT = Expert.model_construct(
@@ -166,7 +169,9 @@ def fakes() -> Any:
 
 
 SOURCES = PageSources(
-    workflows={"ideas": IDEAS, "draft": DRAFT}, experts={"nadia": EXPERT}
+    workflows={"ideas": IDEAS, "draft": DRAFT},
+    experts={"nadia": EXPERT},
+    organization_id=ORG,
 )
 
 
@@ -296,7 +301,8 @@ async def test_a_row_button_and_a_bound_field_pass_values_as_their_input_takes_t
             },
             {"kind": "run_form", "workflow": "target", "fields": bound},
             sources=PageSources(
-                workflows={"source": TYPED_SOURCE, "target": TYPED_TARGET}
+                workflows={"source": TYPED_SOURCE, "target": TYPED_TARGET},
+                organization_id=ORG,
             ),
         )
     ).sections
@@ -364,7 +370,7 @@ async def test_a_form_starts_from_the_last_runs_inputs_and_keeps_optional_inputs
     (form,) = (
         await resolve(
             {"kind": "run_form", "workflow": "wide", "fields": [{"input": "a"}]},
-            sources=PageSources(workflows={"wide": wide}),
+            sources=PageSources(workflows={"wide": wide}, organization_id=ORG),
         )
     ).sections
 
@@ -657,7 +663,9 @@ async def test_one_section_that_fails_reads_couldnt_load_and_the_rest_still_show
 async def test_a_gone_source_and_one_that_failed_to_load_read_differently(
     fakes: Fakes,
 ) -> None:
-    sources = PageSources(workflows={"ideas": None, "draft": None}, failed={"draft"})
+    sources = PageSources(
+        workflows={"ideas": None, "draft": None}, failed={"draft"}, organization_id=ORG
+    )
 
     gone, failed = (
         await resolve(
@@ -828,11 +836,12 @@ async def test_removing_a_section_drops_the_bindings_that_read_it_not_their_sect
         design={"title": "Posts", "sections": sections},
         revision=1,
         updated_at=NOW,
+        organization_id=ORG,
     )
     store = MagicMock(
         get_page=AsyncMock(return_value=record),
         save_page_design=AsyncMock(
-            side_effect=lambda _u, _p, _t, design, based_on: record.model_copy(
+            side_effect=lambda _u, _p, _t, design, based_on, **_org: record.model_copy(
                 update={"design": design, "revision": based_on + 1}
             )
         ),
@@ -842,7 +851,9 @@ async def test_removing_a_section_drops_the_bindings_that_read_it_not_their_sect
         patch.object(service, "pages_db", return_value=store),
         patch.object(service, "load_sources", AsyncMock(return_value=SOURCES)),
     ):
-        page = await service.remove_section("user-1", "page-1", removed)
+        page = await service.remove_section(
+            "user-1", "page-1", removed, organization_id=ORG
+        )
 
     (kept,) = page.sections
     assert kept.kind == kept_kind

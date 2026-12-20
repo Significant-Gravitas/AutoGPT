@@ -35,6 +35,7 @@ from backend.data.collections.model import (
     expert_writer,
     workflow_writer,
 )
+from backend.data.collections.tenancy import Tenancy, acting_tenancy
 from backend.data.db_accessors import collections_db, graph_db
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
@@ -45,23 +46,32 @@ INSTALLED_REFUSAL = (
     "workflow was made by someone else, so it can't read or write your collections."
 )
 _COLLECTION_HELP = "The collection's name; one is made on the first write."
+_SAMPLE_TENANCY = Tenancy(organization_id="sample-org")
 
 
 class CollectionBlockBase(Block):
     feature_flag = Flag.COLLECTIONS
 
     async def _guard(
-        self, user_id: str, graph_id: str, graph_version: int | None
-    ) -> None:
+        self,
+        user_id: str,
+        graph_id: str,
+        graph_version: int | None,
+        context: ExecutionContext,
+    ) -> Tenancy:
+        """The organization the run reads and writes collections in, once the
+        workflow may touch them at all."""
         if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
             raise CollectionError("Collections are not available on your account yet")
-        if graph_id.startswith(COPILOT_SESSION_PREFIX):
-            return
         # The version that runs: each version has its own owner.
-        if graph_version is None or not await graph_db().is_graph_version_owner(
-            graph_id, graph_version, user_id
+        if not graph_id.startswith(COPILOT_SESSION_PREFIX) and (
+            graph_version is None
+            or not await graph_db().is_graph_version_owner(
+                graph_id, graph_version, user_id
+            )
         ):
             raise CollectionError(INSTALLED_REFUSAL)
+        return await acting_tenancy(user_id, context.organization_id, context.team_id)
 
 
 class AddToCollectionBlock(CollectionBlockBase):
@@ -116,7 +126,7 @@ class AddToCollectionBlock(CollectionBlockBase):
                 ("kept_fields", []),
             ],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_write": lambda *args, **kwargs: _sample_write(),
             },
             effect=BlockEffect.WORKSPACE,
@@ -133,7 +143,7 @@ class AddToCollectionBlock(CollectionBlockBase):
         graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id, graph_version)
+        tenancy = await self._guard(user_id, graph_id, graph_version, execution_context)
         if execution_context.dry_run:
             yield "row", {**input_data.row, "_id": ""}
             return
@@ -149,6 +159,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             # Otto running the block itself has its chat and no run.
             session=execution_context.session_id,
             expert=execution_context.expert_id,
+            tenancy=tenancy,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -169,6 +180,7 @@ class AddToCollectionBlock(CollectionBlockBase):
         run: str | None,
         session: str | None,
         expert: str | None,
+        tenancy: Tenancy,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
@@ -181,6 +193,8 @@ class AddToCollectionBlock(CollectionBlockBase):
             run=run,
             session=session,
             expert=expert,
+            organization_id=tenancy.organization_id,
+            team_id=tenancy.team_id,
         )
 
 
@@ -219,7 +233,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
                 ("row_id", "r1"),
             ],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_update": lambda *args, **kwargs: _sample_row(),
             },
             effect=BlockEffect.WORKSPACE,
@@ -235,7 +249,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
         graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id, graph_version)
+        tenancy = await self._guard(user_id, graph_id, graph_version, execution_context)
         if execution_context.dry_run:
             yield "row", {**input_data.values, "_id": input_data.row_id or ""}
             return
@@ -246,6 +260,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             run=execution_context.root_execution_id,
             session=execution_context.session_id,
             expert=execution_context.expert_id,
+            tenancy=tenancy,
         )
         yield "row", _row(row)
         yield "row_id", row.id
@@ -259,6 +274,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
         run: str | None,
         session: str | None,
         expert: str | None,
+        tenancy: Tenancy,
     ) -> CollectionRowRecord:
         return await collections_db().update_row(
             user_id,
@@ -270,6 +286,7 @@ class UpdateCollectionRowBlock(CollectionBlockBase):
             run=run,
             session=session,
             expert=expert,
+            organization_id=tenancy.organization_id,
         )
 
 
@@ -303,7 +320,7 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
             },
             test_output=[("note_id", "n1"), ("row_id", "r1")],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_add": lambda *args, **kwargs: _sample_note(),
             },
             effect=BlockEffect.WORKSPACE,
@@ -319,7 +336,7 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
         graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id, graph_version)
+        tenancy = await self._guard(user_id, graph_id, graph_version, execution_context)
         if not (input_data.key or input_data.row_id):
             raise CollectionError("Name the row by its key or its id")
         if execution_context.dry_run:
@@ -327,12 +344,17 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
             yield "row_id", input_data.row_id or ""
             return
         note = await self._add(
-            user_id, input_data, author=_writer(graph_id, execution_context)
+            user_id,
+            input_data,
+            author=_writer(graph_id, execution_context),
+            tenancy=tenancy,
         )
         yield "note_id", note.id
         yield "row_id", note.row_id
 
-    async def _add(self, user_id: str, input_data: Input, *, author: Writer) -> RowNote:
+    async def _add(
+        self, user_id: str, input_data: Input, *, author: Writer, tenancy: Tenancy
+    ) -> RowNote:
         return await collections_db().add_note(
             user_id,
             input_data.collection,
@@ -340,6 +362,7 @@ class AddNoteToCollectionRowBlock(CollectionBlockBase):
             author=author,
             key=input_data.key,
             row_id=input_data.row_id,
+            organization_id=tenancy.organization_id,
         )
 
 
@@ -400,7 +423,7 @@ class FindCollectionRowsBlock(CollectionBlockBase):
                 ("count", 1),
             ],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_find": lambda *args, **kwargs: RowPage(rows=[_sample_row()], total=1),
             },
             effect=BlockEffect.READ,
@@ -412,10 +435,11 @@ class FindCollectionRowsBlock(CollectionBlockBase):
         *,
         user_id: str,
         graph_id: str,
+        execution_context: ExecutionContext,
         graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id, graph_version)
+        tenancy = await self._guard(user_id, graph_id, graph_version, execution_context)
         query = RowQuery(
             conditions=input_data.conditions,
             sort=(
@@ -425,15 +449,19 @@ class FindCollectionRowsBlock(CollectionBlockBase):
             ),
             limit=input_data.limit,
         )
-        page = await self._find(user_id, input_data.collection, query)
+        page = await self._find(user_id, input_data.collection, query, tenancy=tenancy)
         rows = [_row(row) for row in page.rows]
         yield "rows", rows
         for row in rows:
             yield "row", row
         yield "count", page.total
 
-    async def _find(self, user_id: str, collection: str, query: RowQuery) -> RowPage:
-        return await collections_db().query_rows(user_id, collection, query)
+    async def _find(
+        self, user_id: str, collection: str, query: RowQuery, *, tenancy: Tenancy
+    ) -> RowPage:
+        return await collections_db().query_rows(
+            user_id, collection, query, organization_id=tenancy.organization_id
+        )
 
 
 class GetCollectionRowBlock(CollectionBlockBase):
@@ -465,7 +493,7 @@ class GetCollectionRowBlock(CollectionBlockBase):
                 )
             ],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_get": lambda *args, **kwargs: _sample_row(),
             },
             effect=BlockEffect.READ,
@@ -477,19 +505,26 @@ class GetCollectionRowBlock(CollectionBlockBase):
         *,
         user_id: str,
         graph_id: str,
+        execution_context: ExecutionContext,
         graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id, graph_version)
-        row = await self._get(user_id, input_data)
+        tenancy = await self._guard(user_id, graph_id, graph_version, execution_context)
+        row = await self._get(user_id, input_data, tenancy=tenancy)
         if row is None:
             yield "not_found", f"No row in '{input_data.collection}' matches"
             return
         yield "row", _row(row)
 
-    async def _get(self, user_id: str, input_data: Input) -> CollectionRowRecord | None:
+    async def _get(
+        self, user_id: str, input_data: Input, *, tenancy: Tenancy
+    ) -> CollectionRowRecord | None:
         return await collections_db().get_row(
-            user_id, input_data.collection, key=input_data.key, row_id=input_data.row_id
+            user_id,
+            input_data.collection,
+            key=input_data.key,
+            row_id=input_data.row_id,
+            organization_id=tenancy.organization_id,
         )
 
 
@@ -519,7 +554,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             test_input={"collection": "Stock", "key": "TT-104"},
             test_output=[("deleted", True)],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_delete": lambda *args, **kwargs: 1,
             },
             # Like every delete in the user's workspace: they may have put it there.
@@ -536,7 +571,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id, graph_version)
+        tenancy = await self._guard(user_id, graph_id, graph_version, execution_context)
         if not (input_data.key or input_data.row_id):
             raise CollectionError("Name the row by its key or its id")
         if execution_context.dry_run:
@@ -549,6 +584,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
                 writer=_writer(graph_id, execution_context),
                 run=execution_context.root_execution_id,
                 session=execution_context.session_id,
+                tenancy=tenancy,
             )
         except OwnedRowsError as e:
             them = "it" if e.children == 1 else "them"
@@ -565,6 +601,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
         writer: Writer,
         run: str | None,
         session: str | None,
+        tenancy: Tenancy,
     ) -> int:
         # The id wins over the key, as in Get and Update; passing both would
         # delete two rows when they name different ones.
@@ -579,6 +616,7 @@ class DeleteCollectionRowBlock(CollectionBlockBase):
             writer=writer,
             run=run,
             session=session,
+            organization_id=tenancy.organization_id,
         )
 
 
@@ -619,7 +657,7 @@ class CreateCollectionBlock(CollectionBlockBase):
             },
             test_output=[("collection_id", "c1"), ("created", True)],
             test_mock={
-                "_guard": lambda *args, **kwargs: None,
+                "_guard": lambda *args, **kwargs: _SAMPLE_TENANCY,
                 "_existing": lambda *args, **kwargs: None,
                 "_create": lambda *args, **kwargs: _sample_write().collection,
             },
@@ -636,8 +674,8 @@ class CreateCollectionBlock(CollectionBlockBase):
         graph_version: int | None = None,
         **kwargs,
     ) -> BlockOutput:
-        await self._guard(user_id, graph_id, graph_version)
-        existing = await self._existing(user_id, input_data.name)
+        tenancy = await self._guard(user_id, graph_id, graph_version, execution_context)
+        existing = await self._existing(user_id, input_data.name, tenancy=tenancy)
         if existing is not None:
             yield "collection_id", existing.id
             yield "created", False
@@ -647,11 +685,14 @@ class CreateCollectionBlock(CollectionBlockBase):
             return
         try:
             created = await self._create(
-                user_id, input_data, writer=_writer(graph_id, execution_context)
+                user_id,
+                input_data,
+                writer=_writer(graph_id, execution_context),
+                tenancy=tenancy,
             )
         except CollectionError:
             # A parallel run may have made it since the look above.
-            existing = await self._existing(user_id, input_data.name)
+            existing = await self._existing(user_id, input_data.name, tenancy=tenancy)
             if existing is None:
                 raise
             yield "collection_id", existing.id
@@ -660,11 +701,15 @@ class CreateCollectionBlock(CollectionBlockBase):
         yield "collection_id", created.id
         yield "created", True
 
-    async def _existing(self, user_id: str, name: str) -> CollectionInfo | None:
-        return await collections_db().get_collection(user_id, name)
+    async def _existing(
+        self, user_id: str, name: str, *, tenancy: Tenancy
+    ) -> CollectionInfo | None:
+        return await collections_db().get_collection(
+            user_id, name, organization_id=tenancy.organization_id
+        )
 
     async def _create(
-        self, user_id: str, input_data: Input, *, writer: Writer
+        self, user_id: str, input_data: Input, *, writer: Writer, tenancy: Tenancy
     ) -> CollectionInfo:
         return await collections_db().create_collection(
             user_id,
@@ -672,6 +717,8 @@ class CreateCollectionBlock(CollectionBlockBase):
             input_data.fields,
             input_data.key_field,
             writer=writer,
+            organization_id=tenancy.organization_id,
+            team_id=tenancy.team_id,
         )
 
 

@@ -19,6 +19,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from prisma.models import (
+    Collection,
     CollectionRow,
     CollectionRowChange,
     CollectionRule,
@@ -28,6 +29,7 @@ from prisma.models import (
 )
 
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db_accessors import orgs_db
 from backend.util.feature_flag import Flag, evaluate_feature_flag
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -53,6 +55,8 @@ CLAIM_BATCH = 200
 # All owners' flags are read at once, inside the claim's transaction.
 FLAG_READ_TIMEOUT_SECONDS = 5.0
 _COUNTED = ["claimed", "started"]
+GIVEN_AWAY = "The collection belongs to someone else now"
+DEPARTED = "Its creator can no longer run workflows where the collection is"
 UNREADABLE_ROW = "Couldn't read the row's values for the workflow"
 UNINSTALLED = "Its workflow was removed from the expert that runs it"
 
@@ -124,7 +128,7 @@ async def claim_rule_starts(
                     claimed.append((*found, rule))
         await _keep_back(tx, unanswered, now)
     # Read once committed: a link's other row is read outside the transaction.
-    return await with_inputs(claimed)
+    return await with_inputs(await _without_departed(claimed))
 
 
 async def _keep_back(
@@ -215,7 +219,7 @@ async def claim_date_rule_starts(now: datetime | None = None) -> list[RuleStart]
             logger.exception(f"Date rule {rule.id} couldn't claim its runs")
     return [
         start.model_copy(update={"inputs": await _inputs(rule, row)})
-        for start, row, rule in claimed
+        for start, row, rule in await _without_departed(claimed)
     ]
 
 
@@ -416,7 +420,14 @@ async def _claim(
 ) -> tuple[RuleStart, CollectionRow] | None:
     """Claim *rule*'s run for the row once per *change_key*: a change's id, or
     ``date:<row>:<day>`` for a date rule."""
-    reason = await _over_cap(tx, rule, now)
+    collection = await Collection.prisma(tx).find_unique(
+        where={"id": rule.collectionId}
+    )
+    if collection is None:
+        return None
+    reason = (
+        GIVEN_AWAY if collection.userId != rule.userId else None
+    ) or await _over_cap(tx, rule, now)
     if reason is not None:
         await rules.pause(tx, rule, reason)
         paused.add(rule.id)
@@ -468,10 +479,30 @@ async def _claim(
         inputs={},
         credentials=_as_dict(rule.credentials),
         expert_id=rule.expertId,
-        organization_id=agent.organizationId,
-        team_id=agent.teamId,
+        organization_id=collection.organizationId,
+        team_id=collection.teamId,
     )
     return start, row
+
+
+async def _without_departed(
+    claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]],
+) -> list[tuple[RuleStart, CollectionRow, CollectionRule]]:
+    """The claimed runs whose rule's creator may still run workflows in the
+    collection's organization and team; each other claim fails and pauses its rule."""
+    kept = []
+    for start, row, rule in claimed:
+        where = (start.organization_id, start.team_id)
+        if await orgs_db().resolve_member_tenancy(rule.userId, *where) == where:
+            kept.append((start, row, rule))
+            continue
+        async with transaction() as tx:
+            await CollectionRuleFire.prisma(tx).update(
+                where={"id": start.fire_id},
+                data={"status": "failed", "error": DEPARTED},
+            )
+            await rules.pause(tx, rule, DEPARTED)
+    return kept
 
 
 async def _over_cap(tx: Any, rule: CollectionRule, now: datetime) -> str | None:

@@ -15,6 +15,7 @@ from backend.copilot.service import (
 )
 from backend.copilot.tools import page_suggestion
 from backend.copilot.tools.design_page import DESIGN_PAGE_TOOL
+from backend.data.collections.tenancy import Tenancy
 
 INTAKE = RepeatedWorkflow(
     library_agent_id="lib-intake", name="Invoice intake", reads=3, runs=0
@@ -29,6 +30,11 @@ def counted(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     store = MagicMock()
     store.repeated_workflows = AsyncMock(return_value=[INTAKE, REPORT])
     monkeypatch.setattr(page_suggestion, "pages_db", lambda: store)
+    monkeypatch.setattr(
+        page_suggestion,
+        "acting_tenancy",
+        AsyncMock(return_value=Tenancy(organization_id="org-suggestion-test")),
+    )
     monkeypatch.setattr(
         page_suggestion, "pages_disabled_tools", AsyncMock(return_value=frozenset())
     )

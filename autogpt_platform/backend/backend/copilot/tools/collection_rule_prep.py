@@ -41,12 +41,21 @@ async def rule_workflow(
     library_agent_id: str,
     expert_id: str | None = None,
     session_id: str | None = None,
+    *,
+    organization_id: str,
 ) -> RuleWorkflow:
-    """*session_id*: the chat setting the rule, whose account picks apply."""
+    """*session_id*: the chat setting the rule, whose account picks apply;
+    *organization_id* the collection's, where the rule's runs are made."""
     try:
         agent = await library_db().get_library_agent(library_agent_id, user_id)
     except NotFoundError as e:
         raise CollectionNotFoundError("No workflow with that id in your library") from e
+    # An entry the startup bootstrap has not tagged yet is the owner's, as the library list reads it.
+    if agent.organization_id not in (None, organization_id):
+        raise CollectionError(
+            f"'{agent.name}' is in another organization; a rule runs a workflow "
+            "from its collection's organization"
+        )
     if expert_id is not None:
         scope = await expert_workflow_scope(user_id, expert_id)
         if not scope.allows_agent(library_agent_id=agent.id, graph_id=agent.graph_id):

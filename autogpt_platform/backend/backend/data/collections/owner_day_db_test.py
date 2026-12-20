@@ -23,6 +23,9 @@ from .model import (
 )
 from .schema import SchemaChange, TypeChange
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 NEW_YORK = "America/New_York"
@@ -48,6 +51,7 @@ async def _meetings(user_id: str, at: FieldType = FieldType.DATE) -> str:
         [FieldSpec(name="name", type=FieldType.TEXT), FieldSpec(name="at", type=at)],
         key_field="name",
         writer=OWNER,
+        organization_id=ORG,
     )
     return created.id
 
@@ -65,7 +69,7 @@ async def test_today_is_the_owners_day_for_a_time(
         {"name": "evening", "at": "2026-12-01T02:00:00Z"},
         {"name": "next morning", "at": "2026-12-01T14:00:00Z"},
     ]
-    await db.write_rows(user_id, collection_id, rows, writer=OTTO)
+    await db.write_rows(user_id, collection_id, rows, writer=OTTO, organization_id=ORG)
 
     page = await db.query_rows(
         user_id,
@@ -74,6 +78,7 @@ async def test_today_is_the_owners_day_for_a_time(
             conditions=[Condition(field="at", op=op, value=value)],
             today=date(2026, 11, 30),
         ),
+        organization_id=ORG,
     )
 
     assert [r.values["name"] for r in page.rows] == ["evening"]
@@ -94,10 +99,16 @@ async def test_a_chart_counts_a_time_in_the_owners_day_week_and_month(
         collection_id,
         [{"name": "late", "at": "2026-06-01T02:00:00Z"}],
         writer=OTTO,
+        organization_id=ORG,
     )
 
     groups = await db.group_rows(
-        user_id, collection_id, "at", Aggregate(op="count"), bucket=bucket
+        user_id,
+        collection_id,
+        "at",
+        Aggregate(op="count"),
+        bucket=bucket,
+        organization_id=ORG,
     )
 
     assert [(g.label, g.value) for g in groups] == [(label, 1)]
@@ -113,6 +124,7 @@ async def test_text_turned_into_a_date_reads_a_time_in_the_owners_zone(
         collection_id,
         [{"name": "standup", "at": "2026-11-17T21:00"}],
         writer=OTTO,
+        organization_id=ORG,
     )
 
     await db.change_schema(
@@ -120,9 +132,12 @@ async def test_text_turned_into_a_date_reads_a_time_in_the_owners_zone(
         collection_id,
         SchemaChange(change_types=[TypeChange(field="at", type=FieldType.DATE)]),
         writer=OWNER,
+        organization_id=ORG,
     )
 
-    (row,) = (await db.query_rows(user_id, collection_id, RowQuery())).rows
+    (row,) = (
+        await db.query_rows(user_id, collection_id, RowQuery(), organization_id=ORG)
+    ).rows
     assert row.values["at"] == "2026-11-18T02:00:00Z"
 
 
@@ -137,6 +152,7 @@ async def test_after_text_turns_into_a_date_the_workflows_same_time_is_not_held_
         collection_id,
         [{"name": "standup", "at": "2026-11-17T21:00"}],
         writer=sync,
+        organization_id=ORG,
     )
     (row,) = first.rows
     await db.edit_row(
@@ -145,12 +161,14 @@ async def test_after_text_turns_into_a_date_the_workflows_same_time_is_not_held_
         row.id,
         {"at": "2026-11-20T09:00"},
         based_on=row.revision,
+        organization_id=ORG,
     )
     await db.change_schema(
         user_id,
         collection_id,
         SchemaChange(change_types=[TypeChange(field="at", type=FieldType.DATE)]),
         writer=OWNER,
+        organization_id=ORG,
     )
 
     again = await db.update_row(
@@ -159,6 +177,7 @@ async def test_after_text_turns_into_a_date_the_workflows_same_time_is_not_held_
         {"name": "standup", "at": "2026-11-17T21:00"},
         writer=sync,
         key="standup",
+        organization_id=ORG,
     )
 
     assert (again.values["at"], again.pending) == ("2026-11-20T14:00:00Z", {})
@@ -179,12 +198,14 @@ async def test_today_is_the_owners_day_when_no_date_is_given(server: SpinTestSer
         collection_id,
         [{"name": "now", "at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}],
         writer=OTTO,
+        organization_id=ORG,
     )
 
     page = await db.query_rows(
         user_id,
         collection_id,
         RowQuery(conditions=[Condition(field="at", op="today")]),
+        organization_id=ORG,
     )
 
     assert [r.values["name"] for r in page.rows] == ["now"]

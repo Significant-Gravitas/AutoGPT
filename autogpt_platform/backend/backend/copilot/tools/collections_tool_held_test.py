@@ -23,6 +23,10 @@ from backend.data.collections.model import (
 )
 from backend.data.collections.rule_model import RuleSpec, RuleWorkflow
 from backend.data.user import get_or_create_user
+from backend.util.test import join_org
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -37,6 +41,7 @@ async def user_id() -> str:
             "name": "Ines",
         }
     )
+    await join_org(user.id, ORG)
     return user.id
 
 
@@ -51,14 +56,24 @@ async def ledger(user_id: str) -> str:
         ],
         key_field="invoice",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.write_rows(
-        user_id, "Invoices", [{"invoice": "INV-7", "amount": 3400}], writer=OTTO
+        user_id,
+        "Invoices",
+        [{"invoice": "INV-7", "amount": 3400}],
+        writer=OTTO,
+        organization_id=ORG,
     )
-    row = await db.get_row(user_id, created.id, key="INV-7")
+    row = await db.get_row(user_id, created.id, key="INV-7", organization_id=ORG)
     assert row is not None
     await db.edit_row(
-        user_id, created.id, row.id, {"amount": 340}, based_on=row.revision
+        user_id,
+        created.id,
+        row.id,
+        {"amount": 340},
+        based_on=row.revision,
+        organization_id=ORG,
     )
     return created.id
 
@@ -89,12 +104,13 @@ async def test_a_value_the_tool_holds_names_the_chat_that_wrote_it(
     session = make_session(
         user_id, guide_read=False, library_check=False, expert_id=expert_id
     )
+    session.organization_id = ORG
 
     await collections_tool.CollectionTool()._execute(
         user_id, session, collection="Invoices", **args
     )
 
-    held = await db.get_row(user_id, ledger, key="INV-7")
+    held = await db.get_row(user_id, ledger, key="INV-7", organization_id=ORG)
     assert held is not None and held.pending == {"amount": 3700}
     where = held.pending_from["amount"]
     writer = expert_writer(expert_id) if expert_id else OTTO
@@ -103,13 +119,14 @@ async def test_a_value_the_tool_holds_names_the_chat_that_wrote_it(
         session.session_id,
         None,
     )
-    newest = (await db.row_history(user_id, ledger, held.id))[0]
+    newest = (await db.row_history(user_id, ledger, held.id, organization_id=ORG))[0]
     assert (newest.kind, newest.session_id) == ("held", session.session_id)
 
 
 async def test_a_row_the_tool_deletes_records_the_chat(user_id: str, ledger: str):
     session = make_session(user_id, guide_read=False, library_check=False)
-    row = await db.get_row(user_id, ledger, key="INV-7")
+    session.organization_id = ORG
+    row = await db.get_row(user_id, ledger, key="INV-7", organization_id=ORG)
     assert row is not None
 
     await collections_tool.CollectionTool()._execute(
@@ -132,6 +149,7 @@ async def test_a_turn_nobody_watches_cannot_set_a_rule(
     """A rule is paid work that runs unattended: it is set where the user can
     refuse it, as a schedule or a trigger is."""
     session = make_session(user_id, guide_read=False, library_check=False)
+    session.organization_id = ORG
     monkeypatch.setattr(
         collections_tool, "rule_workflow", AsyncMock(return_value=CHASE)
     )
@@ -146,23 +164,28 @@ async def test_a_turn_nobody_watches_cannot_set_a_rule(
         set_turn_unattended(session, scheduled=False)
     assert isinstance(refused, ErrorResponse) and refused.error == "refused"
     assert refused.message == collections_tool._UNATTENDED_RULE
-    assert await rule_store.list_rules(user_id, ledger) == []
+    assert await rule_store.list_rules(user_id, ledger, organization_id=ORG) == []
 
     # As the tool is called once the user approved the rule's card.
     await tool._execute(user_id, session, **call, **{GATE_APPROVED: True})
-    assert [r.name for r in await rule_store.list_rules(user_id, ledger)] == ["Chase"]
+    assert [
+        r.name
+        for r in await rule_store.list_rules(user_id, ledger, organization_id=ORG)
+    ] == ["Chase"]
 
 
 async def test_a_rule_declares_the_names_and_values_the_owner_did_not_give(
     user_id: str, ledger: str
 ):
     session = make_session(user_id, guide_read=False, library_check=False)
+    session.organization_id = ORG
     # A workflow named "stage" and wrote its value; the owner named "invoice".
     await db.write_rows(
         user_id,
         "Invoices",
         [{"invoice": "INV-8", "stage": "Chase"}],
         writer=workflow_writer("graph-intake"),
+        organization_id=ORG,
     )
     spec = RuleSpec(
         name="Chase",
@@ -172,7 +195,7 @@ async def test_a_rule_declares_the_names_and_values_the_owner_did_not_give(
         workflow=CHASE.library_agent_id,
         inputs={"invoice": "invoice", "stage": "stage"},
     )
-    await rule_store.set_rule(user_id, "Invoices", spec, CHASE)
+    await rule_store.set_rule(user_id, "Invoices", spec, CHASE, organization_id=ORG)
 
     listed = await collections_tool.CollectionTool()._execute(
         user_id, session, action="rules", collection="Invoices"

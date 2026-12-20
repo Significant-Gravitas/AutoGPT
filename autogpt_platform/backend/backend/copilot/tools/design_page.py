@@ -44,6 +44,7 @@ from backend.data.collections.model import (
     LinkRef,
     RowChange,
 )
+from backend.data.collections.tenancy import Tenancy, acting_tenancy
 from backend.data.collections.titles import UNTITLED, title_text
 from backend.data.db_accessors import pages_db
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -156,7 +157,16 @@ class DesignPageTool(BaseTool):
                 session_id=session_id,
                 catalogue=catalogue(),
             ).from_outside()
-        record = await pages_db().get_page(user_id, page_id) if page_id else None
+        tenancy = await acting_tenancy(
+            user_id, session.organization_id, session.team_id
+        )
+        record = (
+            await pages_db().get_page(
+                user_id, page_id, organization_id=tenancy.organization_id
+            )
+            if page_id
+            else None
+        )
         if page_id and record is None:
             return _error("No page with that id.", "page_not_found", session_id)
         if raw_page is None:
@@ -171,12 +181,21 @@ class DesignPageTool(BaseTool):
         except ValidationError as e:
             return _error(_describe(e), "invalid_page", session_id)
         pin = str(kwargs.get("pin_to_workflow") or "") or None
-        sources, problems = await check(user_id, design, pin_to=pin)
+        sources, problems = await check(
+            user_id, design, organization_id=tenancy.organization_id, pin_to=pin
+        )
         if problems:
             return _error(_problems(problems), "invalid_page", session_id)
         if kwargs.get("save") is True:
             return await _save(
-                user_id, session, design, sources, record, pin, kwargs.get("based_on")
+                user_id,
+                session,
+                design,
+                sources,
+                record,
+                pin,
+                kwargs.get("based_on"),
+                tenancy,
             )
         page = await resolve_page(
             user_id,
@@ -204,13 +223,16 @@ async def _save(
     record: Any,
     pin: str | None,
     based_on: Any,
+    tenancy: Tenancy,
 ) -> ToolResponseBase:
     session_id = session.session_id
     stored = design.model_dump(mode="json", exclude_none=True)
     if record is None:
         made = [
             p
-            for p in await pages_db().list_pages(user_id)
+            for p in await pages_db().list_pages(
+                user_id, organization_id=tenancy.organization_id
+            )
             if p.chat_session_id == session_id
         ]
         if made:
@@ -223,7 +245,12 @@ async def _save(
             )
         try:
             saved = await pages_db().create_page(
-                user_id, design.title, stored, chat_session_id=session_id
+                user_id,
+                design.title,
+                stored,
+                organization_id=tenancy.organization_id,
+                team_id=tenancy.team_id,
+                chat_session_id=session_id,
             )
         except ValueError as e:
             return _error(str(e), "page_limit", session_id)
@@ -236,14 +263,21 @@ async def _save(
     else:
         try:
             saved = await pages_db().save_page_design(
-                user_id, record.id, design.title, stored, based_on=based_on
+                user_id,
+                record.id,
+                design.title,
+                stored,
+                based_on=based_on,
+                organization_id=tenancy.organization_id,
             )
         except ValueError as e:
             return _error(
                 f"{e}. Read the page again and preview it.", "stale_page", session_id
             )
     if pin:
-        saved = await pages_db().set_page_pin(user_id, saved.id, pin)
+        saved = await pages_db().set_page_pin(
+            user_id, saved.id, pin, organization_id=tenancy.organization_id
+        )
     page = await resolve_record(user_id, saved)
     where = " It also opens with the workflow in the library." if pin else ""
     return _page_response(

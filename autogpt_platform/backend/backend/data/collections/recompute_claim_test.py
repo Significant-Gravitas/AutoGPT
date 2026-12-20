@@ -18,6 +18,9 @@ from . import computed, db
 from .model import OWNER, CollectionError, FieldSpec, FieldType, workflow_writer
 from .schema import FieldRename, FormulaChange, SchemaChange, TypeChange
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SYNC = workflow_writer("graph-sync")
@@ -43,12 +46,14 @@ async def deals(server: SpinTestServer) -> tuple[str, str]:
         ],
         key_field="deal",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.write_rows(
         user.id,
         "Deals",
         [{"deal": "Annual", "amount": 40}, {"deal": "Pilot", "amount": 5}],
         writer=SYNC,
+        organization_id=ORG,
     )
     return user.id, made.id
 
@@ -141,13 +146,15 @@ async def test_only_a_change_that_moves_a_formula_recomputes(
     monkeypatch.setattr(db, "apply_schema_change", failing)
 
     with pytest.raises(RawQueryError) if failed else nullcontext() as stopped:
-        await db.change_schema(user_id, collection_id, change, writer=OWNER)
+        await db.change_schema(
+            user_id, collection_id, change, writer=OWNER, organization_id=ORG
+        )
 
     assert (sqlstate_of(stopped.value) if stopped else None) == failed
     # Recomputed is any value but 80, what the rows hold before the change.
     assert passes == ([collection_id] if weighted != 80 else [])
     assert applied == tries
-    row = await db.get_row(user_id, collection_id, key="Annual")
+    row = await db.get_row(user_id, collection_id, key="Annual", organization_id=ORG)
     assert row is not None and row.values.get("weighted") == weighted
     collection = await Collection.prisma().find_unique_or_raise(
         where={"id": collection_id}
@@ -187,16 +194,22 @@ async def test_a_formula_change_is_refused_while_the_collection_recomputes(
     await computed.claim_recompute(collection)
     try:
         with pytest.raises(CollectionError, match="still working out its formulas"):
-            await db.change_schema(user_id, collection_id, change, writer=OWNER)
+            await db.change_schema(
+                user_id, collection_id, change, writer=OWNER, organization_id=ORG
+            )
         assert passes == []
-        row = await db.get_row(user_id, collection_id, key="Annual")
+        row = await db.get_row(
+            user_id, collection_id, key="Annual", organization_id=ORG
+        )
         assert row is not None and row.values["weighted"] == 80
     finally:
         await computed.release_recompute(collection_id)
 
-    await db.change_schema(user_id, collection_id, change, writer=OWNER)
+    await db.change_schema(
+        user_id, collection_id, change, writer=OWNER, organization_id=ORG
+    )
 
-    row = await db.get_row(user_id, collection_id, key="Annual")
+    row = await db.get_row(user_id, collection_id, key="Annual", organization_id=ORG)
     assert row is not None and row.values["weighted"] == 120
 
 
@@ -212,6 +225,7 @@ async def test_a_refused_formula_leaves_the_collection_free_to_change(
                 change_formulas=[FormulaChange(field="weighted", formula="nope * 2")]
             ),
             writer=OWNER,
+            organization_id=ORG,
         )
 
     await db.change_schema(
@@ -221,9 +235,10 @@ async def test_a_refused_formula_leaves_the_collection_free_to_change(
             change_formulas=[FormulaChange(field="weighted", formula="amount * 3")]
         ),
         writer=OWNER,
+        organization_id=ORG,
     )
 
-    row = await db.get_row(user_id, collection_id, key="Pilot")
+    row = await db.get_row(user_id, collection_id, key="Pilot", organization_id=ORG)
     assert row is not None and row.values["weighted"] == 15
 
 
@@ -235,13 +250,17 @@ async def test_a_field_removed_by_an_earlier_name_and_added_back_recomputes(
         rename_fields=[FieldRename(field="amount", to="value")],
         change_formulas=[FormulaChange(field="weighted", formula="value * 2")],
     )
-    await db.change_schema(user_id, collection_id, renamed, writer=OWNER)
+    await db.change_schema(
+        user_id, collection_id, renamed, writer=OWNER, organization_id=ORG
+    )
     again = SchemaChange(
         remove_fields=["amount"],
         add_fields=[FieldSpec(name="value", type=FieldType.NUMBER)],
     )
 
-    await db.change_schema(user_id, collection_id, again, writer=OWNER)
+    await db.change_schema(
+        user_id, collection_id, again, writer=OWNER, organization_id=ORG
+    )
 
-    row = await db.get_row(user_id, collection_id, key="Annual")
+    row = await db.get_row(user_id, collection_id, key="Annual", organization_id=ORG)
     assert row is not None and row.values.get("weighted") is None

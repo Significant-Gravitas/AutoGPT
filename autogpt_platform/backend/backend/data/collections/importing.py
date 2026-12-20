@@ -74,8 +74,10 @@ class ParsedCsv(BaseModel):
     lines: list[int]
 
 
-async def preview(user_id: str, raw: bytes, collection_id: str | None) -> ImportPreview:
-    existing = await _existing(user_id, collection_id)
+async def preview(
+    user_id: str, raw: bytes, collection_id: str | None, *, organization_id: str
+) -> ImportPreview:
+    existing = await _existing(user_id, collection_id, organization_id)
     fields = FieldSet(existing.fields) if existing else None
     parsed, columns, key_candidates = await asyncio.to_thread(_read, raw, fields, {})
     return ImportPreview(
@@ -89,7 +91,12 @@ async def preview(user_id: str, raw: bytes, collection_id: str | None) -> Import
 
 
 async def import_csv(
-    user_id: str, raw: bytes, settings: ImportSettings
+    user_id: str,
+    raw: bytes,
+    settings: ImportSettings,
+    *,
+    organization_id: str,
+    team_id: str | None = None,
 ) -> ImportResult:
     """The file's rows written as the owner's: into a new collection with the
     chosen types and key, or into an existing one, updating the rows whose key
@@ -98,14 +105,24 @@ async def import_csv(
     chosen = {c.name: c.type for c in settings.columns}
     parsed, columns, key_candidates = await asyncio.to_thread(_read, raw, None, chosen)
     if settings.collection_id:
-        info = await _into_existing(user_id, settings.collection_id, columns)
+        info = await _into_existing(
+            user_id, settings.collection_id, columns, organization_id
+        )
     else:
-        info = await _new(user_id, settings, columns, parsed, key_candidates)
-    return await _write(user_id, info, columns, parsed)
+        info = await _new(
+            user_id, settings, columns, parsed, key_candidates, organization_id, team_id
+        )
+    return await _write(user_id, info, columns, parsed, organization_id)
 
 
 async def keep_table(
-    user_id: str, name: str, headers: list[str], rows: list[list[Any]]
+    user_id: str,
+    name: str,
+    headers: list[str],
+    rows: list[list[Any]],
+    *,
+    organization_id: str,
+    team_id: str | None = None,
 ) -> ImportResult:
     """A shown table as a new collection, each column's type guessed."""
     if len(rows) > MAX_IMPORT_ROWS:
@@ -119,9 +136,14 @@ async def keep_table(
     )
     _, columns, _ = await asyncio.to_thread(_read, parsed, None, {})
     info = await db.create_collection(
-        user_id, name, [_spec(c) for c in columns], writer=IMPORTED
+        user_id,
+        name,
+        [_spec(c) for c in columns],
+        writer=IMPORTED,
+        organization_id=organization_id,
+        team_id=team_id,
     )
-    return await _write(user_id, info, columns, parsed)
+    return await _write(user_id, info, columns, parsed, organization_id)
 
 
 def _read(
@@ -213,10 +235,14 @@ def typed(column: ImportColumn, text: str) -> Any:
     return clean
 
 
-async def _existing(user_id: str, collection_id: str | None) -> CollectionInfo | None:
+async def _existing(
+    user_id: str, collection_id: str | None, organization_id: str
+) -> CollectionInfo | None:
     if not collection_id:
         return None
-    found = await db.get_collection(user_id, collection_id)
+    found = await db.get_collection(
+        user_id, collection_id, organization_id=organization_id
+    )
     if found is None:
         raise CollectionNotFoundError("That collection is no longer available")
     return found
@@ -256,9 +282,12 @@ def _column(
 
 
 async def _into_existing(
-    user_id: str, collection_id: str, columns: list[ImportColumn]
+    user_id: str,
+    collection_id: str,
+    columns: list[ImportColumn],
+    organization_id: str,
 ) -> CollectionInfo:
-    info = await _existing(user_id, collection_id)
+    info = await _existing(user_id, collection_id, organization_id)
     assert info is not None
     fields = FieldSet(info.fields)
     claimed: dict[str, str] = {}
@@ -275,7 +304,11 @@ async def _into_existing(
     if not new:
         return info
     return await db.change_schema(
-        user_id, info.id, SchemaChange(add_fields=new), writer=IMPORTED
+        user_id,
+        info.id,
+        SchemaChange(add_fields=new),
+        writer=IMPORTED,
+        organization_id=organization_id,
     )
 
 
@@ -285,6 +318,8 @@ async def _new(
     columns: list[ImportColumn],
     parsed: ParsedCsv,
     key_candidates: list[str],
+    organization_id: str,
+    team_id: str | None,
 ) -> CollectionInfo:
     if not settings.name or not settings.name.strip():
         raise CollectionError("Give the new collection a name")
@@ -306,11 +341,17 @@ async def _new(
         [_spec(c) for c in columns],
         settings.key,
         writer=IMPORTED,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
 async def _write(
-    user_id: str, info: CollectionInfo, columns: list[ImportColumn], parsed: ParsedCsv
+    user_id: str,
+    info: CollectionInfo,
+    columns: list[ImportColumn],
+    parsed: ParsedCsv,
+    organization_id: str,
 ) -> ImportResult:
     fields = FieldSet(info.fields)
     targets = [fields.find(c.field or c.name) for c in columns]
@@ -332,14 +373,21 @@ async def _write(
     for start in range(0, len(rows), IMPORT_BATCH):
         batch = rows[start : start + IMPORT_BATCH]
         try:
-            _count(result, await _write_rows(user_id, info, [v for _, v in batch]))
+            _count(
+                result,
+                await _write_rows(
+                    user_id, info, [v for _, v in batch], organization_id
+                ),
+            )
         except CollectionFullError as error:
             result.stopped = str(error)
             break
         except CollectionError:
             # A row naming a missing linked row or file fails its whole batch;
             # written a row at a time, only that row is skipped.
-            result.stopped = await _row_by_row(user_id, info, batch, result, skipped)
+            result.stopped = await _row_by_row(
+                user_id, info, batch, result, skipped, organization_id
+            )
             if result.stopped:
                 break
     skipped.sort(key=lambda row: row.line)
@@ -353,12 +401,13 @@ async def _row_by_row(
     batch: list[tuple[int, dict[str, Any]]],
     result: ImportResult,
     skipped: list[SkippedRow],
+    organization_id: str,
 ) -> str | None:
     """Writes *batch* one row at a time, skipping each row refused; why writing
     stopped, when the collection or the account filled up."""
     for line, values in batch:
         try:
-            _count(result, await _write_rows(user_id, info, [values]))
+            _count(result, await _write_rows(user_id, info, [values], organization_id))
         except CollectionFullError as error:
             return str(error)
         except CollectionError as error:
@@ -367,7 +416,10 @@ async def _row_by_row(
 
 
 async def _write_rows(
-    user_id: str, info: CollectionInfo, rows: list[dict[str, Any]]
+    user_id: str,
+    info: CollectionInfo,
+    rows: list[dict[str, Any]],
+    organization_id: str,
 ) -> WriteResult:
     return await db.write_rows(
         user_id,
@@ -376,6 +428,7 @@ async def _write_rows(
         writer=IMPORTED,
         match_on_key=info.key_field is not None,
         create=False,
+        organization_id=organization_id,
     )
 
 

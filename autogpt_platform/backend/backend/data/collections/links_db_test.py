@@ -35,6 +35,9 @@ from .model import (
 )
 from .schema import FieldRename, SchemaChange
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SYNC = workflow_writer("graph-crm-sync")
@@ -66,9 +69,14 @@ async def crm(user_id: str) -> dict[str, str]:
         [FieldSpec(name="domain", type=TEXT), FieldSpec(name="name", type=TEXT)],
         key_field="domain",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.change_schema(
-        user_id, companies.id, SchemaChange(title_field="name"), writer=OWNER
+        user_id,
+        companies.id,
+        SchemaChange(title_field="name"),
+        writer=OWNER,
+        organization_id=ORG,
     )
     await db.write_rows(
         user_id,
@@ -79,6 +87,7 @@ async def crm(user_id: str) -> dict[str, str]:
             {"domain": "oko.studio", "name": "Oko Studio"},
         ],
         writer=SYNC,
+        organization_id=ORG,
     )
     deals = await db.create_collection(
         user_id,
@@ -90,18 +99,27 @@ async def crm(user_id: str) -> dict[str, str]:
         ],
         key_field="deal",
         writer=OWNER,
+        organization_id=ORG,
     )
     ids = {row.key: row.id for row in (await _rows(user_id, "Companies"))}
     return {"companies": companies.id, "deals": deals.id, **ids}
 
 
 async def _rows(user_id: str, collection: str, **query: Any):
-    return (await db.query_rows(user_id, collection, RowQuery(**query))).rows
+    return (
+        await db.query_rows(user_id, collection, RowQuery(**query), organization_id=ORG)
+    ).rows
 
 
 async def _deal(user_id: str, values: dict[str, Any], **kw: Any):
     result = await db.write_rows(
-        user_id, "Deals", [values], writer=SYNC, match_on_key=True, **kw
+        user_id,
+        "Deals",
+        [values],
+        writer=SYNC,
+        match_on_key=True,
+        **kw,
+        organization_id=ORG,
     )
     return result.rows[0]
 
@@ -123,7 +141,7 @@ async def test_a_link_names_its_row_by_key_or_id_and_reads_back_titled(
     assert by_id.links["partners"] == [
         LinkRef(id=crm["oko.studio"], title="Oko Studio")
     ]
-    read = await db.get_row(user_id, "Deals", key="Pilot")
+    read = await db.get_row(user_id, "Deals", key="Pilot", organization_id=ORG)
     assert read is not None and read.links["company"][0].title == "Brightline"
 
 
@@ -139,6 +157,7 @@ async def test_a_row_naming_a_missing_row_refuses_the_whole_write(
                 {"deal": "Upsell", "company": "acme.com"},
             ],
             writer=SYNC,
+            organization_id=ORG,
         )
 
     assert await _rows(user_id, "Deals") == []
@@ -156,6 +175,7 @@ async def test_two_writers_naming_one_missing_key_at_once_add_one_row(
         ],
         key_field="email",
         writer=OWNER,
+        organization_id=ORG,
     )
     barrier = asyncio.Barrier(2)
     real = links._add_by_key
@@ -174,6 +194,7 @@ async def test_two_writers_naming_one_missing_key_at_once_add_one_row(
                     [{"deal": "Intro", "company": "acme.com"}],
                     writer=SYNC,
                     create_missing_links=True,
+                    organization_id=ORG,
                 )
             )
             contact = group.create_task(
@@ -183,6 +204,7 @@ async def test_two_writers_naming_one_missing_key_at_once_add_one_row(
                     [{"email": "ana@acme.com", "employer": "acme.com"}],
                     writer=SYNC,
                     create_missing_links=True,
+                    organization_id=ORG,
                 )
             )
         return deal.result(), contact.result()
@@ -206,8 +228,11 @@ async def test_a_link_finds_or_adds_an_email_keyed_row_in_any_case(
         [FieldSpec(name="email", type=FieldType.EMAIL)],
         key_field="email",
         writer=OWNER,
+        organization_id=ORG,
     )
-    await db.write_rows(user_id, "People", [{"email": "Ana@Acme.com"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "People", [{"email": "Ana@Acme.com"}], writer=SYNC, organization_id=ORG
+    )
     await db.create_collection(
         user_id,
         "Tasks",
@@ -218,11 +243,16 @@ async def test_a_link_finds_or_adds_an_email_keyed_row_in_any_case(
         ],
         key_field="task",
         writer=OWNER,
+        organization_id=ORG,
     )
     (ana,) = await _rows(user_id, "People")
 
     result = await db.write_rows(
-        user_id, "Tasks", [{"task": "Call back", "owner": "ANA@acme.COM"}], writer=SYNC
+        user_id,
+        "Tasks",
+        [{"task": "Call back", "owner": "ANA@acme.COM"}],
+        writer=SYNC,
+        organization_id=ORG,
     )
 
     assert result.rows[0].values["owner"] == ana.id
@@ -236,6 +266,7 @@ async def test_a_link_finds_or_adds_an_email_keyed_row_in_any_case(
         [{"task": "Send deck", "watchers": ["Bo@Acme.com", "BO@acme.COM"]}],
         writer=SYNC,
         create_missing_links=True,
+        organization_id=ORG,
     )
     bo = [row for row in await _rows(user_id, "People") if row.key == "bo@acme.com"]
     assert len(bo) == 1 and result.rows[0].values["watchers"] == [bo[0].id]
@@ -255,6 +286,7 @@ async def test_fields_declared_beside_a_link_are_named_by_who_declared_them(
             FieldSpec(name="from", type=LINK, target="Companies"),
         ],
         writer=writer,
+        organization_id=ORG,
     )
     changed = await db.change_schema(
         user_id,
@@ -266,6 +298,7 @@ async def test_fields_declared_beside_a_link_are_named_by_who_declared_them(
             ]
         ),
         writer=writer,
+        organization_id=ORG,
     )
 
     assert {f.name: f.named_from_outside for f in changed.fields} == {
@@ -289,11 +322,17 @@ async def test_deleting_a_linked_row_clears_its_links_and_keeps_the_rows(
     )
 
     assert (
-        await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+        await db.delete_rows(
+            user_id,
+            "Companies",
+            keys=["tidewell.com"],
+            writer=SYNC,
+            organization_id=ORG,
+        )
         == 1
     )
 
-    after = await db.get_row(user_id, "Deals", row_id=annual.id)
+    after = await db.get_row(user_id, "Deals", row_id=annual.id, organization_id=ORG)
     assert after is not None
     assert after.values["company"] is None
     assert after.values["partners"] == [crm["oko.studio"]]
@@ -318,7 +357,13 @@ async def test_an_edit_committed_while_a_linked_row_is_deleted_is_kept(
         (me,) = await query_raw_with_schema("SELECT pg_backend_pid() AS pid", client=tx)
         deleting.append(
             asyncio.create_task(
-                db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+                db.delete_rows(
+                    user_id,
+                    "Companies",
+                    keys=["tidewell.com"],
+                    writer=SYNC,
+                    organization_id=ORG,
+                )
             )
         )
         await asyncio.wait_for(_blocked_by(me["pid"], deleting[0]), timeout=10)
@@ -327,13 +372,18 @@ async def test_an_edit_committed_while_a_linked_row_is_deleted_is_kept(
     monkeypatch.setattr(db, "_store_fields", delete_while_the_edit_holds_the_row)
     try:
         await db.edit_row(
-            user_id, crm["deals"], deal.id, {"stage": "Won"}, based_on=deal.revision
+            user_id,
+            crm["deals"],
+            deal.id,
+            {"stage": "Won"},
+            based_on=deal.revision,
+            organization_id=ORG,
         )
         assert await asyncio.wait_for(deleting[0], timeout=10) == 1
     finally:
         await _settle(deleting)
 
-    after = await db.get_row(user_id, "Deals", row_id=deal.id)
+    after = await db.get_row(user_id, "Deals", row_id=deal.id, organization_id=ORG)
     assert after is not None
     assert after.values["stage"] == "Won"
     assert after.values["company"] is None
@@ -346,13 +396,20 @@ async def test_a_parent_goes_with_the_rows_it_owns_only_when_asked_and_nothing_e
     await _invoices_with_lines(user_id)
 
     with pytest.raises(OwnedRowsError) as refused:
-        await db.delete_rows(user_id, "Invoices", keys=["INV-1"], writer=SYNC)
+        await db.delete_rows(
+            user_id, "Invoices", keys=["INV-1"], writer=SYNC, organization_id=ORG
+        )
     assert refused.value.children == 2
     assert len(await _rows(user_id, "Lines")) == 3
 
     assert (
         await db.delete_rows(
-            user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
+            user_id,
+            "Invoices",
+            keys=["INV-1"],
+            with_children=True,
+            writer=SYNC,
+            organization_id=ORG,
         )
         == 3
     )
@@ -371,42 +428,71 @@ async def test_a_row_can_belong_to_neither_itself_nor_a_row_below_it(user_id: st
         ],
         "task",
         writer=OWNER,
+        organization_id=ORG,
     )
-    await db.write_rows(user_id, "Tasks", [{"task": "Launch"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Tasks", [{"task": "Launch"}], writer=SYNC, organization_id=ORG
+    )
     await db.write_rows(
         user_id,
         "Tasks",
         [{"task": "Brief", "parent": "Launch"}, {"task": "Copy", "parent": "Brief"}],
         writer=SYNC,
+        organization_id=ORG,
     )
-    launch = await db.get_row(user_id, tasks.id, key="Launch")
+    launch = await db.get_row(user_id, tasks.id, key="Launch", organization_id=ORG)
     assert launch is not None
 
     for parent in ("Copy", "Launch"):
         with pytest.raises(CollectionError, match="can't belong to itself"):
             await db.update_row(
-                user_id, "Tasks", {"parent": parent}, writer=SYNC, key="Launch"
+                user_id,
+                "Tasks",
+                {"parent": parent},
+                writer=SYNC,
+                key="Launch",
+                organization_id=ORG,
             )
     related = await db.update_row(
-        user_id, "Tasks", {"related": ["Launch"]}, writer=SYNC, key="Launch"
+        user_id,
+        "Tasks",
+        {"related": ["Launch"]},
+        writer=SYNC,
+        key="Launch",
+        organization_id=ORG,
     )
     assert related.values["related"] == [launch.id]
     # Copy moves under Launch and Brief under Copy, so Copy can't go back under Brief.
     copy = await db.update_row(
-        user_id, "Tasks", {"parent": "Launch"}, writer=SYNC, key="Copy"
+        user_id,
+        "Tasks",
+        {"parent": "Launch"},
+        writer=SYNC,
+        key="Copy",
+        organization_id=ORG,
     )
-    (moved, *_) = await db.row_history(user_id, tasks.id, copy.id)
-    brief = await db.get_row(user_id, tasks.id, key="Brief")
+    (moved, *_) = await db.row_history(user_id, tasks.id, copy.id, organization_id=ORG)
+    brief = await db.get_row(user_id, tasks.id, key="Brief", organization_id=ORG)
     assert brief is not None
     await db.edit_row(
-        user_id, tasks.id, brief.id, {"parent": copy.id}, based_on=brief.revision
+        user_id,
+        tasks.id,
+        brief.id,
+        {"parent": copy.id},
+        based_on=brief.revision,
+        organization_id=ORG,
     )
     with pytest.raises(CollectionError, match="can't belong to itself"):
-        await db.put_back_change(user_id, tasks.id, moved.id)
+        await db.put_back_change(user_id, tasks.id, moved.id, organization_id=ORG)
 
     assert (
         await db.delete_rows(
-            user_id, "Tasks", keys=["Launch"], with_children=True, writer=SYNC
+            user_id,
+            "Tasks",
+            keys=["Launch"],
+            with_children=True,
+            writer=SYNC,
+            organization_id=ORG,
         )
         == 3
     )
@@ -424,17 +510,30 @@ async def test_an_ownership_chain_deeper_than_fifty_rows_is_walked_to_its_end(
         ],
         "step",
         writer=OWNER,
+        organization_id=ORG,
     )
     chain = [{"step": "s0"}] + [
         {"step": f"s{i}", "after": f"s{i - 1}"} for i in range(1, 52)
     ]
-    await db.write_rows(user_id, "Steps", chain, writer=SYNC)
+    await db.write_rows(user_id, "Steps", chain, writer=SYNC, organization_id=ORG)
 
     with pytest.raises(CollectionError, match="can't belong to itself"):
-        await db.update_row(user_id, "Steps", {"after": "s51"}, writer=SYNC, key="s0")
+        await db.update_row(
+            user_id,
+            "Steps",
+            {"after": "s51"},
+            writer=SYNC,
+            key="s0",
+            organization_id=ORG,
+        )
     assert (
         await db.delete_rows(
-            user_id, "Steps", keys=["s0"], with_children=True, writer=SYNC
+            user_id,
+            "Steps",
+            keys=["s0"],
+            with_children=True,
+            writer=SYNC,
+            organization_id=ORG,
         )
         == 52
     )
@@ -454,8 +553,11 @@ async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
         ],
         "task",
         writer=OWNER,
+        organization_id=ORG,
     )
-    await db.write_rows(user_id, "Tasks", [{"task": "Plan"}], writer=SYNC)
+    await db.write_rows(
+        user_id, "Tasks", [{"task": "Plan"}], writer=SYNC, organization_id=ORG
+    )
 
     # "Build" fits as the second row, so "Ship" would be a third.
     with pytest.raises(CollectionError, match="most rows a collection takes"):
@@ -465,6 +567,7 @@ async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
             [{"task": "Ship", "after": "Build"}],
             writer=SYNC,
             create_missing_links=True,
+            organization_id=ORG,
         )
     assert [r.key for r in await _rows(user_id, "Tasks")] == ["Plan"]
 
@@ -476,6 +579,7 @@ async def test_a_row_a_missing_self_link_adds_counts_toward_the_row_limit(
         writer=SYNC,
         match_on_key=True,
         create_missing_links=True,
+        organization_id=ORG,
     )
     assert matched.collection.row_count == 2
 
@@ -485,10 +589,19 @@ async def test_another_users_collection_and_rows_are_no_link_target(
 ):
     other = await _user()
     theirs = await db.create_collection(
-        other, "Vendors", [FieldSpec(name="vendor", type=TEXT)], "vendor", writer=OWNER
+        other,
+        "Vendors",
+        [FieldSpec(name="vendor", type=TEXT)],
+        "vendor",
+        writer=OWNER,
+        organization_id=ORG,
     )
     written = await db.write_rows(
-        other, "Vendors", [{"vendor": "Nordkai"}], writer=SYNC
+        other,
+        "Vendors",
+        [{"vendor": "Nordkai"}],
+        writer=SYNC,
+        organization_id=ORG,
     )
 
     for target in (theirs.id, "Vendors"):
@@ -500,6 +613,7 @@ async def test_another_users_collection_and_rows_are_no_link_target(
                     add_fields=[FieldSpec(name="vendor", type=LINK, target=target)]
                 ),
                 writer=OWNER,
+                organization_id=ORG,
             )
     with pytest.raises(CollectionError, match="has no row"):
         await _deal(user_id, {"deal": "Pilot", "company": written.rows[0].id})
@@ -514,17 +628,32 @@ async def test_the_link_table_follows_the_cells_through_every_write(
 
     await _deal(user_id, {"deal": "Annual plan", "partners": ["oko.studio"]})
     await db.update_row(
-        user_id, "Deals", {"company": "brightline.io"}, writer=SYNC, key="Annual plan"
+        user_id,
+        "Deals",
+        {"company": "brightline.io"},
+        writer=SYNC,
+        key="Annual plan",
+        organization_id=ORG,
     )
     assert await _link_triples(deals) == await _cell_triples(deals)
 
-    row = await db.get_row(user_id, "Deals", key="Annual plan")
+    row = await db.get_row(user_id, "Deals", key="Annual plan", organization_id=ORG)
     assert row is not None
     edited = await db.edit_row(
-        user_id, deals, row.id, {"company": "oko.studio"}, based_on=row.revision
+        user_id,
+        deals,
+        row.id,
+        {"company": "oko.studio"},
+        based_on=row.revision,
+        organization_id=ORG,
     )
     held = await db.update_row(
-        user_id, "Deals", {"company": "tidewell.com"}, writer=SYNC, key="Annual plan"
+        user_id,
+        "Deals",
+        {"company": "tidewell.com"},
+        writer=SYNC,
+        key="Annual plan",
+        organization_id=ORG,
     )
     assert held.pending == {"company": crm["tidewell.com"]}
     assert await _link_triples(deals) == {
@@ -533,9 +662,16 @@ async def test_the_link_table_follows_the_cells_through_every_write(
     }
 
     await db.accept_pending_values(
-        user_id, deals, row.id, ["company"], based_on=edited.revision + 1
+        user_id,
+        deals,
+        row.id,
+        ["company"],
+        based_on=edited.revision + 1,
+        organization_id=ORG,
     )
-    added = await db.add_row(user_id, deals, {"deal": "Pilot", "company": "oko.studio"})
+    added = await db.add_row(
+        user_id, deals, {"deal": "Pilot", "company": "oko.studio"}, organization_id=ORG
+    )
     assert await _link_triples(deals) == await _cell_triples(deals)
     assert (added.id, "company", crm["oko.studio"]) in await _link_triples(deals)
 
@@ -544,10 +680,15 @@ async def test_the_link_table_follows_the_cells_through_every_write(
         deals,
         SchemaChange(rename_fields=[FieldRename(field="company", to="account")]),
         writer=OWNER,
+        organization_id=ORG,
     )
     assert await _link_triples(deals) == await _cell_triples(deals)
     await db.change_schema(
-        user_id, deals, SchemaChange(remove_fields=["account"]), writer=OWNER
+        user_id,
+        deals,
+        SchemaChange(remove_fields=["account"]),
+        writer=OWNER,
+        organization_id=ORG,
     )
     assert {t[1] for t in await _link_triples(deals)} == {"partners"}
 
@@ -556,15 +697,16 @@ async def test_a_collection_others_link_to_is_kept_until_they_stop(
     user_id: str, crm: dict[str, str]
 ):
     with pytest.raises(CollectionError, match="Deals.company, Deals.partners link to"):
-        await db.delete_collection(user_id, "Companies")
+        await db.delete_collection(user_id, "Companies", organization_id=ORG)
 
     await db.change_schema(
         user_id,
         "Deals",
         SchemaChange(remove_fields=["company", "partners"]),
         writer=OWNER,
+        organization_id=ORG,
     )
-    assert await db.delete_collection(user_id, "Companies") is True
+    assert await db.delete_collection(user_id, "Companies", organization_id=ORG) is True
 
 
 async def test_filters_reach_rows_through_the_linked_rows_title_key_or_id(
@@ -598,7 +740,9 @@ async def test_a_page_reads_a_field_one_link_away_and_a_picker_finds_titles(
     await _deal(user_id, {"deal": "Annual plan", "company": "tidewell.com"})
 
     (row,) = await _rows(user_id, "Deals", hops=["company.domain", "company.nope"])
-    found = await db.search_titles(user_id, crm["companies"], "bright")
+    found = await db.search_titles(
+        user_id, crm["companies"], "bright", organization_id=ORG
+    )
 
     assert row.hops == {"company.domain": "tidewell.com"}
     assert found == [LinkRef(id=crm["brightline.io"], title="Brightline")]
@@ -627,7 +771,11 @@ async def _link_triples(collection_id: str) -> set[tuple[str, str, str]]:
 
 async def _cell_triples(collection_id: str) -> set[tuple[str, str, str]]:
     rows = await CollectionRow.prisma().find_many(where={"collectionId": collection_id})
-    collection = await db._find(rows[0].userId, collection_id) if rows else None
+    collection = (
+        await db._find(rows[0].userId, collection_id, organization_id=ORG)
+        if rows
+        else None
+    )
     names = (
         [f.name for f in db._fields(collection) if f.type is LINK] if collection else []
     )
@@ -658,10 +806,11 @@ async def test_a_held_link_value_reads_back_by_its_rows_titles(
         deal.id,
         {"company": crm["brightline.io"]},
         based_on=deal.revision,
+        organization_id=ORG,
     )
     await _deal(user_id, {"deal": "Renewal", "company": "oko.studio"})
 
-    held = await db.get_row(user_id, "Deals", key="Renewal")
+    held = await db.get_row(user_id, "Deals", key="Renewal", organization_id=ORG)
 
     assert held is not None
     assert held.links["company"][0].title == "Brightline"
@@ -679,28 +828,53 @@ async def test_accepting_a_held_parent_cannot_close_an_ownership_cycle(user_id: 
         ],
         "task",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.write_rows(
-        user_id, "Tasks", [{"task": "Launch"}, {"task": "Brief"}], writer=SYNC
+        user_id,
+        "Tasks",
+        [{"task": "Launch"}, {"task": "Brief"}],
+        writer=SYNC,
+        organization_id=ORG,
     )
-    launch = await db.get_row(user_id, tasks.id, key="Launch")
+    launch = await db.get_row(user_id, tasks.id, key="Launch", organization_id=ORG)
     assert launch is not None
     await db.edit_row(
-        user_id, tasks.id, launch.id, {"parent": None}, based_on=launch.revision
+        user_id,
+        tasks.id,
+        launch.id,
+        {"parent": None},
+        based_on=launch.revision,
+        organization_id=ORG,
     )
     held = await db.update_row(
-        user_id, "Tasks", {"parent": "Brief"}, writer=SYNC, key="Launch"
+        user_id,
+        "Tasks",
+        {"parent": "Brief"},
+        writer=SYNC,
+        key="Launch",
+        organization_id=ORG,
     )
     brief = await db.update_row(
-        user_id, "Tasks", {"parent": "Launch"}, writer=SYNC, key="Brief"
+        user_id,
+        "Tasks",
+        {"parent": "Launch"},
+        writer=SYNC,
+        key="Brief",
+        organization_id=ORG,
     )
     assert held.pending == {"parent": brief.id}
 
     with pytest.raises(CollectionError, match="can't belong to itself"):
         await db.accept_pending_values(
-            user_id, tasks.id, launch.id, ["parent"], based_on=held.revision
+            user_id,
+            tasks.id,
+            launch.id,
+            ["parent"],
+            based_on=held.revision,
+            organization_id=ORG,
         )
-    after = await db.get_row(user_id, tasks.id, row_id=launch.id)
+    after = await db.get_row(user_id, tasks.id, row_id=launch.id, organization_id=ORG)
     assert after is not None and after.values["parent"] is None
 
 
@@ -714,16 +888,29 @@ async def test_a_held_link_to_a_row_deleted_since_is_refused_and_can_be_declined
         deal.id,
         {"company": crm["oko.studio"]},
         based_on=deal.revision,
+        organization_id=ORG,
     )
     held = await _deal(user_id, {"deal": "Renewal", "company": "brightline.io"})
-    await db.delete_rows(user_id, "Companies", keys=["brightline.io"], writer=SYNC)
+    await db.delete_rows(
+        user_id, "Companies", keys=["brightline.io"], writer=SYNC, organization_id=ORG
+    )
 
     with pytest.raises(CollectionError, match="has no row with the key or id"):
         await db.accept_pending_values(
-            user_id, crm["deals"], deal.id, ["company"], based_on=held.revision
+            user_id,
+            crm["deals"],
+            deal.id,
+            ["company"],
+            based_on=held.revision,
+            organization_id=ORG,
         )
     kept = await db.keep_pending_values(
-        user_id, crm["deals"], deal.id, ["company"], based_on=held.revision
+        user_id,
+        crm["deals"],
+        deal.id,
+        ["company"],
+        based_on=held.revision,
+        organization_id=ORG,
     )
     assert kept.values["company"] == crm["oko.studio"]
     assert kept.pending == {}
@@ -750,6 +937,7 @@ async def test_an_edit_started_after_a_linked_row_is_cleared_says_the_row_change
                     deal.id,
                     {"stage": "Won"},
                     based_on=deal.revision,
+                    organization_id=ORG,
                 )
             )
         )
@@ -760,7 +948,11 @@ async def test_an_edit_started_after_a_linked_row_is_cleared_says_the_row_change
     try:
         assert (
             await db.delete_rows(
-                user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+                user_id,
+                "Companies",
+                keys=["tidewell.com"],
+                writer=SYNC,
+                organization_id=ORG,
             )
             == 1
         )
@@ -769,7 +961,7 @@ async def test_an_edit_started_after_a_linked_row_is_cleared_says_the_row_change
     finally:
         await _settle(editing)
 
-    after = await db.get_row(user_id, "Deals", row_id=deal.id)
+    after = await db.get_row(user_id, "Deals", row_id=deal.id, organization_id=ORG)
     assert after is not None
     assert (after.values["company"], after.values["stage"]) == (None, "Lead")
 
@@ -787,7 +979,12 @@ async def test_a_child_moved_to_another_parent_while_its_old_parent_is_deleted_i
         deleting.append(
             asyncio.create_task(
                 db.delete_rows(
-                    user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
+                    user_id,
+                    "Invoices",
+                    keys=["INV-1"],
+                    with_children=True,
+                    writer=SYNC,
+                    organization_id=ORG,
                 )
             )
         )
@@ -797,7 +994,12 @@ async def test_a_child_moved_to_another_parent_while_its_old_parent_is_deleted_i
     monkeypatch.setattr(db, "_store_fields", delete_while_the_move_holds_the_line)
     try:
         await db.update_row(
-            user_id, "Lines", {"invoice": "INV-2"}, writer=SYNC, key="1a"
+            user_id,
+            "Lines",
+            {"invoice": "INV-2"},
+            writer=SYNC,
+            key="1a",
+            organization_id=ORG,
         )
         assert await asyncio.wait_for(deleting[0], timeout=10) == 2
     finally:
@@ -806,7 +1008,7 @@ async def test_a_child_moved_to_another_parent_while_its_old_parent_is_deleted_i
     lines = {r.key: r.values["invoice"] for r in await _rows(user_id, "Lines")}
     assert lines == {"1a": invoices["INV-2"], "2a": invoices["INV-2"]}
     assert [r.key for r in await _rows(user_id, "Invoices")] == ["INV-2"]
-    activity = await db.collection_activity(user_id, "Lines")
+    activity = await db.collection_activity(user_id, "Lines", organization_id=ORG)
     assert [c.row_title for c in activity if c.kind == "deleted"] == ["1b"]
 
 
@@ -825,12 +1027,22 @@ async def test_a_child_that_joins_then_leaves_while_its_parent_is_deleted_is_kep
         if not moving:
             # 2a joins INV-1 after the delete's first look; a second edit takes it back.
             await db.update_row(
-                user_id, "Lines", {"invoice": "INV-1"}, writer=SYNC, key="2a"
+                user_id,
+                "Lines",
+                {"invoice": "INV-1"},
+                writer=SYNC,
+                key="2a",
+                organization_id=ORG,
             )
             moving.append(
                 asyncio.create_task(
                     db.update_row(
-                        user_id, "Lines", {"invoice": "INV-2"}, writer=SYNC, key="2a"
+                        user_id,
+                        "Lines",
+                        {"invoice": "INV-2"},
+                        writer=SYNC,
+                        key="2a",
+                        organization_id=ORG,
                     )
                 )
             )
@@ -850,7 +1062,12 @@ async def test_a_child_that_joins_then_leaves_while_its_parent_is_deleted_is_kep
     monkeypatch.setattr(db, "_store_fields", hold_the_line_until_the_delete_waits)
     try:
         deleted = db.delete_rows(
-            user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
+            user_id,
+            "Invoices",
+            keys=["INV-1"],
+            with_children=True,
+            writer=SYNC,
+            organization_id=ORG,
         )
         assert await asyncio.wait_for(deleted, timeout=30) == 3
         await asyncio.wait_for(moving[0], timeout=10)
@@ -881,6 +1098,7 @@ async def test_a_link_written_while_its_row_is_deleted_is_refused(
                     {"company": "tidewell.com"},
                     writer=SYNC,
                     key="Pilot",
+                    organization_id=ORG,
                 )
             )
         )
@@ -890,7 +1108,11 @@ async def test_a_link_written_while_its_row_is_deleted_is_refused(
     try:
         assert (
             await db.delete_rows(
-                user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+                user_id,
+                "Companies",
+                keys=["tidewell.com"],
+                writer=SYNC,
+                organization_id=ORG,
             )
             == 1
         )
@@ -899,7 +1121,7 @@ async def test_a_link_written_while_its_row_is_deleted_is_refused(
     finally:
         await _settle(writing)
 
-    pilot = await db.get_row(user_id, "Deals", key="Pilot")
+    pilot = await db.get_row(user_id, "Deals", key="Pilot", organization_id=ORG)
     assert pilot is not None and pilot.values.get("company") is None
 
 
@@ -926,7 +1148,12 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
             await tx.execute_raw("SET LOCAL deadlock_timeout = '50ms'")
             # A link from Pilot commits after the first read; a second edit takes Pilot.
             await db.update_row(
-                user_id, "Deals", {"company": "tidewell.com"}, writer=SYNC, key="Pilot"
+                user_id,
+                "Deals",
+                {"company": "tidewell.com"},
+                writer=SYNC,
+                key="Pilot",
+                organization_id=ORG,
             )
             editing.append(
                 asyncio.create_task(
@@ -936,6 +1163,7 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
                         {"partners": ["tidewell.com"]},
                         writer=SYNC,
                         key="Pilot",
+                        organization_id=ORG,
                     )
                 )
             )
@@ -972,7 +1200,11 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
     monkeypatch.setattr(links, "delete_rows", delete_noting_tries)
     try:
         deleted = db.delete_rows(
-            user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+            user_id,
+            "Companies",
+            keys=["tidewell.com"],
+            writer=SYNC,
+            organization_id=ORG,
         )
         assert await asyncio.wait_for(deleted, timeout=30) == 1
         (edited,) = await asyncio.wait_for(
@@ -984,8 +1216,11 @@ async def test_a_delete_deadlocked_by_a_row_that_starts_linking_in_is_tried_agai
     stopped, retried = tries
     assert isinstance(stopped, DataError) and sqlstate_of(stopped) == "40P01"
     assert retried is None and not isinstance(edited, BaseException)
-    assert await db.get_row(user_id, "Companies", key="tidewell.com") is None
-    after = await db.get_row(user_id, "Deals", row_id=pilot.id)
+    assert (
+        await db.get_row(user_id, "Companies", key="tidewell.com", organization_id=ORG)
+        is None
+    )
+    after = await db.get_row(user_id, "Deals", row_id=pilot.id, organization_id=ORG)
     assert after is not None
     # The edit landed while the delete waited to try again, which then cleared it.
     assert (after.values["company"], after.values["partners"]) == (None, [])
@@ -1009,7 +1244,12 @@ async def test_a_delete_deadlocked_on_its_history_insert_is_tried_again(
         if not editing:
             # Pilot's link commits after the first read; a second edit takes Annual.
             await db.update_row(
-                user_id, "Deals", {"company": "tidewell.com"}, writer=SYNC, key="Pilot"
+                user_id,
+                "Deals",
+                {"company": "tidewell.com"},
+                writer=SYNC,
+                key="Pilot",
+                organization_id=ORG,
             )
             editing.append(
                 asyncio.create_task(
@@ -1019,6 +1259,7 @@ async def test_a_delete_deadlocked_on_its_history_insert_is_tried_again(
                         {"company": "tidewell.com"},
                         writer=SYNC,
                         key="Annual",
+                        organization_id=ORG,
                     )
                 )
             )
@@ -1049,7 +1290,11 @@ async def test_a_delete_deadlocked_on_its_history_insert_is_tried_again(
     monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
     try:
         deleted = db.delete_rows(
-            user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+            user_id,
+            "Companies",
+            keys=["tidewell.com"],
+            writer=SYNC,
+            organization_id=ORG,
         )
         assert await asyncio.wait_for(deleted, timeout=30) == 1
         await asyncio.wait_for(editing[0], timeout=10)
@@ -1061,7 +1306,10 @@ async def test_a_delete_deadlocked_on_its_history_insert_is_tried_again(
     assert isinstance(deadlocked, DataError)
     assert not isinstance(deadlocked, RawQueryError)
     assert sqlstate_of(deadlocked) == "40P01"
-    assert await db.get_row(user_id, "Companies", key="tidewell.com") is None
+    assert (
+        await db.get_row(user_id, "Companies", key="tidewell.com", organization_id=ORG)
+        is None
+    )
     deals = {row.key: row.values["company"] for row in await _rows(user_id, "Deals")}
     assert deals == {"Pilot": None, "Annual": None}
     assert await _link_triples(crm["deals"]) == set()
@@ -1071,10 +1319,17 @@ async def test_two_rows_that_link_to_each_other_are_edited_at_once(
     user_id: str, crm: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ):
     lead = SchemaChange(add_fields=[FieldSpec(name="lead", type=LINK, target="Deals")])
-    await db.change_schema(user_id, "Companies", lead, writer=OWNER)
+    await db.change_schema(
+        user_id, "Companies", lead, writer=OWNER, organization_id=ORG
+    )
     pilot = await _deal(user_id, {"deal": "Pilot", "company": "tidewell.com"})
     await db.update_row(
-        user_id, "Companies", {"lead": "Pilot"}, writer=SYNC, key="tidewell.com"
+        user_id,
+        "Companies",
+        {"lead": "Pilot"},
+        writer=SYNC,
+        key="tidewell.com",
+        organization_id=ORG,
     )
     real = db._one
     both_hold_their_row = asyncio.Barrier(2)
@@ -1093,10 +1348,18 @@ async def test_two_rows_that_link_to_each_other_are_edited_at_once(
                 {"name": "Tidewell Ltd"},
                 writer=SYNC,
                 key="tidewell.com",
+                organization_id=ORG,
             )
         ),
         asyncio.create_task(
-            db.update_row(user_id, "Deals", {"stage": "Won"}, writer=SYNC, key="Pilot")
+            db.update_row(
+                user_id,
+                "Deals",
+                {"stage": "Won"},
+                writer=SYNC,
+                key="Pilot",
+                organization_id=ORG,
+            )
         ),
     ]
     try:
@@ -1117,7 +1380,11 @@ async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_n
     await _invoices_with_lines(user_id)
     corrects = FieldSpec(name="corrects", type=LINK, target="Invoices")
     await db.change_schema(
-        user_id, "Lines", SchemaChange(add_fields=[corrects]), writer=OWNER
+        user_id,
+        "Lines",
+        SchemaChange(add_fields=[corrects]),
+        writer=OWNER,
+        organization_id=ORG,
     )
     # Both lines' ids sort after their invoice's, so an id-order lock takes INV-1 first.
     for line, line_id in (("1a", "fffffffe"), ("1b", "ffffffff")):
@@ -1132,11 +1399,20 @@ async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_n
         # A loop no order covers, among the lines; INV-1 still goes after it.
         related = FieldSpec(name="related", type=LINK, target="Lines")
         await db.change_schema(
-            user_id, "Lines", SchemaChange(add_fields=[related]), writer=OWNER
+            user_id,
+            "Lines",
+            SchemaChange(add_fields=[related]),
+            writer=OWNER,
+            organization_id=ORG,
         )
         for line, other in (("1a", "1b"), ("1b", "1a")):
             await db.update_row(
-                user_id, "Lines", {"related": other}, writer=SYNC, key=line
+                user_id,
+                "Lines",
+                {"related": other},
+                writer=SYNC,
+                key=line,
+                organization_id=ORG,
             )
     real_one, real_delete = db._one, links.delete_rows
     deleting: list[asyncio.Task[int]] = []
@@ -1148,7 +1424,12 @@ async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_n
         deleting.append(
             asyncio.create_task(
                 db.delete_rows(
-                    user_id, "Invoices", keys=["INV-1"], with_children=True, writer=SYNC
+                    user_id,
+                    "Invoices",
+                    keys=["INV-1"],
+                    with_children=True,
+                    writer=SYNC,
+                    organization_id=ORG,
                 )
             )
         )
@@ -1166,7 +1447,12 @@ async def test_a_line_linking_to_its_invoice_while_the_invoice_is_deleted_does_n
     monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
     try:
         await db.update_row(
-            user_id, "Lines", {"corrects": "INV-1"}, writer=SYNC, key="1b"
+            user_id,
+            "Lines",
+            {"corrects": "INV-1"},
+            writer=SYNC,
+            key="1b",
+            organization_id=ORG,
         )
         assert await asyncio.wait_for(deleting[0], timeout=10) == 3
     finally:
@@ -1226,7 +1512,9 @@ async def test_a_link_field_renamed_during_a_delete_is_still_cleared(
             )
             await asyncio.wait_for(
                 asyncio.create_task(
-                    db.change_schema(user_id, "Deals", rename, writer=OWNER)
+                    db.change_schema(
+                        user_id, "Deals", rename, writer=OWNER, organization_id=ORG
+                    )
                 ),
                 timeout=10,
             )
@@ -1234,11 +1522,17 @@ async def test_a_link_field_renamed_during_a_delete_is_still_cleared(
 
     monkeypatch.setattr(links, "_links_into", rename_before_the_first_look_returns)
     assert (
-        await db.delete_rows(user_id, "Companies", keys=["tidewell.com"], writer=SYNC)
+        await db.delete_rows(
+            user_id,
+            "Companies",
+            keys=["tidewell.com"],
+            writer=SYNC,
+            organization_id=ORG,
+        )
         == 1
     )
 
-    after = await db.get_row(user_id, "Deals", row_id=deal.id)
+    after = await db.get_row(user_id, "Deals", row_id=deal.id, organization_id=ORG)
     assert after is not None
     assert after.values["account"] is None and "company" not in after.values
 
@@ -1264,6 +1558,7 @@ async def test_an_owned_rows_edit_and_its_parents_delete_do_not_deadlock(
                         keys=["INV-1"],
                         with_children=True,
                         writer=SYNC,
+                        organization_id=ORG,
                     )
                 )
             )
@@ -1273,7 +1568,12 @@ async def test_an_owned_rows_edit_and_its_parents_delete_do_not_deadlock(
     monkeypatch.setattr(db, "_one", delete_while_the_edit_holds_lines)
     try:
         await db.update_row(
-            user_id, "Lines", {"invoice": "INV-2"}, writer=SYNC, key="1b"
+            user_id,
+            "Lines",
+            {"invoice": "INV-2"},
+            writer=SYNC,
+            key="1b",
+            organization_id=ORG,
         )
         assert await asyncio.wait_for(deleting[0], timeout=10) == 2
     finally:
@@ -1302,7 +1602,11 @@ async def test_an_edit_of_a_linking_row_and_its_targets_delete_do_not_deadlock(
             deleting.append(
                 asyncio.create_task(
                     db.delete_rows(
-                        user_id, "Companies", keys=["tidewell.com"], writer=SYNC
+                        user_id,
+                        "Companies",
+                        keys=["tidewell.com"],
+                        writer=SYNC,
+                        organization_id=ORG,
                     )
                 )
             )
@@ -1312,13 +1616,18 @@ async def test_an_edit_of_a_linking_row_and_its_targets_delete_do_not_deadlock(
     monkeypatch.setattr(db, "_one", delete_while_the_edit_holds_deals)
     try:
         await db.update_row(
-            user_id, "Deals", {"stage": "Won"}, writer=SYNC, key="Pilot"
+            user_id,
+            "Deals",
+            {"stage": "Won"},
+            writer=SYNC,
+            key="Pilot",
+            organization_id=ORG,
         )
         assert await asyncio.wait_for(deleting[0], timeout=10) == 1
     finally:
         await _settle(deleting)
 
-    after = await db.get_row(user_id, "Deals", row_id=deal.id)
+    after = await db.get_row(user_id, "Deals", row_id=deal.id, organization_id=ORG)
     assert after is not None
     assert (after.values["company"], after.values["stage"]) == (None, "Won")
 
@@ -1327,7 +1636,12 @@ async def test_two_deletes_whose_rows_link_into_each_other_s_collection_both_fin
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
     await db.create_collection(
-        user_id, "Alpha", [FieldSpec(name="a", type=TEXT)], "a", writer=OWNER
+        user_id,
+        "Alpha",
+        [FieldSpec(name="a", type=TEXT)],
+        "a",
+        writer=OWNER,
+        organization_id=ORG,
     )
     await db.create_collection(
         user_id,
@@ -1338,14 +1652,23 @@ async def test_two_deletes_whose_rows_link_into_each_other_s_collection_both_fin
         ],
         "b",
         writer=OWNER,
+        organization_id=ORG,
     )
     beta = SchemaChange(add_fields=[FieldSpec(name="beta", type=LINK, target="Beta")])
-    await db.change_schema(user_id, "Alpha", beta, writer=OWNER)
-    await db.write_rows(user_id, "Alpha", [{"a": "A1"}, {"a": "A2"}], writer=SYNC)
+    await db.change_schema(user_id, "Alpha", beta, writer=OWNER, organization_id=ORG)
     await db.write_rows(
-        user_id, "Beta", [{"b": "B1", "alpha": "A1"}, {"b": "B2"}], writer=SYNC
+        user_id, "Alpha", [{"a": "A1"}, {"a": "A2"}], writer=SYNC, organization_id=ORG
     )
-    await db.update_row(user_id, "Alpha", {"beta": "B2"}, writer=SYNC, key="A2")
+    await db.write_rows(
+        user_id,
+        "Beta",
+        [{"b": "B1", "alpha": "A1"}, {"b": "B2"}],
+        writer=SYNC,
+        organization_id=ORG,
+    )
+    await db.update_row(
+        user_id, "Alpha", {"beta": "B2"}, writer=SYNC, key="A2", organization_id=ORG
+    )
     real_share, real_delete = links._share_collections, links.delete_rows
     both_hold_their_own = asyncio.Barrier(2)
     shared: list[set[str]] = []
@@ -1368,7 +1691,9 @@ async def test_two_deletes_whose_rows_link_into_each_other_s_collection_both_fin
     monkeypatch.setattr(links, "_share_collections", share_once_both_hold_their_own)
     monkeypatch.setattr(links, "delete_rows", delete_noting_failures)
     deletes = [
-        asyncio.create_task(db.delete_rows(user_id, name, keys=[key], writer=SYNC))
+        asyncio.create_task(
+            db.delete_rows(user_id, name, keys=[key], writer=SYNC, organization_id=ORG)
+        )
         for name, key in (("Alpha", "A1"), ("Beta", "B2"))
     ]
     try:
@@ -1378,8 +1703,8 @@ async def test_two_deletes_whose_rows_link_into_each_other_s_collection_both_fin
 
     (deadlocked,) = failed
     assert isinstance(deadlocked, RawQueryError) and deadlocked.meta["code"] == "40P01"
-    b1 = await db.get_row(user_id, "Beta", key="B1")
-    a2 = await db.get_row(user_id, "Alpha", key="A2")
+    b1 = await db.get_row(user_id, "Beta", key="B1", organization_id=ORG)
+    a2 = await db.get_row(user_id, "Alpha", key="A2", organization_id=ORG)
     assert b1 is not None and a2 is not None
     assert (b1.values["alpha"], a2.values["beta"]) == (None, None)
 
@@ -1389,7 +1714,7 @@ async def test_a_hop_whose_collection_is_gone_is_left_out(
 ):
     deal = await _deal(user_id, {"deal": "Annual plan", "company": "tidewell.com"})
     row = await CollectionRow.prisma().find_unique(where={"id": deal.id})
-    deals = await db._find(user_id, crm["deals"])
+    deals = await db._find(user_id, crm["deals"], organization_id=ORG)
     assert row is not None and deals is not None
     monkeypatch.setattr(links, "collections_by_id", AsyncMock(return_value={}))
 
@@ -1417,6 +1742,7 @@ async def test_a_row_added_for_a_missing_link_keeps_its_key_type(
         [FieldSpec(name="ref", type=key_type)],
         "ref",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.create_collection(
         user_id,
@@ -1427,6 +1753,7 @@ async def test_a_row_added_for_a_missing_link_keeps_its_key_type(
         ],
         "name",
         writer=OWNER,
+        organization_id=ORG,
     )
     write = db.write_rows(
         user_id,
@@ -1434,6 +1761,7 @@ async def test_a_row_added_for_a_missing_link_keeps_its_key_type(
         [{"name": "S1", "target": ref}],
         writer=SYNC,
         create_missing_links=True,
+        organization_id=ORG,
     )
 
     if key_type is FieldType.NUMBER:
@@ -1449,7 +1777,11 @@ async def test_a_row_added_for_a_missing_link_keeps_its_key_type(
 
 async def test_a_link_target_is_found_by_any_spacing_of_its_name(user_id: str):
     leads = await db.create_collection(
-        user_id, "Sales Leads", [FieldSpec(name="lead", type=TEXT)], writer=OWNER
+        user_id,
+        "Sales Leads",
+        [FieldSpec(name="lead", type=TEXT)],
+        writer=OWNER,
+        organization_id=ORG,
     )
     calls = await db.create_collection(
         user_id,
@@ -1459,6 +1791,7 @@ async def test_a_link_target_is_found_by_any_spacing_of_its_name(user_id: str):
             FieldSpec(name="lead", type=LINK, target="Sales   Leads"),
         ],
         writer=OWNER,
+        organization_id=ORG,
     )
     pipeline = await db.create_collection(
         user_id,
@@ -1468,6 +1801,7 @@ async def test_a_link_target_is_found_by_any_spacing_of_its_name(user_id: str):
             FieldSpec(name="next", type=LINK, target="sales  pipeline"),
         ],
         writer=OWNER,
+        organization_id=ORG,
     )
 
     assert {f.name: f.target for f in calls.fields}["lead"] == leads.id
@@ -1477,7 +1811,11 @@ async def test_a_link_target_is_found_by_any_spacing_of_its_name(user_id: str):
 async def test_a_link_field_cant_be_the_title(user_id: str, crm: dict[str, str]):
     with pytest.raises(CollectionError, match="can't be the title"):
         await db.change_schema(
-            user_id, "Deals", SchemaChange(title_field="company"), writer=OWNER
+            user_id,
+            "Deals",
+            SchemaChange(title_field="company"),
+            writer=OWNER,
+            organization_id=ORG,
         )
 
 
@@ -1489,7 +1827,9 @@ async def test_an_owned_row_refusal_crosses_the_rpc_with_its_count(user_id: str)
 
     with pytest.raises(OwnedRowsError) as refused:
         await asyncio.wait_for(
-            client.delete_rows(user_id, "Invoices", keys=["INV-1"], writer=SYNC),
+            client.delete_rows(
+                user_id, "Invoices", keys=["INV-1"], writer=SYNC, organization_id=ORG
+            ),
             timeout=20,
         )
 
@@ -1507,6 +1847,7 @@ async def _invoices_with_lines(user_id: str) -> dict[str, str]:
         [FieldSpec(name="invoice_no", type=TEXT)],
         "invoice_no",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.create_collection(
         user_id,
@@ -1517,12 +1858,14 @@ async def _invoices_with_lines(user_id: str) -> dict[str, str]:
         ],
         "line",
         writer=OWNER,
+        organization_id=ORG,
     )
     added = await db.write_rows(
         user_id,
         "Invoices",
         [{"invoice_no": "INV-1"}, {"invoice_no": "INV-2"}],
         writer=SYNC,
+        organization_id=ORG,
     )
     await db.write_rows(
         user_id,
@@ -1533,6 +1876,7 @@ async def _invoices_with_lines(user_id: str) -> dict[str, str]:
             {"line": "2a", "invoice": "INV-2"},
         ],
         writer=SYNC,
+        organization_id=ORG,
     )
     return {row.key or "": row.id for row in added.rows}
 

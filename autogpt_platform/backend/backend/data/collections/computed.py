@@ -83,7 +83,12 @@ async def plan_for(
     if not any(f.formula for f in fields.fields):
         return []
     scope = await scope_of(
-        tx, user_id, collection.id, collection.name, FieldSet(fields.fields)
+        tx,
+        user_id,
+        collection.id,
+        collection.name,
+        FieldSet(fields.fields),
+        collection.organizationId,
     )
     try:
         return check_formulas(scope)
@@ -93,27 +98,38 @@ async def plan_for(
 
 
 async def scope_of(
-    tx: Any, user_id: str, collection_id: str, name: str, fields: FieldSet
+    tx: Any,
+    user_id: str,
+    collection_id: str,
+    name: str,
+    fields: FieldSet,
+    organization_id: str,
 ) -> Scope:
     """What the collection's formulas can read: its *fields* as they will be,
-    and the owner's other collections as stored."""
-    owned = await Collection.prisma(tx).find_many(where={"userId": user_id})
+    and the owner's other collections in its organization as stored."""
+    owned = await Collection.prisma(tx).find_many(
+        where={"userId": user_id, "organizationId": organization_id}
+    )
     collections = {c.id: (c.name, FieldSet(stored_fields(c.fields))) for c in owned}
     collections[collection_id] = (name, fields)
     return Scope(collection_id, collections)
 
 
-async def lock_for_change(tx: Any, user_id: str, ref: str) -> None:
+async def lock_for_change(
+    tx: Any, user_id: str, ref: str, organization_id: str
+) -> None:
     """Before a schema change to *ref*: it and the collections whose formulas read
     it, locked in id order, so changes to two that read each other take turns."""
     await lock_schema_changes(tx, user_id)
     found = await query_raw_with_schema(
         'SELECT "id" FROM {schema_prefix}"Collection" '
-        'WHERE "userId" = $1 AND ("id" = $2 OR "nameKey" = $3) '
+        'WHERE "userId" = $1 AND "organizationId" = $4 '
+        'AND ("id" = $2 OR "nameKey" = $3) '
         'ORDER BY ("id" = $2) DESC LIMIT 1',
         user_id,
         ref,
         name_key(ref),
+        organization_id,
         client=tx,
     )
     if not found:
@@ -135,19 +151,28 @@ async def lock_schema_changes(tx: Any, user_id: str) -> None:
 
 
 async def check_change(
-    tx: Any, user_id: str, collection_id: str, name: str, fields: FieldSet
+    tx: Any,
+    user_id: str,
+    collection_id: str,
+    name: str,
+    fields: FieldSet,
+    organization_id: str,
 ) -> None:
     """*fields* checked as the collection's next shape: its own formulas, which
     takes each formula field's type and reads from its expression, and the
     formulas of the collections that read it, which must still hold. A reader's
     formula whose type moves with the change is saved with its new type."""
-    check_formulas(await scope_of(tx, user_id, collection_id, name, fields))
+    check_formulas(
+        await scope_of(tx, user_id, collection_id, name, fields, organization_id)
+    )
     for reader in await readers_of(tx, user_id, collection_id):
         if reader.id == collection_id:
             continue
         reading = FieldSet(stored_fields(reader.fields))
         before = _formula_types(reading)
-        scope = await scope_of(tx, user_id, reader.id, reader.name, reading)
+        scope = await scope_of(
+            tx, user_id, reader.id, reader.name, reading, reader.organizationId
+        )
         scope.collections[collection_id] = (name, FieldSet(fields.fields))
         try:
             check_formulas(scope)

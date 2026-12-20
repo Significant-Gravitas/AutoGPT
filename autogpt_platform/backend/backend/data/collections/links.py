@@ -32,10 +32,16 @@ from .titles import collections_by_id, title_field, titles_by_id
 
 
 async def link_field(
-    tx: Any, user_id: str, spec: FieldSpec, *, self_id: str, self_name: str
+    tx: Any,
+    user_id: str,
+    spec: FieldSpec,
+    *,
+    self_id: str,
+    self_name: str,
+    organization_id: str,
 ) -> CollectionField:
     """The field *spec* declares, its link target resolved to a collection of
-    the same owner; a collection may link to itself."""
+    the same owner in the same organization; a collection may link to itself."""
     field = CollectionField(**spec.model_dump(exclude={"target", "many", "owns"}))
     if spec.formula and spec.type is FieldType.LINK:
         raise CollectionError(f"Formula field '{spec.name}' can't be a link")
@@ -53,7 +59,7 @@ async def link_field(
     if wanted == self_id or name_key(wanted) == name_key(self_name):
         target_id = self_id
     else:
-        target = await _collection(tx, user_id, wanted)
+        target = await _collection(tx, user_id, wanted, organization_id)
         if target is None:
             raise CollectionError(
                 f"Link field '{spec.name}': no collection named '{wanted}'"
@@ -83,7 +89,14 @@ async def resolve(
         if refs is None or field.target is None:
             continue
         ids = await _row_ids(
-            tx, locked.userId, field, _as_list(refs), writer, create_missing, cause
+            tx,
+            locked.userId,
+            locked.organizationId,
+            field,
+            _as_list(refs),
+            writer,
+            create_missing,
+            cause,
         )
         if field.owns and row_id is not None:
             await _refuse_ownership_cycle(tx, field, row_id, ids)
@@ -366,6 +379,7 @@ async def search_titles(
 async def _row_ids(
     tx: Any,
     user_id: str,
+    organization_id: str,
     field: CollectionField,
     refs: list[str],
     writer: Writer,
@@ -373,7 +387,7 @@ async def _row_ids(
     cause: RuleCause,
 ) -> list[str]:
     assert field.target is not None
-    target = await _collection(tx, user_id, field.target)
+    target = await _collection(tx, user_id, field.target, organization_id)
     if target is None:
         raise CollectionError(
             f"The collection '{field.name}' links to no longer exists"
@@ -694,12 +708,15 @@ async def _lock_rows(tx: Any, ids: set[str]) -> None:
     )
 
 
-async def _collection(tx: Any, user_id: str, ref: str) -> Collection | None:
-    by_id = await Collection.prisma(tx).find_first(where={"id": ref, "userId": user_id})
+async def _collection(
+    tx: Any, user_id: str, ref: str, organization_id: str
+) -> Collection | None:
+    scope = {"userId": user_id, "organizationId": organization_id}
+    by_id = await Collection.prisma(tx).find_first(where={"id": ref, **scope})
     if by_id is not None:
         return by_id
     return await Collection.prisma(tx).find_first(
-        where={"userId": user_id, "nameKey": name_key(ref)}
+        where={**scope, "nameKey": name_key(ref)}
     )
 
 

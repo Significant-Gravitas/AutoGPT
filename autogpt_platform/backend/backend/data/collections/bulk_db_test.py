@@ -20,6 +20,9 @@ from .model import (
 )
 from .schema import SchemaChange
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SYNC = workflow_writer("graph-ledger-sync")
@@ -45,11 +48,14 @@ async def invoices(server: SpinTestServer) -> tuple[str, str, dict[str, str]]:
         ],
         key_field="invoice",
         writer=OWNER,
+        organization_id=ORG,
     )
     rows = [
         {"invoice": f"INV-{n}", "status": "Open", "amount": 100 * n} for n in (1, 2, 3)
     ]
-    written = await db.write_rows(user.id, created.id, rows, writer=SYNC)
+    written = await db.write_rows(
+        user.id, created.id, rows, writer=SYNC, organization_id=ORG
+    )
     ids = {r.values["invoice"]: r.id for r in written.rows}
     return user.id, created.id, ids
 
@@ -60,10 +66,15 @@ async def test_setting_a_field_on_chosen_rows_leaves_the_others(
     user_id, collection_id, ids = invoices
 
     changed = await db.edit_rows(
-        user_id, collection_id, [ids["INV-1"], ids["INV-3"]], "status", "Paid"
+        user_id,
+        collection_id,
+        [ids["INV-1"], ids["INV-3"]],
+        "status",
+        "Paid",
+        organization_id=ORG,
     )
 
-    page = await db.query_rows(user_id, collection_id, RowQuery())
+    page = await db.query_rows(user_id, collection_id, RowQuery(), organization_id=ORG)
     status = {r.values["invoice"]: r.values["status"] for r in page.rows}
     assert changed == 2
     assert status == {"INV-1": "Paid", "INV-2": "Open", "INV-3": "Paid"}
@@ -78,6 +89,7 @@ async def test_a_time_set_on_chosen_rows_is_read_in_the_owners_zone(
         collection_id,
         SchemaChange(add_fields=[FieldSpec(name="due", type=FieldType.DATE)]),
         writer=OWNER,
+        organization_id=ORG,
     )
     await User.prisma().update(
         where={"id": user_id}, data={"timezone": "America/New_York"}
@@ -85,10 +97,15 @@ async def test_a_time_set_on_chosen_rows_is_read_in_the_owners_zone(
     get_user_by_id.cache_delete(user_id)
 
     await db.edit_rows(
-        user_id, collection_id, [ids["INV-1"]], "due", "2026-11-17T21:00"
+        user_id,
+        collection_id,
+        [ids["INV-1"]],
+        "due",
+        "2026-11-17T21:00",
+        organization_id=ORG,
     )
 
-    page = await db.query_rows(user_id, collection_id, RowQuery())
+    page = await db.query_rows(user_id, collection_id, RowQuery(), organization_id=ORG)
     due = {r.values["invoice"]: r.values.get("due") for r in page.rows}
     assert due["INV-1"] == "2026-11-18T02:00:00Z"
 
@@ -99,7 +116,12 @@ async def test_a_bulk_set_is_the_owners_edit_and_settles_a_held_value(
     user_id, collection_id, ids = invoices
     row = await _row(user_id, collection_id, ids["INV-2"])
     await db.edit_row(
-        user_id, collection_id, row.id, {"amount": 250}, based_on=row.revision
+        user_id,
+        collection_id,
+        row.id,
+        {"amount": 250},
+        based_on=row.revision,
+        organization_id=ORG,
     )
     await db.write_rows(
         user_id,
@@ -107,10 +129,13 @@ async def test_a_bulk_set_is_the_owners_edit_and_settles_a_held_value(
         [{"invoice": "INV-2", "amount": 260}],
         writer=SYNC,
         match_on_key=True,
+        organization_id=ORG,
     )
     assert (await _row(user_id, collection_id, row.id)).pending == {"amount": 260}
 
-    await db.edit_rows(user_id, collection_id, [row.id], "amount", 300)
+    await db.edit_rows(
+        user_id, collection_id, [row.id], "amount", 300, organization_id=ORG
+    )
 
     settled = await _row(user_id, collection_id, row.id)
     assert settled.values["amount"] == 300
@@ -125,10 +150,12 @@ async def test_a_formula_or_the_key_is_not_set_in_bulk(
     user_id, collection_id, ids = invoices
 
     with pytest.raises(CollectionError, match="many rows"):
-        await db.edit_rows(user_id, collection_id, list(ids.values()), field, "X")
+        await db.edit_rows(
+            user_id, collection_id, list(ids.values()), field, "X", organization_id=ORG
+        )
 
 
 async def _row(user_id: str, collection_id: str, row_id: str) -> CollectionRowRecord:
-    found = await db.get_row(user_id, collection_id, row_id=row_id)
+    found = await db.get_row(user_id, collection_id, row_id=row_id, organization_id=ORG)
     assert found is not None
     return found

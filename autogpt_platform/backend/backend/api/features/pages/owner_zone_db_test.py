@@ -11,7 +11,7 @@ from backend.api.features.collections import routes
 from backend.data.collections import db
 from backend.data.collections.model import OWNER, CollectionInfo, FieldSpec, FieldType
 from backend.data.user import get_or_create_user
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in
 
 from .collection_design import (
     CollectionActivitySection,
@@ -25,6 +25,9 @@ from .resolved import PageCollectionTable
 from .row_sources import CollectionRowSource
 from .service import check, resolve_page
 from .sources import PageSources
+
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -46,8 +49,8 @@ async def test_a_page_section_shows_its_date_column_in_the_owners_zone(
     drawn = await resolve_collection(
         0,
         section,
-        CollectionRowSource(info),
-        PageSources(collections={info.id: info}),
+        CollectionRowSource(info, organization_id=ORG),
+        PageSources(collections={info.id: info}, organization_id=ORG),
         user_id,
         date(2026, 11, 17),
         await owner_zone(user_id),
@@ -83,8 +86,12 @@ async def test_a_page_table_and_the_collection_view_carry_the_owners_zone(
         ),
         patch.object(routes, "is_feature_enabled", AsyncMock(return_value=True)),
     ):
-        page = await resolve_page(user_id, design, (await check(user_id, design))[0])
-        view = await routes.get_collection(info.id, user_id=user_id)
+        page = await resolve_page(
+            user_id, design, (await check(user_id, design, organization_id=ORG))[0]
+        )
+        view = await routes.get_collection(
+            info.id, ctx=acting_in(ORG)({"sub": user_id})
+        )
 
     (table,) = page.sections
     assert isinstance(table, PageCollectionTable)
@@ -114,5 +121,6 @@ async def _meetings_in_tokyo() -> tuple[str, CollectionInfo]:
         ],
         key_field="name",
         writer=OWNER,
+        organization_id=ORG,
     )
     return user.id, info

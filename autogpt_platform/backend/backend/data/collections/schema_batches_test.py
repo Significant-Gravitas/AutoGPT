@@ -13,6 +13,9 @@ from . import db, schema
 from .model import OWNER, CollectionError, FieldType, RowQuery, workflow_writer
 from .schema import MAX_TYPE_CHANGES, SchemaChange, TypeChange
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 NUDGE = workflow_writer("graph-nudge")
@@ -36,6 +39,7 @@ async def _weeks(user_id: str, orders: list[str]) -> None:
         "Weekly KPIs",
         [{"week": f"2026-W{n:02d}", "orders": value} for n, value in enumerate(orders)],
         writer=NUDGE,
+        organization_id=ORG,
     )
 
 
@@ -54,10 +58,11 @@ async def test_a_type_change_converts_every_row_across_batches(
         "Weekly KPIs",
         SchemaChange(change_types=[TypeChange(field="orders", type=FieldType.NUMBER)]),
         writer=OWNER,
+        organization_id=ORG,
     )
 
     assert {f.name: f.type for f in converted.fields}["orders"] is FieldType.NUMBER
-    page = await db.query_rows(user_id, "Weekly KPIs", RowQuery())
+    page = await db.query_rows(user_id, "Weekly KPIs", RowQuery(), organization_id=ORG)
     assert sorted(r.values["orders"] for r in page.rows) == [
         4555,
         4633,
@@ -87,9 +92,10 @@ async def test_a_type_change_one_row_refuses_leaves_every_batch_as_it_was(
                 change_types=[TypeChange(field="orders", type=FieldType.NUMBER)]
             ),
             writer=OWNER,
+            organization_id=ORG,
         )
 
-    page = await db.query_rows(user_id, "Weekly KPIs", RowQuery())
+    page = await db.query_rows(user_id, "Weekly KPIs", RowQuery(), organization_id=ORG)
     assert sorted(r.values["orders"] for r in page.rows) == [
         "4633",
         "4701",

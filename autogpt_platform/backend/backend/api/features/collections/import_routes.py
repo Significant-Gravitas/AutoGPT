@@ -22,6 +22,8 @@ from backend.data.collections.model import CollectionError
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
 
+from .access import WriteContext
+
 router = APIRouter(
     prefix="/collections",
     tags=["collections"],
@@ -39,14 +41,16 @@ _IMPORT_BODY_BYTES = MAX_IMPORT_BYTES + MULTIPART_OVERHEAD
 )
 @request_body_limit(_IMPORT_BODY_BYTES)
 async def preview_import(
+    ctx: WriteContext,
     file: Annotated[UploadFile, File()],
     collection_id: Annotated[str | None, Form(max_length=64)] = None,
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> ImportPreview:
     """The file's columns with a guessed type each, and its first rows."""
-    await _flag(user_id)
+    await _flag(ctx.user_id)
     raw = await read_within_size_limit(file, _IMPORT_MB)
-    return await importing.preview(user_id, raw, collection_id)
+    return await importing.preview(
+        ctx.user_id, raw, collection_id, organization_id=ctx.org_id
+    )
 
 
 @router.post(
@@ -56,12 +60,12 @@ async def preview_import(
 )
 @request_body_limit(_IMPORT_BODY_BYTES)
 async def import_csv(
+    ctx: WriteContext,
     file: Annotated[UploadFile, File()],
     settings: Annotated[str, Form(max_length=20_000)],
-    user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> ImportResult:
     """The file's rows written into a new collection or an existing one."""
-    await _flag(user_id)
+    await _flag(ctx.user_id)
     try:
         chosen = ImportSettings.model_validate_json(settings)
     except ValidationError:
@@ -69,7 +73,9 @@ async def import_csv(
             "Those import settings aren't ones the preview gave"
         ) from None
     raw = await read_within_size_limit(file, _IMPORT_MB)
-    return await importing.import_csv(user_id, raw, chosen)
+    return await importing.import_csv(
+        ctx.user_id, raw, chosen, organization_id=ctx.org_id, team_id=ctx.team_id
+    )
 
 
 @router.post(
@@ -77,12 +83,17 @@ async def import_csv(
     operation_id="keep_table_as_collection",
     dependencies=[Depends(enforce_payment_paywall)],
 )
-async def keep_table(
-    body: KeepTable, user_id: str = Security(autogpt_auth_lib.get_user_id)
-) -> ImportResult:
+async def keep_table(body: KeepTable, ctx: WriteContext) -> ImportResult:
     """A table Otto showed, kept as a new collection."""
-    await _flag(user_id)
-    return await importing.keep_table(user_id, body.name, body.columns, body.rows)
+    await _flag(ctx.user_id)
+    return await importing.keep_table(
+        ctx.user_id,
+        body.name,
+        body.columns,
+        body.rows,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+    )
 
 
 async def _flag(user_id: str) -> None:

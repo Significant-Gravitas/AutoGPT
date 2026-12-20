@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 
@@ -33,7 +34,7 @@ from backend.data.collections.model import (
 )
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, acting_in, join_org
 
 from . import routes
 
@@ -76,6 +77,7 @@ async def desk(server: SpinTestServer) -> dict[str, str]:
         ],
         key_field="keyword",
         writer=OWNER,
+        organization_id=await _org(user_id),
     )
     await collections_db.write_rows(
         user_id,
@@ -97,6 +99,7 @@ async def desk(server: SpinTestServer) -> dict[str, str]:
             },
         ],
         writer=workflow_writer(graph.id),
+        organization_id=await _org(user_id),
     )
     return {
         "user_id": user_id,
@@ -124,7 +127,9 @@ def _design(desk: dict[str, str], *sections: dict[str, Any]) -> PageDesign:
 
 async def _resolve(desk: dict[str, str], design: PageDesign):
     with patch(SOURCES_FLAG, AsyncMock(return_value=True)):
-        sources, problems = await check(desk["user_id"], design)
+        sources, problems = await check(
+            desk["user_id"], design, organization_id=await _org(desk["user_id"])
+        )
         return await resolve_page(desk["user_id"], design, sources), problems
 
 
@@ -259,6 +264,7 @@ async def test_a_board_cards_and_a_chart_say_whose_names_they_show(desk, by_work
             FieldSpec(name="photo", type=FieldType.FILE),
         ],
         writer=workflow_writer(desk["graph"]) if by_workflow else OWNER,
+        organization_id=await _org(desk["user_id"]),
     )
     source = {"type": "collection", "id": made.id}
 
@@ -310,6 +316,7 @@ async def test_a_chart_draws_its_latest_50_groups_and_clips_a_long_label(desk):
         desk["collection"],
         [*days, {"keyword": "held up", "status": long_status}],
         writer="otto",
+        organization_id=await _org(desk["user_id"]),
     )
     source = {"type": "collection", "id": desk["collection"]}
 
@@ -459,7 +466,7 @@ async def test_a_field_name_that_reads_as_a_formula_is_inert_in_the_export():
     )
 
     # The header is the export's first chunk, written before any row is read.
-    pages = routes.csv_pages("user-1", info)
+    pages = routes.csv_pages("user-1", info, organization_id="org-1")
     header = next(csv.reader(io.StringIO(await anext(pages))))
     await pages.aclose()
 
@@ -473,6 +480,7 @@ async def test_the_export_is_every_row_with_formulas_made_inert(desk):
         desk["collection"],
         [{"keyword": '=HYPERLINK("x")', "volume": -40, "status": "New"}],
         writer="otto",
+        organization_id=await _org(user_id),
     )
     app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
     app.include_router(routes.router, prefix="/api")
@@ -482,6 +490,7 @@ async def test_the_export_is_every_row_with_formulas_made_inert(desk):
         "role": "user",
         "email": "jonas@example.com",
     }
+    app.dependency_overrides[get_request_context] = acting_in()
 
     with patch.object(routes, "is_feature_enabled", AsyncMock(return_value=True)):
         async with AsyncClient(
@@ -507,3 +516,11 @@ async def test_the_export_is_every_row_with_formulas_made_inert(desk):
         "attachment; filename*=UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.csv"
     )
     assert theirs.status_code == 404
+
+
+async def _org(user_id: str) -> str:
+    """The org ``test_create_graph`` files the user's workflows in, which the
+    user's requests, chats and runs here act in too."""
+    organization_id = f"test-org-{user_id}"
+    await join_org(user_id, organization_id)
+    return organization_id

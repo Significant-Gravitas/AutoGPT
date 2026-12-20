@@ -47,24 +47,36 @@ class PageListItem(BaseModel):
     updated_at: datetime
 
 
-async def list_pages(user_id: str) -> list[PageListItem]:
-    records = await pages_db().list_pages(user_id)
+async def list_pages(user_id: str, *, organization_id: str) -> list[PageListItem]:
+    records = await pages_db().list_pages(user_id, organization_id=organization_id)
     return [_list_item(record) for record in records]
 
 
 async def read_page(
-    user_id: str, page_id: str, *, run_ids: Sequence[str] = ()
+    user_id: str,
+    page_id: str,
+    *,
+    organization_id: str,
+    run_ids: Sequence[str] = (),
 ) -> ResolvedPage:
-    record = await pages_db().get_page(user_id, page_id)
+    record = await pages_db().get_page(
+        user_id, page_id, organization_id=organization_id
+    )
     if record is None:
         raise NotFoundError(f"Page #{page_id} not found")
     return await resolve_record(user_id, record, run_ids=run_ids)
 
 
 async def read_pinned_page(
-    user_id: str, library_agent_id: str, *, run_ids: Sequence[str] = ()
+    user_id: str,
+    library_agent_id: str,
+    *,
+    organization_id: str,
+    run_ids: Sequence[str] = (),
 ) -> ResolvedPage:
-    record = await pages_db().get_pinned_page(user_id, library_agent_id)
+    record = await pages_db().get_pinned_page(
+        user_id, library_agent_id, organization_id=organization_id
+    )
     if record is None:
         raise NotFoundError(f"No page is pinned to library agent #{library_agent_id}")
     return await resolve_record(user_id, record, run_ids=run_ids)
@@ -74,7 +86,9 @@ async def resolve_record(
     user_id: str, record: PageRecord, *, run_ids: Sequence[str] = ()
 ) -> ResolvedPage:
     design = stored_design(record)
-    sources = await load_sources(user_id, design)
+    sources = await load_sources(
+        user_id, design, organization_id=record.organization_id
+    )
     return await resolve_page(
         user_id,
         design,
@@ -96,12 +110,19 @@ def stored_design(record: PageRecord) -> PageDesign:
 
 
 async def check(
-    user_id: str, design: PageDesign, *, pin_to: str | None = None
+    user_id: str,
+    design: PageDesign,
+    *,
+    organization_id: str,
+    pin_to: str | None = None,
 ) -> tuple[PageSources, list[DesignProblem]]:
     """The design's sources for *user_id*, and every way it fails them; a
     source that could not be read is a problem here, since a save trusts it."""
     sources = await load_sources(
-        user_id, design, extra_workflows=[pin_to] if pin_to else []
+        user_id,
+        design,
+        organization_id=organization_id,
+        extra_workflows=[pin_to] if pin_to else [],
     )
     problems = check_design(design, sources)
     if (
@@ -138,9 +159,14 @@ def dated(design: PageDesign) -> PageDesign:
 
 
 async def remove_section(
-    user_id: str, page_id: str, index: int, *, based_on: int | None = None
+    user_id: str,
+    page_id: str,
+    index: int,
+    *,
+    based_on: int | None = None,
+    organization_id: str,
 ) -> ResolvedPage:
-    record, design = await _stored(user_id, page_id, based_on)
+    record, design = await _stored(user_id, page_id, organization_id, based_on)
     if not 0 <= index < len(design.sections):
         raise NotFoundError(f"This page has no section {index}")
     if len(design.sections) == 1:
@@ -152,24 +178,34 @@ async def remove_section(
 
 
 async def add_section(
-    user_id: str, page_id: str | None, title: str, section: CollectionSection
+    user_id: str,
+    page_id: str | None,
+    title: str,
+    section: CollectionSection,
+    *,
+    organization_id: str,
+    team_id: str | None = None,
 ) -> ResolvedPage:
     """*section* added at the end of the page, or as a new page's only one."""
     if page_id is None:
         design = PageDesign(title=title, sections=[section])
-        await _refuse_problems(user_id, design)
+        await _refuse_problems(user_id, design, organization_id)
         created = await pages_db().create_page(
-            user_id, design.title, design.model_dump(mode="json", exclude_none=True)
+            user_id,
+            design.title,
+            design.model_dump(mode="json", exclude_none=True),
+            organization_id=organization_id,
+            team_id=team_id,
         )
         return await resolve_record(user_id, created)
-    record, stored = await _stored(user_id, page_id)
+    record, stored = await _stored(user_id, page_id, organization_id)
     grown = PageDesign.model_validate(
         {
             **stored.model_dump(),
             "sections": [*stored.model_dump()["sections"], section.model_dump()],
         }
     )
-    await _refuse_problems(user_id, grown)
+    await _refuse_problems(user_id, grown, organization_id)
     return await _save_edit(user_id, record, grown)
 
 
@@ -212,11 +248,12 @@ async def edit_page(
     user_id: str,
     page_id: str,
     *,
+    organization_id: str,
     title: str | None = None,
     order: list[int] | None = None,
     based_on: int | None = None,
 ) -> ResolvedPage:
-    record, design = await _stored(user_id, page_id, based_on)
+    record, design = await _stored(user_id, page_id, organization_id, based_on)
     if order is not None:
         if sorted(order) != list(range(len(design.sections))):
             raise ValueError("The new order must list every section once")
@@ -229,9 +266,11 @@ async def edit_page(
 
 
 async def _stored(
-    user_id: str, page_id: str, based_on: int | None = None
+    user_id: str, page_id: str, organization_id: str, based_on: int | None = None
 ) -> tuple[PageRecord, PageDesign]:
-    record = await pages_db().get_page(user_id, page_id)
+    record = await pages_db().get_page(
+        user_id, page_id, organization_id=organization_id
+    )
     if record is None:
         raise NotFoundError(f"Page #{page_id} not found")
     # An index or an order names a section only in the revision it was read from.
@@ -242,8 +281,10 @@ async def _stored(
     return record, stored_design(record)
 
 
-async def _refuse_problems(user_id: str, design: PageDesign) -> None:
-    _, problems = await check(user_id, design)
+async def _refuse_problems(
+    user_id: str, design: PageDesign, organization_id: str
+) -> None:
+    _, problems = await check(user_id, design, organization_id=organization_id)
     if problems:
         raise ValueError(f"This can't go on the page: {problems[0].message}")
 
@@ -257,6 +298,7 @@ async def _save_edit(
         design.title,
         design.model_dump(mode="json", exclude_none=True),
         based_on=record.revision,
+        organization_id=record.organization_id,
     )
     return await resolve_record(user_id, saved)
 

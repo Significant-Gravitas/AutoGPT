@@ -21,6 +21,9 @@ from .model import (
     workflow_writer,
 )
 
+# The organization every collection and page here is made in.
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SYNC = workflow_writer("graph-ledger-sync")
@@ -42,6 +45,7 @@ async def invoices(server: SpinTestServer) -> tuple[str, str]:
         [FieldSpec(name="invoice", type=FieldType.TEXT)],
         key_field="invoice",
         writer=OWNER,
+        organization_id=ORG,
     )
     for invoice, writer in [
         ("INV-1", OWNER),
@@ -50,7 +54,13 @@ async def invoices(server: SpinTestServer) -> tuple[str, str]:
         ("INV-4", FEMKE),
         ("INV-5", workflow_writer("graph-month-end")),
     ]:
-        await db.write_rows(user.id, created.id, [{"invoice": invoice}], writer=writer)
+        await db.write_rows(
+            user.id,
+            created.id,
+            [{"invoice": invoice}],
+            writer=writer,
+            organization_id=ORG,
+        )
     return user.id, created.id
 
 
@@ -74,6 +84,7 @@ async def test_rows_are_found_by_who_wrote_them_last(
         user_id,
         collection_id,
         RowQuery(conditions=[Condition(field=WRITTEN_BY, op=op, value=writer)]),
+        organization_id=ORG,
     )
 
     assert {r.values["invoice"] for r in found.rows} == expected
@@ -90,4 +101,5 @@ async def test_written_by_takes_only_is_and_is_not(invoices: tuple[str, str]) ->
             RowQuery(
                 conditions=[Condition(field=WRITTEN_BY, op="contains", value="ot")]
             ),
+            organization_id=ORG,
         )

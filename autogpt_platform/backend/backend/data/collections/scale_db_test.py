@@ -18,6 +18,9 @@ from prisma.models import Collection, User
 
 from backend.api.features.collections.routes import csv_pages
 from backend.copilot.tools import collections_tool
+
+# The organization every collection and page here is made in.
+from backend.data.collections.tenancy import Tenancy
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.db_errors import sqlstate_of
 from backend.data.user import get_or_create_user
@@ -41,6 +44,8 @@ from .model import (
 from .query import Params, where_clause
 from .recompute_claim_test import DEADLOCK, TIMED_OUT, _failed
 
+ORG = "org-pages-test"
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SYNC = workflow_writer("graph-ticket-sync")
@@ -63,7 +68,9 @@ async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
     user_id: str, monkeypatch: pytest.MonkeyPatch
 ):
     collection_id = await _tickets(user_id, 12)
-    page = await db.query_rows(user_id, collection_id, RowQuery(limit=12))
+    page = await db.query_rows(
+        user_id, collection_id, RowQuery(limit=12), organization_id=ORG
+    )
     doomed = [row.id for row in page.rows]
     # Two writers, an add and a delete, open their transactions together; the
     # pool may hold the rest back until one finishes.
@@ -82,7 +89,9 @@ async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
     # A TaskGroup cancels and awaits the other writers when one fails.
     async with asyncio.timeout(60), asyncio.TaskGroup() as group:
         group.create_task(
-            db.delete_rows(user_id, "Tickets", row_ids=doomed[:4], writer=SYNC)
+            db.delete_rows(
+                user_id, "Tickets", row_ids=doomed[:4], writer=SYNC, organization_id=ORG
+            )
         )
         for batch in range(3):
             group.create_task(
@@ -91,16 +100,23 @@ async def test_the_stored_count_stays_true_under_concurrent_adds_and_deletes(
                     "Tickets",
                     [{"ticket": f"N-{batch}-{n}"} for n in range(5)],
                     writer=SYNC,
+                    organization_id=ORG,
                 )
             )
         group.create_task(
-            db.delete_rows(user_id, "Tickets", row_ids=doomed[4:7], writer=SYNC)
+            db.delete_rows(
+                user_id,
+                "Tickets",
+                row_ids=doomed[4:7],
+                writer=SYNC,
+                organization_id=ORG,
+            )
         )
 
     assert await _real_count(collection_id) == (12 + 15 - 7, 12 + 15 - 7)
-    listed = await db.get_collection(user_id, collection_id)
+    listed = await db.get_collection(user_id, collection_id, organization_id=ORG)
     assert listed is not None and listed.row_count == 20
-    await db.delete_collection(user_id, collection_id)
+    await db.delete_collection(user_id, collection_id, organization_id=ORG)
     assert await Collection.prisma().find_unique(where={"id": collection_id}) is None
 
 
@@ -114,13 +130,14 @@ async def test_two_writes_adding_rows_to_each_others_link_targets_both_land(
             [FieldSpec(name="key", type=FieldType.TEXT)],
             "key",
             writer=OWNER,
+            organization_id=ORG,
         )
     company = FieldSpec(name="company", type=FieldType.LINK, target="Companies")
     person = FieldSpec(name="person", type=FieldType.LINK, target="People")
     for name, fields in (("Deals", [company, person]), ("Leads", [person, company])):
         title = FieldSpec(name="title", type=FieldType.TEXT)
         await db.create_collection(
-            user_id, name, [title, *fields], "title", writer=OWNER
+            user_id, name, [title, *fields], "title", writer=OWNER, organization_id=ORG
         )
     # Each write adds the row its first link misses, then waits for the other's.
     barrier = asyncio.Barrier(2)
@@ -144,12 +161,17 @@ async def test_two_writes_adding_rows_to_each_others_link_targets_both_land(
         for name, row in rows.items():
             group.create_task(
                 db.write_rows(
-                    user_id, name, [row], writer=SYNC, create_missing_links=True
+                    user_id,
+                    name,
+                    [row],
+                    writer=SYNC,
+                    create_missing_links=True,
+                    organization_id=ORG,
                 )
             )
 
     for name in ("Companies", "People"):
-        listed = await db.get_collection(user_id, name)
+        listed = await db.get_collection(user_id, name, organization_id=ORG)
         assert listed is not None
         assert await _real_count(listed.id) == (2, 2)
 
@@ -167,13 +189,17 @@ async def test_two_writes_adding_rows_to_one_full_link_target_take_turns(
 ):
     monkeypatch.setattr(limits, "MAX_ROWS", 2)
     key = [FieldSpec(name="key", type=FieldType.TEXT)]
-    await db.create_collection(user_id, "Companies", key, "key", writer=OWNER)
-    await db.write_rows(user_id, "Companies", [{"key": "oko.studio"}], writer=SYNC)
+    await db.create_collection(
+        user_id, "Companies", key, "key", writer=OWNER, organization_id=ORG
+    )
+    await db.write_rows(
+        user_id, "Companies", [{"key": "oko.studio"}], writer=SYNC, organization_id=ORG
+    )
     company = FieldSpec(name="company", type=FieldType.LINK, target="Companies")
     title = FieldSpec(name="title", type=FieldType.TEXT)
     for name in ("Deals", "Leads"):
         await db.create_collection(
-            user_id, name, [title, company], "title", writer=OWNER
+            user_id, name, [title, company], "title", writer=OWNER, organization_id=ORG
         )
     # Each add has read Companies' count; the first waits there for the other.
     barrier, passed = asyncio.Barrier(2), []
@@ -200,7 +226,12 @@ async def test_two_writes_adding_rows_to_one_full_link_target_take_turns(
     async def write(name: str, row: dict[str, Any]) -> CollectionError | None:
         try:
             await db.write_rows(
-                user_id, name, [row], writer=SYNC, create_missing_links=True
+                user_id,
+                name,
+                [row],
+                writer=SYNC,
+                create_missing_links=True,
+                organization_id=ORG,
             )
         except CollectionError as e:
             return e
@@ -216,7 +247,7 @@ async def test_two_writes_adding_rows_to_one_full_link_target_take_turns(
     refused = [str(e) for t in tasks if (e := t.result())]
     assert len(refused) == refusals
     assert all("most rows a collection takes" in e for e in refused)
-    companies = await db.get_collection(user_id, "Companies")
+    companies = await db.get_collection(user_id, "Companies", organization_id=ORG)
     assert companies is not None and await _real_count(companies.id) == (2, 2)
 
 
@@ -245,7 +276,11 @@ async def test_a_write_tries_again_only_after_a_deadlock_and_at_most_three_times
 ):
     """*faults* fails the write's tries in turn, after each has added its row."""
     created = await db.create_collection(
-        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)], writer=OWNER
+        user_id,
+        "Notes",
+        [FieldSpec(name="note", type=FieldType.TEXT)],
+        writer=OWNER,
+        organization_id=ORG,
     )
     store = db._store_fields
     stored = 0
@@ -261,11 +296,13 @@ async def test_a_write_tries_again_only_after_a_deadlock_and_at_most_three_times
     monkeypatch.setattr(db, "_store_fields", failing)
 
     with pytest.raises(RawQueryError) if failed else nullcontext() as stopped:
-        await db.write_rows(user_id, "Notes", [{"note": "Call Ana"}], writer=SYNC)
+        await db.write_rows(
+            user_id, "Notes", [{"note": "Call Ana"}], writer=SYNC, organization_id=ORG
+        )
 
     assert (sqlstate_of(stopped.value) if stopped else None) == failed
     assert stored == tries
-    page = await db.query_rows(user_id, created.id, RowQuery())
+    page = await db.query_rows(user_id, created.id, RowQuery(), organization_id=ORG)
     assert [r.values["note"] for r in page.rows] == ([] if failed else ["Call Ana"])
     gave_up = [
         r.__dict__.get("tries")
@@ -287,6 +324,7 @@ async def _tickets(user_id: str, count: int) -> str:
         ],
         key_field="ticket",
         writer=OWNER,
+        organization_id=ORG,
     )
     rows: list[dict[str, Any]] = []
     for n in range(count):
@@ -300,7 +338,7 @@ async def _tickets(user_id: str, count: int) -> str:
         if n % 4:
             row["points"] = n % 7
         rows.append(row)
-    await db.write_rows(user_id, "Tickets", rows, writer=SYNC)
+    await db.write_rows(user_id, "Tickets", rows, writer=SYNC, organization_id=ORG)
     return created.id
 
 
@@ -377,7 +415,10 @@ async def _old_ids(collection_id: str, user_id: str, sql: str, *args: Any) -> se
 
 async def _new_ids(user_id: str, collection_id: str, query: RowQuery) -> set[str]:
     page = await db.query_rows(
-        user_id, collection_id, query.model_copy(update={"limit": 200})
+        user_id,
+        collection_id,
+        query.model_copy(update={"limit": 200}),
+        organization_id=ORG,
     )
     return {row.id for row in page.rows}
 
@@ -394,14 +435,19 @@ async def test_a_cursor_visits_every_row_once_while_rows_are_added(
     before = {
         row.id
         for row in (
-            await db.query_rows(user_id, collection_id, RowQuery(limit=200))
+            await db.query_rows(
+                user_id, collection_id, RowQuery(limit=200), organization_id=ORG
+            )
         ).rows
     }
     seen: list[str] = []
     cursor: str | None = None
     for turn in range(10):
         page = await db.query_rows(
-            user_id, collection_id, RowQuery(sort=sort, limit=50, cursor=cursor)
+            user_id,
+            collection_id,
+            RowQuery(sort=sort, limit=50, cursor=cursor),
+            organization_id=ORG,
         )
         seen += [row.id for row in page.rows]
         await db.write_rows(
@@ -409,6 +455,7 @@ async def test_a_cursor_visits_every_row_once_while_rows_are_added(
             "Tickets",
             [{"ticket": f"late-{turn}-{n}", "points": n} for n in range(3)],
             writer=SYNC,
+            organization_id=ORG,
         )
         cursor = page.next_cursor
         if cursor is None:
@@ -422,12 +469,20 @@ async def test_text_sorts_by_its_first_200_characters_then_newest_first(
     user_id: str,
 ):
     created = await db.create_collection(
-        user_id, "Notes", [FieldSpec(name="note", type=FieldType.TEXT)], writer=OWNER
+        user_id,
+        "Notes",
+        [FieldSpec(name="note", type=FieldType.TEXT)],
+        writer=OWNER,
+        organization_id=ORG,
     )
     # Four UTF-8 bytes a character: the cursor passes the old 1,024-character limit.
     shared = "🦊" * SORT_PREFIX_CHARS
-    older = await db.write_rows(user_id, "Notes", [{"note": shared + "a"}], writer=SYNC)
-    await db.write_rows(user_id, "Notes", [{"note": shared + "b"}], writer=SYNC)
+    older = await db.write_rows(
+        user_id, "Notes", [{"note": shared + "a"}], writer=SYNC, organization_id=ORG
+    )
+    await db.write_rows(
+        user_id, "Notes", [{"note": shared + "b"}], writer=SYNC, organization_id=ORG
+    )
     await query_raw_with_schema(
         'UPDATE {schema_prefix}"CollectionRow" SET "createdAt" = '
         '"createdAt" - make_interval(mins => 1) WHERE "id" = $1 RETURNING "id"',
@@ -435,10 +490,15 @@ async def test_text_sorts_by_its_first_200_characters_then_newest_first(
     )
 
     by_note = Sort(field="note")
-    first = await db.query_rows(user_id, created.id, RowQuery(sort=by_note, limit=1))
+    first = await db.query_rows(
+        user_id, created.id, RowQuery(sort=by_note, limit=1), organization_id=ORG
+    )
     assert first.next_cursor is not None
     rest = await db.query_rows(
-        user_id, created.id, RowQuery(sort=by_note, limit=1, cursor=first.next_cursor)
+        user_id,
+        created.id,
+        RowQuery(sort=by_note, limit=1, cursor=first.next_cursor),
+        organization_id=ORG,
     )
 
     assert [r.values["note"][-1] for r in first.rows + rest.rows] == ["b", "a"]
@@ -446,7 +506,9 @@ async def test_text_sorts_by_its_first_200_characters_then_newest_first(
 
 async def test_a_cursor_from_another_order_is_refused(user_id: str):
     collection_id = await _tickets(user_id, 60)
-    page = await db.query_rows(user_id, collection_id, RowQuery(limit=50))
+    page = await db.query_rows(
+        user_id, collection_id, RowQuery(limit=50), organization_id=ORG
+    )
     assert page.next_cursor is not None
 
     with pytest.raises(db.CollectionError, match="another sort order"):
@@ -454,9 +516,12 @@ async def test_a_cursor_from_another_order_is_refused(user_id: str):
             user_id,
             collection_id,
             RowQuery(sort=Sort(field="points"), cursor=page.next_cursor),
+            organization_id=ORG,
         )
     with pytest.raises(db.CollectionError, match="isn't one this list gave"):
-        await db.query_rows(user_id, collection_id, RowQuery(cursor="not-a-cursor"))
+        await db.query_rows(
+            user_id, collection_id, RowQuery(cursor="not-a-cursor"), organization_id=ORG
+        )
 
 
 @pytest.mark.parametrize(
@@ -479,6 +544,7 @@ async def test_a_later_page_reads_today_as_its_first_page_did(
         ],
         key_field="chore",
         writer=OWNER,
+        organization_id=ORG,
     )
     await db.write_rows(
         user_id,
@@ -486,6 +552,7 @@ async def test_a_later_page_reads_today_as_its_first_page_did(
         [{"chore": f"C-{n}", "due": "2031-03-04"} for n in range(3)]
         + [{"chore": f"N-{n}", "due": "2031-03-05"} for n in range(3)],
         writer=SYNC,
+        organization_id=ORG,
     )
     due_today = [Condition(field="due", op="today")]
 
@@ -496,6 +563,7 @@ async def test_a_later_page_reads_today_as_its_first_page_did(
         user_id,
         created.id,
         RowQuery(conditions=due_today, today=asked, limit=2),
+        organization_id=ORG,
     )
     # 23:59 in Tokyo on the 4th for the first page, 00:01 on the 5th for the next.
     monkeypatch.setattr(_Clock, "at", datetime(2031, 3, 4, 15, 1, tzinfo=UTC))
@@ -503,6 +571,7 @@ async def test_a_later_page_reads_today_as_its_first_page_did(
         user_id,
         created.id,
         RowQuery(conditions=due_today, cursor=first.next_cursor, limit=2),
+        organization_id=ORG,
     )
 
     assert first.next_cursor is not None
@@ -520,7 +589,7 @@ class _Clock(datetime):
 
 async def test_the_gin_index_serves_a_status_filter(user_id: str):
     collection_id = await _tickets(user_id, 30)
-    listed = await db.get_collection(user_id, collection_id)
+    listed = await db.get_collection(user_id, collection_id, organization_id=ORG)
     assert listed is not None
     params = Params(user_id, collection_id)
     where = where_clause(
@@ -546,19 +615,35 @@ async def test_the_gin_index_serves_a_status_filter(user_id: str):
 
 async def test_the_waiting_count_reads_only_the_rows_holding_a_value(user_id: str):
     collection_id = await _tickets(user_id, 30)
-    page = await db.query_rows(user_id, collection_id, RowQuery(limit=1))
+    page = await db.query_rows(
+        user_id, collection_id, RowQuery(limit=1), organization_id=ORG
+    )
     (first,) = page.rows
     await db.edit_row(
-        user_id, collection_id, first.id, {"points": 7}, based_on=first.revision
+        user_id,
+        collection_id,
+        first.id,
+        {"points": 7},
+        based_on=first.revision,
+        organization_id=ORG,
     )
-    await db.update_row(user_id, "Tickets", {"points": 8}, writer=SYNC, row_id=first.id)
+    await db.update_row(
+        user_id,
+        "Tickets",
+        {"points": 8},
+        writer=SYNC,
+        row_id=first.id,
+        organization_id=ORG,
+    )
 
     async with transaction() as tx:
         await tx.execute_raw("SET LOCAL enable_seqscan = off")
         plan = await query_raw_with_schema(
             "EXPLAIN " + db.WAITING_SQL, collection_id, user_id, client=tx
         )
-    whole = await db.query_rows(user_id, collection_id, RowQuery(limit=1))
+    whole = await db.query_rows(
+        user_id, collection_id, RowQuery(limit=1), organization_id=ORG
+    )
 
     assert any(
         "CollectionRow_collectionId_held_idx" in line["QUERY PLAN"] for line in plan
@@ -568,10 +653,10 @@ async def test_the_waiting_count_reads_only_the_rows_holding_a_value(user_id: st
 
 async def test_the_export_streams_every_row_a_page_at_a_time(user_id: str):
     collection_id = await _tickets(user_id, 450)
-    listed = await db.get_collection(user_id, collection_id)
+    listed = await db.get_collection(user_id, collection_id, organization_id=ORG)
     assert listed is not None
 
-    chunks = [chunk async for chunk in csv_pages(user_id, listed)]
+    chunks = [chunk async for chunk in csv_pages(user_id, listed, organization_id=ORG)]
 
     lines = "".join(chunks).splitlines()
     assert len(chunks) == 1 + 3
@@ -599,12 +684,19 @@ async def test_summarize_counts_and_groups_without_paging(user_id: str):
         },
         "",
         "session",
+        Tenancy(organization_id=ORG),
     )
-    grouped = await collections_tool._summarize(user_id, args, "", "session")
+    grouped = await collections_tool._summarize(
+        user_id, args, "", "session", Tenancy(organization_id=ORG)
+    )
 
     assert getattr(total, "value") == len([n for n in range(70) if n % 3 == 1])
     assert getattr(grouped, "groups") == await db.group_rows(
-        user_id, "Tickets", "status", Aggregate(op="sum", field="points")
+        user_id,
+        "Tickets",
+        "status",
+        Aggregate(op="sum", field="points"),
+        organization_id=ORG,
     )
     assert getattr(grouped, "groups")
 
@@ -618,6 +710,7 @@ async def test_a_summary_cut_at_the_group_limit_says_so(user_id: str):
             FieldSpec(name="day", type=FieldType.DATE),
         ],
         writer=OWNER,
+        organization_id=ORG,
     )
     first = date(2031, 1, 1)
     await db.write_rows(
@@ -628,13 +721,16 @@ async def test_a_summary_cut_at_the_group_limit_says_so(user_id: str):
             for n in range(MAX_GROUPS + 1)
         ],
         writer=SYNC,
+        organization_id=ORG,
     )
     args = {
         "collection": "Visits",
         "find": {"op": "count", "group_by": "day", "bucket": "day"},
     }
 
-    summary = await collections_tool._summarize(user_id, args, "", "session")
+    summary = await collections_tool._summarize(
+        user_id, args, "", "session", Tenancy(organization_id=ORG)
+    )
 
     groups, message = getattr(summary, "groups"), getattr(summary, "message")
     assert len(groups) == MAX_GROUPS
