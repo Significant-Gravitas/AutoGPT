@@ -20,6 +20,7 @@ from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.tools import skills
 from backend.data import skill_versions
 from backend.data.db import prisma
+from backend.data.skill_capacity import SkillNameTakenError
 from backend.data.skill_learning import owner_key_for, upsert_source_revision
 from backend.data.workspace import get_or_create_workspace
 from backend.util.exceptions import (
@@ -158,9 +159,10 @@ async def test_same_template_hires_and_rehires_are_independent(organizations, mo
 
 @pytest.mark.xfail(
     strict=True,
-    raises=UniqueViolationError,
-    reason="An old key, one per person from before organizations, stays until "
-    "data step 3 drops it (data_steps/20261219150000_data_step_3).",
+    raises=SkillNameTakenError,
+    reason="A skill name in two teams of one workspace is refused until data "
+    "step 3 drops the key one per workspace path "
+    "(data_steps/20261219150000_data_step_3).",
 )
 async def test_skills_package_cache_history_and_delete_are_org_scoped(organizations):
     user, (personal, denton, reviewer) = organizations
@@ -290,9 +292,14 @@ async def test_legacy_packages_and_history_stay_in_original_personal_org(organiz
         )
         # Back on wherever it is (data step 4 adds it).
         assert all(row["tgenabled"] == "O" for row in trigger)
+        # As it was written: its organization from fill_skill_row_organization
+        # (20261219125900), its key not prefixed.
         untouched = await prisma.skillhead.find_first(where={"userId": bystander.id})
         assert untouched is not None
-        assert (untouched.organizationId, untouched.ownerKey) == (None, "personal")
+        assert (untouched.organizationId, untouched.ownerKey) == (
+            bystander_org.id,
+            "personal",
+        )
     finally:
         await prisma.user.delete(where={"id": bystander.id})
         await prisma.organization.delete_many(where={"slug": bystander_org_slug})
@@ -363,9 +370,10 @@ def _top_level(sql: str) -> str:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=UniqueViolationError,
-    reason="An old key, one per person from before organizations, stays until "
-    "data step 3 drops it (data_steps/20261219150000_data_step_3).",
+    raises=SkillNameTakenError,
+    reason="A skill name in two teams of one workspace is refused until data "
+    "step 3 drops the key one per workspace path "
+    "(data_steps/20261219150000_data_step_3).",
 )
 async def test_learning_selection_and_owner_actions_stay_in_saved_org(organizations):
     user, (personal, denton, _) = organizations
