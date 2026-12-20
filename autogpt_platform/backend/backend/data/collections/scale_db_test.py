@@ -191,7 +191,9 @@ async def test_two_writes_adding_rows_to_one_full_link_target_take_turns(
         links,
         "limits",
         SimpleNamespace(
-            user_rows=counted_then_wait, refuse_when_full=limits.refuse_when_full
+            user_rows=counted_then_wait,
+            refuse_when_full=limits.refuse_when_full,
+            held=limits.held,
         ),
     )
 

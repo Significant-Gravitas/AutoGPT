@@ -41,6 +41,25 @@ def decode(cursor: str, order: str | None) -> Mark:
     return mark
 
 
+class TimeMark(BaseModel):
+    """Where a newest-first list by time ended: a history's or the deleted rows'."""
+
+    at: datetime
+    id: str
+
+
+def encode_time(at: datetime, item_id: str) -> str:
+    mark = TimeMark(at=at, id=item_id)
+    return base64.urlsafe_b64encode(mark.model_dump_json().encode()).decode()
+
+
+def decode_time(cursor: str) -> TimeMark:
+    try:
+        return TimeMark.model_validate_json(base64.urlsafe_b64decode(cursor.encode()))
+    except (binascii.Error, ValueError, ValidationError):
+        raise CollectionError("That cursor isn't one this list gave") from None
+
+
 def order_key(field: str | None, direction: str) -> str | None:
     return json.dumps([field, direction]) if field else None
 
