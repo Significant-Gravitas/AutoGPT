@@ -10,11 +10,14 @@ from backend.copilot.gate.policy import Effect, is_irreversible
 from backend.copilot.gate.subject import Subject, workflow_subject
 from backend.copilot.model import ChatSession
 from backend.data.collections.fields import FieldSet
+from backend.data.collections.formula import ALLOWED as FORMULA_ALLOWED
 from backend.data.collections.model import (
     KEY_TYPES,
     MAX_COLLECTIONS_PER_USER,
     MAX_CONDITIONS,
     MAX_FIELDS,
+    MAX_FORMULA_CHARS,
+    MAX_FORMULAS,
     MAX_ROW_BYTES,
     MAX_ROWS,
     OTTO,
@@ -532,7 +535,7 @@ def catalogue() -> dict[str, Any]:
             "list": "Your collections, their fields and row counts.",
             "describe": "One collection's fields and its newest rows.",
             "create": "collection, fields [{name, type, options?, unit?, target?, "
-            "many?, owns?}], key_field?",
+            "many?, owns?, formula?}], key_field?",
             "add": "collection, rows, match_on_key?, create_missing_links?; makes "
             "the collection and any new field on first use",
             "update": "collection, key or row_id, values",
@@ -545,8 +548,8 @@ def catalogue() -> dict[str, Any]:
             "first; a row others belong to is refused unless with_children",
             "change_schema": "collection, change {rename?, add_fields?, "
             "remove_fields?, rename_fields [{field, to}]?, change_types "
-            "[{field, type}]?, key_field?, clear_key?, title_field?}; asks the user "
-            "first",
+            "[{field, type}]?, change_formulas [{field, formula}]?, key_field?, "
+            "clear_key?, title_field?}; asks the user first",
             "delete_collection": "collection; asks the user first",
             "rules": "collection; its rules, and why any is paused",
             "set_rule": "collection, rule {name, event: row_added | field_changed "
@@ -581,12 +584,18 @@ def catalogue() -> dict[str, Any]:
             "fields": MAX_FIELDS,
             "row_bytes": MAX_ROW_BYTES,
             "rows_per_call": MAX_ROWS_PER_CALL,
+            "formulas": MAX_FORMULAS,
+            "formula_chars": MAX_FORMULA_CHARS,
         },
         "notes": [
             "Dates are 2026-11-22 or 2026-11-22T14:00:00Z; last_days and "
             "next_days take a number of days as value.",
             "A person's edit to a cell stands over a different value you write; "
             "the page offers them yours.",
+            "A field with a formula is worked out and stored when its row, a row it "
+            "reads or its formula changes, so it "
+            "filters, sorts and sums like its type; nothing writes it, and its "
+            "value doesn't count toward row_bytes. " + FORMULA_ALLOWED,
             "A link field points at rows of another collection (target, by name): "
             "write the other row's key or id, a list when many; a row reads back "
             "with links {field: [{id, title}]}. With owns, its rows belong to the "
@@ -769,8 +778,8 @@ def _sent(own: dict[str, Any], name: str, value: Any) -> bool:
 
 def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
     """The names someone other than the owner gave a collection and its fields,
-    and each field's select options, which a workflow's values add to as it
-    writes; nothing for a collection the owner named and shaped."""
+    the formulas they wrote, and each field's select options, which a workflow's
+    values add to as it writes; nothing for a collection the owner named and shaped."""
     parts: list[Any] = []
     for c in (c for c in collections if c):
         named = [
@@ -783,6 +792,7 @@ def _outside_names(*collections: CollectionInfo | None) -> list[Any]:
             named.insert(0, c.name)
         parts += [named] if named else []
         parts += [f.options for f in c.fields if f.options]
+        parts += [f.formula for f in c.fields if f.formula and f.named_from_outside]
     return parts
 
 

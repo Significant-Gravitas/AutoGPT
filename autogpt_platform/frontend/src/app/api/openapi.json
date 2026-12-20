@@ -26991,7 +26991,16 @@
             "title": "Target"
           },
           "many": { "type": "boolean", "title": "Many", "default": false },
-          "owns": { "type": "boolean", "title": "Owns", "default": false }
+          "owns": { "type": "boolean", "title": "Owns", "default": false },
+          "formula": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Formula"
+          },
+          "reads": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Reads"
+          }
         },
         "type": "object",
         "required": ["name", "type"],
@@ -27024,6 +27033,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "recomputing": {
+            "type": "boolean",
+            "title": "Recomputing",
+            "default": false
           },
           "named_from_outside": {
             "type": "boolean",
@@ -27246,6 +27260,12 @@
             "type": "array",
             "maxItems": 5,
             "title": "Change Types"
+          },
+          "change_formulas": {
+            "items": { "$ref": "#/components/schemas/FormulaChange" },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Change Formulas"
           },
           "title_field": {
             "anyOf": [
@@ -32564,6 +32584,14 @@
             "title": "Owns",
             "description": "link: its rows belong to the row they link to and go with it.",
             "default": false
+          },
+          "formula": {
+            "anyOf": [
+              { "type": "string", "maxLength": 300 },
+              { "type": "null" }
+            ],
+            "title": "Formula",
+            "description": "Works the field out from others, like amount * probability; its type is the type the formula gives."
           }
         },
         "type": "object",
@@ -32808,6 +32836,25 @@
         "type": "object",
         "required": ["forgotten"],
         "title": "ForgetUnderstandingResponse"
+      },
+      "FormulaChange": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Field"
+          },
+          "formula": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Formula"
+          }
+        },
+        "type": "object",
+        "required": ["field", "formula"],
+        "title": "FormulaChange"
       },
       "FrontendFlag": {
         "type": "string",
@@ -38433,6 +38480,11 @@
             "type": "array",
             "title": "Paused Rules"
           },
+          "recomputing": {
+            "type": "boolean",
+            "title": "Recomputing",
+            "default": false
+          },
           "kind": {
             "type": "string",
             "const": "collection_activity",
@@ -38475,6 +38527,11 @@
             "items": { "$ref": "#/components/schemas/PausedRule" },
             "type": "array",
             "title": "Paused Rules"
+          },
+          "recomputing": {
+            "type": "boolean",
+            "title": "Recomputing",
+            "default": false
           },
           "kind": {
             "type": "string",
@@ -38533,6 +38590,11 @@
             "type": "array",
             "title": "Paused Rules"
           },
+          "recomputing": {
+            "type": "boolean",
+            "title": "Recomputing",
+            "default": false
+          },
           "kind": {
             "type": "string",
             "const": "collection_cards",
@@ -38588,6 +38650,11 @@
             "type": "array",
             "title": "Paused Rules"
           },
+          "recomputing": {
+            "type": "boolean",
+            "title": "Recomputing",
+            "default": false
+          },
           "kind": {
             "type": "string",
             "const": "collection_chart",
@@ -38624,6 +38691,11 @@
             "type": "array",
             "title": "Paused Rules"
           },
+          "recomputing": {
+            "type": "boolean",
+            "title": "Recomputing",
+            "default": false
+          },
           "kind": {
             "type": "string",
             "const": "collection_numbers",
@@ -38655,6 +38727,11 @@
             "items": { "$ref": "#/components/schemas/PausedRule" },
             "type": "array",
             "title": "Paused Rules"
+          },
+          "recomputing": {
+            "type": "boolean",
+            "title": "Recomputing",
+            "default": false
           },
           "kind": {
             "type": "string",
@@ -39261,6 +39338,10 @@
             "title": "Target"
           },
           "many": { "type": "boolean", "title": "Many", "default": false },
+          "formula": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Formula"
+          },
           "zone": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Zone"
@@ -42333,6 +42414,11 @@
           "library_agent_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Library Agent Id"
+          },
+          "looked_up": {
+            "type": "boolean",
+            "title": "Looked Up",
+            "default": false
           }
         },
         "type": "object",

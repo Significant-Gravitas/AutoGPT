@@ -53,6 +53,8 @@ CONNECTION_ERROR_CODES = frozenset({"P1001", "P1002", "P1017"})
 # it: the message is in the server's language (lc_messages), and an error's
 # message can quote the query's own values.
 BACKEND_TERMINATED = "57P01"
+# Postgres aborted the transaction to break a deadlock; a fresh one can succeed.
+DEADLOCK_DETECTED = "40P01"
 # The query waited out the connection pool's timeout for a connection.
 POOL_TIMEOUT = "P2024"
 

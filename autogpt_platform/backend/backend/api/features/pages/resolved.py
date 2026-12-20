@@ -204,6 +204,8 @@ class _CollectionSourced(BaseModel):
     collection_named_from_outside: bool = False
     # Rules on the collection that stopped themselves, shown as a notice.
     paused_rules: list[PausedRule] = Field(default_factory=list)
+    # A changed formula is being worked out again; some values are the old ones.
+    recomputing: bool = False
 
 
 class PageTableColumn(BaseModel):
@@ -215,6 +217,8 @@ class PageTableColumn(BaseModel):
     # A link column's target collection, which its picker searches.
     target: str | None = None
     many: bool = False
+    # Worked out from other fields, so its cells don't edit.
+    formula: str | None = None
     # A date column: the owner's time zone, which its times are shown in. Left
     # out elsewhere, so a page's output to Otto grows by nothing per column.
     zone: str | None = Field(default=None, exclude_if=lambda zone: zone is None)

@@ -75,6 +75,7 @@ async def resolve_collection(
         "collection_name": source.name,
         "collection_named_from_outside": source.named_from_outside,
         "paused_rules": await source.paused_rules(user_id),
+        "recomputing": source.recomputing,
     }
     if isinstance(section, CollectionTableSection):
         return await _table(
@@ -369,6 +370,7 @@ def _column(field: CollectionField, zone: str) -> PageTableColumn:
         named_from_outside=field.named_from_outside,
         target=field.target,
         many=field.many,
+        formula=field.formula,
     )
 
 

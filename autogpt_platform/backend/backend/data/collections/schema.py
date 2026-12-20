@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.util.json import SafeJson, sanitize_string
 
-from . import links
+from . import computed, links
 from .fields import (
     FieldSet,
     as_stored,
@@ -21,10 +21,13 @@ from .fields import (
     key_text,
     name_key,
     stored_fields,
+    written_size,
 )
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
+    MAX_FORMULA_CHARS,
+    MAX_FORMULAS,
     MAX_NAME_CHARS,
     MAX_ROW_BYTES,
     CollectionError,
@@ -51,6 +54,11 @@ class TypeChange(BaseModel):
     type: FieldType
 
 
+class FormulaChange(BaseModel):
+    field: FieldName
+    formula: str = Field(min_length=1, max_length=MAX_FORMULA_CHARS)
+
+
 class SchemaChange(BaseModel):
     rename: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_CHARS)
     add_fields: list[FieldSpec] = Field(default_factory=list, max_length=MAX_FIELDS)
@@ -65,12 +73,29 @@ class SchemaChange(BaseModel):
     change_types: list[TypeChange] = Field(
         default_factory=list, max_length=MAX_TYPE_CHANGES
     )
+    change_formulas: list[FormulaChange] = Field(
+        default_factory=list, max_length=MAX_FORMULAS
+    )
     title_field: str | None = Field(
         default=None,
         max_length=MAX_FIELD_NAME_CHARS,
         description="The field a row is shown by where it is linked.",
     )
     clear_title: bool = False
+
+    def recomputes(self) -> bool:
+        """Whether the change can move a formula's value in rows already there."""
+        return bool(
+            self.change_formulas
+            or self.change_types
+            or any(spec.formula for spec in self.add_fields)
+            or self.adds_back()
+        )
+
+    def adds_back(self) -> bool:
+        """Whether a removed field can come back with its cells empty: by any name
+        it had, so any change that both removes and adds fields."""
+        return bool(self.remove_fields and self.add_fields)
 
 
 async def apply_schema_change(
@@ -123,13 +148,25 @@ async def apply_schema_change(
         key_retyped |= field.name == key_field and field.type is not retype.type
         await _retype(tx, locked.id, fields, field, retype.type)
     if change.rename_fields or change.change_types:
-        await _refuse_a_row_past_its_size(tx, locked.id)
+        await _refuse_a_row_past_its_size(tx, locked.id, fields)
     for spec in change.add_fields:
         field = await links.link_field(
             tx, user_id, spec, self_id=locked.id, self_name=locked.name
         )
         field.named_from_outside = outside
         fields.add(field)
+    for edit in change.change_formulas:
+        field = fields.require(edit.field)
+        if not field.formula:
+            raise CollectionError(
+                f"'{field.name}' isn't a formula field; add a formula field instead"
+            )
+        formula = edit.formula.strip()
+        if not formula:
+            raise CollectionError(f"Formula '{field.name}': A formula can't be empty")
+        field.formula = formula
+        field.named_from_outside = field.named_from_outside or outside
+        fields.changed = True
     if change.clear_key:
         key_field = None
     if change.key_field:
@@ -137,6 +174,8 @@ async def apply_schema_change(
     elif key_retyped and key_field:
         # A key retyped into a type that can't be a key is refused like choosing one.
         check_key_field(fields, key_field)
+    name = " ".join(change.rename.split()) if change.rename else locked.name
+    await computed.check_change(tx, user_id, locked.id, name, fields)
     if change.clear_title:
         title_field = None
     if change.title_field:
@@ -198,20 +237,21 @@ async def _rename_in_rows(tx: Any, collection_id: str, old: str, new: str) -> No
     )
 
 
-async def _refuse_a_row_past_its_size(tx: Any, collection_id: str) -> None:
+async def _refuse_a_row_past_its_size(
+    tx: Any, collection_id: str, fields: FieldSet
+) -> None:
     # Rows rewritten in SQL skip check_row_size; refusing rolls the whole change back.
     # Postgres writes small numbers in full, so its count only picks rows to measure.
     flagged = await query_raw_with_schema(
         'SELECT "data"::text AS data FROM {schema_prefix}"CollectionRow" '
-        'WHERE "collectionId" = $1 AND octet_length("data"::text) > $2',
+        'WHERE "collectionId" = $1 AND octet_length(("data" - ARRAY('
+        "SELECT jsonb_array_elements_text($3::jsonb)))::text) > $2",
         collection_id,
         MAX_ROW_BYTES,
+        json.dumps(fields.formula_names()),
         client=tx,
     )
-    sizes = [
-        len(json.dumps(json.loads(r["data"]), ensure_ascii=False).encode())
-        for r in flagged
-    ]
+    sizes = [written_size(json.loads(r["data"]), fields) for r in flagged]
     if any(size > MAX_ROW_BYTES for size in sizes):
         raise CollectionError(
             f"A row holds at most {MAX_ROW_BYTES // 1024} KB; this change would "
@@ -229,6 +269,10 @@ async def _retype(
     """Every row's value, and every value held back on it, converted to *to*,
     refused while any would lose data. The value an automated write last brought
     is converted too, or forgotten where it can't be."""
+    if field.formula:
+        raise CollectionError(
+            f"'{field.name}' takes its type from its formula; change the formula instead"
+        )
     if field.type is to:
         return
     if FieldType.LINK in (field.type, to):

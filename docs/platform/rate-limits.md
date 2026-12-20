@@ -144,10 +144,10 @@ You can have up to 1,000 folders in your library, nested at most 32 levels deep.
 
 ### Collections
 
-You can keep up to 50 collections. Each one holds up to 5,000 rows and 30 fields, and each row up to 8 KB. A write that would go past one of these is refused, whether a workflow step, Otto or you made it, and nothing from that write is kept; delete rows, fields or a collection to make room.
+You can keep up to 50 collections. Each one holds up to 5,000 rows, 30 fields and 10 formula fields, and each row up to 8 KB; a formula's value doesn't count toward that. A formula is at most 300 characters and 50 parts. A write or field change that would go past one of these is refused, whether a workflow step, Otto or you made it, and nothing from it is kept; delete rows, fields or a collection to make room. A formula's text value past 2,000 characters is cut to 2,000 instead.
 
-- **Counted per:** account for collections; collection for rows and fields; row for its size.
-- **What you see:** the step fails, Otto tells you, or the page shows the message: "You have the most collections one account can keep (50)", "'Leads' holds the most rows a collection takes (5,000)", "A collection holds at most 30 fields; 'notes' would be one more" or "A row holds at most 8 KB; this one is 9 KB".
+- **Counted per:** account for collections; collection for rows, fields and formula fields; row for its size; formula for its length and parts.
+- **What you see:** the step fails, Otto tells you, or the page shows the message: "You have the most collections one account can keep (50)", "'Leads' holds the most rows a collection takes (5,000)", "A collection holds at most 30 fields; 'notes' would be one more", "A collection has at most 10 formula fields", "Formula 'score': A formula has at most 50 parts" or "A row holds at most 8 KB; this one is 9 KB".
 - Not configurable.
 
 ### Collection rules
