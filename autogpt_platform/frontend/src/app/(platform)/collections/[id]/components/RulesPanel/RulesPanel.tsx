@@ -5,7 +5,7 @@ import { Switch } from "@/components/atoms/Switch/Switch";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { Delete02Icon } from "@hugeicons/core-free-icons";
-import { ruleSentence, runsLine } from "./helpers";
+import { costLine, ruleSentence, runsLine } from "./helpers";
 import { useRulesPanel } from "./useRulesPanel";
 
 interface Props {
@@ -17,7 +17,7 @@ interface Props {
 export function RulesPanel({ collectionID, zone, dateFields }: Props) {
   const panel = useRulesPanel(collectionID);
   return (
-    <section aria-label="Rules" className="flex flex-col gap-2">
+    <section id="rules" aria-label="Rules" className="flex flex-col gap-2">
       <Text variant="body" weight="medium" as="h2">
         Rules
       </Text>
@@ -94,6 +94,9 @@ function RuleItem({
             {runsLine(rule)}
           </Text>
         )}
+        <Text variant="small" tone="muted">
+          {costLine(rule)}
+        </Text>
       </div>
       <Button
         variant="ghost"

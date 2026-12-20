@@ -23,6 +23,8 @@ from backend.data import execution as execution_db
 from backend.data import human_review as review_db
 from backend.data import user as user_db
 from backend.data import workspace as workspace_db
+from backend.data.collections import rule_store
+from backend.data.collections.rule_model import PausedRuleNotice
 from backend.data.credit import get_credit_model
 from backend.data.execution import GraphExecutionMeta
 from backend.data.execution_cost_summary import (
@@ -31,6 +33,7 @@ from backend.data.execution_cost_summary import (
 )
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
+from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -59,6 +62,7 @@ class HomeSourceData(BaseModel):
     questions: list[ChatSessionInfo]
     work_events: list[activity_db.ActivityEvent]
     paused_chats: list[PausedScheduledChat]
+    paused_rules: list[PausedRuleNotice] = []
     timezone_name: str
 
 
@@ -108,6 +112,7 @@ async def build_home_dashboard(
         work_events=data.work_events,
         session_titles=session_titles,
         paused_chats=data.paused_chats,
+        paused_rules=data.paused_rules,
         schedules_unavailable=data.schedules_unavailable,
     )
 
@@ -190,6 +195,7 @@ async def _load_home_source_data(
         _get_work_events(user_id=user_id, since=week_start)
     )
     paused_chats_task = asyncio.create_task(_get_paused_chats(user_id=user_id))
+    paused_rules_task = asyncio.create_task(_get_paused_rules(user_id=user_id))
     user_task = asyncio.create_task(user_db.get_user_by_id(user_id))
     # Gather rather than awaiting one by one: a failure in the first task would
     # otherwise leave the rest detached with their exceptions never retrieved.
@@ -203,6 +209,7 @@ async def _load_home_source_data(
         questions_task,
         work_events_task,
         paused_chats_task,
+        paused_rules_task,
         user_task,
     ]
     await asyncio.gather(*started)
@@ -219,6 +226,7 @@ async def _load_home_source_data(
         questions=questions_task.result(),
         work_events=work_events_task.result(),
         paused_chats=paused_chats_task.result(),
+        paused_rules=paused_rules_task.result(),
         timezone_name=get_user_timezone_or_utc(user.timezone if user else None),
     )
 
@@ -252,6 +260,19 @@ async def _get_paused_chats(*, user_id: str) -> list[PausedScheduledChat]:
     except Exception:
         logger.warning(
             "Home could not load paused scheduled chats for user %s",
+            user_id[:_LOG_ID_CHARS],
+        )
+        return []
+
+
+async def _get_paused_rules(*, user_id: str) -> list[PausedRuleNotice]:
+    try:
+        if not await is_feature_enabled(Flag.COLLECTIONS, user_id, default=False):
+            return []
+        return await rule_store.paused_rule_notices(user_id)
+    except Exception:
+        logger.warning(
+            "Home could not load paused collection rules for user %s",
             user_id[:_LOG_ID_CHARS],
         )
         return []

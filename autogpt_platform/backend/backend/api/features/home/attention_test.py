@@ -10,6 +10,7 @@ from backend.copilot.gate.references import Reference
 from backend.copilot.gate.review import node_id_for, review_payload
 from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata, PendingQuestion
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
+from backend.data.collections.rule_model import PausedRuleNotice
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 
 from .attention import compose_attention_items
@@ -234,6 +235,38 @@ def test_a_paused_scheduled_chat_points_at_the_card_in_its_chat() -> None:
     assert item.description == "Paused: can't use Twitter"
     assert item.primary_action is not None
     assert item.primary_action.href == "/copilot?sessionId=session%201"
+
+
+def test_a_paused_collection_rule_says_why_and_opens_the_switch_that_resumes_it() -> (
+    None
+):
+    paused = PausedRuleNotice(
+        rule_id="rule-1",
+        rule_name="Welcome",
+        collection_id="col 1",
+        collection_name="Deals",
+        reason="Ran 500 times in a day, its limit",
+        paused_at=NOW - timedelta(hours=2),
+    )
+
+    (item,) = compose_attention_items(
+        now=NOW,
+        experts=[],
+        reviews=[],
+        schedules=[],
+        credits_balance=None,
+        paused_rules=[paused],
+    )
+
+    assert (item.id, item.kind, item.priority) == (
+        "paused-rule-rule-1",
+        "paused",
+        "high",
+    )
+    assert item.title == "Rule “Welcome” on Deals"
+    assert item.description == "Paused: Ran 500 times in a day, its limit."
+    assert item.primary_action.label == "Resume"
+    assert item.primary_action.href == "/collections/col%201#rules"
 
 
 def test_a_paused_scheduled_chat_without_a_chat_opens_the_scheduled_page() -> None:

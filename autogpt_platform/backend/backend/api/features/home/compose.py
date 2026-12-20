@@ -7,6 +7,7 @@ from backend.copilot.briefing.models import BriefingContent
 from backend.copilot.model import ChatSessionInfo
 from backend.copilot.scheduled_chats.service import PausedScheduledChat
 from backend.data.activity_event import ActivityEvent
+from backend.data.collections.rule_model import PausedRuleNotice
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.data.execution_cost_summary import UserExecutionCostSummary
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
@@ -41,6 +42,7 @@ def compose_home_dashboard(
     work_events: list[ActivityEvent] | None = None,
     session_titles: dict[str, str | None] | None = None,
     paused_chats: list[PausedScheduledChat] | None = None,
+    paused_rules: list[PausedRuleNotice] | None = None,
     schedules_unavailable: bool = False,
 ) -> HomeDashboardResponse:
     hired = [
@@ -82,6 +84,7 @@ def compose_home_dashboard(
             credits_balance=credits_balance,
             questions=questions,
             paused_chats=paused_chats,
+            paused_rules=paused_rules,
         ),
         briefing=compose_briefing(
             now=now,

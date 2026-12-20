@@ -58,6 +58,7 @@ from backend.copilot.gate.subject import block_subject
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools import collection_rule_prep
 from backend.copilot.tools._test_data import make_session
+from backend.copilot.tools.base import GATE_APPROVED
 from backend.copilot.tools.collections_tool import CollectionTool
 from backend.copilot.tools.expert_scope import ExpertWorkflowScope
 from backend.copilot.tools.models import ErrorResponse, SetupRequirementsResponse
@@ -385,6 +386,7 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
             "change_schema",
             "delete_collection",
             "rules",
+            "estimate_rule",
             "delete_rule",
         ]
     }
@@ -395,6 +397,8 @@ async def test_reads_ask_nothing_row_writes_are_workspace_and_the_rest_asks(ledg
         effects["update"] is not None and effects["update"].effect is Effect.WORKSPACE
     )
     assert effects["rules"] is not None and effects["rules"].effect is Effect.READ
+    estimate = effects["estimate_rule"]
+    assert estimate is not None and estimate.effect is Effect.READ
     assert all(
         (subject := effects[a]) is not None and subject.effect is Effect.PLATFORM
         for a in (
@@ -1614,10 +1618,12 @@ async def test_an_experts_rule_runs_only_what_it_installed_with_what_it_was_gran
     session = make_session(
         user_id, guide_read=False, library_check=False, expert_id="expert-ledger"
     )
+    # As the tool is called once the user approved the rule's card.
     call = {
         "action": "set_rule",
         "collection": "Invoices",
         "rule": {"name": "Chase", "event": "row_added", "workflow": entry.id},
+        GATE_APPROVED: True,
     }
     installed = ExpertWorkflowScope(
         expert_id="expert-ledger", library_agent_ids=[entry.id]
@@ -1674,6 +1680,7 @@ async def test_a_rule_set_in_chat_uses_the_account_picked_there(
             await CollectionTool()._execute(
                 user_id,
                 session,
+                **{GATE_APPROVED: True},
                 action="set_rule",
                 collection="Invoices",
                 rule={
@@ -1683,11 +1690,16 @@ async def test_a_rule_set_in_chat_uses_the_account_picked_there(
                     "inputs": {"input_1": "invoice_no", "input_2": "supplier"},
                 },
             )
+            workflow = await collection_rule_prep.rule_workflow(
+                user_id, entry.id, session_id=session.session_id
+            )
 
     stored = await CollectionRule.prisma().find_many(where={"collectionId": collection})
     assert [(r.name, r.credentials) for r in stored] == [
         ("Chase", {"credentials": picked.model_dump(mode="json")})
     ]
+    # Its estimate prices the version a run takes.
+    assert workflow.graph_version == entry.agentGraphVersion
 
 
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])

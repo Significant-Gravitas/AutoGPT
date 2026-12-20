@@ -66,6 +66,11 @@ class RuleWorkflow(BaseModel):
     required_inputs: list[str]
     # Input name -> credentials meta, as add_graph_execution takes them.
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    graph_id: str = ""
+    # The version a rule runs: only its runs price one.
+    graph_version: int = 0
+    # What a run costs at least before it has run: its steps' list prices.
+    preflight_cents: int = 0
     # The expert whose rule this is: its runs are that expert's.
     expert_id: str | None = None
 
@@ -93,12 +98,27 @@ class CollectionRuleInfo(BaseModel):
     hourly_cap: int
     daily_cap: int
     runs_last_hour: int = 0
+    # What the runs it started in the last 30 days cost; a workflow one of
+    # those runs started itself is not counted.
+    runs_last_30_days: int = 0
+    cost_last_30_days_cents: int = 0
     updated_at: datetime
 
 
 class PausedRule(BaseModel):
     name: str
     reason: str
+
+
+class PausedRuleNotice(BaseModel):
+    """A rule that stopped itself, for Home to tell its owner."""
+
+    rule_id: str
+    rule_name: str
+    collection_id: str
+    collection_name: str
+    reason: str
+    paused_at: datetime
 
 
 class RuleCause(BaseModel):

@@ -10,6 +10,7 @@ from prisma.models import CollectionRowChange
 from backend.copilot.context import set_turn_unattended
 from backend.copilot.tools import collections_tool
 from backend.copilot.tools._test_data import _ensure_db_connected, make_session
+from backend.copilot.tools.base import GATE_APPROVED
 from backend.copilot.tools.models import ErrorResponse
 from backend.data.collections import db, rule_store
 from backend.data.collections.model import (
@@ -144,9 +145,11 @@ async def test_a_turn_nobody_watches_cannot_set_a_rule(
     finally:
         set_turn_unattended(session, scheduled=False)
     assert isinstance(refused, ErrorResponse) and refused.error == "refused"
+    assert refused.message == collections_tool._UNATTENDED_RULE
     assert await rule_store.list_rules(user_id, ledger) == []
 
-    await tool._execute(user_id, session, **call)
+    # As the tool is called once the user approved the rule's card.
+    await tool._execute(user_id, session, **call, **{GATE_APPROVED: True})
     assert [r.name for r in await rule_store.list_rules(user_id, ledger)] == ["Chase"]
 
 

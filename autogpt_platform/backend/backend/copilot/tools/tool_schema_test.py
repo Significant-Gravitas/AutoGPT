@@ -417,9 +417,13 @@ from ._test_data import make_session
 # Re-measured on that branch merged with dev 63766ead7cb (96 tools):
 #     merged tree                                 89,054
 #     + headroom                       +300       89,354
+# Its rule cost estimate (SECRT-4143) adds the estimate operation. Measured on that
+# branch merged with dev 63766ead7cb (96 tools):
+#     merged tree                                 89,171
+#     + headroom                       +300       89,471
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_CHAR_BUDGET = 89_354
+_CHAR_BUDGET = 89_471
 
 
 @pytest.fixture(scope="module")
@@ -719,9 +723,13 @@ def test_total_schema_char_budget() -> None:
 # Re-measured on that branch merged with dev 63766ead7cb:
 #     merged tree                                 80,191
 #     + headroom                       +300       80,491
+# Its rule cost estimate (SECRT-4143) adds the estimate operation. Measured on that
+# branch merged with dev 63766ead7cb:
+#     merged tree                                 80,302
+#     + headroom                       +300       80,602
 # On conflict, re-measure the merged tree and add the headroom: the higher value
 # alone fails when both sides add tools.
-_SESSION_WIRE_BUDGET = 80_491
+_SESSION_WIRE_BUDGET = 80_602
 
 
 def test_largest_declared_session_wire_budget() -> None:
