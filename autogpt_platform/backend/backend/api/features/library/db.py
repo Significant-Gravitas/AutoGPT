@@ -1861,7 +1861,10 @@ async def _version_saved(
 ) -> graph_db.GraphModel | None:
     """The version of *graph_id* *which* names that *user_id* saved in the
     organization and team, as the database stores them (a version is saved
-    only in its graph's scope); None when there is none."""
+    only in its graph's scope); None when there is none. A save naming no org
+    is stored in the personal org (`create_graph`), so it is looked for there."""
+    if organization_id is None:
+        organization_id, team_id = await tenancy_for_new_row(user_id, None)
     organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
     saved = await prisma.models.AgentGraph.prisma().find_first(
         where={
