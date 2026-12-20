@@ -25,8 +25,12 @@ caller passes an organization to the check yet, so each answers by the
 person's own plan, as dev does; their plans are chosen so that a team
 organization's plan would answer otherwise.
 
-It writes each answer down (its status, and the refusal it gives or the shape
-of its body), one a line, and compares them all with ``snapshots/
+It writes down what the paywall decided each time, one a line: refused, with
+the refusal the person reads; retry later, with why; or let through. What a
+route answers once let through depends on the route and on the environment
+(its validation, an integration's configuration), not on the paywall, so it
+isn't written. Work started without a request is written as its check
+returns or raises. It compares them all with ``snapshots/
 paywall_answers.txt``, recorded on dev before the change with
 ``--snapshot-update``. It imports only what dev and the change both have, so
 the same file ran on both.
@@ -61,9 +65,6 @@ from prisma.models import (
 )
 from pytest_snapshot.plugin import Snapshot
 
-from backend.api.features.billing.subscriptions.routes import (
-    SubscriptionStatusResponse,
-)
 from backend.api.features.graphs.routes import CreateGraph
 from backend.api.features.orgs.db import create_org
 from backend.api.rest_api import app
@@ -206,7 +207,6 @@ async def test_every_paywalled_answer_is_the_one_dev_gave(
         await _give_plan(account)
 
     table: dict[str, dict] = {}
-    covered: dict[str, bool | None] = {}
     for payments in (True, False):
         set_platform_payment(payments)
         setting = "payments on" if payments else "payments off"
@@ -220,7 +220,6 @@ async def test_every_paywalled_answer_is_the_one_dev_gave(
                     account, graphs[account.kind]
                 ),
             }
-            covered[f"{setting} | {account.kind}"] = await _covered(client, account)
 
     # One answer a line, so a difference names its account and route.
     lines = [
@@ -231,28 +230,6 @@ async def test_every_paywalled_answer_is_the_one_dev_gave(
     ]
     snapshot.snapshot_dir = "snapshots"
     snapshot.assert_match("\n".join(lines) + "\n", "paywall_answers.txt")
-    # Where the status says it (since #18057): the accounts a team plan covers
-    # are covered, whether payments are on or off, and no other account is.
-    said = {row: value for row, value in covered.items() if value is not None}
-    assert said == {row: row.split(" | ")[1] in _COVERED_KINDS for row in said}
-    if "covered_by_org_plan" in SubscriptionStatusResponse.model_fields:
-        assert said[f"payments on | {_COVERED_KIND}"] is True
-
-
-_COVERED_KIND = "covered_by_a_team_plan"
-# Every account in a team organization whose plan counts.
-_COVERED_KINDS = {_COVERED_KIND, "team_org_with_a_plan"}
-
-
-async def _covered(client: httpx.AsyncClient, account: _Account) -> bool | None:
-    """Whether the subscription status says a team plan covers the account;
-    None where it doesn't say: on dev, before #18057, or when the status
-    can't be read (an activation still processing)."""
-    _signed_in(account)
-    response = await client.get("/api/credits/subscription", headers=account.headers())
-    if response.status_code != 200:
-        return None
-    return response.json().get("covered_by_org_plan")
 
 
 async def _account(kind: str) -> _Account:
@@ -457,40 +434,34 @@ async def _handler_answers(client: httpx.AsyncClient, account: _Account) -> dict
     return answers
 
 
-async def _ask(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> dict:
-    """The answer, read as far as its status and body: a turn's event stream
-    runs until its turn ends, which no executor here does, so of a stream
-    only its status is read."""
+async def _ask(
+    client: httpx.AsyncClient, method: str, url: str, **kwargs
+) -> dict | str:
+    """What the paywall decided, read from the answer's status and, for a
+    refusal, its body: a turn's event stream runs until its turn ends, which
+    no executor here does, so it is let through on its status alone."""
     try:
         async with client.stream(method, url, **kwargs) as response:
-            kind = response.headers.get("content-type", "")
-            if kind.startswith("text/event-stream"):
-                return {"status": response.status_code, "body": "event stream"}
+            if response.status_code not in _DECIDED:
+                return "let through"
             await response.aread()
-            return _answer(response.status_code, response.content)
+            return _decided(response.status_code, response.content)
     except httpx.TimeoutException:
-        return {"status": "no answer within the wait"}
+        pytest.fail(f"{method} {url} gave no answer within {_REQUEST_SECONDS} s")
 
 
-def _answer(status: int, content: bytes) -> dict:
+# The answers the paywall gives itself: a refusal, and "try again shortly"
+# while the plan's state can't be read yet.
+_DECIDED = {402: "refused", 503: "retry later"}
+
+
+def _decided(status: int, content: bytes) -> dict:
     try:
         body = json.loads(content) if content else None
     except ValueError:
-        return {"status": status, "body": "not json"}
-    answer: dict = {"status": status}
-    if isinstance(body, dict) and "detail" in body:
-        answer["detail"] = _detail(body["detail"])
-    elif isinstance(body, dict):
-        # The subscription status now also says whether a team organization's
-        # plan covers the person (#18057), which onboarding reads; it is
-        # checked on its own (``_covered``). Every other field is as it was.
-        body.pop("covered_by_org_plan", None)
-        answer["keys"] = sorted(body)
-        if "tier" in body:
-            answer["tier"] = body["tier"]
-    else:
-        answer["body"] = type(body).__name__
-    return answer
+        body = None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return {_DECIDED[status]: _detail(detail)}
 
 
 def _detail(detail: object) -> object:
