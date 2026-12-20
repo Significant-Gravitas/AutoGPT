@@ -102,9 +102,9 @@ class ConnectIntegrationTool(BaseTool):
             "never ask for its API key. "
             "ONLY call this tool for one of the supported providers listed above — "
             "do NOT call it for Google, Gmail, Slack, or any other provider not in the list. "
-            "For the other providers, call this ONLY when an external CLI or API "
-            "call in the sandbox fails because the user has not connected the "
-            "relevant account. "
+            "Use this for an explicit request to connect a supported account. "
+            "For sandbox CLI or API authentication, set for_shell=true and "
+            "call only when the relevant account is missing. "
             "Do NOT call this for agent block credential issues — `run_agent` "
             "automatically detects and prompts for the correct provider based "
             "on the agent's graph metadata. Using this tool for agent blocks "
@@ -117,7 +117,7 @@ class ConnectIntegrationTool(BaseTool):
             "After the user connects the account, retry the operation. "
             "In E2B/cloud sandbox mode the token (GH_TOKEN/GITHUB_TOKEN) is "
             "automatically injected per-command in bash_exec — no manual export needed. "
-            "In a network-isolated shell, skip GitHub sign-in and suggest "
+            "For git or gh in a network-isolated shell, skip sign-in and suggest "
             "a Local PC or E2B instead."
         )
 
@@ -133,6 +133,13 @@ class ConnectIntegrationTool(BaseTool):
                         "Must be one of the supported providers."
                     ),
                     "enum": _supported_providers(),
+                },
+                "for_shell": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true when connecting for a sandbox command such as "
+                        "git or gh. Omit for standalone account setup."
+                    ),
                 },
                 "reason": {
                     "type": "string",
@@ -171,6 +178,7 @@ class ConnectIntegrationTool(BaseTool):
         provider: str = "",
         reason: str = "",
         scopes: list[str] | None = None,
+        for_shell: bool = False,
         **kwargs: Any,
     ) -> ToolResponseBase:
         """Build and return a :class:`SetupRequirementsResponse` for the requested provider.
@@ -184,11 +192,11 @@ class ConnectIntegrationTool(BaseTool):
         """
         session_id = session.session_id if session else None
         provider = (provider or "").strip().lower()
-        # A turn without an attached executor uses the network-isolated shell.
-        # Connecting an account cannot enable git or gh there. GitHub blocks
-        # request their own credentials independently through run_capability.
+        # Network isolation prevents git and gh from reaching GitHub. It
+        # doesn't prevent connecting the account for use outside the shell.
         if (
-            provider == "github"
+            for_shell
+            and provider == "github"
             and get_current_sandbox() is None
             and get_execution_context()[1] is not None
         ):

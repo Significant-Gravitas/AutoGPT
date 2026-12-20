@@ -28,7 +28,10 @@ class TestConnectIntegrationTool:
             AsyncMock(return_value=[]),
         ) as credentials:
             result = await self._make_tool()._execute(
-                user_id=_TEST_USER_ID, session=session, provider=" GitHub "
+                user_id=_TEST_USER_ID,
+                session=session,
+                provider=" GitHub ",
+                for_shell=True,
             )
         assert isinstance(result, ErrorResponse)
         assert result.session_id == session.session_id
@@ -38,15 +41,20 @@ class TestConnectIntegrationTool:
         credentials.assert_not_awaited()
 
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_attached_sandbox_can_still_connect_github(self):
+    @pytest.mark.parametrize(
+        ("sandbox", "options"),
+        [(None, {}), (Mock(), {"for_shell": True})],
+        ids=["standalone-without-shell", "cloud-shell"],
+    )
+    async def test_github_setup_card(self, sandbox, options):
         session = make_session(user_id=_TEST_USER_ID)
-        set_execution_context(_TEST_USER_ID, session, sandbox=Mock())
+        set_execution_context(_TEST_USER_ID, session, sandbox=sandbox)
         with patch(
             "backend.copilot.tools.connect_integration.credentials_for_gaps",
             AsyncMock(return_value=[]),
         ):
             result = await self._make_tool()._execute(
-                user_id=_TEST_USER_ID, session=session, provider="github"
+                user_id=_TEST_USER_ID, session=session, provider="github", **options
             )
         assert isinstance(result, SetupRequirementsResponse)
         assert result.setup_info.agent_id == "connect_github"

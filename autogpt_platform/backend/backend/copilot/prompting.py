@@ -126,13 +126,13 @@ When `read_tool_result` reads an SDK tool-result file from the first line, with 
 
 GITHUB_SHELL_NOTES = """
 ### GitHub (`gh` and git)
-- Run `gh auth status` before calling `run_capability(id="tool:connect_integration", input={"provider": "github"})`, which asks the user to connect even if they already have. If it shows `Logged in`, `gh` and git over HTTPS already work.
+- Run `gh auth status` before calling `run_capability(id="tool:connect_integration", input={"provider": "github", "for_shell": true})`, which asks the user to connect even if they already have. If it shows `Logged in`, `gh` and git over HTTPS already work.
 - Connect only if not logged in or `gh`/`git` fails with an auth error (such as exit code 128), then retry. For wider access pass scopes, e.g. `input={"provider": "github", "scopes": ["repo", "read:org"]}`.
 - If the token changes mid-session, run `gh auth setup-git`. """
 
 ISOLATED_SHELL_NOTES = """
 ### GitHub in the shell
-This shell has no network access. For cloning, pushing or using `gh`, explain this up front. Do not offer GitHub sign-in. Suggest using a Local PC chat with GitHub access or asking the administrator to configure `E2B_API_KEY`. Use GitHub capabilities normally for actions they support. """
+This shell has no network access. For cloning, pushing or using `gh`, explain this up front and skip sign-in. Suggest a Local PC chat with GitHub access or ask the administrator to configure `E2B_API_KEY`. For a standalone request to connect GitHub or to use a GitHub capability, use the normal account setup flow. """
 
 
 # Prepended to the user's message on voice turns only. A voice turn is

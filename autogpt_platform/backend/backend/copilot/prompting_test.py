@@ -30,6 +30,7 @@ class TestGetSdkSupplementStaticPlaceholder:
         assert "Local PC" in offline
         assert "E2B_API_KEY" in offline
         assert "tool:connect_integration" in cloud
+        assert '"for_shell": true' in cloud
         assert "gh auth status" in cloud
         assert "E2B_API_KEY" not in cloud
         assert "E2B_API_KEY" not in prompting.get_local_pc_sdk_supplement()
