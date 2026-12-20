@@ -68,7 +68,8 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
         for call in reversed(message.tool_calls or []):
             function = call.get("function") or {}
             name = str(function.get("name") or call.get("name") or "")
-            if name.rsplit("__", 1)[-1] != CONNECT_INTEGRATION_TOOL:
+            tool = name.rsplit("__", 1)[-1]
+            if tool not in (CONNECT_INTEGRATION_TOOL, "run_capability"):
                 continue
             # Both transcript shapes: nested under "function", or flat.
             raw = function.get("arguments") or call.get("arguments") or "{}"
@@ -78,6 +79,13 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
                 continue
             if not isinstance(args, dict):
                 continue
+            # Baseline records the dispatcher. The SDK records the tool it ran.
+            if tool == "run_capability":
+                if args.get("id") != f"tool:{CONNECT_INTEGRATION_TOOL}":
+                    continue
+                args = args.get("input")
+                if not isinstance(args, dict):
+                    continue
             provider = str(args.get("provider") or "").strip().lower()
             if not provider or provider in found:
                 continue

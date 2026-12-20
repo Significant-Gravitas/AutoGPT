@@ -1,5 +1,6 @@
 """Tests for ConnectIntegrationTool."""
 
+import json
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -226,6 +227,44 @@ def _connect_call(
 
 
 class TestRequestedScopes:
+    @pytest.mark.parametrize(
+        ("tool", "result", "expected"),
+        [
+            ("tool:connect_integration", "setup_requirements", "workflow"),
+            ("tool:connect_integration", "error", "read:org"),
+            ("tool:other", "setup_requirements", "read:org"),
+        ],
+    )
+    def test_baseline_shell_setup_uses_the_dispatched_card(
+        self, tool, result, expected
+    ):
+        session = make_session("user-1", guide_read=False, library_check=False)
+        session.messages.extend(
+            [
+                _connect_call('{"provider":"github","scopes":["read:org"]}'),
+                _connect_call(
+                    json.dumps(
+                        {
+                            "id": tool,
+                            "input": {
+                                "provider": "github",
+                                "for_shell": True,
+                                "scopes": ["workflow"],
+                            },
+                        }
+                    ),
+                    name="run_capability",
+                    call_id="shell",
+                ),
+                ChatMessage(
+                    role="tool",
+                    tool_call_id="shell",
+                    content=json.dumps({"type": result}),
+                ),
+            ]
+        )
+        assert requested_scopes(session)["github"] == {"repo", expected}
+
     def test_no_connect_call_asks_for_nothing(self):
         session = make_session("user-1", guide_read=False, library_check=False)
         assert requested_scopes(session) == {}
