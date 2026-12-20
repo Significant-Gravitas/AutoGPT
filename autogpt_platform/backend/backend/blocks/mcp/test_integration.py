@@ -640,11 +640,15 @@ class TestProtocolEras:
             result = await client.call_tool(
                 "execute_sql", {"region": "eu-west", "query": "select 1"}
             )
-            methods = [r["method"] for r in server.requests[before:]]
+            calls = server.requests[before:]
         finally:
             server.stop()
         assert result.content == [{"type": "text", "text": "ran execute_sql"}]
-        assert methods == ["tools/call"]
+        assert [call["method"] for call in calls] == ["tools/call"]
+        assert calls[0]["params"]["arguments"] == {
+            "region": "eu-west",
+            "query": "select 1",
+        }
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_input_required_request_state_round_trip(self, modern_server):
