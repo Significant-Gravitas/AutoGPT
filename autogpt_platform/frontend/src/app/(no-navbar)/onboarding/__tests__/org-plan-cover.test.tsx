@@ -219,6 +219,30 @@ async function walkToThePlanStepsPlace() {
   }
 }
 
+/** Whether `text` shows on the page from now on, however briefly: every node
+ * the page adds is read as it lands, so one taken away again counts too. */
+function recordShown(text: string) {
+  const shown = { ever: document.body.textContent?.includes(text) ?? false };
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      const nodes =
+        record.type === "characterData"
+          ? [record.target]
+          : Array.from(record.addedNodes);
+      if (nodes.some((node) => node.textContent?.includes(text))) {
+        shown.ever = true;
+      }
+    }
+  });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+  onTestFinished(() => observer.disconnect());
+  return shown;
+}
+
 beforeEach(() => {
   stored = { progress: null, revision: 0, writerId: null, writeSeq: null };
   completedSteps = [];
@@ -303,10 +327,11 @@ describe("onboarding for someone a team organization's plan covers", () => {
   it("back from a checkout they started before the company covered them, goes straight to its first step, not the wait for that payment", async () => {
     params.set("subscription", "success");
     serveAccount({ covered: true });
+    const wait = recordShown("Confirming your subscription…");
     render(<OnboardingPage />);
 
     expect(await screen.findByTestId("step-team")).toBeDefined();
-    expect(screen.queryByText("Confirming your subscription…")).toBeNull();
+    expect(wait.ever).toBe(false);
   });
 });
 
