@@ -82,17 +82,19 @@ def test_modules_that_imported_it_early_share_the_one_sdk():
     )
 
 
-def test_importing_the_package_after_the_sdk_imports_nothing_else_of_ours():
+def test_an_sdk_loaded_before_the_package_is_set_up_at_once_and_only_once():
     run_in_fresh_process(
         "import sys\n"
         "import stripe as early\n"
         "import backend\n"
         "ours = {name for name in sys.modules if name.startswith('backend.')}\n"
         "assert not {name for name in ours if not name.startswith('backend.util')}\n"
-        "import stripe\n"
-        "assert stripe.Customer is early.Customer\n"
         "assert early.api_key == 'sk_test_fake'\n"
-        "assert not [name for name in sys.modules if name.startswith('backend.data')]\n"
+        "early.api_key = 'sk_test_other'\n"
+        "import stripe\n"
+        "stripe.Customer\n"
+        "assert stripe is early\n"
+        "assert early.api_key == 'sk_test_other'\n"
     )
 
 

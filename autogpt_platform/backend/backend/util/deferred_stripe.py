@@ -28,40 +28,36 @@ _sdk: ModuleType | None = None
 
 
 class _DeferredStripe(ModuleType):
-    def __init__(self, loaded: ModuleType | None) -> None:
-        super().__init__("stripe")
-        # The SDK, when something imported it before the backend package.
-        self.__dict__["_loaded"] = loaded
-        self.__dict__["__spec__"] = (
-            loaded.__spec__ if loaded else importlib.util.find_spec("stripe")
-        )
-
     def __getattr__(self, name: str) -> Any:
         # Tools that look over sys.modules ask for names like __file__.
         # __path__ is asked for by an import of one of the SDK's submodules.
         if name.startswith("__") and name != "__path__":
             raise AttributeError(f"module 'stripe' has no attribute {name!r}")
-        return getattr(_load(self), name)
+        return getattr(_load(), name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        setattr(_load(self), name, value)
+        setattr(_load(), name, value)
 
     def __delattr__(self, name: str) -> None:
-        delattr(_load(self), name)
+        delattr(_load(), name)
 
 
 def defer_stripe() -> None:
-    if _sdk is None and not isinstance(sys.modules.get("stripe"), _DeferredStripe):
-        sys.modules["stripe"] = _DeferredStripe(sys.modules.get("stripe"))
+    if loaded := sys.modules.get("stripe"):
+        # Set up now: whoever imported it may hold it and set a key of their own.
+        if not isinstance(loaded, _DeferredStripe):
+            _configure(loaded)
+        return
+    stand_in = _DeferredStripe("stripe")
+    stand_in.__dict__["__spec__"] = importlib.util.find_spec("stripe")
+    sys.modules["stripe"] = stand_in
 
 
-def _load(stand_in: _DeferredStripe) -> ModuleType:
+def _load() -> ModuleType:
     global _sdk
     with _loading:
         if _sdk is None:
-            if loaded := stand_in.__dict__["_loaded"]:
-                sys.modules["stripe"] = loaded
-            elif sys.modules.get("stripe") is stand_in:
+            if isinstance(sys.modules.get("stripe"), _DeferredStripe):
                 del sys.modules["stripe"]
             sdk = importlib.import_module("stripe")
             _configure(sdk)
