@@ -21,6 +21,7 @@ import prisma.types
 from pydantic import BaseModel, Field
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.skill_owner_keys import canonical_owner_key, canonical_owner_key_sql
 from backend.data.skill_scope import (
     resolve_skill_registry_scope as resolve_skill_registry_scope,
 )
@@ -91,7 +92,7 @@ class LearningSourceRecord(BaseModel):
             id=row.id,
             user_id=row.userId,
             expert_id=row.expertId,
-            owner_key=row.ownerKey,
+            owner_key=canonical_owner_key(row.ownerKey, row.organizationId),
             organization_id=row.organizationId,
             source_kind=row.sourceKind,
             source_id=row.sourceId,
@@ -210,7 +211,7 @@ async def upsert_source_revision(
         )
         if existing is None:
             raise LearningAccessError("learning source not found for this user")
-        if existing.ownerKey != owner_key:
+        if canonical_owner_key(existing.ownerKey, existing.organizationId) != owner_key:
             row = await tx.skilllearningsource.update(
                 where={"id": existing.id},
                 data={"eligibility": "inaccessible", "epoch": existing.epoch + 1},
@@ -261,9 +262,11 @@ _PENDING_PREDICATE = (
 
 
 async def list_pending_owner_keys(user_id: str) -> list[str]:
-    """Owners (personal + experts) that have at least one pending source."""
+    """Owners (personal + experts) that have at least one pending source, each
+    key in its full form (`backend.data.skill_owner_keys`)."""
     rows = await query_raw_with_schema(
-        'SELECT DISTINCT "ownerKey" FROM {schema_prefix}"SkillLearningSource" '
+        f'SELECT DISTINCT {canonical_owner_key_sql()} AS "ownerKey" '
+        'FROM {schema_prefix}"SkillLearningSource" '
         f"WHERE {_PENDING_PREDICATE}",
         user_id,
     )
@@ -291,7 +294,7 @@ async def list_pending_sources(
     else:
         rows = await query_raw_with_schema(
             'SELECT "id" FROM {schema_prefix}"SkillLearningSource" '
-            f'WHERE {_PENDING_PREDICATE} AND "ownerKey" = $3 '
+            f"WHERE {_PENDING_PREDICATE} AND {canonical_owner_key_sql()} = $3 "
             'ORDER BY "updatedAt" ASC LIMIT $2',
             user_id,
             limit,

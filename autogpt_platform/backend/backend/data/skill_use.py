@@ -14,6 +14,7 @@ import prisma.models
 from pydantic import BaseModel, Field
 
 from backend.data.skill_learning import owner_key_for
+from backend.data.skill_owner_keys import short_owner_key
 
 
 class SkillUseEventRecord(BaseModel):
@@ -75,6 +76,12 @@ async def add_suppression(
     organization_id: str | None = None,
 ) -> SkillSuppressionRecord:
     owner_key = owner_key_for(expert_id, organization_id=organization_id)
+    # One in the older key form counts: the rewrite keeps one of the two.
+    existing = await find_suppression(
+        user_id, owner_key, skill_name, behavior_fingerprint
+    )
+    if existing is not None:
+        return existing
     try:
         row = await prisma.models.SkillSuppression.prisma().create(
             data={
@@ -103,12 +110,16 @@ async def add_suppression(
 async def find_suppression(
     user_id: str, owner_key: str, skill_name: str, behavior_fingerprint: str
 ) -> SkillSuppressionRecord | None:
+    short, organization_id = short_owner_key(owner_key)
     row = await prisma.models.SkillSuppression.prisma().find_first(
         where={
             "userId": user_id,
-            "ownerKey": owner_key,
             "skillName": skill_name,
             "behaviorFingerprint": behavior_fingerprint,
+            "OR": [
+                {"ownerKey": owner_key},
+                {"ownerKey": short, "organizationId": organization_id},
+            ],
         }
     )
     return SkillSuppressionRecord.from_db(row) if row else None
@@ -117,8 +128,16 @@ async def find_suppression(
 async def list_suppressions(
     user_id: str, owner_key: str, skill_name: str
 ) -> list[SkillSuppressionRecord]:
+    short, organization_id = short_owner_key(owner_key)
     rows = await prisma.models.SkillSuppression.prisma().find_many(
-        where={"userId": user_id, "ownerKey": owner_key, "skillName": skill_name}
+        where={
+            "userId": user_id,
+            "skillName": skill_name,
+            "OR": [
+                {"ownerKey": owner_key},
+                {"ownerKey": short, "organizationId": organization_id},
+            ],
+        }
     )
     return [SkillSuppressionRecord.from_db(row) for row in rows]
 
@@ -155,8 +174,16 @@ async def record_use_event(
 async def list_use_events(
     user_id: str, owner_key: str, skill_name: str, *, limit: int = 200
 ) -> list[SkillUseEventRecord]:
+    short, organization_id = short_owner_key(owner_key)
     rows = await prisma.models.SkillUseEvent.prisma().find_many(
-        where={"userId": user_id, "ownerKey": owner_key, "skillName": skill_name},
+        where={
+            "userId": user_id,
+            "skillName": skill_name,
+            "OR": [
+                {"ownerKey": owner_key},
+                {"ownerKey": short, "organizationId": organization_id},
+            ],
+        },
         order={"createdAt": "desc"},
         take=limit,
     )

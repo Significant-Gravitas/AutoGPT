@@ -6,6 +6,10 @@ write from an older server still running while a release rolls out:
 
 - `20261219150000_data_step_3`: the old unique keys (one per user, from before
   organizations) go, now that the keys per organization stand beside them.
+- `20261219150000_data_step_3_owner_keys`: each learned-skill row's owner key
+  takes its organization (`org:<organization>:<owner>`), merging what an older
+  server wrote in the short form while the full form already stood. Until
+  then the code reads both forms (`backend/data/skill_owner_keys.py`).
 - `20261219160000_data_step_4`: the tenancy checks and guard triggers, the
   required library scope key, the team foreign keys that refuse a delete, and
   the drop of the rollout's placing of unscoped workspace rows.

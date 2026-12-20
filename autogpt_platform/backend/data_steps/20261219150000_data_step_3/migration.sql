@@ -1,9 +1,12 @@
 -- Data step 3: the old unique keys go, now that the base's keys stand beside
 -- them. Not applied by `prisma migrate deploy`: it runs in a release after the
 -- code that needs it is in production, as an older server's writes rely on
--- these keys. The skill owner keys went with the code, in
--- migrations/20261219150000_data_step_3_owner_keys.
+-- these keys. The skill owner keys' rewrite is beside it, in
+-- 20261219150000_data_step_3_owner_keys.
 -- The old keys are dropped IF EXISTS.
+
+-- Fail rather than queue every query on a table behind a long transaction.
+SET LOCAL lock_timeout = '5s';
 
 -- From 20260826120000_org_single_owner, line 75.
 DROP INDEX IF EXISTS "LibraryAgent_userId_agentGraphId_agentGraphVersion_key";

@@ -6,6 +6,7 @@ import prisma.models
 import prisma.types
 
 from backend.data.db import query_raw_with_schema
+from backend.data.skill_owner_keys import canonical_owner_key_sql
 
 _SUMMARY_COLUMNS = ", ".join(
     f'"{field}"'
@@ -27,14 +28,15 @@ async def list_version_summaries(
     conditions = ['"userId" = $1']
     parameters: list[object] = [user_id]
     for column, value in (
-        ("ownerKey", owner_key),
-        ("organizationId", organization_id),
-        ("skillName", skill_name),
-        ("origin", origin),
+        # Either form of the owner's key (`backend.data.skill_owner_keys`).
+        (canonical_owner_key_sql(), owner_key),
+        ('"organizationId"', organization_id),
+        ('"skillName"', skill_name),
+        ('"origin"', origin),
     ):
         if value is not None:
             parameters.append(value)
-            conditions.append(f'"{column}" = ${len(parameters)}')
+            conditions.append(f"{column} = ${len(parameters)}")
     if states is not None:
         parameters.append(states)
         conditions.append(f'"state" = ANY(${len(parameters)}::text[])')

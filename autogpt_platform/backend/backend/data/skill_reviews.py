@@ -22,6 +22,7 @@ from backend.data.skill_learning import (
     canonical_revision,
     list_pending_sources,
 )
+from backend.data.skill_owner_keys import canonical_owner_key, short_owner_key
 from backend.data.skill_review_lock import lock_review_source
 from backend.util.json import SafeJson
 
@@ -77,7 +78,7 @@ class LearningReviewRecord(BaseModel):
             id=row.id,
             user_id=row.userId,
             expert_id=row.expertId,
-            owner_key=row.ownerKey,
+            owner_key=canonical_owner_key(row.ownerKey, row.organizationId),
             organization_id=row.organizationId,
             source_id=row.sourceId,
             source_revision=row.sourceRevision,
@@ -298,7 +299,11 @@ async def list_reviews(
 ) -> list[LearningReviewRecord]:
     where: prisma.types.SkillLearningReviewWhereInput = {"userId": user_id}
     if owner_key is not None:
-        where["ownerKey"] = owner_key
+        short, organization_id = short_owner_key(owner_key)
+        where["OR"] = [
+            {"ownerKey": owner_key},
+            {"ownerKey": short, "organizationId": organization_id},
+        ]
     if disposition is not None:
         where["disposition"] = disposition
     rows = await prisma.models.SkillLearningReview.prisma().find_many(

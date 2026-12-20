@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.skill_content_approvals import content_approvals_json
 from backend.data.skill_learning import owner_key_for
+from backend.data.skill_owner_keys import canonical_owner_key, find_head_row
 from backend.data.skill_publication_settlement import settle_publication_in
 from backend.data.skill_version_files import version_files_json
 from backend.data.skill_versions import (
@@ -106,15 +107,7 @@ async def _record(
     organization_id: str | None = None,
 ) -> SkillDeletion:
     owner_key = owner_key_for(expert_id, organization_id=organization_id)
-    head = await tx.skillhead.find_unique(
-        where={
-            "userId_ownerKey_skillName": {
-                "userId": user_id,
-                "ownerKey": owner_key,
-                "skillName": skill_name,
-            }
-        }
-    )
+    head = await find_head_row(tx, user_id, owner_key, skill_name)
     current_id = head.currentVersionId if head is not None else None
     if current_id != expected_current_version_id:
         raise _HeadChanged()
@@ -223,7 +216,7 @@ async def _append_marker(
             "userId": head.userId,
             "expertId": head.expertId,
             "organizationId": head.organizationId,
-            "ownerKey": head.ownerKey,
+            "ownerKey": canonical_owner_key(head.ownerKey, head.organizationId),
             "skillName": head.skillName,
             "headId": head.id,
             "version": await next_version_number(head.id, client=tx),

@@ -24,6 +24,11 @@ from backend.data.skill_content_approvals import (
     parse_content_approvals,
 )
 from backend.data.skill_learning import owner_key_for
+from backend.data.skill_owner_keys import (
+    canonical_owner_key,
+    find_head_row,
+    short_owner_key,
+)
 from backend.data.skill_revocations import (
     invalidate_source_versions as invalidate_source_versions,
 )
@@ -84,7 +89,7 @@ class SkillHeadRecord(BaseModel):
             id=row.id,
             user_id=row.userId,
             expert_id=row.expertId,
-            owner_key=row.ownerKey,
+            owner_key=canonical_owner_key(row.ownerKey, row.organizationId),
             organization_id=row.organizationId,
             skill_name=row.skillName,
             current_version=row.currentVersion,
@@ -133,7 +138,7 @@ class SkillVersionRecord(BaseModel):
             id=row.id,
             user_id=row.userId,
             expert_id=row.expertId,
-            owner_key=row.ownerKey,
+            owner_key=canonical_owner_key(row.ownerKey, row.organizationId),
             organization_id=row.organizationId,
             skill_name=row.skillName,
             head_id=row.headId,
@@ -169,15 +174,7 @@ class SkillVersionRecord(BaseModel):
 async def get_head(
     user_id: str, owner_key: str, skill_name: str
 ) -> SkillHeadRecord | None:
-    row = await prisma.models.SkillHead.prisma().find_unique(
-        where={
-            "userId_ownerKey_skillName": {
-                "userId": user_id,
-                "ownerKey": owner_key,
-                "skillName": skill_name,
-            }
-        }
-    )
+    row = await find_head_row(None, user_id, owner_key, skill_name)
     return SkillHeadRecord.from_db(row) if row else None
 
 
@@ -217,16 +214,34 @@ async def list_heads(
 ) -> list[SkillHeadRecord]:
     where: prisma.types.SkillHeadWhereInput = {"userId": user_id}
     if owner_key is not None:
-        where["ownerKey"] = owner_key
+        short, organization_id = short_owner_key(owner_key)
+        where["OR"] = [
+            {"ownerKey": owner_key},
+            {"ownerKey": short, "organizationId": organization_id},
+        ]
     rows = await prisma.models.SkillHead.prisma().find_many(where=where)
-    return [SkillHeadRecord.from_db(row) for row in rows]
+    return _one_head_per_skill([SkillHeadRecord.from_db(row) for row in rows], rows)
 
 
 async def list_use_paused_skill_names(user_id: str, owner_key: str) -> list[str]:
-    rows = await prisma.models.SkillHead.prisma().find_many(
-        where={"userId": user_id, "ownerKey": owner_key, "NOT": [{"usePausedAt": None}]}
-    )
-    return [row.skillName for row in rows]
+    return [
+        head.skill_name
+        for head in await list_heads(user_id, owner_key)
+        if head.use_paused_at is not None
+    ]
+
+
+def _one_head_per_skill(
+    heads: list[SkillHeadRecord], rows: list[prisma.models.SkillHead]
+) -> list[SkillHeadRecord]:
+    """One head per owner and skill: of twins in both key forms
+    (`find_head_row`), the one already in the full form."""
+    chosen: dict[tuple[str, str], SkillHeadRecord] = {}
+    for head, row in zip(heads, rows):
+        key = (head.owner_key, head.skill_name)
+        if key not in chosen or row.ownerKey == head.owner_key:
+            chosen[key] = head
+    return list(chosen.values())
 
 
 async def update_head_policy(
