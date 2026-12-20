@@ -9,6 +9,7 @@ must not be answered from that.
 
 With Redis out of reach for the plan's generation, each request reads the plan
 from the database: it still answers, and a plan staff set counts at once.
+Requests that find it out of reach together share one read of the plan.
 """
 
 import asyncio
@@ -38,6 +39,8 @@ WAIT_S = 30
 # fence, staff's own read of the plan waits on the held one.
 STAFF_ALONE_S = 10
 PAYWALLED = "/api/builder/search"
+# Requests sent together while the plan's generation is out of reach.
+AT_ONCE = 5
 
 
 class World(BaseModel):
@@ -64,6 +67,31 @@ class HeldAfterRead:
         if first:
             await asyncio.wait_for(self.release.wait(), WAIT_S)
         return result
+
+
+class CountedReads:
+    """*real*, counting its calls."""
+
+    def __init__(self, real: Callable[..., Awaitable[Any]]) -> None:
+        self.real = real
+        self.calls = 0
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls += 1
+        return await self.real(*args, **kwargs)
+
+
+class OutOfReachTogether:
+    """Redis for the plan's generation, out of reach: it answers its callers
+    only once *parties* of them wait, so their reads fail at the same moment
+    (the overlap, forced)."""
+
+    def __init__(self, parties: int) -> None:
+        self.barrier = asyncio.Barrier(parties)
+
+    async def __call__(self) -> Any:
+        await asyncio.wait_for(self.barrier.wait(), WAIT_S)
+        raise ConnectionError("Redis is out of reach")
 
 
 @pytest.fixture(autouse=True)
@@ -176,6 +204,40 @@ async def test_with_the_plan_generation_out_of_reach_the_plan_is_read_from_the_d
     assert before.status_code == 402, before.text
     assert set_plan.status_code == 200, set_plan.text
     assert after.status_code == 200, after.text
+
+
+async def test_requests_that_find_the_plan_generation_out_of_reach_together_share_a_read(
+    world: World,
+    client: httpx.AsyncClient,
+    real_entitlement: None,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    reads = CountedReads(org_plan.query_org_plan_snapshot)
+    monkeypatch.setattr(org_plan, "query_org_plan_snapshot", reads)
+    # The requests' reads of the generation wait for one another, which
+    # Redis's own timeout must not cut short.
+    monkeypatch.setattr(org_plan, "REDIS_OP_TIMEOUT_S", WAIT_S)
+    in_the_org = {"X-Org-Id": world.org_id, "X-Team-Id": world.team_id}
+    _signed_in(world.member)
+
+    monkeypatch.setattr(org_plan, "get_async_redis", OutOfReachTogether(1))
+    alone = await client.get(PAYWALLED, headers=in_the_org)
+    reads_of_one_request = reads.calls
+
+    monkeypatch.setattr(org_plan, "get_async_redis", OutOfReachTogether(AT_ONCE))
+    reads.calls = 0
+    together = await asyncio.wait_for(
+        asyncio.gather(
+            *(client.get(PAYWALLED, headers=in_the_org) for _ in range(AT_ONCE))
+        ),
+        WAIT_S,
+    )
+
+    assert alone.status_code == 402, alone.text
+    assert [response.status_code for response in together] == [402] * AT_ONCE
+    assert reads_of_one_request > 0
+    # As many reads as one request makes alone, not one per request.
+    assert reads.calls == reads_of_one_request
 
 
 def _signed_in(account: Account, role: str = "user") -> None:

@@ -370,6 +370,8 @@ async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:
 async def _org_paywall_reason(
     user_id: str, team: OrgPlanSnapshot
 ) -> PaywallReason | None:
+    # An organization with no row reads as deleted: its refusal, the same
+    # words, sends the web app to the person's own organization.
     if not team.exists or team.is_deleted:
         return "org_inactive"
     if not team.is_live:

@@ -30,7 +30,7 @@ from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db import prisma
 from backend.data.db_accessors import org_plan_db
 from backend.data.redis_helpers import as_str
-from backend.util.cache import cached
+from backend.util.cache import cached, coalesce_uncached_read
 from backend.util.cache_redis import REDIS_OP_TIMEOUT_S, get_async_redis, get_redis
 from backend.util.settings import Settings
 
@@ -143,13 +143,18 @@ async def get_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
     replaces after a change. A read that began before the change stores what it
     read under the old generation, where no later read looks, so it can't
     outlast the change. Without a readable generation the plan is read from the
-    database.
+    database: once for the callers that find it unreadable together, as a cached
+    function's misses are read without theirs.
     """
     try:
         generation = await _plan_generation(org_id)
     except Exception as exc:
         logger.warning(f"Could not read the plan generation of org {org_id}: {exc!r}")
-        return await org_plan_db().query_org_plan_snapshot(org_id)
+        return await coalesce_uncached_read(
+            get_org_plan_snapshot,
+            org_id,
+            lambda: org_plan_db().query_org_plan_snapshot(org_id),
+        )
     return await _snapshot_of_generation(org_id, generation)
 
 
@@ -188,8 +193,8 @@ async def _plan_generation(org_id: str) -> str:
 
 
 def _generation_key(org_id: str) -> str:
-    # v2: a snapshot says whether its organization is deleted. One cached
-    # under an earlier generation has the earlier shape, and no read looks it up.
+    # Bump the version whenever OrgPlanSnapshot's fields change, so no read
+    # finds a snapshot of the old shape.
     return f"org-plan-generation:v2:{org_id}"
 
 
