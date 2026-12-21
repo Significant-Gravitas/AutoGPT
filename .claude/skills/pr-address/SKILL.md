@@ -139,7 +139,7 @@ gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate
 
 Two things to extract:
 - **Overall state**: look for `CHANGES_REQUESTED` or `APPROVED` reviews.
-- **Actionable feedback**: non-empty bodies only. Empty-body reviews are thread-resolution events — they indicate progress but have no feedback to act on.
+- **Actionable feedback**: a review is actionable when it asks for a concrete change, test, or evidence, or has state `CHANGES_REQUESTED`. Empty-body reviews are thread-resolution events. Generic bot summaries or completion notices are not address passes by themselves. Read inline threads separately, since they are the canonical source for inline findings.
 
 **Where each reviewer posts:**
 - `autogpt-pr-reviewer[bot]` — posts detailed structured reviews ("Blockers", "Should Fix", "Nice to Have") as **top-level reviews**. Not present on every PR. Address ALL items.
@@ -169,7 +169,7 @@ Initialize address_passes_used = 0 before the first work snapshot. Count one pas
 
 If the final allowed pass clears the last issue, continue the normal CI and two-clean-poll checks. Exhausting the numeric budget alone is not a stop condition when no actionable work remains.
 
-When called by an orchestrator, return a concise result containing address_passes_used, whether actionable work remains, and the current CI summary. The caller adds the actual passes used to its own budget and re-reads GitHub state before deciding whether to continue.
+Every return to an orchestrator has the same explicit fields: address_passes_used (integer), actionable_work_remains (Boolean), budget_exhausted (Boolean), and ci_summary. Set budget_exhausted=false on every successful or non-capped return. Set it true only when actionable work remains and address_passes_used has reached max_address_passes. The caller adds the actual passes used to its own budget and re-reads GitHub state before deciding whether to continue.
 
 ## For each unaddressed comment
 
