@@ -143,6 +143,7 @@ Once `/pr-review` produces zero new findings, do **not** exit yet. Bots (coderab
 NON_SUCCESS_TERMINAL = {"failure", "cancelled", "timed_out", "action_required", "startup_failure"}
 clean_polls = 0
 required_clean = 2
+polling_address_passes = 0
 while clean_polls < required_clean:
     # 1. CI gate — any terminal non-success conclusion (not just "failure")
     # must trigger /pr-address. "success", "skipped", "neutral" are clean;
@@ -150,6 +151,10 @@ while clean_polls < required_clean:
     # blocker that won't self-resolve.
     ci = fetch_check_runs(PR)
     if any ci.conclusion in NON_SUCCESS_TERMINAL:
+        if polling_address_passes >= _MAX_ROUNDS:
+            report("NOT merge-ready: polish polling address-pass cap reached; CI failures remain")
+            stop
+        polling_address_passes += 1
         invoke_skill("pr-address", PR)  # address failures + any new comments
         baseline = snapshot_state(PR)   # reset — push during address invalidates old baseline
         clean_polls = 0
@@ -162,6 +167,10 @@ while clean_polls < required_clean:
     new_issue_comments = diff_against_baseline(issue_comments)
     new_reviews = diff_against_baseline(reviews)
     if threads or new_issue_comments or new_reviews:
+        if polling_address_passes >= _MAX_ROUNDS:
+            report("NOT merge-ready: polish polling address-pass cap reached; findings remain")
+            stop
+        polling_address_passes += 1
         invoke_skill("pr-address", PR)
         baseline = snapshot_state(PR)   # reset — the address loop just dealt with these,
                                         # otherwise they stay "new" relative to the old baseline forever
@@ -188,7 +197,9 @@ while clean_polls < required_clean:
     sleep 60
 ```
 
-Only after `clean_polls == 2` do you report `ORCHESTRATOR:DONE`.
+Only after `clean_polls == 2` do you report `ORCHESTRATOR:DONE`. If polling reaches `_MAX_ROUNDS` address passes first, stop and report
+`NOT merge-ready` with the remaining CI failures or findings. These polling address passes have their own cap,
+separate from the outer review-round cap.
 
 ### Concrete CI fetch (don't parse `gh pr checks` text columns)
 
