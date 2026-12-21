@@ -169,15 +169,17 @@ _credential_id_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
 
-# GitHub user identity caches, keyed (user_id, scope, credential_id,
-# allowed_ids): a user with two GitHub accounts has two identities, and a chat
-# that picked one must not be served the other's. credential_id is None when
-# no account was picked, allowed_ids None outside an expert. Direct token
-# lookups use a separate (user_id, token digest) key with the same TTL and
-# invalidation.
-# Declared here so invalidate_user_provider_cache() can reference them.
+# Store a single profile per (user, token digest), shared by direct and
+# proxied commands. An account selection, keyed (user_id, scope,
+# credential_id, allowed_ids), only points to that entry: a user with two
+# GitHub accounts has two identities, and a chat that picked one must not be
+# served the other's. A later selection of the same token must not restart the
+# profile's ten-minute TTL.
 _GH_IDENTITY_CACHE_TTL = 600.0  # 10 min — profile data rarely changes
 _IdentityKey = tuple[str, str | None, str | None, frozenset[str] | None]
+_gh_identity_accounts: _LockedTTLCache = _LockedTTLCache(
+    maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
+)
 _gh_identity_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
@@ -212,6 +214,7 @@ def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     _credential_id_cache.pop_prefix((user_id, provider))
 
     if provider == "github":
+        _gh_identity_accounts.pop_prefix((user_id,))
         _gh_identity_cache.pop_prefix((user_id,))
         _gh_identity_null_cache.pop_prefix((user_id,))
 
@@ -507,6 +510,7 @@ def _invalidate_all_provider_caches() -> None:
         _token_cache,
         _null_cache,
         _credential_id_cache,
+        _gh_identity_accounts,
         _gh_identity_cache,
         _gh_identity_null_cache,
     ):
@@ -901,8 +905,10 @@ async def get_github_user_git_identity(
     )
     if key in _gh_identity_null_cache:
         return None
-    if cached := _gh_identity_cache.get(key):
-        return cached
+    profile_key = _gh_identity_accounts.get(key)
+    if profile_key is not None:
+        if cached := _gh_identity_cache.get(profile_key):
+            return cached
 
     token = access_token or await get_provider_token(
         user_id, "github", frozenset(), credential_id, allowed_ids=allowed_ids
@@ -915,15 +921,19 @@ async def get_github_user_git_identity(
     # Reuse its warm profile only after resolving the grant's actual token.
     identity = await github_git_identity_for_token(user_id, token)
     if identity:
-        _gh_identity_cache[key] = identity
+        _gh_identity_accounts[key] = _profile_key(user_id, token)
     return identity
+
+
+def _profile_key(user_id: str, token: str) -> tuple[str, bytes]:
+    return user_id, hashlib.sha256(token.encode()).digest()
 
 
 async def github_git_identity_for_token(
     user_id: str, token: str
 ) -> dict[str, str] | None:
     """Resolve the author from the precise token supplied to this command."""
-    key = (user_id, hashlib.sha256(token.encode()).digest())
+    key = _profile_key(user_id, token)
     if cached := _gh_identity_cache.get(key):
         return cached
     identity = await _fetch_github_identity(user_id, token)

@@ -17,8 +17,10 @@ from backend.copilot.integration_creds import (
     ProviderTokenUnavailable,
     _consume_creds_changed_events,
     _credential_id_cache,
+    _gh_identity_accounts,
     _gh_identity_cache,
     _gh_identity_null_cache,
+    _LockedTTLCache,
     _null_cache,
     _token_cache,
     expert_allowed_ids,
@@ -84,12 +86,14 @@ def clear_caches():
     _token_cache.clear()
     _null_cache.clear()
     _credential_id_cache.clear()
+    _gh_identity_accounts.clear()
     _gh_identity_cache.clear()
     _gh_identity_null_cache.clear()
     yield
     _token_cache.clear()
     _null_cache.clear()
     _credential_id_cache.clear()
+    _gh_identity_accounts.clear()
     _gh_identity_cache.clear()
     _gh_identity_null_cache.clear()
 
@@ -935,6 +939,39 @@ class TestGitIdentityGoesThroughRequests:
         response.status = status
         response.json = MagicMock(return_value=body)
         return response
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_switching_to_a_grant_does_not_extend_the_cached_profile(self):
+        now = 0
+        cache = _LockedTTLCache(maxsize=2, ttl=600, timer=lambda: now)
+        get = AsyncMock(
+            side_effect=[
+                self._response(200, {"login": "ada"}),
+                self._response(200, {"login": "renamed"}),
+            ]
+        )
+        with (
+            patch(
+                "backend.copilot.integration_creds.get_provider_token",
+                AsyncMock(return_value="same"),
+            ),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", get),
+            patch("backend.copilot.integration_creds._gh_identity_cache", cache),
+        ):
+            first = await get_github_user_git_identity(_USER, allowed_ids=None)
+            now = 599
+            assert (
+                await get_github_user_git_identity(_USER, "grant", allowed_ids=None)
+                == first
+            )
+            assert len(cache) == 1
+            now = 601
+            refreshed = await get_github_user_git_identity(
+                _USER, "grant", allowed_ids=None
+            )
+            assert refreshed and refreshed["GIT_AUTHOR_NAME"] == "renamed"
+            invalidate_user_provider_cache(_USER, "github")
+            assert not _gh_identity_accounts and not cache
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_implicit_account_and_proxy_grant_share_only_the_same_token(self):
