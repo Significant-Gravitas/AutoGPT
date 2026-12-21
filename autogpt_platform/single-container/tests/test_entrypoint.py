@@ -447,15 +447,31 @@ class ProxyIsolationTest(unittest.TestCase):
             ),
         ):
             with self.subTest(location=location):
-                self.assertIn(f"location {location} {{", nginx)
-                block = nginx.split(f"location {location} {{", 1)[1].split(
-                    "\n        }", 1
-                )[0]
-                self.assertIn(f"proxy_pass {upstream};", block)
-                self.assertIn("proxy_http_version 1.1;", block)
-                self.assertIn("proxy_set_header Upgrade $http_upgrade;", block)
+                marker = f"location {location} {{"
+                self.assertIn(marker, nginx)
+                rest = nginx.split(marker, 1)[1]
+                depth = 1
+                end = None
+                for index, char in enumerate(rest):
+                    if char == "{":
+                        depth += 1
+                    elif char == "}":
+                        depth -= 1
+                        if depth == 0:
+                            end = index
+                            break
+                self.assertIsNotNone(end, f"unclosed location block: {location}")
+                block = rest[:end]
+                directives = [
+                    line.strip()
+                    for line in block.splitlines()
+                    if line.strip() and not line.strip().startswith("#")
+                ]
+                self.assertIn(f"proxy_pass {upstream};", directives)
+                self.assertIn("proxy_http_version 1.1;", directives)
+                self.assertIn("proxy_set_header Upgrade $http_upgrade;", directives)
                 self.assertIn(
-                    "proxy_set_header Connection $connection_upgrade;", block
+                    "proxy_set_header Connection $connection_upgrade;", directives
                 )
 
 
