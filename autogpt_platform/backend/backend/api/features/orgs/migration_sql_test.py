@@ -256,7 +256,7 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
     live = {
         name
         for name in _SEARCH_PATH_FUNCTIONS
-        if f"CREATE OR REPLACE FUNCTION {name}(" in applied
+        if re.search(rf"CREATE (OR REPLACE )?FUNCTION {name}\(", applied)
     }
     assert live == _SEARCH_PATH_FUNCTIONS
     names_sql = ", ".join(f"'{name}'" for name in sorted(live))

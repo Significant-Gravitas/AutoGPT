@@ -283,18 +283,13 @@ async def test_scope_changes_wait_for_inflight_resource_writes(server):
         where={"id": execution.id}, data={"executionStatus": "TERMINATED"}
     )
     assert terminated.executionStatus == "TERMINATED"
-    with pytest.raises(prisma_errors.PrismaError, match="active workspace membership"):
-        await prisma.agentgraphexecution.create(
-            data={
-                "agentGraphId": graph_id,
-                "agentGraphVersion": 1,
-                "userId": member_id,
-                "organizationId": org.id,
-                "teamId": team.id,
-                "visibility": "TEAM",
-                "executionStatus": "INCOMPLETE",
-            }
-        )
+    # Runs and chats, the busiest tables, have no guard in the database
+    # (20261222120202_tenancy_guards leaves them out): the barrier a run is
+    # created behind refuses a new one.
+    async with live_agent_graph_access_barrier(
+        member_id, org.id, team.id, "create", graph_id, 1
+    ) as allowed:
+        assert not allowed
 
 
 @pytest.mark.integration
