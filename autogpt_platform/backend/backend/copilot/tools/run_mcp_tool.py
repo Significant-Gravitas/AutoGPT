@@ -27,6 +27,7 @@ from backend.copilot.tools.utils import (
 )
 from backend.data.db_accessors import experts_db
 from backend.data.model import OAuth2Credentials
+from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
 from backend.util.request import (
     AUTH_STATUS_CODES,
@@ -40,6 +41,7 @@ from .expert_scope import annotate_expert_grants
 from .models import (
     CredentialRejection,
     ErrorResponse,
+    MCPCatalogSetupInfo,
     MCPToolInfo,
     MCPToolOutputResponse,
     MCPToolsDiscoveredResponse,
@@ -64,6 +66,12 @@ _PARAMS_SUMMARY_MAX_CHARS = 400
 def _service_name(host: str) -> str:
     """Strip the 'mcp.' prefix from an MCP hostname: 'mcp.sentry.dev' → 'sentry.dev'"""
     return host[4:] if host.startswith("mcp.") else host
+
+
+def _display_name(server_url: str) -> str:
+    """The catalog's name for a server ("GitHub"), else its host."""
+    entry = get_mcp_catalog_entry_for_url(server_url)
+    return entry.display_name if entry else _service_name(server_host(server_url))
 
 
 def _args_contain_file_ref(value: Any) -> bool:
@@ -390,10 +398,9 @@ class RunMCPToolTool(BaseTool):
                     # ...but on a *named tool call* the connected card reads as
                     # success and says nothing about the refusal, so the caller
                     # retries the same tool forever. Report the refusal.
-                    host = server_host(server_url)
                     return ErrorResponse(
                         message=(
-                            f"{_service_name(host)} refused '{tool_name}' with HTTP "
+                            f"{_display_name(server_url)} refused '{tool_name}' with HTTP "
                             f"{e.status_code}. The sign-in is still valid, so this is "
                             "a permission or scope limit on that tool, not a missing "
                             "credential. Call run_capability without a tool to list "
@@ -661,7 +668,7 @@ class RunMCPToolTool(BaseTool):
             )
             return ErrorResponse(
                 message=(
-                    f"Unable to connect to {_service_name(server_host(server_url))} "
+                    f"Unable to connect to {_display_name(server_url)} "
                     "— no credentials configured."
                 ),
                 session_id=session_id,
@@ -673,8 +680,17 @@ class RunMCPToolTool(BaseTool):
             )
         missing_creds_list = list(missing_creds_dict.values())
 
-        host = server_host(server_url)
-        service = _service_name(host)
+        catalog_entry = get_mcp_catalog_entry_for_url(server_url)
+        catalog = (
+            MCPCatalogSetupInfo(
+                auth_methods=list(catalog_entry.mcp_server.auth_methods),
+                icon_id=catalog_entry.mcp_server.icon_id,
+                setup_instructions=catalog_entry.mcp_server.setup_instructions,
+            )
+            if catalog_entry
+            else None
+        )
+        service = _display_name(server_url)
         if message is None:
             if rejection:
                 status = (
@@ -697,6 +713,9 @@ class RunMCPToolTool(BaseTool):
                 message = (
                     f"You're connected to {service}. Use Reconnect to swap accounts."
                 )
+            elif catalog and "oauth" not in catalog.auth_methods:
+                # A token-only server has no sign-in page to send the user to.
+                message = f"To continue, add your {service} access token."
             else:
                 message = f"To continue, sign in to {service} and approve access."
         return SetupRequirementsResponse(
@@ -722,6 +741,7 @@ class RunMCPToolTool(BaseTool):
             graph_id=None,
             graph_version=None,
             rejection=rejection,
+            mcp_catalog=catalog,
         ).from_outside(rejection.detail if rejection else None)
 
 
@@ -746,7 +766,7 @@ def _refused_access_message(server_url: str, status_code: int, detail: str) -> s
     (*detail*, already sanitized) name a cause.
     """
     return (
-        f"You're signed in to {_service_name(server_host(server_url))}, but it "
+        f"You're signed in to {_display_name(server_url)}, but it "
         f'refused access (HTTP {status_code}). It said: "{detail}". '
         "The status alone doesn't say why (the account's permissions or the "
         "server blocking the request), so don't name a cause the response "

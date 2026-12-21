@@ -1290,6 +1290,45 @@ async def test_build_setup_requirements_returns_setup_response():
     )
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_names_a_token_only_catalog_server():
+    """A catalogued token-only server is named by the catalog and asks for a
+    token, so the card offers no sign-in the server would refuse."""
+    server_url = "https://api.githubcopilot.com/mcp/"
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url=server_url, session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == "GitHub"
+    assert result.message == "To continue, add your GitHub access token."
+    assert result.mcp_catalog is not None
+    assert result.mcp_catalog.auth_methods == ["bearer"]
+    assert result.mcp_catalog.icon_id == "github"
+    assert "personal access token" in (result.mcp_catalog.setup_instructions or "")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_keeps_sign_in_for_oauth_catalog_server():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://mcp.notion.com/mcp", session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == "Notion"
+    assert "sign in to Notion" in result.message
+    assert result.mcp_catalog is not None
+    assert "oauth" in result.mcp_catalog.auth_methods
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_without_catalog_entry_uses_host():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url=_SERVER_URL, session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == server_host(_SERVER_URL)
+    assert result.mcp_catalog is None
+
+
 # ---------------------------------------------------------------------------
 # @@agptfile: reference expansion (OPEN-3159)
 # ---------------------------------------------------------------------------

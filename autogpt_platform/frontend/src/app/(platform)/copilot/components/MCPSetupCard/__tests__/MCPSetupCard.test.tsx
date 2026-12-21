@@ -163,6 +163,31 @@ describe("MCPSetupCard", () => {
     ).toBeDefined();
   });
 
+  it("asks a token-only catalog server for its token without a sign-in", () => {
+    render(
+      <MCPSetupCard
+        output={{
+          ...makeSetupOutput("https://api.githubcopilot.com/mcp/"),
+          mcp_catalog: {
+            auth_methods: ["bearer"],
+            icon_id: "github",
+            setup_instructions: "Use a fine-grained personal access token.",
+          },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add token" }));
+
+    expect(postV2InitiateOauthLoginForAnMcpServer).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("Use a fine-grained personal access token."),
+    ).toBeDefined();
+    expect(screen.getByPlaceholderText(manualTokenPlaceholder)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Add token" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("renders Connected/Reconnect when live creds say the server is connected even if the persisted snapshot was disconnected", () => {
     // Persisted card snapshot was emitted while the cred was missing (e.g.
     // John's stale-cred 401 path), but on chat refresh the cred now exists.
