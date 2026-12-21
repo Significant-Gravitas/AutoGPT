@@ -88,6 +88,7 @@ describe("GlobalSearchOverlay", () => {
 
   afterEach(() => {
     server.resetHandlers();
+    vi.restoreAllMocks();
   });
 
   it("opens with Cmd+Shift+K, focuses the input, and shows recent chats", async () => {
@@ -210,8 +211,6 @@ describe("GlobalSearchOverlay", () => {
     // The tab loads the route itself: the app reads no copy of the file.
     expect(downloads).toEqual([]);
     expect(createObjectURL).not.toHaveBeenCalled();
-    openSpy.mockRestore();
-    createObjectURL.mockRestore();
   });
 
   it("supports keyboard navigation, Enter selection, and shortcut dismissal", async () => {
