@@ -27,6 +27,7 @@ import threading
 from collections.abc import Collection, Mapping
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, NamedTuple, cast
+from weakref import WeakValueDictionary
 
 import aiohttp
 from cachetools import TTLCache
@@ -199,13 +200,19 @@ _GITHUB_API = Requests(raise_for_status=False, retry_max_attempts=1)
 # profile request is awaiting I/O. A missing or replaced marker makes that
 # in-flight result ineligible for caching. Never hold this lock across I/O.
 _identity_lock = threading.RLock()
-_identity_epochs = _LockedTTLCache(maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL)
+
+
+class _Lookup:
+    """Held strongly only while one or more reads for this pair are in flight."""
+
+
+_identity_epochs: WeakValueDictionary[tuple[str, str], _Lookup] = WeakValueDictionary()
 _direct_profiles = _LockedTTLCache(maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL)
 
 
-def _identity_epoch(user_id: str) -> object:
+def _identity_epoch(user_id: str, provider: str = "github") -> _Lookup:
     with _identity_lock:
-        return _identity_epochs.setdefault(user_id, object())
+        return _identity_epochs.setdefault((user_id, provider), _Lookup())
 
 
 def _cached_profile(key: tuple[str, bytes]) -> dict[str, str] | None:
@@ -226,13 +233,12 @@ def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     # Change events pass the provider as stored; cache keys use the canonical one.
     provider = canonical_provider(provider)
     # Every scope-specific entry for this pair is stale too.
-    _token_cache.pop_prefix((user_id, provider))
-    _null_cache.pop_prefix((user_id, provider))
-    _credential_id_cache.pop_prefix((user_id, provider))
-
-    if provider == "github":
-        with _identity_lock:
-            _identity_epochs.pop(user_id, None)
+    with _identity_lock:
+        _identity_epochs.pop((user_id, provider), None)
+        _token_cache.pop_prefix((user_id, provider))
+        _null_cache.pop_prefix((user_id, provider))
+        _credential_id_cache.pop_prefix((user_id, provider))
+        if provider == "github":
             _direct_profiles.pop_prefix((user_id,))
             _gh_identity_accounts.pop_prefix((user_id,))
             _gh_identity_cache.pop_prefix((user_id,))
@@ -351,29 +357,47 @@ async def get_provider_token(
     cache_key = _cache_key(
         user_id, provider, required_scopes, credential_id, allowed_ids
     )
+    # Nothing is cached for a team's expert.
     cached = acting_team_expert() is None
-    if cached and cache_key in _null_cache:
-        return None
-    if cached and (token := _token_cache.get(cache_key)):
-        return token
-    try:
-        found = await _find_token(
-            user_id, provider, required_scopes, credential_id, allowed_ids, lock
-        )
-    except ProviderTokenUnavailable:
-        # Not cached as "not connected": the next call should look again instead
-        # of being blocked for 60 s.
-        if strict:
-            raise
-        return None
-    if cached and found:
-        # A refresh publishes, and this process's own listener may evict the
-        # entry just written; the cost is one extra lookup, not a leak.
-        _token_cache[cache_key] = found.token
-        _credential_id_cache[cache_key] = found.credential_id
-    elif cached:
-        _null_cache[cache_key] = True
-    return found.token if found else None
+
+    # A refresh can invalidate our own read. Re-read once against the
+    # current credentials, just as for an independent change or disconnect.
+    # Never publish a stale token, credential ID, or negative result.
+    for _ in range(2):
+        with _identity_lock:
+            if cached and cache_key in _null_cache:
+                return None
+            if cached and (token := _token_cache.get(cache_key)):
+                return token
+            epoch = _identity_epoch(user_id, provider)
+        try:
+            found = await _find_token(
+                user_id, provider, required_scopes, credential_id, allowed_ids, lock
+            )
+        except ProviderTokenUnavailable:
+            # Not cached as "not connected": the next call should look again
+            # instead of being blocked for 60 s.
+            if strict:
+                raise
+            if cached:
+                with _identity_lock:
+                    if _identity_epochs.get((user_id, provider)) is not epoch:
+                        continue
+            return None
+        if not cached:
+            return found.token if found else None
+        with _identity_lock:
+            if _identity_epochs.get((user_id, provider)) is not epoch:
+                continue
+            if found:
+                _token_cache[cache_key] = found.token
+                _credential_id_cache[cache_key] = found.credential_id
+                return found.token
+            _null_cache[cache_key] = True
+            return None
+    if strict:
+        raise ProviderTokenUnavailable(provider)
+    return None
 
 
 class _FoundToken(NamedTuple):
@@ -583,9 +607,9 @@ async def get_provider_credential_id(
             if epoch is not None:
                 with _identity_lock:
                     profile = _profile_key(user_id, token)
-                    if _identity_epochs.get(user_id) is epoch and _cached_profile(
-                        profile
-                    ):
+                    if _identity_epochs.get(
+                        (user_id, "github")
+                    ) is epoch and _cached_profile(profile):
                         selection = (user_id, _scope(), picked, allowed_ids)
                         _gh_identity_null_cache.pop(selection, None)
                         _gh_identity_accounts[selection] = profile
@@ -950,11 +974,18 @@ async def get_github_user_git_identity(
     token = access_token or await get_provider_token(
         user_id, "github", frozenset(), credential_id, allowed_ids=allowed_ids
     )
-    if not token:
-        with _identity_lock:
-            if _identity_epochs.get(user_id) is epoch:
-                _gh_identity_null_cache[key] = True
-        return None
+    with _identity_lock:
+        if _identity_epochs.get((user_id, "github")) is not epoch:
+            # Only accept a result revalidated and published after the change.
+            cache_key = _cache_key(
+                user_id, "github", frozenset(), credential_id, allowed_ids
+            )
+            if not token or _token_cache.get(cache_key) != token:
+                return None
+            epoch = _identity_epoch(user_id)
+        if not token:
+            _gh_identity_null_cache[key] = True
+            return None
 
     return await _profile_for_command(user_id, token, epoch, key)
 
@@ -975,7 +1006,7 @@ async def _profile_for_command(
 ) -> dict[str, str] | None:
     key = _profile_key(user_id, token)
     with _identity_lock:
-        if _identity_epochs.get(user_id) is not epoch:
+        if _identity_epochs.get((user_id, "github")) is not epoch:
             return None
         if cached := _cached_profile(key):
             if selection is not None:
@@ -984,7 +1015,7 @@ async def _profile_for_command(
 
     identity = await _fetch_github_identity(user_id, token)
     with _identity_lock:
-        if _identity_epochs.get(user_id) is not epoch:
+        if _identity_epochs.get((user_id, "github")) is not epoch:
             return None
         if identity:
             # Direct scoped commands have their own capacity. A shared hit

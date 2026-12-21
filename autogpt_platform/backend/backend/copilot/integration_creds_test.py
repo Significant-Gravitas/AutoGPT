@@ -901,6 +901,9 @@ class TestPlaceholders:
         env = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": str(tmp_path),
+            # Never read a developer's configured credential helper.
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(tmp_path / "empty.gitconfig"),
             "GIT_TERMINAL_PROMPT": "0",
             "GH_TOKEN": "hsurr:github:cred-1",
             **git_credential_helper_env(),
@@ -911,6 +914,7 @@ class TestPlaceholders:
             capture_output=True,
             text=True,
             env=env,
+            cwd=tmp_path,
             check=True,
         )
         assert "username=x-access-token\n" in result.stdout
@@ -921,6 +925,9 @@ class TestPlaceholders:
         env = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": str(tmp_path),
+            # Never read a developer's configured credential helper.
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(tmp_path / "empty.gitconfig"),
             "GIT_TERMINAL_PROMPT": "0",
             "GH_TOKEN": "hsurr:github:cred-1",
             **git_credential_helper_env(),
@@ -931,6 +938,7 @@ class TestPlaceholders:
             capture_output=True,
             text=True,
             env=env,
+            cwd=tmp_path,
             check=True,
         )
         assert "password=hsurr:github:cred-1\n" in result.stdout
@@ -945,6 +953,69 @@ class TestGitIdentityGoesThroughRequests:
         response.status = status
         response.json = MagicMock(return_value=body)
         return response
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_slow_profile_outlives_the_cache_ttl(self):
+        now = 0
+        profiles = _LockedTTLCache(maxsize=1, ttl=600, timer=lambda: now)
+
+        async def profile(*args, **kwargs):
+            nonlocal now
+            now += 601
+            return self._response(200, {"login": "ada"})
+
+        with (
+            patch("backend.copilot.integration_creds._direct_profiles", profiles),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", profile),
+        ):
+            result = await github_git_identity_for_token(_USER, "active")
+        assert result and result["GIT_AUTHOR_NAME"] == "ada"
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_local_refresh_revalidates_the_token_before_resolving_author(self):
+        manager = MagicMock()
+        fresh = _github_oauth("a", "fresh", ["repo"])
+        manager.store.get_creds_by_provider = AsyncMock(
+            side_effect=[[_github_oauth("a", "old", ["repo"])], [fresh]]
+        )
+
+        async def refresh(user, creds, **kwargs):
+            if creds is not fresh:
+                invalidate_user_provider_cache(user, "github")
+            return fresh
+
+        manager.refresh_if_needed = refresh
+        with (
+            patch("backend.copilot.integration_creds._manager", manager),
+            patch(
+                "backend.copilot.integration_creds._GITHUB_API.get",
+                AsyncMock(return_value=self._response(200, {"login": "ada"})),
+            ),
+        ):
+            result = await get_github_user_git_identity(_USER, allowed_ids=None)
+        assert result and result["GIT_AUTHOR_NAME"] == "ada"
+        assert _token_cache[(_USER, "github")] == "fresh"
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("empty", [False, True])
+    async def test_invalidated_reads_cannot_restore_tokens_or_negative_entries(
+        self, empty
+    ):
+        manager = MagicMock()
+
+        async def read(user, provider):
+            if manager.store.get_creds_by_provider.await_count == 1:
+                invalidate_user_provider_cache(user, provider)
+                return [] if empty else [_make_api_key_creds("old")]
+            return [fresh]
+
+        fresh = _make_api_key_creds("current")
+        manager.store.get_creds_by_provider = AsyncMock(side_effect=read)
+        with patch("backend.copilot.integration_creds._manager", manager):
+            token = await get_provider_token(_USER, "other", allowed_ids=None)
+        assert token == "current"
+        assert _credential_id_cache[(_USER, "other")] == fresh.id
+        assert (_USER, "other") not in _null_cache
 
     @pytest.mark.asyncio(loop_scope="session")
     @pytest.mark.parametrize("when", ["token", "profile", "direct"])
