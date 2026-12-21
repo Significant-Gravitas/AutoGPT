@@ -876,3 +876,29 @@ async def test_a_last_job_dropping_itself_mid_copy_marks_the_filter_lost():
     with pytest.raises(RoutineUnreadableLimitsError):
         await _switch(enable_routine, stored, scheduler)
     assert scheduler.jobs == {}
+
+
+async def test_a_lost_filter_is_marked_before_a_failing_switch_off_deletes_the_jobs():
+    """The listing fails and the switch-off then fails after deleting the
+    jobs. The marker was already on the row, so the retried switch-off keeps
+    it and switching back on from the app is refused."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    with patch(
+        f"{_ROUTINES}.jobs_permissions",
+        AsyncMock(side_effect=RuntimeError("scheduler unavailable")),
+    ):
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await _switch(disable_routine, stored, scheduler, fail_on="scheduleIds")
+    assert scheduler.jobs == {}
+    assert stored["permissions"] == LOST_FILTER
+
+    await _switch(disable_routine, stored, scheduler)
+    assert stored["enabledAt"] is None
+
+    with pytest.raises(RoutineUnreadableLimitsError):
+        await _switch(enable_routine, stored, scheduler)
+    assert scheduler.jobs == {}

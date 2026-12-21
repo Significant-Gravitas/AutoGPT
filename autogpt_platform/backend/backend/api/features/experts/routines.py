@@ -451,12 +451,20 @@ async def disable_routine(
     }
     row, filter_lost = await _keep_job_filter(user_id, expert_id, routine_id, row)
     if filter_lost:
-        # Written with the switch-off itself, so it lands however the row moved
-        # meanwhile. It only makes the routine stricter: a switch-on that
-        # landed in between is refused next time from the app rather than run
-        # with no filter, and this update already replaces such a switch-on's
-        # jobs.
-        data["permissions"] = prisma.Json(LOST_FILTER)
+        # On the row before any job goes, so a switch-off that fails after
+        # deleting them can't leave it with neither the filter nor the marker,
+        # and again with the switch-off itself, for a switch-on landing in
+        # between. Written whatever the row holds: it only makes the routine
+        # stricter, refusing a switch-on from the app rather than running one
+        # with no filter, and the final update already replaces such a
+        # switch-on's jobs.
+        marker = prisma.Json(LOST_FILTER)
+        marked = await prisma.models.ExpertRoutine.prisma().update(
+            where={"id": row.id}, data={"permissions": marker}
+        )
+        if marked is None:
+            raise RoutineNotFoundError(routine_id)
+        data["permissions"] = marker
     await delete_routine_schedules(user_id, row)
     updated = await prisma.models.ExpertRoutine.prisma().update(
         where={"id": row.id}, data=data
