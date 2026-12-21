@@ -17,6 +17,17 @@ interface ReportedViewport {
   reportViewport(height: number, scale: number): void;
 }
 
+interface ChatSwitch {
+  showChat(shown: boolean): void;
+}
+
+function showChat(page: Page, shown: boolean) {
+  return page.evaluate(
+    (nextShown) => (window as unknown as ChatSwitch).showChat(nextShown),
+    shown,
+  );
+}
+
 /** Makes the page report `height` as innerHeight, as Safari does when its
  *  toolbar covers the bottom of a viewport that 100svh says is taller. */
 async function reportInnerHeight(page: Page, height: number) {
@@ -162,6 +173,24 @@ test.describe("on a phone", () => {
       () => new Promise((resolve) => requestAnimationFrame(resolve)),
     );
     expect(await heightOf(chat(page))).toBeCloseTo(715, 0);
+  });
+
+  test("coming back to the chat while zoomed starts from 100svh, not the last visit's height", async ({
+    page,
+  }) => {
+    await reportInnerHeight(page, ABOVE_TOOLBAR);
+    await page.goto(FIXTURE);
+    await expect(messageBox(page)).toBeVisible();
+    await expect.poll(() => heightOf(chat(page))).toBeCloseTo(715, 0);
+
+    // Leave the chat, turn the phone and zoom in, then come back.
+    await showChat(page, false);
+    await expect(messageBox(page)).toHaveCount(0);
+    await changeViewport(page, ABOVE_TOOLBAR / 2, 2);
+    await showChat(page, true);
+    await expect(messageBox(page)).toBeVisible();
+
+    await expect.poll(() => heightOf(chat(page))).toBeCloseTo(PHONE.height, 0);
   });
 });
 

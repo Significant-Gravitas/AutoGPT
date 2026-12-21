@@ -36,4 +36,12 @@ function Fixture() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<Fixture />);
+const root = createRoot(document.getElementById("root")!);
+
+/** Shows or removes the chat, as leaving the chat page and coming back does. */
+function showChat(shown: boolean) {
+  root.render(shown ? <Fixture /> : null);
+}
+
+showChat(true);
+Object.assign(window, { showChat });
