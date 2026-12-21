@@ -49,9 +49,12 @@ PERSONAL_ORG_INVITE_REFUSED = (
     "A personal organization has a single member. Create a team "
     "organization to invite people."
 )
+# An install that doesn't verify addresses has accounts that never can, so the
+# refusal also says the way round.
 ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL = (
     "Verify your email address to accept an invitation that makes you an admin "
-    "or billing manager."
+    "or billing manager, or ask whoever invited you to invite you as a member "
+    "and then give you the role."
 )
 PERSONAL_ORG_JOIN_REFUSED = (
     "This invitation is to a personal organization, which has a single "

@@ -32,9 +32,12 @@ ORG_CLOSED_TO_INVITEES = (
     "This organization can't take new members right now. Ask the person who "
     "invited you."
 )
+# The link may come by hand, from an install that sends no email.
 EMAIL_NOT_PROVEN = (
-    "Verify your email address to answer invitations here, or open the link "
-    "in the invitation email."
+    "Verify your email address to answer invitations here, or open the "
+    "invitation's link. If it makes you an admin or billing manager and you "
+    "can't verify your address, ask whoever invited you to invite you as a "
+    "member and then give you the role."
 )
 
 

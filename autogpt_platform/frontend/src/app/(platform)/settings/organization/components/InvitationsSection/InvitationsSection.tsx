@@ -17,7 +17,7 @@ import { MultiToggle } from "@/components/molecules/MultiToggle/MultiToggle";
 import { OrgRoleSelect } from "../OrgRoleSelect/OrgRoleSelect";
 import { flagsToRole, roleLabel } from "../OrgRoleSelect/roleAccess";
 import { InvitationLinkNotice } from "./components/InvitationLinkNotice/InvitationLinkNotice";
-import { assignedTeamLabels } from "./helpers";
+import { assignedTeamLabels, ROLE_INVITATION_HINT } from "./helpers";
 import { useInvitationsSection } from "./useInvitationsSection";
 
 interface Props {
@@ -37,6 +37,7 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
     isInviting,
     seatRefusal,
     sent,
+    roleNeedsVerifiedAddress,
     revokingId,
     resendingId,
     handleInvite,
@@ -106,6 +107,12 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
             Invite
           </Button>
         </div>
+
+        {roleNeedsVerifiedAddress ? (
+          <Text variant="small" tone="muted">
+            {ROLE_INVITATION_HINT}
+          </Text>
+        ) : null}
 
         {seatRefusal ? (
           <Text variant="small" tone="danger" role="alert">

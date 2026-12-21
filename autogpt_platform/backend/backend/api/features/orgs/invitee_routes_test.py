@@ -277,7 +277,11 @@ class TestByID:
         response = client.post(f"/invitations/by-id/inv-1/{action}")
 
         assert response.status_code == 403
-        assert response.json()["detail"] == EMAIL_NOT_PROVEN
+        detail = response.json()["detail"]
+        assert detail == EMAIL_NOT_PROVEN
+        # Where the address can't be verified, it says the way round too.
+        assert "open the invitation's link" in detail
+        assert "invite you as a member and then give you the role" in detail
         self.join.assert_not_awaited()
         self.decline.assert_not_awaited()
 

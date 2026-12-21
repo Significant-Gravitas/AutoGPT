@@ -245,27 +245,41 @@ describe("OrgInvitePage", () => {
     expect(useOrgTeamStore.getState().activeOrgID).toBe("org-personal");
   });
 
-  it("keeps the invitation on screen with the server's reason when Accept is refused", async () => {
-    answerDetails(detailsWith({}));
-    const refusal =
-      "All 3 seats on this organization's plan are taken by members and pending invitations. Ask AutoGPT to add seats, or revoke a pending invitation.";
-    server.use(
-      http.post(ACCEPT_PATH, () =>
-        HttpResponse.json({ detail: refusal }, { status: 409 }),
-      ),
-    );
+  it.each([
+    {
+      reason: "no free seat",
+      status: 409,
+      refusal:
+        "All 3 seats on this organization's plan are taken by members and pending invitations. Ask AutoGPT to add seats, or revoke a pending invitation.",
+    },
+    {
+      reason: "an admin role on an address that isn't verified",
+      status: 403,
+      refusal:
+        "Verify your email address to accept an invitation that makes you an admin or billing manager, or ask whoever invited you to invite you as a member and then give you the role.",
+    },
+  ])(
+    "keeps the invitation on screen with the server's reason when Accept is refused for $reason",
+    async ({ status, refusal }) => {
+      answerDetails(detailsWith({}));
+      server.use(
+        http.post(ACCEPT_PATH, () =>
+          HttpResponse.json({ detail: refusal }, { status }),
+        ),
+      );
 
-    render(<OrgInvitePage />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Accept invitation" }),
-    );
+      render(<OrgInvitePage />);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Accept invitation" }),
+      );
 
-    expect((await screen.findByRole("alert")).textContent).toBe(refusal);
-    expect(
-      screen.getByRole("heading", { name: "Join Acme Inc" }),
-    ).toBeDefined();
-    expect(mockReplace).not.toHaveBeenCalled();
-  });
+      expect((await screen.findByRole("alert")).textContent).toBe(refusal);
+      expect(
+        screen.getByRole("heading", { name: "Join Acme Inc" }),
+      ).toBeDefined();
+      expect(mockReplace).not.toHaveBeenCalled();
+    },
+  );
 
   it("tells another account where the invitation went, and lets it switch", async () => {
     signIn("bob@other.test");
