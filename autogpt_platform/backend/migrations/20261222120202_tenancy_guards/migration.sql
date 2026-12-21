@@ -140,7 +140,9 @@ $$ LANGUAGE plpgsql
 SET search_path = pg_catalog, platform, pg_temp;
 
 -- From 20260827140000_harden_tenant_owner_trigger, lines 1-98: the final
--- enforce_live_tenant_resource_owner.
+-- enforce_live_tenant_resource_owner, which also holds a row a team or the
+-- organization owns (it names no person, so no membership check reaches it)
+-- to a team of its own organization.
 
 CREATE OR REPLACE FUNCTION enforce_live_tenant_resource_owner()
 RETURNS TRIGGER AS $$
@@ -186,6 +188,15 @@ BEGIN
         to_jsonb(NEW)->>'owningUserId'
     );
     IF owner_user_id IS NULL THEN
+        IF owner_team_id IS NOT NULL THEN
+            PERFORM 1 FROM "Team"
+            WHERE id = owner_team_id AND "orgId" = owner_org_id
+            FOR SHARE;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'resource team must belong to its organization'
+                    USING ERRCODE = '23514';
+            END IF;
+        END IF;
         RETURN NEW;
     END IF;
 

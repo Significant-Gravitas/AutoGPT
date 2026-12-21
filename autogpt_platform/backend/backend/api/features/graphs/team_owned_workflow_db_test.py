@@ -364,6 +364,47 @@ async def test_the_database_keeps_a_rows_owner_and_place_together(
             )
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_teams_row_names_a_team_of_its_own_organization(
+    server: SpinTestServer,
+):
+    """A row a team owns names no person, so no membership check reaches it:
+    the database still refuses one whose team is another organization's, and
+    takes one whose team is its own."""
+    user_id = await _user()
+    org = await orgs_db.create_org("Own team", f"own-{_hex()}", user_id)
+    other = await orgs_db.create_org("Other team", f"other-{_hex()}", user_id)
+    team = await _team(org.id, user_id)
+    elsewhere = await _team(other.id, user_id)
+    refusal = "resource team must belong to its organization"
+
+    with pytest.raises(prisma.errors.PrismaError, match=refusal):
+        await prisma.models.AgentGraph.prisma().create(
+            data={
+                "name": "Elsewhere",
+                "ownerType": OwnerType.TEAM,
+                "organizationId": org.id,
+                "teamId": elsewhere,
+            }
+        )
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "name": "At home",
+            "ownerType": OwnerType.TEAM,
+            "organizationId": org.id,
+            "teamId": team,
+        }
+    )
+    with pytest.raises(prisma.errors.PrismaError, match=refusal):
+        await prisma.models.LibraryAgent.prisma().create(
+            data={
+                "ownerType": OwnerType.TEAM,
+                "agentGraphId": graph.id,
+                "agentGraphVersion": graph.version,
+                "organizationId": org.id,
+                "teamId": elsewhere,
+            }
+        )
 
 
 async def _owners(
