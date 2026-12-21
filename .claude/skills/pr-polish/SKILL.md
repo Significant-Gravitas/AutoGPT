@@ -324,7 +324,7 @@ review_has_actionable_finding(review) is true when the state is CHANGES_REQUESTE
 
 ## Address-result validation
 
-A valid child result has an integer (not Boolean) address_passes_used from zero through the supplied positive limit, Boolean actionable_work_remains and budget_exhausted fields, and the exhaustion flag is true exactly when actionable work remains and the used count has reached the limit.
+A valid child result has a non-Boolean integer address_passes_used from zero through the supplied positive limit, Boolean actionable_work_remains and budget_exhausted fields, and an exhaustion flag that is true exactly when actionable work remains and the used count reaches the limit.
 
 ```python
 def valid_address_result(result, limit):
@@ -345,18 +345,7 @@ def valid_address_result(result, limit):
 
 ## Invocation pattern
 
-Delegate review and address work to the existing skills. Pass the remaining address budget to the child.
-
-```python
-review_result = Skill(skill="pr-review", args=pr_url)
-address_result = Skill(skill="pr-address", args=pr_url, max_address_passes=remaining_address_passes)
-if not valid_address_result(address_result, remaining_address_passes):
-    report("NOT merge-ready: /pr-address returned an invalid pass-budget result")
-    stop
-if address_result.budget_exhausted:
-    report("NOT merge-ready: actionable work remains at the address-pass cap")
-    stop
-```
+Delegate review and address work to the existing skills. Pass the remaining address budget to the child and validate its result before changing baseline state.
 ### **Auto-continue: do NOT end your response between child skills**
 
 `/pr-polish` is a single orchestration task — one invocation drives the PR all the way to merge-ready. When a child `Skill()` call returns control to you:
