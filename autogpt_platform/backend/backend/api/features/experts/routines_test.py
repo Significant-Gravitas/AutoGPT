@@ -18,10 +18,12 @@ from apscheduler.triggers.cron import CronTrigger
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS
 from backend.api.features.experts.routine_jobs import (
+    LOST_FILTER,
     create_routine_schedules,
     spread_cron,
 )
 from backend.api.features.experts.routines import (
+    _DELETE_ATTEMPTS,
     UNREADABLE_PIN,
     _credential_pins,
     _session_mode,
@@ -39,7 +41,10 @@ from backend.copilot.permissions import (
 )
 from backend.copilot.tools import TOOL_REGISTRY
 from backend.executor.scheduler import CopilotTurnJobInfo
-from backend.util.exceptions import RoutineChangingError
+from backend.util.exceptions import (
+    RoutineChangingError,
+    RoutineUnreadableLimitsError,
+)
 
 # Every routine the roster ships, as (expert, key). A routine fires unattended
 # once its owner switches it on, and what it says is written by whoever wrote
@@ -741,7 +746,9 @@ async def test_a_switch_off_does_not_save_an_old_filter_over_a_newer_switch_on()
 
 async def test_a_switch_off_still_switches_off_when_the_jobs_cannot_be_listed():
     """Saving the jobs' filter never keeps a routine on: a scheduler that
-    can't be listed leaves it switched off, its jobs deleted."""
+    can't be listed leaves it switched off, its jobs deleted. The filter is
+    lost, so switching it back on from the app, which brings none, is refused
+    rather than run with none; one that brings a filter still switches on."""
     stored = _stored_row()
     scheduler = _FakeScheduler()
     await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
@@ -756,6 +763,41 @@ async def test_a_switch_off_still_switches_off_when_the_jobs_cannot_be_listed():
     assert stored["enabledAt"] is None
     assert stored["scheduleIds"] == []
     assert scheduler.jobs == {}
+    assert stored["permissions"] == LOST_FILTER
+
+    with pytest.raises(RoutineUnreadableLimitsError):
+        await _switch(enable_routine, stored, scheduler)
+    assert scheduler.jobs == {}
+
+    await _switch(enable_routine, stored, scheduler, permissions=_OWN)
+    (job,) = scheduler.jobs.values()
+    assert job.permissions == _OWN
+    assert CopilotPermissions.model_validate(stored["permissions"]) == _OWN
+
+
+async def test_a_routine_that_keeps_changing_mid_switch_off_marks_its_filter_lost():
+    """When the row's jobs change on every read, the filter is never copied;
+    the routine still switches off, and the row says the filter was lost."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+    calls = 0
+
+    async def jobs_rewritten_each_time(*_):
+        nonlocal calls
+        calls += 1
+        stored["scheduleIds"] = [f"job-moved-{calls}"]
+        return _LIMITS
+
+    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=jobs_rewritten_each_time):
+        await _switch(disable_routine, stored, scheduler)
+
+    assert calls == _DELETE_ATTEMPTS
+    assert stored["permissions"] == LOST_FILTER
+    assert stored["enabledAt"] is None
+    with pytest.raises(RoutineUnreadableLimitsError):
+        await _switch(enable_routine, stored, scheduler)
 
 
 async def test_a_job_dropping_itself_mid_switch_off_does_not_lose_the_filter():

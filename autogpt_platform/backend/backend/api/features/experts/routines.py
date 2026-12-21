@@ -40,6 +40,7 @@ from pydantic import ValidationError
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
 from backend.api.features.experts.routine_jobs import (
+    LOST_FILTER,
     create_routine_schedules,
     delete_routine_schedules,
     jobs_permissions,
@@ -482,9 +483,13 @@ async def _keep_job_filter(
     The jobs hold the only copy, and switching back on from the app passes
     none. The copy is saved only while the row still names the jobs it came
     from: a switch-on landing in between stored its own, newer filter, and a
-    job dropping itself changes the list, so the row is read again. Switching
-    off never waits on this: a scheduler that can't be listed, or a row that
-    keeps changing, leaves the routine switched off without the copy.
+    job dropping itself changes the list, so the row is read again.
+
+    Switching off always goes ahead. When the copy can't be made, because the
+    scheduler can't be listed or the row keeps changing, the row gets
+    ``LOST_FILTER`` instead, so a later switch-on that brings no filter of its
+    own is refused rather than run with none. One that brings a filter
+    replaces the marker.
     """
     for _ in range(_DELETE_ATTEMPTS):
         if row.permissions is not None or not row.scheduleIds:
@@ -494,26 +499,46 @@ async def _keep_job_filter(
         except Exception:
             logger.warning(
                 "Could not list the jobs of routine %s for their tool filter; "
-                "switching it off without saving one",
+                "switching it off with the filter marked lost",
                 row.id,
                 exc_info=True,
             )
+            await _save_filter_if_unchanged(row, prisma.Json(LOST_FILTER))
             return row
         if kept is None:
             return row
-        saved = await prisma.models.ExpertRoutine.prisma().update_many(
-            where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}},
-            data={"permissions": prisma.Json(kept.model_dump(mode="json"))},
-        )
-        if saved:
+        if await _save_filter_if_unchanged(
+            row, prisma.Json(kept.model_dump(mode="json"))
+        ):
             return row
         row = await _owned_routine(user_id, expert_id, routine_id)
+    if row.permissions is not None or not row.scheduleIds:
+        return row
     logger.warning(
         "Routine %s kept changing while its tool filter was saved; "
-        "switching it off without saving one",
+        "switching it off with the filter marked lost",
         row.id,
     )
+    await _save_filter_if_unchanged(row, prisma.Json(LOST_FILTER))
     return row
+
+
+async def _save_filter_if_unchanged(
+    row: prisma.models.ExpertRoutine, permissions: prisma.Json
+) -> bool:
+    """Store *permissions* on the row while it still names the jobs read.
+
+    Prisma's Python client can't match a NULL Json column, and the row holds
+    either a database NULL (never written) or a JSON null (switched on with no
+    filter), so the job list stands in for both: every switch-on writes its
+    new jobs and its filter in one update, so a row that still names the jobs
+    read still holds the filter read.
+    """
+    saved = await prisma.models.ExpertRoutine.prisma().update_many(
+        where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}},
+        data={"permissions": permissions},
+    )
+    return saved > 0
 
 
 async def get_owned_routine(

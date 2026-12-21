@@ -243,11 +243,27 @@ async def create_routine_schedules(
     return created, permissions
 
 
+# Stored in place of a filter that switching off could not copy from the jobs
+# it deleted. A string, so it never parses as a filter, not even an empty one.
+LOST_FILTER = "lost"
+_UNREADABLE_LIMITS = (
+    "This routine's saved tool limits could not be read. Delete it and set it "
+    "up again in chat."
+)
+
+
 def stored_permissions(row: prisma.models.ExpertRoutine) -> CopilotPermissions | None:
-    """The filter stored on the row. One that no longer parses refuses the
-    switch rather than letting the routine run with no filter at all."""
+    """The filter stored on the row. One that no longer parses, or one lost
+    when the routine was switched off, refuses the switch rather than letting
+    the routine run with no filter at all."""
     if row.permissions is None:
         return None
+    if row.permissions == LOST_FILTER:
+        logger.warning(
+            f"Routine #{row.id} lost the tool filter its jobs carried when it "
+            "was switched off; refusing to switch it on without one"
+        )
+        raise RoutineUnreadableLimitsError(_UNREADABLE_LIMITS)
     try:
         return CopilotPermissions.model_validate(row.permissions)
     except ValidationError as e:
@@ -255,10 +271,7 @@ def stored_permissions(row: prisma.models.ExpertRoutine) -> CopilotPermissions |
             f"Unreadable tool filter on routine #{row.id}: "
             f"{loggable_validation_errors(e)}"
         )
-        raise RoutineUnreadableLimitsError(
-            "This routine's saved tool limits could not be read. Delete it "
-            "and set it up again in chat."
-        ) from e
+        raise RoutineUnreadableLimitsError(_UNREADABLE_LIMITS) from e
 
 
 async def jobs_permissions(
