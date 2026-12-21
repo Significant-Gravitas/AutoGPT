@@ -185,6 +185,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "google/gemini-4-carbon": "low",
     "google/gemini-4-hydrogen": "low",
     "google/gemini-4-neon": "low",
+    "meta/muse-glimmer-1.5": "low",
     "meta/muse-spark-open": "low",
     "openai/gpt-oss-120b": "low",
     "openai/gpt-oss-20b": "low",
@@ -211,6 +212,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     # Reasoning is mandatory; ``minimal`` is the lowest effort each takes.
     "google/gemini-3.5-flash": "minimal",
     "google/gemini-3.5-flash-lite": "minimal",
+    "google/gemini-helium": "minimal",
     "meta/muse-ember": "minimal",
     "meta/muse-spark-1.3": "minimal",
     "meta/muse-spark-1.3-contributor": "minimal",

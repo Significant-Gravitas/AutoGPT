@@ -14,6 +14,7 @@ from unittest.mock import patch
 import prisma
 import pytest
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.workspace.routes import (
     get_storage_usage,
     list_workspace_files,
@@ -194,7 +195,9 @@ async def _list_files(user_id: str, **filters):
         include_internal=False,
     )
     params.update(filters)
-    response = await list_workspace_files(user_id=user_id, **params)
+    # What a request that names no organization resolves to.
+    org_id, _ = await get_user_default_team(user_id)
+    response = await list_workspace_files(user_id=user_id, chat_org_id=org_id, **params)
     return response.files
 
 

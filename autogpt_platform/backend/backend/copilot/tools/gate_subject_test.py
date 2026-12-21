@@ -34,6 +34,7 @@ from backend.blocks.http import SendWebRequestBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.search import GetWikipediaSummaryBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
+from backend.blocks.zendesk.tickets import ZendeskUpdateTicketBlock
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import RUN_FILES_KEY, RUNS_KEY, chat_rules, held
 from backend.copilot.gate.chat_rules import RuleHit
@@ -750,8 +751,36 @@ def test_the_outward_node_names_an_external_workflow(send_first):
         (SQLQueryBlock(), {}, (), BlockEffect.READ),
         (SQLQueryBlock(), {"read_only": False}, (), BlockEffect.EXTERNAL),
         (SQLQueryBlock(), {"read_only": True}, ("read_only",), None),
+        (ZendeskUpdateTicketBlock(), {}, (), BlockEffect.EXTERNAL_JUDGED),
+        (
+            ZendeskUpdateTicketBlock(),
+            {"status": "pending", "priority": "high"},
+            (),
+            BlockEffect.EXTERNAL_JUDGED,
+        ),
+        (ZendeskUpdateTicketBlock(), {"status": "solved"}, (), BlockEffect.EXTERNAL),
+        (
+            ZendeskUpdateTicketBlock(),
+            {"status": "pending"},
+            ("status",),
+            BlockEffect.EXTERNAL,
+        ),
+        # Not text, so it can't be read as harmless: it asks.
+        (ZendeskUpdateTicketBlock(), {"status": ["solved"]}, (), BlockEffect.EXTERNAL),
     ],
-    ids=["no method", "POST", "HEAD", "SQL default", "SQL write", "SQL linked"],
+    ids=[
+        "no method",
+        "POST",
+        "HEAD",
+        "SQL default",
+        "SQL write",
+        "SQL linked",
+        "Zendesk triage",
+        "Zendesk pending",
+        "Zendesk solve",
+        "Zendesk linked status",
+        "Zendesk status not text",
+    ],
 )
 def test_input_decided_blocks_follow_their_input(block, inputs, linked, effect):
     assert block_effect(block, inputs, linked) is effect

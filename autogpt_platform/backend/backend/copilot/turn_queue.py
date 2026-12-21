@@ -66,13 +66,7 @@ from backend.copilot.model import (
 from backend.copilot.offers import EntitlementUnavailable, advanced_tier_entitled
 from backend.copilot.onboarding_interview import analytics_surface
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
-from backend.copilot.rate_limit import (
-    RateLimitExceeded,
-    RateLimitUnavailable,
-    check_rate_limit,
-    get_global_rate_limits,
-    is_user_paywalled,
-)
+from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
 from backend.copilot.service import normalise_user_message
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.tracking import track_user_message
@@ -89,6 +83,8 @@ from backend.copilot.trial_cost_context import (
 )
 from backend.copilot.usage_state import LimitWindow
 from backend.data.db_accessors import chat_db
+from backend.data.entitlement import is_user_paywalled
+from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.user import is_user_refused
 from backend.integrations.codex.access import has_codex_access
 from backend.util import posthog_client

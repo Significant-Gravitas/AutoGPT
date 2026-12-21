@@ -365,9 +365,42 @@ def _host_name(url: str | None) -> str | None:
 CheckoutKind = Literal["subscription", "top_up", "trial"]
 
 
-def track_signup_completed(*, user_id: str, signup_method: str | None) -> None:
-    """The user row was just created. ``signup_method`` is the auth provider."""
-    track(user_id, PostHogEvent.SIGNUP_COMPLETED, {"signup_method": signup_method})
+def track_signup_completed(
+    *, user_id: str, signup_method: str | None, marketing_consent: bool | None = None
+) -> None:
+    """A new account's sign-up, reported once (``User.signupReported``):
+    by ``POST /api/auth/user`` for an account that owes the report, or by the
+    call that set up an account from before the mark. ``signup_method`` is
+    the auth provider.
+
+    ``marketing_consent``, the signup browser's Cookiebot marketing answer,
+    rides on the event itself, so the Meta Ads destination reads it from this
+    event whatever order PostHog processes events in."""
+    track(
+        user_id,
+        PostHogEvent.SIGNUP_COMPLETED,
+        {
+            "signup_method": signup_method,
+            **marketing_consent_properties(marketing_consent),
+        },
+    )
+
+
+def set_marketing_consent(*, user_id: str, value: bool) -> bool:
+    """The account's Cookiebot marketing answer as the ``marketing_consent``
+    person property the Meta Ads destination filters on. False when it wasn't
+    queued."""
+    return posthog_client.capture(
+        user_id,
+        PostHogEvent.SET_PERSON_PROPERTIES,
+        marketing_consent_properties(value),
+    )
+
+
+def marketing_consent_properties(value: bool | None) -> dict[str, Any]:
+    """The ``$set`` that puts the account's marketing answer on the person, for
+    any event; nothing while the account has none."""
+    return {} if value is None else {"$set": {"marketing_consent": value}}
 
 
 def track_onboarding_completed(*, user_id: str) -> None:

@@ -206,7 +206,10 @@ def charge_usage(
         total_cost += cost
 
     if total_cost > 0 and node_exec.execution_context.expert_id:
-        add_weekly_spend_sync(node_exec.execution_context.expert_id, total_cost)
+        # Reconciliation takes a refund off the counters this names only.
+        node_exec.pre_flight_spend = add_weekly_spend_sync(
+            node_exec.execution_context.expert_id, total_cost
+        )
 
     return total_cost, remaining_balance, block_pre_flight
 
@@ -512,9 +515,14 @@ async def charge_reconciled_usage(
                     f"{node_exec.node_exec_id}"
                 )
         # Keep the expert's weekly meter honest for dynamic-cost blocks:
-        # positive deltas add spend, refunds subtract.
+        # positive deltas add spend, refunds subtract from the counters that
+        # counted the pre-flight charge (none for a re-dispatched node).
         if node_exec.execution_context.expert_id:
-            await add_weekly_spend(node_exec.execution_context.expert_id, delta)
+            await add_weekly_spend(
+                node_exec.execution_context.expert_id,
+                delta,
+                refund_of=node_exec.pre_flight_spend,
+            )
         return delta, remaining_balance
     except Exception:
         logger.exception(

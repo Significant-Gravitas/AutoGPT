@@ -401,7 +401,7 @@ def _mock_stream_internals(
         return_value=None,
     )
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -2519,7 +2519,7 @@ def test_create_session_uses_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2545,7 +2545,7 @@ def test_an_explicit_route_still_beats_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2567,7 +2567,7 @@ def test_a_saved_default_that_vanished_falls_back_instead_of_failing(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3422,7 +3422,7 @@ def test_create_session_codex_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -3452,7 +3452,7 @@ def test_create_session_microsoft_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
     codex_gate = mocker.patch.object(
@@ -3494,7 +3494,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     lookup.return_value = [credential]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3506,7 +3506,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     assert mock_create.call_args.kwargs["llm_auth_provider"] == "platform"
     assert mock_create.call_args.kwargs["llm_credential_id"] is None
     lookup.assert_any_await(test_user_id, "codex")
-    mock_paywall.assert_awaited_once_with(test_user_id)
+    mock_paywall.assert_awaited_once_with(test_user_id, None, name_the_owner=True)
 
 
 def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
@@ -3520,7 +3520,7 @@ def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3586,7 +3586,7 @@ def test_create_session_self_hosted_rejects_invalid_codex_as_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3609,7 +3609,7 @@ def test_create_session_self_hosted_requires_selection_for_multiple_codex_routes
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3627,7 +3627,7 @@ def test_create_session_respects_explicit_platform_route(
     lookup = chat_transports.credentials_manager.store.get_creds_by_provider
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3645,7 +3645,7 @@ def test_create_session_platform_route_still_enforces_paywall(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.routes.enforce_payment_paywall",
+        "backend.api.features.chat.admission.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
