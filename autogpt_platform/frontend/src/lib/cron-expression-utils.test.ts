@@ -58,6 +58,7 @@ describe("humanizeCronExpression", () => {
     ["mon-fri/2", "Monday, Wednesday, Friday"],
     ["2,MON-FRI/2", "Tuesday, Monday, Wednesday, Friday"],
     ["fri-mon/2", "Friday, Sunday"],
+    ["2,mon-fri/9007199254740993", "Tuesday, Monday"],
   ])("accepts and describes named weekday steps for %s", (weekday, label) => {
     const cron = `0 9 * * ${weekday}`;
     expect(isSupportedCronExpression(cron)).toBe(true);

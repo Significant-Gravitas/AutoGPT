@@ -31,25 +31,22 @@ interface Args {
   create: ScheduleCreate;
 }
 
-// Track the slot that owns a borrowed ID. The original request can be
-// acknowledged by Builder or an older Library build, which only clears
-// that slot. Discard the borrowed ID on the next read in either editor.
-function sourceFor(slot: StorageKey): StorageKey {
-  return `schedule-create:source:${slot}`;
+// During an upgrade, several timings can share one unresolved request ID.
+// Only an acknowledgement tells us which one the server actually created.
+function aliasesFor(key: string): StorageKey {
+  return `schedule-create:aliases:${key}`;
 }
 
-function pendingKey(slot: StorageKey) {
-  const key = storage.get(slot);
-  const source = storage.get(sourceFor(slot));
-  if (!source) return key;
-  if (isScheduleSlot(source) && key && storage.get(source) === key) return key;
-  storage.clean(sourceFor(slot));
-  storage.clean(slot);
-  return null;
+function aliases(key: string) {
+  return (storage.get(aliasesFor(key)) ?? "")
+    .split(",")
+    .filter((slot): slot is StorageKey =>
+      /^schedule-create:[a-z0-9]+$/.test(slot),
+    );
 }
 
-function isScheduleSlot(key: string): key is StorageKey {
-  return /^schedule-create:[a-z0-9]+$/.test(key);
+function refusedFor(slot: StorageKey): StorageKey {
+  return `schedule-create:refused:${slot}`;
 }
 
 // Earlier Library builds shortened a saved recommendation to the fields the
@@ -65,7 +62,7 @@ export function withLibraryScheduleCreateKey(
   if (
     recommendation &&
     create.data.cron === recommendation &&
-    !pendingKey(slot)
+    !storage.get(slot)
   ) {
     const previous = previousLibraryCron(recommendation);
     if (previous && previous !== recommendation) {
@@ -73,48 +70,55 @@ export function withLibraryScheduleCreateKey(
         userId,
         create: { ...create, data: { ...create.data, cron: previous } },
       });
-      const pending = pendingKey(oldSlot);
-      if (pending) {
-        storage.set(sourceFor(slot), oldSlot);
+      const pending = storage.get(oldSlot);
+      if (pending && storage.get(refusedFor(slot)) !== pending) {
+        const linked = new Set([...aliases(pending), oldSlot, slot]);
+        storage.set(aliasesFor(pending), [...linked].join(","));
         storage.set(slot, pending);
-        // Keep the original slot usable until the server answers. Switching
-        // back to the old timing after another lost response must be safe.
       }
     }
   }
   return withScheduleCreateKey(args);
 }
 
+// Mirror the old picker only to locate a pending ID. It took the first
+// numeric part of each time field, or the default time when either was absent.
 function previousLibraryCron(cron: string): string | undefined {
   const [minute, hour, day, month, weekday] = cron.trim().split(/\s+/);
+  if (!weekday) return;
   const list = (value: string) =>
     value
       .split(",")
       .map((part) => Number.parseInt(part, 10))
       .filter(Number.isFinite)
-      .sort((a, b) => a - b)
+      .toSorted((a, b) => a - b)
       .join(",");
-  if (
-    !weekday ||
-    minute.includes("/") ||
-    hour.includes("/") ||
-    day.startsWith("*/")
-  )
-    return;
   const m = Number.parseInt(minute, 10);
   const h = Number.parseInt(hour, 10);
-  if (!Number.isFinite(m)) return;
-  if (hour === "*" && day === "*" && month === "*" && weekday === "*")
-    return `${m} * * * *`;
-  if (!Number.isFinite(h)) return;
+  const time = Number.isFinite(m) && Number.isFinite(h) ? `${m} ${h}` : "0 9";
+  const interval = (field: string) => Number.parseInt(field.slice(2), 10);
+  if (day === "*" && month === "*" && weekday === "*") {
+    if (hour === "*" && minute === "*") return "* * * * *";
+    if (hour === "*" && minute.startsWith("*/"))
+      return `*/${interval(minute)} * * * *`;
+    if (hour === "*" && !minute.includes("/")) return `${m} * * * *`;
+    if (minute === "0" && hour.startsWith("*/"))
+      return `0 */${interval(hour)} * * *`;
+    return `${time} * * *`;
+  }
   if (day === "*" && month === "*") {
-    const days = weekday === "*" ? "*" : list(weekday);
-    if (days) return `${m} ${h} * * ${days}`;
+    const days = list(weekday);
+    if (days) return `${time} * * ${days}`;
+    return;
   }
-  if (weekday === "*" && day !== "*") {
-    if (month === "*" && list(day)) return `${m} ${h} ${list(day)} * *`;
-    if (month !== "*" && list(month)) return `${m} ${h} 1 ${list(month)} *`;
+  if (weekday !== "*" || day === "*") return;
+  if (month !== "*") {
+    if (list(month)) return `${time} 1 ${list(month)} *`;
+    return;
   }
+  if (day.startsWith("*/") && !minute.includes("/") && !hour.includes("/"))
+    return `${time} */${interval(day)} * *`;
+  if (list(day)) return `${time} ${list(day)} * *`;
 }
 
 export function withScheduleCreateKey({
@@ -123,7 +127,8 @@ export function withScheduleCreateKey({
 }: Args): ScheduleCreate {
   const slot = slotFor({ userId, create });
   // uuidv4({}) rather than crypto.randomUUID, which is missing on plain HTTP.
-  const key = pendingKey(slot) ?? uuidv4({});
+  const key = storage.get(slot) ?? uuidv4({});
+  storage.clean(refusedFor(slot));
   storage.set(slot, key);
   return { ...create, data: { ...create.data, schedule_id: key } };
 }
@@ -142,13 +147,21 @@ export function forgetScheduleCreateKey({
   const slot = slotFor({ userId, create });
   const key = create.data.schedule_id;
   if (!key || storage.get(slot) !== key) return;
-  const source = storage.get(sourceFor(slot));
   storage.clean(slot);
-  if (source) {
-    storage.clean(sourceFor(slot));
-    if (isScheduleSlot(source) && storage.get(source) === key)
-      storage.clean(source);
+  const linked = aliases(key);
+  if (!linked.length) return;
+  if (error !== undefined) {
+    // A conflict may mean one of the other requests already committed.
+    // Preserve their retry ID but never borrow it again for this attempt.
+    storage.set(refusedFor(slot), key);
+    return;
   }
+  for (const other of linked) {
+    if (storage.get(other) === key) storage.clean(other);
+    if (storage.get(refusedFor(other)) === key)
+      storage.clean(refusedFor(other));
+  }
+  storage.clean(aliasesFor(key));
 }
 
 function isFinalRefusal(error: unknown) {

@@ -1,3 +1,4 @@
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   forgetScheduleCreateKey,
@@ -44,6 +45,14 @@ describe("schedule create keys", () => {
 test.each([
   ["0 8 * * 1-5", "0 8 * * 1"],
   ["0,45 * * * *", "0 * * * *"],
+  ["0,30 8 */2 * *", "0 8 */2 * *"],
+  ["*/45  * * * *", "*/45 * * * *"],
+  ["*/10,45 * * * *", "*/10 * * * *"],
+  ["0 */03 * * *", "0 */3 * * *"],
+  ["5/15 10 * * *", "5 10 * * *"],
+  ["15 8 2-4 * *", "15 8 2 * *"],
+  ["10 10 4 1-3 *", "10 10 1 1 *"],
+  ["0 8 * * 2,mon-fri/2", "0 8 * * 2"],
 ])(
   "an unanswered Library request keeps its ID after upgrading %s",
   (cron, previous) => {
@@ -98,4 +107,64 @@ test("answering the original request releases every borrowed Library key", () =>
   expect(builder.data.schedule_id).not.toBe(original.data.schedule_id);
   expect(library.data.schedule_id).not.toBe(original.data.schedule_id);
   expect(library.data.schedule_id).not.toBe(builder.data.schedule_id);
+});
+
+test.each([403, 409])(
+  "a %i refusal only retires the refused request",
+  (status) => {
+    const userId = "user-1";
+    const args = (cron: string) => ({
+      userId,
+      create: { ...create, data: { ...create.data, cron } },
+    });
+    const monday = args("0 8 * * 1");
+    const weekdays = args("0 8 * * 1-5");
+    const request = () =>
+      withLibraryScheduleCreateKey(weekdays, weekdays.create.data.cron);
+    const original = withScheduleCreateKey(monday);
+    const attempt = request();
+    const error = new ApiError("Refused", status, {});
+    forgetScheduleCreateKey({ userId, create: attempt, error });
+    expect(withScheduleCreateKey(monday).data.schedule_id).toBe(
+      original.data.schedule_id,
+    );
+    const next = request();
+    expect(next.data.schedule_id).not.toBe(original.data.schedule_id);
+    forgetScheduleCreateKey({ userId, create: original });
+    expect(request().data.schedule_id).toBe(next.data.schedule_id);
+  },
+);
+
+test("a conflict for the source preserves the committed Library retry", () => {
+  const userId = "user-1";
+  const original = withScheduleCreateKey({
+    userId,
+    create: { ...create, data: { ...create.data, cron: "0 8 * * 1" } },
+  });
+  const cron = "0 8 * * 1-5";
+  const args = {
+    userId,
+    create: { ...create, data: { ...create.data, cron } },
+  };
+  const borrowed = withLibraryScheduleCreateKey(args, cron);
+  forgetScheduleCreateKey({
+    userId,
+    create: borrowed,
+    error: new Error("network"),
+  });
+  forgetScheduleCreateKey({
+    userId,
+    create: original,
+    error: new ApiError("Conflict", 409, {}),
+  });
+  expect(withScheduleCreateKey(args).data.schedule_id).toBe(
+    borrowed.data.schedule_id,
+  );
+  expect(withLibraryScheduleCreateKey(args, cron).data.schedule_id).toBe(
+    borrowed.data.schedule_id,
+  );
+  forgetScheduleCreateKey({ userId, create: borrowed });
+  expect(withScheduleCreateKey(args).data.schedule_id).not.toBe(
+    borrowed.data.schedule_id,
+  );
 });

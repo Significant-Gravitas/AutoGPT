@@ -363,11 +363,12 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
   for (const token of dayOfWeek.split(",")) {
     const [range, stepText, extraStep] = token.split("/", 3);
     if (extraStep !== undefined) return null;
-    const step =
-      stepText === undefined
-        ? 1
-        : parseCronNumber(stepText, 1, Number.MAX_SAFE_INTEGER);
-    if (step === null) return null;
+    // A weekday range spans at most eight entries (Sunday is also 7).
+    // Every larger positive step selects only the first day, even if the
+    // original decimal is too large to represent exactly in JavaScript.
+    if (stepText !== undefined && !/^\d+$/.test(stepText)) return null;
+    const step = stepText === undefined ? 1 : Math.min(8, Number(stepText));
+    if (step === 0) return null;
 
     const [start, end, extraEnd] = range.split("-", 3);
     if (extraEnd !== undefined || (start === "*" && end !== undefined)) {
