@@ -17,9 +17,11 @@ from backend.copilot.integration_creds import (
     ProviderTokenUnavailable,
     _consume_creds_changed_events,
     _credential_id_cache,
+    _direct_profiles,
     _gh_identity_accounts,
     _gh_identity_cache,
     _gh_identity_null_cache,
+    _identity_epochs,
     _LockedTTLCache,
     _null_cache,
     _token_cache,
@@ -86,6 +88,8 @@ def clear_caches():
     _token_cache.clear()
     _null_cache.clear()
     _credential_id_cache.clear()
+    _identity_epochs.clear()
+    _direct_profiles.clear()
     _gh_identity_accounts.clear()
     _gh_identity_cache.clear()
     _gh_identity_null_cache.clear()
@@ -93,6 +97,8 @@ def clear_caches():
     _token_cache.clear()
     _null_cache.clear()
     _credential_id_cache.clear()
+    _identity_epochs.clear()
+    _direct_profiles.clear()
     _gh_identity_accounts.clear()
     _gh_identity_cache.clear()
     _gh_identity_null_cache.clear()
@@ -939,6 +945,61 @@ class TestGitIdentityGoesThroughRequests:
         response.status = status
         response.json = MagicMock(return_value=body)
         return response
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("when", ["token", "profile", "direct"])
+    async def test_invalidation_during_lookup_cannot_repopulate_author(self, when):
+        async def lookup(*args, **kwargs):
+            if when == "token":
+                invalidate_user_provider_cache(_USER, "github")
+            return "old"
+
+        async def profile(*args, **kwargs):
+            invalidate_user_provider_cache(_USER, "github")
+            return self._response(200, {"login": "previous"})
+
+        with (
+            patch("backend.copilot.integration_creds.get_provider_token", lookup),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", profile),
+        ):
+            if when == "direct":
+                assert await github_git_identity_for_token(_USER, "old") is None
+            else:
+                assert (
+                    await get_github_user_git_identity(_USER, allowed_ids=None) is None
+                )
+        assert (
+            not _gh_identity_accounts
+            and not _gh_identity_cache
+            and not _direct_profiles
+        )
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_scoped_grant_reuses_implicit_profile_without_another_token_read(
+        self,
+    ):
+        from backend.copilot.integration_creds import _cache_key
+
+        scopes = frozenset({"repo", "workflow"})
+        _credential_id_cache[_cache_key(_USER, "github", scopes, None, None)] = (
+            "granted"
+        )
+        lookup = AsyncMock(side_effect=["token", "token"])
+        get = AsyncMock(return_value=self._response(200, {"login": "ada"}))
+        with (
+            patch("backend.copilot.integration_creds.get_provider_token", lookup),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", get),
+        ):
+            implicit = await get_github_user_git_identity(_USER, allowed_ids=None)
+            granted = await get_provider_credential_id(
+                _USER, "github", scopes, allowed_ids=None
+            )
+            assert granted == "granted"
+            author = await get_github_user_git_identity(
+                _USER, granted, allowed_ids=None
+            )
+            assert author and author == implicit
+            assert lookup.await_count == 2 and get.await_count == 1
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_switching_to_a_grant_does_not_extend_the_cached_profile(self):

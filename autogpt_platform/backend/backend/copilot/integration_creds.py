@@ -195,6 +195,23 @@ _gh_identity_null_cache: _LockedTTLCache = _LockedTTLCache(
 _GITHUB_API = Requests(raise_for_status=False, retry_max_attempts=1)
 
 
+# Invalidation can run on the subscription thread while a credential or
+# profile request is awaiting I/O. A missing or replaced marker makes that
+# in-flight result ineligible for caching. Never hold this lock across I/O.
+_identity_lock = threading.RLock()
+_identity_epochs = _LockedTTLCache(maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL)
+_direct_profiles = _LockedTTLCache(maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL)
+
+
+def _identity_epoch(user_id: str) -> object:
+    with _identity_lock:
+        return _identity_epochs.setdefault(user_id, object())
+
+
+def _cached_profile(key: tuple[str, bytes]) -> dict[str, str] | None:
+    return _gh_identity_cache.get(key) or _direct_profiles.get(key)
+
+
 def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     """Remove the cached entry for *user_id*/*provider* from both caches.
 
@@ -214,9 +231,12 @@ def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     _credential_id_cache.pop_prefix((user_id, provider))
 
     if provider == "github":
-        _gh_identity_accounts.pop_prefix((user_id,))
-        _gh_identity_cache.pop_prefix((user_id,))
-        _gh_identity_null_cache.pop_prefix((user_id,))
+        with _identity_lock:
+            _identity_epochs.pop(user_id, None)
+            _direct_profiles.pop_prefix((user_id,))
+            _gh_identity_accounts.pop_prefix((user_id,))
+            _gh_identity_cache.pop_prefix((user_id,))
+            _gh_identity_null_cache.pop_prefix((user_id,))
 
 
 # Same-process writes (a token refresh performed by this process) invalidate
@@ -506,15 +526,18 @@ async def _consume_creds_changed_events() -> None:
 
 
 def _invalidate_all_provider_caches() -> None:
-    for cache in (
-        _token_cache,
-        _null_cache,
-        _credential_id_cache,
-        _gh_identity_accounts,
-        _gh_identity_cache,
-        _gh_identity_null_cache,
-    ):
-        cache.clear()
+    with _identity_lock:
+        for cache in (
+            _token_cache,
+            _null_cache,
+            _credential_id_cache,
+            _identity_epochs,
+            _direct_profiles,
+            _gh_identity_accounts,
+            _gh_identity_cache,
+            _gh_identity_null_cache,
+        ):
+            cache.clear()
 
 
 _listener_start_lock = threading.Lock()
@@ -544,15 +567,28 @@ async def get_provider_credential_id(
         user_id, provider, required_scopes, credential_id, allowed_ids
     )
     for _ in range(2):
-        if not await get_provider_token(
-            user_id,
-            provider,
-            required_scopes,
-            credential_id,
-            allowed_ids=allowed_ids,
-        ):
+        epoch = (
+            _identity_epoch(user_id)
+            if provider == "github" and required_scopes
+            else None
+        )
+        token = await get_provider_token(
+            user_id, provider, required_scopes, credential_id, allowed_ids=allowed_ids
+        )
+        if not token:
             return None
         if picked := _credential_id_cache.get(cache_key):
+            # A scoped proxy grant already resolved this exact token. Link
+            # its warm author before the shell asks by the granted ID.
+            if epoch is not None:
+                with _identity_lock:
+                    profile = _profile_key(user_id, token)
+                    if _identity_epochs.get(user_id) is epoch and _cached_profile(
+                        profile
+                    ):
+                        selection = (user_id, _scope(), picked, allowed_ids)
+                        _gh_identity_null_cache.pop(selection, None)
+                        _gh_identity_accounts[selection] = profile
             return picked
         # The token was cached without its id (evicted apart from it): look
         # both up again rather than guess.
@@ -903,26 +939,24 @@ async def get_github_user_git_identity(
         credential_id,
         allowed_ids,
     )
-    if key in _gh_identity_null_cache:
-        return None
-    profile_key = _gh_identity_accounts.get(key)
-    if profile_key is not None:
-        if cached := _gh_identity_cache.get(profile_key):
+    with _identity_lock:
+        epoch = _identity_epoch(user_id)
+        if key in _gh_identity_null_cache:
+            return None
+        profile_key = _gh_identity_accounts.get(key)
+        if profile_key is not None and (cached := _cached_profile(profile_key)):
             return cached
 
     token = access_token or await get_provider_token(
         user_id, "github", frozenset(), credential_id, allowed_ids=allowed_ids
     )
     if not token:
-        _gh_identity_null_cache[key] = True
+        with _identity_lock:
+            if _identity_epochs.get(user_id) is epoch:
+                _gh_identity_null_cache[key] = True
         return None
 
-    # An implicit pick and a later scoped grant can name the same account.
-    # Reuse its warm profile only after resolving the grant's actual token.
-    identity = await github_git_identity_for_token(user_id, token)
-    if identity:
-        _gh_identity_accounts[key] = _profile_key(user_id, token)
-    return identity
+    return await _profile_for_command(user_id, token, epoch, key)
 
 
 def _profile_key(user_id: str, token: str) -> tuple[str, bytes]:
@@ -933,12 +967,33 @@ async def github_git_identity_for_token(
     user_id: str, token: str
 ) -> dict[str, str] | None:
     """Resolve the author from the precise token supplied to this command."""
+    return await _profile_for_command(user_id, token, _identity_epoch(user_id), None)
+
+
+async def _profile_for_command(
+    user_id: str, token: str, epoch: object, selection: _IdentityKey | None
+) -> dict[str, str] | None:
     key = _profile_key(user_id, token)
-    if cached := _gh_identity_cache.get(key):
-        return cached
+    with _identity_lock:
+        if _identity_epochs.get(user_id) is not epoch:
+            return None
+        if cached := _cached_profile(key):
+            if selection is not None:
+                _gh_identity_accounts[selection] = key
+            return cached
+
     identity = await _fetch_github_identity(user_id, token)
-    if identity:
-        _gh_identity_cache[key] = identity
+    with _identity_lock:
+        if _identity_epochs.get(user_id) is not epoch:
+            return None
+        if identity:
+            # Direct scoped commands have their own capacity. A shared hit
+            # above never extends an existing profile's expiration time.
+            if selection is None:
+                _direct_profiles[key] = identity
+            else:
+                _gh_identity_cache[key] = identity
+                _gh_identity_accounts[selection] = key
     return identity
 
 
