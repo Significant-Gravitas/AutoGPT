@@ -31,7 +31,7 @@ def setup_app_auth(mock_jwt_user):
 
 @pytest.fixture
 def buckets(mocker: pytest_mock.MockerFixture) -> dict[str, AsyncMock]:
-    mocker.patch.object(routes, "enforce_payment_paywall", AsyncMock())
+    mocker.patch.object(routes, "enforce_entitlement", AsyncMock())
     mocker.patch.object(routes, "enforce_global_search_rate_limit", AsyncMock())
     return {
         "agents": mocker.patch.object(
