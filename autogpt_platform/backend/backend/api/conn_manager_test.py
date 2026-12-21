@@ -33,6 +33,7 @@ from backend.api.model import WSMethod
 from backend.api.ws_outbox import ENTRY_OVERHEAD_BYTES, WSBacklog, WSOutbox
 from backend.data.execution import GraphExecutionMeta, graph_all_channel
 from backend.data.sharded_pubsub import EventStreamLostError
+from backend.util.testing import cancel_left_running
 
 
 class _FakePubSub:
@@ -3104,6 +3105,64 @@ async def test_a_subscription_remembers_no_more_runs_than_its_cap(
     assert list(connection_manager._runs_in_scope[mock_websocket]["chan"]) == [
         "run-2",
         "run-3",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reading_a_run_again_never_pushes_out_another(
+    connection_manager: ConnectionManager,
+    mock_websocket: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two reads of one run under way at once, with the cache full: the second
+    finds the first one's fresh answer and keeps the other run."""
+    monkeypatch.setattr(conn_manager_module, "_RUNS_REMEMBERED", 2)
+    scope = _ExecutionSubscriptionScope(
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-a",
+        graph_id="g",
+        execution_id=None,
+        team_action=TeamAction.VIEW_AGENTS,
+    )
+    held_out = conn_manager_module.SCOPE_CHECK_HOLDS_S + 1
+    runs = {
+        "run-2": (True, conn_manager_module.monotonic()),
+        "run-1": (True, conn_manager_module.monotonic() - held_out),
+    }
+    connection_manager._runs_in_scope[mock_websocket] = {"chan": runs}
+    answer = [asyncio.Event(), asyncio.Event()]
+    both_reading = asyncio.Event()
+    reads = 0
+
+    async def read(*_args):
+        nonlocal reads
+        mine = answer[reads]
+        reads += 1
+        if reads == 2:
+            both_reading.set()
+        await asyncio.wait_for(mine.wait(), timeout=5)
+        return _meta("g")
+
+    with patch("backend.api.conn_manager.get_graph_execution_exact_scope", read):
+        first, second = (
+            asyncio.create_task(
+                connection_manager._run_in_scope(mock_websocket, "chan", scope, run)
+            )
+            for run in ("run-1", "run-1")
+        )
+        try:
+            await asyncio.wait_for(both_reading.wait(), timeout=5)
+            answer[0].set()
+            await asyncio.wait_for(first, timeout=5)
+            answer[1].set()
+            await asyncio.wait_for(second, timeout=5)
+        finally:
+            await cancel_left_running(first, second)
+
+    assert list(connection_manager._runs_in_scope[mock_websocket]["chan"]) == [
+        "run-2",
+        "run-1",
     ]
 
 

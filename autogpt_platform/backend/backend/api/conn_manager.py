@@ -449,6 +449,15 @@ class ConnectionManager:
             )
 
     async def _close_revoked_execution_websocket(self, websocket: WebSocket) -> None:
+        """Close the whole socket, not just the subscription whose scope was
+        revoked: a revoked membership or role usually ends several of one
+        person's subscriptions at once. The web app treats close code 4003 as
+        an authentication close and doesn't retry by itself
+        (``isAuthenticationClose`` in the frontend's websocket-logging.ts): the
+        socket opens again at the tab's next subscription, whose connect
+        handlers subscribe again to what the tab shows, and each subscription
+        is checked anew then, so only the revoked ones are refused. Until
+        then the tab gets no live updates."""
         try:
             await websocket.close(
                 code=4003,
@@ -741,6 +750,10 @@ class ConnectionManager:
             and execution.graph_id == scope.graph_id
             and (scope.execution_id is None or execution.id == scope.execution_id)
         )
+        # A run read again gives up its own place first, so its fresh answer
+        # never pushes out another run: not even when a second read of it,
+        # under way at once, finds the first one's answer already there.
+        runs.pop(execution_id, None)
         if len(runs) >= _RUNS_REMEMBERED:
             now = monotonic()
             for stale in [
@@ -752,7 +765,6 @@ class ConnectionManager:
         # never remembers more than the cap.
         while len(runs) >= _RUNS_REMEMBERED:
             runs.pop(next(iter(runs)))
-        runs.pop(execution_id, None)
         runs[execution_id] = (in_scope, monotonic())
         return in_scope
 
