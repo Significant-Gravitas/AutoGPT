@@ -154,10 +154,17 @@ while clean_polls < required_clean:
         if polling_address_passes >= _MAX_ROUNDS:
             report("NOT merge-ready: polish polling address-pass cap reached; CI failures remain")
             stop
-        polling_address_passes += 1
-        invoke_skill("pr-address", PR)  # address failures + any new comments
+        remaining_address_passes = _MAX_ROUNDS - polling_address_passes
+        result = invoke_skill("pr-address", PR, max_address_passes=remaining_address_passes)
+        if not 0 <= result.address_passes_used <= remaining_address_passes:
+            report("NOT merge-ready: /pr-address returned an invalid polling pass count")
+            stop
+        polling_address_passes += result.address_passes_used
         baseline = snapshot_state(PR)   # reset — push during address invalidates old baseline
         clean_polls = 0
+        if result.budget_exhausted:
+            report("NOT merge-ready: polish polling address-pass cap reached; CI failures or findings remain")
+            stop
         continue
     if any ci.conclusion is None (still in_progress):
         sleep 60; continue  # wait without counting this as clean
@@ -170,11 +177,18 @@ while clean_polls < required_clean:
         if polling_address_passes >= _MAX_ROUNDS:
             report("NOT merge-ready: polish polling address-pass cap reached; findings remain")
             stop
-        polling_address_passes += 1
-        invoke_skill("pr-address", PR)
+        remaining_address_passes = _MAX_ROUNDS - polling_address_passes
+        result = invoke_skill("pr-address", PR, max_address_passes=remaining_address_passes)
+        if not 0 <= result.address_passes_used <= remaining_address_passes:
+            report("NOT merge-ready: /pr-address returned an invalid polling pass count")
+            stop
+        polling_address_passes += result.address_passes_used
         baseline = snapshot_state(PR)   # reset — the address loop just dealt with these,
                                         # otherwise they stay "new" relative to the old baseline forever
         clean_polls = 0
+        if result.budget_exhausted:
+            report("NOT merge-ready: polish polling address-pass cap reached; findings remain")
+            stop
         continue
 
     # 3. Mergeability gate
