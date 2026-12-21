@@ -797,6 +797,7 @@ export default class BackendAPI {
         error.status,
         error.response,
         tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
       );
       throw error;
     }
@@ -869,6 +870,7 @@ export default class BackendAPI {
               xhr.status,
               errorData,
               tenantHeaders[ORG_HEADER_NAME],
+              tenantHeaders[TEAM_HEADER_NAME],
             );
             if (errorData.detail) {
               if (
@@ -995,6 +997,7 @@ export default class BackendAPI {
         error.status,
         error.response,
         tenantHeaders[ORG_HEADER_NAME],
+        tenantHeaders[TEAM_HEADER_NAME],
       );
       if (
         isAuthenticationError(response, error.message) &&

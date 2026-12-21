@@ -14,7 +14,10 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
-import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
@@ -109,6 +112,10 @@ const EARLIER_PERSONAL_ORG = {
 // (`get_request_context`).
 const NOT_A_MEMBER = "User is not an active member of this organization";
 const DELETED = "This organization has been deleted";
+// What it answers a request naming a team of the organization the caller is
+// no longer an active member of (`get_request_context`).
+const NOT_IN_THE_TEAM = "User is not an active member of this workspace";
+const SQUAD_ID = `${TEAM_ORG.id}-squad`;
 // What it answers a request in the open organization about work in another
 // one (a route acting on a chat it found by id checks the chat's): words
 // naming that one, never the two above, as the open one is still the member's.
@@ -130,6 +137,7 @@ const RETRIES_MS = 7_000;
 interface SentRequest {
   path: string;
   orgID: string | null;
+  teamID: string | null;
   refused: boolean;
 }
 
@@ -137,6 +145,10 @@ interface SentRequest {
 let sent: SentRequest[] = [];
 // The organization the server refuses from now on, and why.
 let refusal: { orgID: string; detail: string } | null = null;
+// The organization lists a second team, Squad, the member is in.
+let squadListed = false;
+// The team the server refuses from now on: the member was taken out of it.
+let refusedTeam: string | null = null;
 // The member is removed as soon as the server has listed their organizations.
 let removedAfterListing = false;
 // Their list holds someone else's personal organization ahead of their own.
@@ -171,17 +183,25 @@ function defaultOrgAnswer(org: typeof PERSONAL_ORG) {
 }
 
 function teamsOf(orgID: string) {
-  return [
-    {
-      id: `${orgID}-general`,
-      org_id: orgID,
-      is_default: true,
-      is_member: true,
-      name: "General",
-      slug: "general",
-      join_policy: "OPEN",
-    },
-  ];
+  const general = {
+    id: `${orgID}-general`,
+    org_id: orgID,
+    is_default: true,
+    is_member: true,
+    name: "General",
+    slug: "general",
+    join_policy: "OPEN",
+  };
+  if (!squadListed || orgID !== TEAM_ORG.id) return [general];
+  const squad = {
+    ...general,
+    id: SQUAD_ID,
+    is_default: false,
+    is_member: refusedTeam !== SQUAD_ID,
+    name: "Squad",
+    slug: "squad",
+  };
+  return [general, squad];
 }
 
 function serveTheMember() {
@@ -190,10 +210,20 @@ function serveTheMember() {
     // is refused, whatever it asks for.
     http.all("*/api/*", ({ request }) => {
       const orgID = request.headers.get(ORG_HEADER_NAME);
+      const teamID = request.headers.get(TEAM_HEADER_NAME);
       const refused = refusal !== null && orgID === refusal.orgID;
-      sent.push({ path: new URL(request.url).pathname, orgID, refused });
+      const teamRefused = refusedTeam !== null && teamID === refusedTeam;
+      sent.push({
+        path: new URL(request.url).pathname,
+        orgID,
+        teamID,
+        refused: refused || teamRefused,
+      });
       if (refusal && refused) {
         return HttpResponse.json({ detail: refusal.detail }, { status: 403 });
+      }
+      if (teamRefused) {
+        return HttpResponse.json({ detail: NOT_IN_THE_TEAM }, { status: 403 });
       }
     }),
     http.get("*/api/feature-flags", () =>
@@ -324,6 +354,8 @@ beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
   sent = [];
   refusal = null;
+  squadListed = false;
+  refusedTeam = null;
   removedAfterListing = false;
   someoneElsesListedFirst = false;
   personalNamed = Promise.resolve();
@@ -357,6 +389,48 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.useRealTimers();
   window.localStorage.clear();
+});
+
+describe("a team the server stops letting the member use", () => {
+  it("when they're taken out of the open team, its first refused read opens the organization's home, which stays open, and nothing asks in the team again", async () => {
+    squadListed = true;
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().teams.map((team) => team.id)).toContain(
+        SQUAD_ID,
+      ),
+    );
+    // They open Squad, and the chat list is read there.
+    act(() => useOrgTeamStore.getState().setActiveTeam(SQUAD_ID));
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+    expect(sent.some((request) => request.teamID === SQUAD_ID)).toBe(true);
+
+    refusedTeam = SQUAD_ID;
+    await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
+
+    await waitFor(() =>
+      expect(useOrgTeamStore.getState().activeTeamID).toBeNull(),
+    );
+    // Past every retry the refused read had, and the next poll.
+    await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
+    const firstRefusal = sent.findIndex((request) => request.refused);
+    expect(sent[firstRefusal]).toMatchObject({
+      path: "/api/proxy/api/chat/session-groups",
+      orgID: TEAM_ORG.id,
+      teamID: SQUAD_ID,
+    });
+    expect(
+      sent
+        .slice(firstRefusal + 1)
+        .filter((request) => request.teamID === SQUAD_ID),
+    ).toEqual([]);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_ORG.id);
+    expect(
+      useOrgTeamStore.getState().teams.map((team) => team.id),
+    ).not.toContain(SQUAD_ID);
+    expect(screen.getByText("Acme launch plan")).toBeDefined();
+  });
 });
 
 describe("an organization the server stops letting the member use", () => {
@@ -663,6 +737,7 @@ describe("a refusal about another organization's work", () => {
         sent.push({
           path: new URL(request.url).pathname,
           orgID: request.headers.get(ORG_HEADER_NAME),
+          teamID: request.headers.get(TEAM_HEADER_NAME),
           refused: true,
         });
         return HttpResponse.json({ detail }, { status: 403 });
@@ -703,6 +778,7 @@ describe("a refusal about another organization's work", () => {
       expect(sent[refusedAt]).toEqual({
         path: `/api/proxy/api/chat/sessions/${GLOBEX_CHAT}/desktop`,
         orgID: TEAM_ORG.id,
+        teamID: null,
         refused: true,
       });
       expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_ORG.id);

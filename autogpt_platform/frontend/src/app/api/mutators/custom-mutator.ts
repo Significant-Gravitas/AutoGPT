@@ -229,6 +229,7 @@ export const customMutator = async <
         response.status,
         responseData,
         headers[ORG_HEADER_NAME],
+        headers[TEAM_HEADER_NAME],
       );
     }
 
