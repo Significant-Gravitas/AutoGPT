@@ -4,6 +4,7 @@ import {
   type CustomIntervalUnit,
   getCustomIntervalError,
   humanizeCronExpression,
+  isSupportedCronExpression,
   makeCronExpression,
   parseCustomInterval,
   safeHumanizeCronExpression,
@@ -53,11 +54,22 @@ describe("humanizeCronExpression", () => {
     );
   });
 
-  it("keeps a readable expression when a weekday step cannot be summarized", () => {
-    expect(humanizeCronExpression("0 9 * * mon-fri/2")).toBe(
-      "Cron Expression: 0 9 * * mon-fri/2",
-    );
+  it.each([
+    ["mon-fri/2", "Monday, Wednesday, Friday"],
+    ["2,MON-FRI/2", "Tuesday, Monday, Wednesday, Friday"],
+    ["fri-mon/2", "Friday, Sunday"],
+  ])("accepts and describes named weekday steps for %s", (weekday, label) => {
+    const cron = `0 9 * * ${weekday}`;
+    expect(isSupportedCronExpression(cron)).toBe(true);
+    expect(humanizeCronExpression(cron)).toBe(`Every ${label} at 09:00`);
   });
+
+  it.each(["mon-fri/0", "xxx-fri/2", "mon-fri/2/2"])(
+    "rejects malformed weekday steps for %s",
+    (weekday) => {
+      expect(isSupportedCronExpression(`0 9 * * ${weekday}`)).toBe(false);
+    },
+  );
 
   it("renders comma-separated months", () => {
     expect(humanizeCronExpression("0 12 1 1,6,12 *")).toBe(

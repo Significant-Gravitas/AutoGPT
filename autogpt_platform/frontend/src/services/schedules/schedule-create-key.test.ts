@@ -71,3 +71,31 @@ test.each([
     );
   },
 );
+
+test("answering the original request releases every borrowed Library key", () => {
+  const userId = "user-1";
+  const original = withScheduleCreateKey({
+    userId,
+    create: { ...create, data: { ...create.data, cron: "0 8 * * 1" } },
+  });
+  const upgraded = (cron: string) => ({
+    userId,
+    create: { ...create, data: { ...create.data, cron } },
+  });
+  const ranges = ["0 8 * * 1-5", "0 8 * * 1-3"];
+  for (const cron of ranges) {
+    const attempt = withLibraryScheduleCreateKey(upgraded(cron), cron);
+    forgetScheduleCreateKey({
+      userId,
+      create: attempt,
+      error: new Error("offline"),
+    });
+    expect(attempt.data.schedule_id).toBe(original.data.schedule_id);
+  }
+  forgetScheduleCreateKey({ userId, create: original });
+  const builder = withScheduleCreateKey(upgraded(ranges[0]));
+  const library = withLibraryScheduleCreateKey(upgraded(ranges[1]), ranges[1]);
+  expect(builder.data.schedule_id).not.toBe(original.data.schedule_id);
+  expect(library.data.schedule_id).not.toBe(original.data.schedule_id);
+  expect(library.data.schedule_id).not.toBe(builder.data.schedule_id);
+});

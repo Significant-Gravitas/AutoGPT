@@ -31,6 +31,27 @@ interface Args {
   create: ScheduleCreate;
 }
 
+// Track the slot that owns a borrowed ID. The original request can be
+// acknowledged by Builder or an older Library build, which only clears
+// that slot. Discard the borrowed ID on the next read in either editor.
+function sourceFor(slot: StorageKey): StorageKey {
+  return `schedule-create:source:${slot}`;
+}
+
+function pendingKey(slot: StorageKey) {
+  const key = storage.get(slot);
+  const source = storage.get(sourceFor(slot));
+  if (!source) return key;
+  if (isScheduleSlot(source) && key && storage.get(source) === key) return key;
+  storage.clean(sourceFor(slot));
+  storage.clean(slot);
+  return null;
+}
+
+function isScheduleSlot(key: string): key is StorageKey {
+  return /^schedule-create:[a-z0-9]+$/.test(key);
+}
+
 // Earlier Library builds shortened a saved recommendation to the fields the
 // picker could represent. A lost response can leave that request in this tab.
 // Reuse its ID so a committed create returns a conflict instead of silently
@@ -44,7 +65,7 @@ export function withLibraryScheduleCreateKey(
   if (
     recommendation &&
     create.data.cron === recommendation &&
-    !storage.get(slot)
+    !pendingKey(slot)
   ) {
     const previous = previousLibraryCron(recommendation);
     if (previous && previous !== recommendation) {
@@ -52,8 +73,9 @@ export function withLibraryScheduleCreateKey(
         userId,
         create: { ...create, data: { ...create.data, cron: previous } },
       });
-      const pending = storage.get(oldSlot);
+      const pending = pendingKey(oldSlot);
       if (pending) {
+        storage.set(sourceFor(slot), oldSlot);
         storage.set(slot, pending);
         // Keep the original slot usable until the server answers. Switching
         // back to the old timing after another lost response must be safe.
@@ -101,7 +123,7 @@ export function withScheduleCreateKey({
 }: Args): ScheduleCreate {
   const slot = slotFor({ userId, create });
   // uuidv4({}) rather than crypto.randomUUID, which is missing on plain HTTP.
-  const key = storage.get(slot) ?? uuidv4({});
+  const key = pendingKey(slot) ?? uuidv4({});
   storage.set(slot, key);
   return { ...create, data: { ...create.data, schedule_id: key } };
 }
@@ -118,16 +140,14 @@ export function forgetScheduleCreateKey({
 }: Args & { error?: unknown }) {
   if (error !== undefined && !isFinalRefusal(error)) return;
   const slot = slotFor({ userId, create });
-  if (storage.get(slot) !== create.data.schedule_id) return;
+  const key = create.data.schedule_id;
+  if (!key || storage.get(slot) !== key) return;
+  const source = storage.get(sourceFor(slot));
   storage.clean(slot);
-  const previous = previousLibraryCron(create.data.cron);
-  if (previous && previous !== create.data.cron) {
-    const oldSlot = slotFor({
-      userId,
-      create: { ...create, data: { ...create.data, cron: previous } },
-    });
-    if (storage.get(oldSlot) === create.data.schedule_id)
-      storage.clean(oldSlot);
+  if (source) {
+    storage.clean(sourceFor(slot));
+    if (isScheduleSlot(source) && storage.get(source) === key)
+      storage.clean(source);
   }
 }
 
