@@ -43,7 +43,7 @@ from backend.api.features.experts.routine_jobs import (
     LOST_FILTER,
     create_routine_schedules,
     delete_routine_schedules,
-    jobs_permissions,
+    listed_jobs_permissions,
     spread_cron,
 )
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
@@ -515,7 +515,7 @@ async def _keep_job_filter(
         if not row.scheduleIds:
             return row, missed
         try:
-            kept = await jobs_permissions(user_id, list(row.scheduleIds))
+            found, kept = await listed_jobs_permissions(user_id, list(row.scheduleIds))
         except Exception:
             logger.warning(
                 "Could not list the jobs of routine %s for their tool filter; "
@@ -525,7 +525,10 @@ async def _keep_job_filter(
             )
             return row, True
         if kept is None:
-            return row, False
+            # Jobs still scheduled with no filter ran with none. None left means
+            # the filter went with jobs that removed themselves before the row
+            # dropped their ids.
+            return row, not found
         if await _save_filter_if_unchanged(
             row, prisma.Json(kept.model_dump(mode="json"))
         ):

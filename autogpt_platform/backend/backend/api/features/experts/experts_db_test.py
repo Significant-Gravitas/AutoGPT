@@ -7951,15 +7951,22 @@ async def test_a_routine_switched_off_can_be_switched_back_on(
     template = await _template_with_routine()
     hired = await experts_db.hire_expert(test_user.id, template.id, None)
     installed = await experts_db.list_routines(test_user.id, hired.expert.id)
-    with patch.object(
-        routine_jobs, "get_scheduler_client", return_value=_fake_scheduler()
-    ):
+    scheduler = _fake_scheduler()
+    with patch.object(routine_jobs, "get_scheduler_client", return_value=scheduler):
         await experts_db.enable_routine(
             test_user.id,
             hired.expert.id,
             installed[0].id,
             prompt="Read the support queue.",
         )
+        # The switch-off lists the jobs it is about to delete, which ran with
+        # no filter. A listing missing them would read as a filter lost.
+        scheduler.get_execution_schedules.return_value = [
+            SimpleNamespace(
+                id=f"routine-sched-{n}", kind="copilot_turn", permissions=None
+            )
+            for n in range(1, scheduler.add_copilot_turn_schedule.await_count + 1)
+        ]
         await experts_db.disable_routine(test_user.id, hired.expert.id, installed[0].id)
         again = await experts_db.enable_routine(
             test_user.id, hired.expert.id, installed[0].id

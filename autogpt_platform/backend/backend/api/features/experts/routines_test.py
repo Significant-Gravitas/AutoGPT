@@ -736,9 +736,11 @@ async def test_a_switch_off_does_not_save_an_old_filter_over_a_newer_switch_on()
     async def switched_on_meanwhile(*_):
         stored["scheduleIds"] = ["job-newer"]
         stored["permissions"] = _OWN.model_dump(mode="json")
-        return _LIMITS
+        return True, _LIMITS
 
-    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=switched_on_meanwhile):
+    with patch(
+        f"{_ROUTINES}.listed_jobs_permissions", side_effect=switched_on_meanwhile
+    ):
         await _switch(disable_routine, stored, scheduler)
 
     assert CopilotPermissions.model_validate(stored["permissions"]) == _OWN
@@ -755,7 +757,7 @@ async def test_a_switch_off_still_switches_off_when_the_jobs_cannot_be_listed():
     stored["permissions"] = None
 
     with patch(
-        f"{_ROUTINES}.jobs_permissions",
+        f"{_ROUTINES}.listed_jobs_permissions",
         AsyncMock(side_effect=RuntimeError("scheduler unavailable")),
     ):
         await _switch(disable_routine, stored, scheduler)
@@ -788,9 +790,11 @@ async def test_a_routine_that_keeps_changing_mid_switch_off_marks_its_filter_los
         nonlocal calls
         calls += 1
         stored["scheduleIds"] = [f"job-moved-{calls}"]
-        return _LIMITS
+        return True, _LIMITS
 
-    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=jobs_rewritten_each_time):
+    with patch(
+        f"{_ROUTINES}.listed_jobs_permissions", side_effect=jobs_rewritten_each_time
+    ):
         await _switch(disable_routine, stored, scheduler)
 
     assert calls == _DELETE_ATTEMPTS
@@ -817,9 +821,11 @@ async def test_a_job_dropping_itself_mid_switch_off_does_not_lose_the_filter():
         calls += 1
         if calls == 1:
             stored["scheduleIds"] = stored["scheduleIds"][1:]
-        return _LIMITS
+        return True, _LIMITS
 
-    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=one_job_drops_itself):
+    with patch(
+        f"{_ROUTINES}.listed_jobs_permissions", side_effect=one_job_drops_itself
+    ):
         await _switch(disable_routine, stored, scheduler)
 
     assert calls == 2
@@ -842,7 +848,7 @@ async def test_a_job_dropping_itself_while_the_listing_fails_still_marks_the_fil
         raise RuntimeError("scheduler unavailable")
 
     with patch(
-        f"{_ROUTINES}.jobs_permissions",
+        f"{_ROUTINES}.listed_jobs_permissions",
         side_effect=job_drops_itself_then_listing_fails,
     ):
         await _switch(disable_routine, stored, scheduler)
@@ -866,9 +872,11 @@ async def test_a_last_job_dropping_itself_mid_copy_marks_the_filter_lost():
 
     async def only_job_drops_itself(*_):
         stored["scheduleIds"] = []
-        return _LIMITS
+        return True, _LIMITS
 
-    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=only_job_drops_itself):
+    with patch(
+        f"{_ROUTINES}.listed_jobs_permissions", side_effect=only_job_drops_itself
+    ):
         await _switch(disable_routine, stored, scheduler)
 
     assert stored["permissions"] == LOST_FILTER
@@ -888,7 +896,7 @@ async def test_a_lost_filter_is_marked_before_a_failing_switch_off_deletes_the_j
     stored["permissions"] = None
 
     with patch(
-        f"{_ROUTINES}.jobs_permissions",
+        f"{_ROUTINES}.listed_jobs_permissions",
         AsyncMock(side_effect=RuntimeError("scheduler unavailable")),
     ):
         with pytest.raises(RuntimeError, match="database unavailable"):
@@ -899,6 +907,25 @@ async def test_a_lost_filter_is_marked_before_a_failing_switch_off_deletes_the_j
     await _switch(disable_routine, stored, scheduler)
     assert stored["enabledAt"] is None
 
+    with pytest.raises(RoutineUnreadableLimitsError):
+        await _switch(enable_routine, stored, scheduler)
+    assert scheduler.jobs == {}
+
+
+async def test_a_switch_off_whose_jobs_are_already_gone_marks_the_filter_lost():
+    """A job removes itself from the scheduler before it drops its id from the
+    row. A switch-off reading the row in between finds none of its jobs, so
+    the filter they carried is lost, and switching back on from the app is
+    refused."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+    scheduler.jobs.clear()
+
+    await _switch(disable_routine, stored, scheduler)
+
+    assert stored["permissions"] == LOST_FILTER
     with pytest.raises(RoutineUnreadableLimitsError):
         await _switch(enable_routine, stored, scheduler)
     assert scheduler.jobs == {}

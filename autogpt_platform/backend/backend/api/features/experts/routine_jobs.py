@@ -278,19 +278,25 @@ async def jobs_permissions(
     user_id: str, schedule_ids: list[str]
 ) -> CopilotPermissions | None:
     """The filter the routine's jobs *schedule_ids* fire under, if they have one."""
+    _, permissions = await listed_jobs_permissions(user_id, schedule_ids)
+    return permissions
+
+
+async def listed_jobs_permissions(
+    user_id: str, schedule_ids: list[str]
+) -> tuple[bool, CopilotPermissions | None]:
+    """Whether any of the routine's jobs *schedule_ids* is still scheduled, and
+    the filter they fire under, if they have one."""
     jobs = await get_scheduler_client().get_execution_schedules(
         user_id=user_id, kind="copilot_turn", include_paused=True
     )
-    return next(
-        (
-            job.permissions
-            for job in jobs
-            if job.kind == "copilot_turn"
-            and job.id in schedule_ids
-            and job.permissions is not None
-        ),
-        None,
+    listed = [
+        job for job in jobs if job.kind == "copilot_turn" and job.id in schedule_ids
+    ]
+    permissions = next(
+        (job.permissions for job in listed if job.permissions is not None), None
     )
+    return bool(listed), permissions
 
 
 async def delete_routine_schedules(
