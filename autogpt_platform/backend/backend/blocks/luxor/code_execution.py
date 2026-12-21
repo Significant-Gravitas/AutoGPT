@@ -3,7 +3,6 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterable
-from dataclasses import replace
 
 from luxor_ai import AsyncClient, AsyncSandbox, CommandResult
 from pydantic import BaseModel
@@ -35,12 +34,9 @@ class CommandNotCompletedError(Exception):
     """The command timed out or never started, so there is no result to emit."""
 
 
-def _timeout_message(timeout_seconds: int, result: CommandResult) -> str:
+def _timeout_message(timeout_seconds: int, stdout: str, stderr: str) -> str:
     message = f"Command timed out after {timeout_seconds} seconds"
-    for stream, text in (
-        ("stdout", result.stdout_text),
-        ("stderr", result.stderr_text),
-    ):
+    for stream, text in (("stdout", stdout), ("stderr", stderr)):
         if text.strip():
             tail = text[-TIMEOUT_OUTPUT_TAIL_CHARS:]
             message += f"\n{stream} before the timeout:\n{tail}"
@@ -184,10 +180,10 @@ class LuxorRunCodeBlock(Block):
             )
             await sandbox.wait_ready(timeout=input_data.startup_timeout_seconds)
             startup_seconds = time.monotonic() - started_at
-            result = await self._run_command(sandbox, input_data)
+            result, stdout, stderr = await self._run_command(sandbox, input_data)
             if result.timed_out:
                 raise CommandNotCompletedError(
-                    _timeout_message(input_data.timeout_seconds, result)
+                    _timeout_message(input_data.timeout_seconds, stdout, stderr)
                 )
             if result.exit_code < 0 and not result.signal:
                 raise CommandNotCompletedError(
@@ -195,8 +191,8 @@ class LuxorRunCodeBlock(Block):
                 )
             return SandboxExecution(
                 sandbox_id=sandbox.id,
-                stdout=result.stdout_text,
-                stderr=result.stderr_text,
+                stdout=stdout,
+                stderr=stderr,
                 exit_code=result.exit_code,
                 duration_seconds=(result.duration_ms or 0) / 1000,
                 startup_time_seconds=startup_seconds,
@@ -205,7 +201,9 @@ class LuxorRunCodeBlock(Block):
             await self._cleanup(client, sandbox)
 
     @staticmethod
-    async def _run_command(sandbox: AsyncSandbox, input_data: Input) -> CommandResult:
+    async def _run_command(
+        sandbox: AsyncSandbox, input_data: Input
+    ) -> tuple[CommandResult, str, str]:
         stdout, stderr = bytearray(), bytearray()
 
         async def drain(stream: AsyncIterable[bytes], output: bytearray) -> None:
@@ -243,7 +241,7 @@ class LuxorRunCodeBlock(Block):
                     "Timed out waiting for Luxor command output"
                 ) from None
             raise
-        return replace(result, stdout=bytes(stdout), stderr=bytes(stderr))
+        return result, stdout.decode(errors="replace"), stderr.decode(errors="replace")
 
     @staticmethod
     async def _cleanup(client: AsyncClient, sandbox: AsyncSandbox | None) -> None:

@@ -1,5 +1,4 @@
 import asyncio
-from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -39,7 +38,14 @@ class FakeProcess:
         self.stdin_closed = True
 
     async def wait(self, timeout=None):
-        return replace(self.result, stdout=b"", stderr=b"")
+        return CommandResult(
+            argv=self.result.argv,
+            exit_code=self.result.exit_code,
+            duration_ms=self.result.duration_ms,
+            signal=self.result.signal,
+            reason=self.result.reason,
+            timed_out=self.result.timed_out,
+        )
 
     async def kill(self):
         self.killed = True
@@ -261,13 +267,13 @@ async def test_drains_concurrently_and_decodes_split_utf8_at_limit(monkeypatch):
     monkeypatch.setattr(code_execution, "MAX_SANDBOX_OUTPUT_SIZE", 5)
     process = sandbox.process
     process.stdout = FakeStream(b"\xe2", b"\x82\xac")
-    process.stderr = FakeStream(b"ok")
+    process.stderr = FakeStream(b"o\xff")
     process.stdout.sync = process.stderr.sync = asyncio.Barrier(2)
 
     async with asyncio.timeout(30):
         outputs = await _outputs(LuxorRunCodeBlock())
 
-    assert outputs[:2] == [("stdout", "€"), ("stderr", "ok")]
+    assert outputs[:2] == [("stdout", "€"), ("stderr", "o�")]
     assert not process.killed
 
 
