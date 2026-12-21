@@ -21,6 +21,7 @@ from connectrpc.errors import ConnectError
 from e2b import AsyncSandbox, CommandExitException, CommandResult
 from e2b.envd.rpc import handle_rpc_exception
 from e2b.exceptions import NotFoundException, TimeoutException
+from fakeredis.aioredis import FakeRedis
 from pydantic import SecretStr
 
 from backend.copilot import integration_creds
@@ -347,6 +348,68 @@ async def test_local_pc_gate_probes_never_run_on_the_users_machine() -> None:
 
 class TestBashExecE2BTokenInjection:
     @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize(
+        "existing, explicit, unavailable, allowed",
+        [
+            ("personal", False, False, False),
+            ("personal", False, True, False),
+            ("work", False, False, True),
+            (None, False, False, True),
+            ("personal", True, False, True),
+        ],
+    )
+    async def test_scope_hint_cannot_expand_existing_proxy_grants(
+        self, existing, explicit, unavailable, allowed
+    ):
+        module = "backend.copilot.tools.bash_exec"
+        sandbox = _make_sandbox(stdout="ok")
+        sandbox.sandbox_id = "reused"
+        selected = {"github": "work"} if explicit else {}
+        redis = FakeRedis(decode_responses=True)
+        key = "e2b:egress:grant:reused:github"
+        if existing:
+            await redis.sadd(key, existing)
+        get_redis = AsyncMock(return_value=redis)
+        if unavailable:
+            get_redis.side_effect = ConnectionError()
+        with (
+            patch(
+                f"{module}.selected_credentials", new=AsyncMock(return_value=selected)
+            ),
+            patch(f"{module}.proxy_address", return_value="proxy"),
+            patch(
+                f"{module}.placeholder_grants",
+                new=AsyncMock(return_value={"github": "work"}),
+            ),
+            patch.object(integration_creds, "get_redis_async", new=get_redis),
+            patch(
+                f"{module}.get_github_user_git_identity",
+                new=AsyncMock(return_value=None),
+            ) as identity,
+        ):
+            await _make_tool()._execute_on_e2b(
+                sandbox,
+                "git status",
+                10,
+                "session",
+                _USER,
+                required_scopes={"github": frozenset({"repo", "workflow"})},
+            )
+        expected = {existing} if existing else set()
+        if allowed:
+            expected.add("work")
+        assert await redis.smembers(key) == expected
+        await redis.aclose()
+        env = sandbox.commands.run.call_args[1]["envs"]
+        if allowed:
+            identity.assert_awaited_once_with(_USER, "work", allowed_ids=None)
+            assert env["GH_TOKEN"] == "hsurr:github:work"
+        else:
+            identity.assert_not_awaited()
+            assert env["GH_TOKEN"] == env["GITHUB_TOKEN"] == ""
+            assert env["GIT_CONFIG_COUNT"] == "0"
+
+    @pytest.mark.asyncio(loop_scope="session")
     @pytest.mark.parametrize("proxy", [True, False])
     async def test_scope_selected_account_also_supplies_git_identity(self, proxy):
         scopes = frozenset({"repo", "workflow"})
@@ -359,6 +422,9 @@ class TestBashExecE2BTokenInjection:
                 new=AsyncMock(return_value={"github": "work"}),
             ),
             patch(f"{module}.grant_to_box", new=AsyncMock()),
+            patch(
+                f"{module}.grant_scoped_github_to_box", new=AsyncMock(return_value=True)
+            ),
             patch(
                 f"{module}.get_integration_env_vars",
                 new=AsyncMock(return_value={"GH_TOKEN": "token"}),

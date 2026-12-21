@@ -755,6 +755,36 @@ async def grant_to_box(sandbox_id: str, grants: Mapping[str, str]) -> None:
         )
 
 
+async def grant_scoped_github_to_box(sandbox_id: str, credential_id: str) -> bool:
+    """Allow a scope hint to make the first grant or renew an existing one.
+
+    Reused boxes may still have processes using older placeholders. Only an
+    explicit account pick may add another account based on requested scopes.
+    Check and add atomically so simultaneous first grants cannot both win.
+    """
+    script = (
+        'if redis.call("exists", KEYS[1]) == 1 and '
+        'redis.call("sismember", KEYS[1], ARGV[1]) == 0 then return 0 end '
+        + _GRANT_SCRIPT
+    )
+    try:
+        redis = await get_redis_async()
+        return bool(
+            await redis.eval(
+                script,
+                2,
+                _grant_key(sandbox_id, "github"),
+                _given_key(sandbox_id, "github"),
+                credential_id,
+                _GRANT_TTL,
+                _GIVEN_TTL,
+            )
+        )
+    except Exception:
+        logger.warning("Could not verify the sandbox GitHub grant")
+        return False
+
+
 async def renew_box_grants(sandbox_id: str) -> None:
     """Restart the clock on everything granted to *sandbox_id*, and on the list of
     what it was given (see ``grant_to_box``): for a box reconnected after a long

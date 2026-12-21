@@ -56,6 +56,7 @@ from backend.copilot.integration_creds import (
     expert_allowed_ids,
     get_github_user_git_identity,
     github_git_identity_for_token,
+    grant_scoped_github_to_box,
     grant_to_box,
     leased_integration_env_vars,
     placeholder_env,
@@ -458,6 +459,11 @@ class BashExecTool(BaseTool):
                         providers,
                         allowed_ids=allowed_ids,
                     )
+                    # A scope hint can rank another account first, but it is
+                    # not a user choice. Keep it out of the additive grant path.
+                    scoped_id = (
+                        grants.pop("github", None) if scopes and not github_id else None
+                    )
                     try:
                         # Before the command runs: its placeholders resolve
                         # only for credentials granted to this box.
@@ -470,6 +476,10 @@ class BashExecTool(BaseTool):
                             sandbox.sandbox_id,
                             exc_info=True,
                         )
+                    if scoped_id and await grant_scoped_github_to_box(
+                        sandbox.sandbox_id, scoped_id
+                    ):
+                        grants["github"] = scoped_id
                     envs.update(placeholder_env(grants))
                     if scopes:
                         github_id = grants.get("github")
