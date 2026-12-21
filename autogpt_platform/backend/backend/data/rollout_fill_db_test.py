@@ -23,16 +23,12 @@ from backend.util.testing import migration_sql, sql_statements
 
 CLEAN_UP = "20261222120000_fill_rows_the_rollout_left"
 # The workspace guards of 20261222120202_tenancy_guards, which stand once the
-# migrations are in: toggled only where they are.
+# migrations are in.
 _WORKSPACE_GUARDS = """
 DO $$
 BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_trigger WHERE tgname = 'enforce_workspace_artifact_scope'
-    ) THEN
-        ALTER TABLE "UserWorkspaceFile" {0} TRIGGER enforce_workspace_artifact_scope;
-        ALTER TABLE "UserWorkspaceFolder" {0} TRIGGER enforce_workspace_folder_scope;
-    END IF;
+    ALTER TABLE "UserWorkspaceFile" {0} TRIGGER enforce_workspace_artifact_scope;
+    ALTER TABLE "UserWorkspaceFolder" {0} TRIGGER enforce_workspace_folder_scope;
 END $$;
 """
 _SET_ASIDE = {"scopeResolved": False, "scopeKey": "__legacy_quarantine__"}

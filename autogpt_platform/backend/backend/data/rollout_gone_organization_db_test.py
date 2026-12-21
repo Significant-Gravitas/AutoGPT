@@ -26,18 +26,14 @@ _EXECUTOR_BLOCK = "e189baac-8c20-45a1-94a7-55177ea42565"  # AgentExecutorBlock
 # The guards of 20261222120202_tenancy_guards, which stand once the migrations
 # are in: off around rows only an older server wrote (a store listing an
 # earlier erasure moved away from its workflow, and workspace rows), and
-# around the clean-up, which runs before them. Toggled only where they are.
+# around the clean-up, which runs before them.
 _GUARDS = """
 DO $$
 BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_trigger WHERE tgname = 'enforce_listing_version_tenancy'
-    ) THEN
-        ALTER TABLE "StoreListing" {0} TRIGGER enforce_live_tenant_owner;
-        ALTER TABLE "StoreListingVersion" {0} TRIGGER enforce_listing_version_tenancy;
-        ALTER TABLE "UserWorkspaceFile" {0} TRIGGER enforce_workspace_artifact_scope;
-        ALTER TABLE "UserWorkspaceFolder" {0} TRIGGER enforce_workspace_folder_scope;
-    END IF;
+    ALTER TABLE "StoreListing" {0} TRIGGER enforce_live_tenant_owner;
+    ALTER TABLE "StoreListingVersion" {0} TRIGGER enforce_listing_version_tenancy;
+    ALTER TABLE "UserWorkspaceFile" {0} TRIGGER enforce_workspace_artifact_scope;
+    ALTER TABLE "UserWorkspaceFolder" {0} TRIGGER enforce_workspace_folder_scope;
 END $$;
 """
 

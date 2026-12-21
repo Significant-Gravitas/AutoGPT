@@ -250,8 +250,8 @@ async def _legacy_resources(db: Prisma, user: str) -> str:
 
 async def _apply_backfill(db: Prisma) -> None:
     """Run the backfill's updates, the rest of what it moved being schema. The
-    skill files' move runs before data step 4 adds their guard, so the guard is
-    off around it here."""
+    skill files' move runs before 20261222120202_tenancy_guards adds their
+    guard, so the guard is off around it here."""
     for sql in _BACKFILL:
         if not sql.startswith("UPDATE"):
             continue
@@ -264,15 +264,8 @@ async def _apply_backfill(db: Prisma) -> None:
     await db.execute_raw(_OWNER_KEYS_REWRITE)
 
 
-# The guard comes with data step 4: toggled only where it is.
-_WORKSPACE_FILE_GUARD = """
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_trigger
-        WHERE tgname = 'enforce_workspace_artifact_scope'
-    ) THEN
-        ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope;
-    END IF;
-END $$;
-"""
+# The workspace guard of 20261222120202_tenancy_guards, which stands once the
+# migrations are in.
+_WORKSPACE_FILE_GUARD = (
+    'ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope'
+)

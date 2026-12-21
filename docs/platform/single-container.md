@@ -1138,15 +1138,32 @@ Before an upgrade:
 
 1. Record the running image reference and image ID.
 2. Pull or build the new image while the old appliance remains available.
-3. Run `export RESTART_AFTER_BACKUP=false`, then run the Cold backup block once.
+3. If the new image adds the database migration
+   `20261222120300_tenancy_keys_validate` and your volume doesn't have it yet,
+   run the new image's read-only data check against the appliance that is
+   still running. It changes nothing, so when you aren't sure, run it. Replace
+   `NEW_IMAGE` with the new image reference:
+
+   ```bash
+   docker run --rm --entrypoint cat NEW_IMAGE \
+     /app/autogpt_platform/backend/scripts/check_before_tenancy_keys.sql \
+     | docker exec -i -u postgres autogpt /usr/lib/postgresql/15/bin/psql \
+       --host=/run/postgresql --dbname=postgres --set=ON_ERROR_STOP=1
+   ```
+
+   Every line whose description starts with `must be 0` has to be 0. If one
+   isn't, stop here and keep the version you have; see
+   [Upgrading: check your data before the tenancy keys](getting-started.md#upgrading-check-your-data-before-the-tenancy-keys)
+   for what to do.
+4. Run `export RESTART_AFTER_BACKUP=false`, then run the Cold backup block once.
    Immediately run `unset RESTART_AFTER_BACKUP` afterward, whether the backup
    succeeds or fails. A successful backup leaves the appliance stopped; a
    failed backup restarts the unchanged installation.
-4. Remove only the stopped container with `docker rm autogpt`.
-5. Repeat the Quick start run command with the same environment file, named
+5. Remove only the stopped container with `docker rm autogpt`.
+6. Repeat the Quick start run command with the same environment file, named
    volume, publish mapping, `--add-host`, and other original launch options, but
    the new image reference.
-6. Wait for full health, then test login, memory, one agent execution, streaming,
+7. Wait for full health, then test login, memory, one agent execution, streaming,
    WebSockets, and persistence across one restart.
 
 Useful image evidence is available with:

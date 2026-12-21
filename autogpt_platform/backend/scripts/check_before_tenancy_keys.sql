@@ -146,6 +146,7 @@ counts AS (
     UNION ALL SELECT 'AgentPreset', count(*) FROM "AgentPreset" WHERE "organizationId" IN (SELECT "id" FROM gone)
     UNION ALL SELECT 'AgentGraphExecution', count(*) FROM "AgentGraphExecution" WHERE "organizationId" IN (SELECT "id" FROM gone)
     UNION ALL SELECT 'AgentGraphExecution still QUEUED/RUNNING/REVIEW', count(*) FROM "AgentGraphExecution" WHERE "organizationId" IN (SELECT "id" FROM gone) AND "executionStatus"::text IN ('QUEUED', 'RUNNING', 'REVIEW', 'INCOMPLETE')
+    UNION ALL SELECT 'AgentNodeExecution under those runs (deleted with them)', count(*) FROM "AgentNodeExecution" ne WHERE ne."agentGraphExecutionId" IN (SELECT "id" FROM "AgentGraphExecution" WHERE "organizationId" IN (SELECT "id" FROM gone))
     UNION ALL SELECT 'ChatSession', count(*) FROM "ChatSession" WHERE "organizationId" IN (SELECT "id" FROM gone)
     UNION ALL SELECT 'IntegrationWebhook', count(*) FROM "IntegrationWebhook" WHERE "organizationId" IN (SELECT "id" FROM gone)
     UNION ALL SELECT 'Expert', count(*) FROM "Expert" WHERE "organizationId" IN (SELECT "id" FROM gone)

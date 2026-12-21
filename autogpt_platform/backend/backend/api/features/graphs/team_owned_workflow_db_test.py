@@ -23,19 +23,11 @@ from backend.api.model import CreateGraph
 from backend.blocks.text import FillTextTemplateBlock
 from backend.copilot.model import get_or_create_builder_session
 from backend.data import graph as graph_db
-from backend.data.account_erasure.database import delete_rows
-from backend.data.account_erasure.marketplace import delete_marketplace
-from backend.data.account_erasure.other_members import clear_other_members
-from backend.data.account_erasure.preflight import load_subject
-from backend.data.account_erasure.shared_agents import (
-    plan_transfer,
-    transfer_shared_agents,
-)
 from backend.data.graph import validate_graph_execution_permissions
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.exceptions import GraphNotAccessibleError, NotFoundError
-from backend.util.test import SpinTestServer, wait_execution
+from backend.util.test import SpinTestServer, erase_account_rows, wait_execution
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -89,7 +81,7 @@ async def test_a_teams_workflow_outlives_whoever_made_it(server: SpinTestServer)
     ]
 
     await member_removal.remove_org_member(org.id, alice, requesting_user_id=owner)
-    await _erase(alice)
+    await erase_account_rows(alice)
 
     assert await prisma.models.User.prisma().find_unique(where={"id": alice}) is None
     assert await _owners(created.id) == [
@@ -301,7 +293,7 @@ async def test_erasing_an_organizations_only_member_takes_its_workflows(
     assert [owner for _, _, owner, _ in await _owners(teams.id)] == [OwnerType.TEAM]
     assert [owner for _, _, owner, _ in await _owners(orgs.id)] == [OwnerType.ORG]
 
-    await _erase(solo)
+    await erase_account_rows(solo)
 
     assert not await prisma.models.Organization.prisma().count(where={"id": org.id})
     for graph in (teams, orgs):
@@ -451,19 +443,6 @@ async def _owners(
         (version.version, version.userId, version.ownerType, version.createdByUserId)
         for version in versions
     ]
-
-
-async def _erase(user_id: str) -> None:
-    """The erasure's steps that change rows, as account_erasure_db_test runs
-    them, without the routine's outside services."""
-    subject = await load_subject(user_id)
-    plan = await plan_transfer(user_id)
-    subject.shared_graph_ids = plan.graph_ids
-    subject.kept_listing_ids = plan.listing_ids
-    await clear_other_members(subject, dry_run=False)
-    await transfer_shared_agents(subject, dry_run=False)
-    await delete_marketplace(subject, dry_run=False)
-    await delete_rows(subject, dry_run=False)
 
 
 def _ctx(user_id: str, organization_id: str, team_id: str | None) -> RequestContext:

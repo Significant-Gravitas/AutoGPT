@@ -275,8 +275,8 @@ async def test_legacy_packages_and_history_stay_in_original_personal_org(organiz
             "SELECT tgenabled FROM pg_trigger"
             " WHERE tgname = 'enforce_workspace_artifact_scope'"
         )
-        # Back on wherever it is (data step 4 adds it).
-        assert all(row["tgenabled"] == "O" for row in trigger)
+        # Back on (20261222120202_tenancy_guards adds it).
+        assert [row["tgenabled"] for row in trigger] == ["O"]
         # As it was written: its organization from fill_skill_row_organization
         # (20261219125900), its key not prefixed.
         untouched = await prisma.skillhead.find_first(where={"userId": bystander.id})
@@ -302,18 +302,11 @@ _BACKFILL = sql_statements(
         "20261222120100_skill_owner_keys_merge",
     )
 )
-# The guard comes with data step 4: toggled only where it is.
-_WORKSPACE_FILE_GUARD = """
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_trigger
-        WHERE tgname = 'enforce_workspace_artifact_scope'
-    ) THEN
-        ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope;
-    END IF;
-END $$;
-"""
+# The workspace guard of 20261222120202_tenancy_guards, which stands once the
+# migrations are in.
+_WORKSPACE_FILE_GUARD = (
+    'ALTER TABLE "UserWorkspaceFile" {} TRIGGER enforce_workspace_artifact_scope'
+)
 # Whose a row is, where that isn't its own "userId": an expert's owner, and the
 # user of a file's workspace.
 _OWNER_COLUMN = {"Expert": 'e."ownerUserId"', "UserWorkspaceFile": 'w."userId"'}
@@ -322,8 +315,8 @@ _OWNER_COLUMN = {"Expert": 'e."ownerUserId"', "UserWorkspaceFile": 'w."userId"'}
 async def _replay_backfill_for(user_id: str) -> None:
     """Replay the backfill's UPDATEs, the rest of what it moved being schema, on
     *user_id*'s rows only, the skill files' move with its guard off, as it runs
-    before data step 4 adds the guard. The
-    shard's database is shared, so every other row stays as it was. Each
+    before 20261222120202_tenancy_guards adds the guard. The shard's database
+    is shared, so every other row stays as it was. Each
     UPDATE ends in a WHERE without a top-level OR, checked here, so one more
     condition narrows the whole statement."""
     async with prisma.tx() as tx:

@@ -31,7 +31,8 @@ grants to the organizations' own teams and members. It all goes with the
 organizations anyway (the account's own, a team's or the organization's,
 another member's), and the account's entry of a member's workflow, say,
 would refuse that workflow's delete. A grant to someone outside stays, so
-the hand-over sees it.
+the hand-over sees it. Under each organization's lock, which a membership
+change takes too, the account must still be its only active member first.
 """
 
 from datetime import timedelta
@@ -51,6 +52,14 @@ from backend.data.account_erasure.shared_agents import (
 )
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.org_migration import personal_org_tenancy
+from backend.data.tenancy import lock_live_org_scope
+
+
+class MemberActiveAgainError(Exception):
+    """An organization that was to go with the account has another active
+    member since the erasure loaded the account: nothing inside it was
+    deleted, and the next run finds that it no longer goes."""
+
 
 # Everyone but the account ($2) and the "deleted user" account ($3) who is a
 # member of an organization that goes with it ($1), and not an active one:
@@ -73,40 +82,59 @@ _OTHER_MEMBERS = """
 _HOLDERS: list[tuple[str, str]] = [
     (
         "held_search_entries",
-        'DELETE FROM {schema_prefix}"UnifiedContentEmbedding" '
-        'WHERE "contentType" = \'LIBRARY_AGENT\' AND "contentId" IN '
-        '(SELECT "id" FROM {schema_prefix}"LibraryAgent" '
-        'WHERE "organizationId" = ANY($1::text[]))',
+        """
+        DELETE FROM {schema_prefix}"UnifiedContentEmbedding"
+         WHERE "contentType" = 'LIBRARY_AGENT'
+           AND "contentId" IN (SELECT "id" FROM {schema_prefix}"LibraryAgent"
+                                WHERE "organizationId" = ANY($1::text[]))
+        """,
     ),
     (
         "held_library_entries",
-        'DELETE FROM {schema_prefix}"LibraryAgent" '
-        'WHERE "organizationId" = ANY($1::text[])',
+        """
+        DELETE FROM {schema_prefix}"LibraryAgent"
+         WHERE "organizationId" = ANY($1::text[])
+        """,
     ),
     (
         "held_preset_inputs",
-        'DELETE FROM {schema_prefix}"AgentNodeExecutionInputOutput" '
-        'WHERE "agentPresetId" IN (SELECT "id" FROM {schema_prefix}"AgentPreset" '
-        'WHERE "organizationId" = ANY($1::text[]))',
+        """
+        DELETE FROM {schema_prefix}"AgentNodeExecutionInputOutput"
+         WHERE "agentPresetId" IN (SELECT "id" FROM {schema_prefix}"AgentPreset"
+                                    WHERE "organizationId" = ANY($1::text[]))
+        """,
     ),
     (
         "held_presets",
-        'DELETE FROM {schema_prefix}"AgentPreset" '
-        'WHERE "organizationId" = ANY($1::text[])',
+        """
+        DELETE FROM {schema_prefix}"AgentPreset"
+         WHERE "organizationId" = ANY($1::text[])
+        """,
     ),
     (
         "held_grants",
-        'DELETE FROM {schema_prefix}"AgentGraphGrant" gr '
-        'WHERE gr."organizationId" = ANY($1::text[]) AND ('
-        '(gr."principalType" = \'TEAM\' AND gr."principalId" IN '
-        '(SELECT t."id" FROM {schema_prefix}"Team" t '
-        'WHERE t."orgId" = gr."organizationId")) '
-        "OR (gr.\"principalType\" = 'USER' AND EXISTS "
-        '(SELECT 1 FROM {schema_prefix}"OrgMember" m '
-        'WHERE m."orgId" = gr."organizationId" '
-        'AND m."userId" = gr."principalId")))',
+        """
+        DELETE FROM {schema_prefix}"AgentGraphGrant" gr
+         WHERE gr."organizationId" = ANY($1::text[])
+           AND ((gr."principalType" = 'TEAM'
+                 AND gr."principalId" IN (
+                   SELECT t."id" FROM {schema_prefix}"Team" t
+                    WHERE t."orgId" = gr."organizationId"))
+                OR (gr."principalType" = 'USER'
+                    AND EXISTS (SELECT 1 FROM {schema_prefix}"OrgMember" m
+                                 WHERE m."orgId" = gr."organizationId"
+                                   AND m."userId" = gr."principalId")))
+        """,
     ),
 ]
+# Someone other than the account ($2) active in an organization that was to
+# go with it ($1).
+_ACTIVE_AGAIN = """
+    SELECT m."orgId" FROM {schema_prefix}"OrgMember" m
+     WHERE m."orgId" = ANY($1::text[]) AND m."status" = 'ACTIVE'
+       AND m."userId" <> $2
+     LIMIT 1
+"""
 # A member's ($1) OAuth apps in an organization ($2) that another account
 # holds a live grant to.
 _APPS_OTHERS_USE = f"""
@@ -154,7 +182,7 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
         await stop_member_work_in_org(part["user_id"], part["organization_id"])
         await stop_member_runs(part["organization_id"], part["user_id"])
     if parts:
-        counts.update(await _delete_holders(subject.sole_org_ids))
+        counts.update(await _delete_holders(subject))
     for part in parts:
         user_id, organization_id = part["user_id"], part["organization_id"]
         handed_over = await hand_over_from_leaving_org(user_id, organization_id)
@@ -175,10 +203,21 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
     return StepReport(name="other_members", status=StepStatus.DONE, counts=counts)
 
 
-async def _delete_holders(organization_ids: list[str]) -> dict[str, int]:
-    """Whatever inside *organization_ids* holds a workflow there, whoever's it
-    is, in one transaction; how much went, by kind."""
+async def _delete_holders(subject: Subject) -> dict[str, int]:
+    """Whatever inside the organizations that go with the account holds a
+    workflow there, whoever's it is, in one transaction; how much went, by
+    kind. First, under each organization's lock, which a membership change
+    takes too, the account must still be the only active member there:
+    someone active again since preflight stops the step before anything
+    goes, rather than lose their entries (`MemberActiveAgainError`)."""
+    organization_ids = sorted(subject.sole_org_ids)
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        for organization_id in organization_ids:
+            await lock_live_org_scope(tx, organization_id)
+        if await query_raw_with_schema(
+            _ACTIVE_AGAIN, organization_ids, subject.user_id, client=tx
+        ):
+            raise MemberActiveAgainError()
         return {
             label: await execute_raw_with_schema(sql, organization_ids, client=tx)
             for label, sql in _HOLDERS

@@ -562,6 +562,40 @@ services:
 
 Remove the override once it has started.
 
+### Upgrading: check your data before the tenancy keys
+
+The version that adds the database migration
+`20261222120300_tenancy_keys_validate` first cleans up rows that an earlier
+account erasure left behind, then makes the database refuse data that breaks
+the organization rules. A few rare leftovers can't be cleaned up on their own,
+and they stop that upgrade at `20261222120300_tenancy_keys_validate`. So before
+you upgrade an install that doesn't have that migration yet, run the read-only
+check that comes with the new version, `backend/scripts/check_before_tenancy_keys.sql`.
+It changes nothing, so when you aren't sure whether you need it, run it.
+
+With Docker Compose, run it from `autogpt_platform/` after `git pull` and
+before `docker compose up -d --build`, with the rest of the stack stopped:
+
+```bash
+docker compose up -d db
+docker compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 < backend/scripts/check_before_tenancy_keys.sql
+```
+
+For the single container, see
+[Upgrade and rollback](single-container.md#upgrade-and-rollback).
+
+Each line it prints is a section, a description and a count. Every line whose
+description starts with `must be 0` has to be 0 before you upgrade. If one
+isn't, don't upgrade yet: keep running the version you have, which nothing
+has changed, and ask for help on [Discord](https://discord.gg/autogpt) or in a
+[GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues), with
+the check's output (it holds only counts). The other lines say what the upgrade
+will change, such as how many leftover rows the clean-up moves or deletes.
+
+If you upgraded and the migration stopped at
+`20261222120300_tenancy_keys_validate`, restore the backup you took before the
+upgrade, run the version you had, and ask for help the same way.
+
 ### Upgrading an existing (Supabase-based) installation
 
 Older versions of the platform ran authentication on a bundled Supabase
