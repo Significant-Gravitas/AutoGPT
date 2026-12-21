@@ -12,11 +12,12 @@ RESTRICT), so their part goes first, by the rule their removal follows
 runs there stop, what others use goes over, and the rest of what they had
 there is deleted (`org_segment.delete_org_segment`).
 
-What others use goes over as the erasure takes the account's own out of such
-an organization: to the "deleted user" account, in that account's own org
+What others use leaves the organization, still theirs: to their own personal
+org and its default team, with their listings of it
 (`shared_agents.hand_over_from_leaving_org`). A removal gives it to someone in
 the organization (`hand_over_in_org`), but here the one active there is the
-account itself.
+account itself; the "deleted user" account takes only the erased account's
+own. Release D's clean-up moves what an erasure before it left the same way.
 """
 
 from backend.api.features.account_deletion.scheduled_work import stop_member_work_in_org

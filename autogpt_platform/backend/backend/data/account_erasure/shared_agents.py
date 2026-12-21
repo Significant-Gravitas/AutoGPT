@@ -470,12 +470,15 @@ async def hand_over_from_leaving_org(
     user_id: str, organization_id: str
 ) -> TransferPlan:
     """Take what something outside *organization_id* uses, of a member's
-    there, out of it as it goes with another account: to the "deleted user"
-    account, in that account's own org, with the member's listings of it, as
-    the erasure takes the account's own out of such an org (`_transfer`). Not
-    to someone in the organization, as a removal hands it over
-    (`hand_over_in_org`): the one active there is the account it goes with.
-    Returns what went over."""
+    there, out of it as it goes with another account: to the member's own
+    personal org and its default team, still theirs, with their listings of
+    it under a slug free there. Their account stays, so they keep what they
+    made; the "deleted user" account takes only an erased account's own
+    (`_transfer`). Not to someone in the organization, as a removal hands it
+    over (`hand_over_in_org`): the one active there is the account it goes
+    with. Release D's clean-up (migration
+    20261222120000_fill_rows_the_rollout_left) moves what an earlier erasure
+    left the same way. Returns what went over."""
     rows = await query_raw_with_schema(
         _LEAVING_MEMBER_GRAPHS_OTHERS_USE,
         user_id,
@@ -489,24 +492,26 @@ async def hand_over_from_leaving_org(
     plan = TransferPlan(
         graph_ids=graph_ids, listing_ids=[row["id"] for row in listings]
     )
-    _, placeholder_org_id, placeholder_team_id = await _placeholder()
+    home_org_id, home_team_id = await personal_org_tenancy(user_id)
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         await move_graphs_out_of_orgs(
             plan.graph_ids,
             from_user_id=user_id,
             leaving=[organization_id],
-            to_user_id=DELETED_USER_ID,
-            to_organization_id=placeholder_org_id,
-            to_team_id=placeholder_team_id,
+            to_user_id=user_id,
+            to_organization_id=home_org_id,
+            to_team_id=home_team_id,
             tx=tx,
         )
+        # Still theirs, so a submission waiting for review stays.
         await _transfer_listings(
             tx,
             user_id,
             plan.listing_ids,
             {},
-            others_to=DELETED_USER_ID,
-            rehome={organization_id: placeholder_org_id},
+            others_to=user_id,
+            rehome={organization_id: home_org_id},
+            withdraw_pending=False,
         )
     _clear_store_caches()
     return plan
@@ -520,12 +525,13 @@ async def _transfer_listings(
     *,
     others_to: str | None,
     rehome: dict[str, str] | None = None,
+    withdraw_pending: bool = True,
 ) -> None:
     """Each listing to whoever took its agent, else to *others_to* (or kept,
     when None), under a slug free both among their listings and in the org it
     ends up in; one in an org *rehome* names moves, with its versions, to the
     org it maps that one to. A submission still waiting for review is
-    withdrawn."""
+    withdrawn, unless *withdraw_pending* is False."""
     await query_raw_with_schema(_LOCK_KEPT_LISTINGS, listing_ids, user_id, client=tx)
     listings = await StoreListing.prisma(tx).find_many(
         where={"id": {"in": listing_ids}, "owningUserId": user_id}
@@ -542,7 +548,7 @@ async def _transfer_listings(
         )
         if org_id != listing.owningOrgId:
             moved.setdefault(org_id, []).append(listing.id)
-    if listing_ids:
+    if listing_ids and withdraw_pending:
         await execute_raw_with_schema(_WITHDRAW_PENDING, listing_ids, client=tx)
     for org_id, rehomed in moved.items():
         await execute_raw_with_schema(_REHOME_VERSIONS, org_id, rehomed, client=tx)

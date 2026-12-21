@@ -68,7 +68,6 @@ from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.other_members import clear_other_members
 from backend.data.account_erasure.preflight import find_blockers, load_subject
 from backend.data.account_erasure.shared_agents import (
-    _placeholder,
     _transfer,
     plan_transfer,
     transfer_shared_agents,
@@ -880,14 +879,15 @@ async def _agent(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_departed_members_listing_goes_with_their_part_under_a_free_slug(
+async def test_a_departed_members_listing_goes_with_their_part_to_their_own_org(
     server: SpinTestServer,
 ):
     """A listing another member, suspended, published in an org deleted with
-    the account goes as their removal would take it: its workflow, which
-    someone outside the org installed, goes to the "deleted user" account in
-    that account's own org, and the listing with it, under the first slug free
-    there (an earlier erasure may have left one of its slugs taken)."""
+    the account goes as their removal would take it, still theirs: its
+    workflow, which someone outside the org installed, moves to that member's
+    own personal org and default team, and the listing and its version with
+    it, under the same slug (slugs are unique per creator, so theirs is free
+    in their own org)."""
     user_id = await _account()
     colleague = await _account()
     installer = await _account()
@@ -906,23 +906,7 @@ async def test_a_departed_members_listing_goes_with_their_part_under_a_free_slug
             "teamId": installers_team,
         }
     )
-    _, placeholder_org, placeholder_team = await _placeholder()
-    taken = await prisma.models.AgentGraph.prisma().create(
-        data={
-            "userId": DELETED_USER_ID,
-            "name": "Kept earlier",
-            "organizationId": placeholder_org,
-            "teamId": placeholder_team,
-        }
-    )
-    clash = await prisma.models.StoreListing.prisma().create(
-        data={
-            "slug": f"deletion-{graph.id}",
-            "agentGraphId": taken.id,
-            "owningUserId": DELETED_USER_ID,
-            "owningOrgId": placeholder_org,
-        }
-    )
+    home_org, home_team = await tenancy_for_new_row(colleague, None)
     await prisma.models.OrgMember.prisma().update_many(
         where={"orgId": lapsed_org, "userId": colleague},
         data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
@@ -939,22 +923,25 @@ async def test_a_departed_members_listing_goes_with_their_part_under_a_free_slug
         version.StoreListing.owningUserId,
         version.StoreListing.owningOrgId,
         version.organizationId,
+        version.teamId,
         version.StoreListing.slug,
-    ) == (DELETED_USER_ID, placeholder_org, placeholder_org, f"deletion-{graph.id}-2")
+    ) == (colleague, home_org, home_org, home_team, f"deletion-{graph.id}")
     kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
         where={"id": graph.id}
     )
-    assert (kept.userId, kept.organizationId) == (DELETED_USER_ID, placeholder_org)
+    assert (kept.userId, kept.organizationId, kept.teamId) == (
+        colleague,
+        home_org,
+        home_team,
+    )
     assert not await prisma.models.Organization.prisma().count(where={"id": lapsed_org})
 
     # The installer's entry first: it holds the workflow (ON DELETE RESTRICT).
     await _erase_rows(installer)
     await prisma.models.StoreListing.prisma().delete_many(
-        where={"id": {"in": [clash.id, version.storeListingId]}}
+        where={"id": version.storeListingId}
     )
-    await prisma.models.AgentGraph.prisma().delete_many(
-        where={"id": {"in": [taken.id, graph.id]}}
-    )
+    await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph.id})
     await _erase_rows(colleague)
 
 
@@ -1507,8 +1494,9 @@ async def test_an_inactive_members_part_of_a_sole_org_goes_as_their_removal_woul
     still has their work in a team. The organization goes with the account,
     and their part goes first, as their removal would take it: what someone
     outside the organization uses (here, a workflow in another account's
-    library) goes to the "deleted user" account, out of the organization, and
-    the rest is deleted. Nothing is left pointing at the organization."""
+    library) moves out of it to that member's own personal organization and
+    default team, still theirs, and the rest is deleted. Nothing is left
+    pointing at the organization."""
     user_id, member_id, outsider = await _account(), await _account(), await _account()
     org = await _org(user_id, (member_id, "ACTIVE"))
     team = await _team(org, user_id, member_id)
@@ -1546,10 +1534,16 @@ async def test_an_inactive_members_part_of_a_sole_org_goes_as_their_removal_woul
     kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
         where={"id": used.id}
     )
-    assert (kept.userId, kept.organizationId != org) == (DELETED_USER_ID, True)
+    member_home, member_team = await tenancy_for_new_row(member_id, None)
+    assert (kept.userId, kept.organizationId, kept.teamId) == (
+        member_id,
+        member_home,
+        member_team,
+    )
     assert await prisma.models.LibraryAgent.prisma().count(
         where={"id": outsiders_entry.id}
     )
     assert await _pointing_at(org) == {}
-    for other in (member_id, outsider):
+    # The outsider's entry first: it holds the member's workflow (RESTRICT).
+    for other in (outsider, member_id):
         await _erase_rows(other)

@@ -319,12 +319,11 @@ WHERE "scopeKey" IS NULL;
 -- scheduler deletes a schedule whose workflow is gone the next time it fires.
 --
 -- A kept workflow moves, every version, to its owner's personal organization
--- and that organization's default team, where release C's erasure put the
--- same member's store listings. Erasure gives such a workflow to the deleted
--- user's account instead, but that account's organization is made by the
--- code on its first use, not here. One whose owner has no personal
--- organization, or that names no person, stays; the release's SQL counts
--- them.
+-- and that organization's default team, still theirs, as erasure now moves
+-- one (shared_agents.hand_over_from_leaving_org), and where release C's
+-- erasure put the same member's store listings. One whose owner has no
+-- personal organization, or that names no person, stays; the release's SQL
+-- counts them.
 
 DROP TABLE IF EXISTS pg_temp.gone_organization;
 CREATE TEMP TABLE gone_organization ("id" TEXT PRIMARY KEY) ON COMMIT DROP;
