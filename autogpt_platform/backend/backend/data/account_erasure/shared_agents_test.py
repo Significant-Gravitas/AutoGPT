@@ -100,7 +100,6 @@ async def test_a_dry_run_counts_and_changes_nothing(db):
     assert report.counts == {
         "agents": 2,
         "listings": 1,
-        "other_members_listings": 0,
         "library_entries_relabelled": 2,
     }
     db.ensure.assert_not_awaited()
@@ -121,23 +120,6 @@ async def test_an_account_nobody_else_uses_creates_no_placeholder(db):
     db.execute.assert_not_awaited()
     db.hand_over.assert_not_awaited()
     db.clear.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_rehoming_only_other_members_listings_clears_the_store_caches(
-    db, monkeypatch
-):
-    rehome = AsyncMock()
-    monkeypatch.setattr(shared_agents, "_rehome_other_members_listings", rehome)
-    departed = SimpleNamespace(id="listing-2", owningUserId="colleague")
-    db.listings.prisma.return_value.find_many = AsyncMock(return_value=[departed])
-    subject = Subject(user_id=USER_ID, sole_org_ids=["org-of-user"])
-
-    await shared_agents.transfer_shared_agents(subject, dry_run=False)
-
-    rehome.assert_awaited_once_with([departed])
-    db.hand_over.assert_not_awaited()
-    db.clear.assert_called_once()
 
 
 @pytest.mark.asyncio

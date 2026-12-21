@@ -1,0 +1,112 @@
+"""What other members still have in the organizations that go with the
+account, cleared as removing each of them would clear it, before those
+organizations are deleted.
+
+An organization goes with the account when nobody else is an active member
+of it (`preflight._orgs`). A member who is suspended, or whose removal from it
+or from one of its teams didn't finish, can still have workflows, runs, chats
+and the like in its teams. Deleting the organization deletes its teams, and
+every team key refuses a team's delete while the team holds a row (ON DELETE
+RESTRICT), so their part goes first, by the rule their removal follows
+(`orgs.member_removal.remove_org_member`): their schedules, Otto turns and
+runs there stop, what others use goes over, and the rest of what they had
+there is deleted (`org_segment.delete_org_segment`).
+
+What others use goes over as the erasure takes the account's own out of such
+an organization: to the "deleted user" account, in that account's own org
+(`shared_agents.hand_over_from_leaving_org`). A removal gives it to someone in
+the organization (`hand_over_in_org`), but here the one active there is the
+account itself.
+"""
+
+from backend.api.features.account_deletion.scheduled_work import stop_member_work_in_org
+from backend.api.features.orgs.member_runs import stop_member_runs
+from backend.data.account_erasure.deleted_user import DELETED_USER_ID
+from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.org_segment import delete_org_segment
+from backend.data.account_erasure.shared_agents import (
+    hand_over_from_leaving_org,
+    plan_transfer,
+)
+from backend.data.db import query_raw_with_schema
+
+# Everyone but the account ($2) and the "deleted user" account ($3) who has
+# a part in the organizations that go with it ($1) and is not active there: a
+# membership, or a row in a table whose team key refuses the team's delete.
+_OTHER_MEMBERS = """
+    SELECT DISTINCT part."orgId" AS organization_id, part."userId" AS user_id
+      FROM (
+        SELECT "orgId", "userId" FROM {schema_prefix}"OrgMember"
+         WHERE "orgId" = ANY($1::text[])
+        UNION ALL
+        SELECT "organizationId", "userId" FROM {schema_prefix}"AgentGraph"
+         WHERE "organizationId" = ANY($1::text[])
+        UNION ALL
+        SELECT "organizationId", "userId" FROM {schema_prefix}"LibraryAgent"
+         WHERE "organizationId" = ANY($1::text[])
+        UNION ALL
+        SELECT "organizationId", "userId" FROM {schema_prefix}"LibraryFolder"
+         WHERE "organizationId" = ANY($1::text[])
+        UNION ALL
+        SELECT "organizationId", "userId" FROM {schema_prefix}"AgentPreset"
+         WHERE "organizationId" = ANY($1::text[])
+        UNION ALL
+        SELECT "organizationId", "userId" FROM {schema_prefix}"AgentGraphExecution"
+         WHERE "organizationId" = ANY($1::text[])
+        UNION ALL
+        SELECT "organizationId", "userId" FROM {schema_prefix}"ChatSession"
+         WHERE "organizationId" = ANY($1::text[])
+        UNION ALL
+        SELECT "organizationId", "userId" FROM {schema_prefix}"IntegrationWebhook"
+         WHERE "organizationId" = ANY($1::text[])
+        UNION ALL
+        SELECT "organizationId", "ownerUserId" FROM {schema_prefix}"Expert"
+         WHERE "organizationId" = ANY($1::text[])
+        UNION ALL
+        SELECT "owningOrgId", "owningUserId" FROM {schema_prefix}"StoreListing"
+         WHERE "owningOrgId" = ANY($1::text[])
+      ) part
+     WHERE part."userId" IS NOT NULL
+       AND part."userId" <> $2 AND part."userId" <> $3
+       AND NOT EXISTS (
+           SELECT 1 FROM {schema_prefix}"OrgMember" active
+            WHERE active."orgId" = part."orgId"
+              AND active."userId" = part."userId"
+              AND active."status" = 'ACTIVE')
+     ORDER BY 1, 2
+"""
+
+
+async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
+    """Clear every other member's part of the organizations that go with the
+    account, as their removal would. Then plan the account's own hand-over
+    again, as what they used of it there is gone."""
+    parts = (
+        await query_raw_with_schema(
+            _OTHER_MEMBERS, subject.sole_org_ids, subject.user_id, DELETED_USER_ID
+        )
+        if subject.sole_org_ids
+        else []
+    )
+    counts = {"other_members": len(parts)}
+    if dry_run:
+        return StepReport(
+            name="other_members", status=StepStatus.WOULD_DO, counts=counts
+        )
+    for part in parts:
+        user_id, organization_id = part["user_id"], part["organization_id"]
+        await stop_member_work_in_org(user_id, organization_id)
+        await stop_member_runs(organization_id, user_id)
+        handed_over = await hand_over_from_leaving_org(user_id, organization_id)
+        counts["agents_handed_over"] = counts.get("agents_handed_over", 0) + len(
+            handed_over.graph_ids
+        )
+        for label, count in (
+            await delete_org_segment(user_id, organization_id)
+        ).items():
+            counts[label] = counts.get(label, 0) + count
+    if parts:
+        plan = await plan_transfer(subject.user_id, leaving=subject.sole_org_ids)
+        subject.shared_graph_ids = plan.graph_ids
+        subject.kept_listing_ids = plan.listing_ids
+    return StepReport(name="other_members", status=StepStatus.DONE, counts=counts)

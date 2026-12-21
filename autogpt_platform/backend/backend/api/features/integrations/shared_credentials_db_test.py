@@ -29,6 +29,7 @@ from backend.data import shared_credential_access as access
 from backend.data import tenancy
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.marketplace import delete_marketplace
+from backend.data.account_erasure.other_members import clear_other_members
 from backend.data.account_erasure.preflight import load_subject
 from backend.data.account_erasure.shared_agents import (
     plan_transfer,
@@ -919,6 +920,7 @@ async def _erase(user_id: str) -> None:
     plan = await plan_transfer(user_id)
     subject.shared_graph_ids = plan.graph_ids
     subject.kept_listing_ids = plan.listing_ids
+    await clear_other_members(subject, dry_run=False)
     await transfer_shared_agents(subject, dry_run=False)
     await delete_marketplace(subject, dry_run=False)
     await delete_rows(subject, dry_run=False)
