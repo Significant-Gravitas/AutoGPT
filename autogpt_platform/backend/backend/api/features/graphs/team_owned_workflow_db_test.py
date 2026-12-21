@@ -407,6 +407,39 @@ async def test_a_teams_row_names_a_team_of_its_own_organization(
         )
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_restricted_keys_other_team_is_a_team_of_its_organization(
+    server: SpinTestServer,
+):
+    """An API key restricted to a team names a team twice, the same one as the
+    code writes it. The database refuses a key whose other team is another
+    organization's, and takes one that names its own team both times."""
+    user_id = await _user()
+    org = await orgs_db.create_org("Key team", f"key-{_hex()}", user_id)
+    other = await orgs_db.create_org("Key elsewhere", f"keyx-{_hex()}", user_id)
+    team = await _team(org.id, user_id)
+    elsewhere = await _team(other.id, user_id)
+    key = {
+        "name": "Restricted",
+        "head": "agpt",
+        "tail": "1234",
+        "permissions": [],
+        "userId": user_id,
+        "organizationId": org.id,
+        "teamIdRestriction": team,
+    }
+
+    with pytest.raises(
+        prisma.errors.PrismaError, match="resource team must belong to its organization"
+    ):
+        await prisma.models.APIKey.prisma().create(
+            data={**key, "hash": _hex(), "teamId": elsewhere}
+        )
+    await prisma.models.APIKey.prisma().create(
+        data={**key, "hash": _hex(), "teamId": team}
+    )
+
+
 async def _owners(
     graph_id: str,
 ) -> list[tuple[int, str | None, OwnerType, str | None]]:

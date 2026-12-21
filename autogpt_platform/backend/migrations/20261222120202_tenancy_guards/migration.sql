@@ -142,7 +142,8 @@ SET search_path = pg_catalog, platform, pg_temp;
 -- From 20260827140000_harden_tenant_owner_trigger, lines 1-98: the final
 -- enforce_live_tenant_resource_owner, which also holds a row a team or the
 -- organization owns (it names no person, so no membership check reaches it)
--- to a team of its own organization.
+-- to a team of its own organization, and a restricted API key's other team
+-- column to one too.
 
 CREATE OR REPLACE FUNCTION enforce_live_tenant_resource_owner()
 RETURNS TRIGGER AS $$
@@ -232,6 +233,20 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'resource owner lacks an active workspace membership'
             USING ERRCODE = '23514';
+    END IF;
+    -- An API key names a team twice, the same one as the code writes it: a
+    -- restricted key's other team must be a team of its organization too.
+    IF TG_TABLE_NAME = 'APIKey'
+       AND to_jsonb(NEW)->>'teamIdRestriction' IS NOT NULL
+       AND to_jsonb(NEW)->>'teamId' IS NOT NULL
+       AND to_jsonb(NEW)->>'teamId' <> to_jsonb(NEW)->>'teamIdRestriction' THEN
+        PERFORM 1 FROM "Team"
+        WHERE id = to_jsonb(NEW)->>'teamId' AND "orgId" = owner_org_id
+        FOR SHARE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'resource team must belong to its organization'
+                USING ERRCODE = '23514';
+        END IF;
     END IF;
 
     graph_lock_id := COALESCE(

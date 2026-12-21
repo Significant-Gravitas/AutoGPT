@@ -1495,12 +1495,19 @@ async def test_an_inactive_members_part_of_a_sole_org_goes_as_their_removal_woul
     and their part goes first, as their removal would take it: what someone
     outside the organization uses (here, a workflow in another account's
     library) moves out of it to that member's own personal organization and
-    default team, still theirs, and the rest is deleted. Nothing is left
-    pointing at the organization."""
+    default team, still theirs, and the rest is deleted, a workflow held only
+    inside the organization included. Nothing is left pointing at the
+    organization."""
     user_id, member_id, outsider = await _account(), await _account(), await _account()
-    org = await _org(user_id, (member_id, "ACTIVE"))
-    team = await _team(org, user_id, member_id)
+    second_id = await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"), (second_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id, second_id)
     work = await _team_work(member_id, org, team)
+    held = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": member_id, "name": "Held inside", "organizationId": org}
+    )
+    work |= {"held inside": ("AgentGraph", held.id)}
+    work |= await _held_inside(held, team, account=user_id, member=second_id)
     used = await prisma.models.AgentGraph.prisma().create(
         data={
             "userId": member_id,
@@ -1520,7 +1527,7 @@ async def test_an_inactive_members_part_of_a_sole_org_goes_as_their_removal_woul
         }
     )
     await prisma.models.OrgMember.prisma().update_many(
-        where={"orgId": org, "userId": member_id},
+        where={"orgId": org, "userId": {"in": [member_id, second_id]}},
         data={"status": prisma.enums.OrgMemberStatus(left)},
     )
     assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
@@ -1545,5 +1552,96 @@ async def test_an_inactive_members_part_of_a_sole_org_goes_as_their_removal_woul
     )
     assert await _pointing_at(org) == {}
     # The outsider's entry first: it holds the member's workflow (RESTRICT).
-    for other in (outsider, member_id):
+    for other in (outsider, member_id, second_id):
         await _erase_rows(other)
+
+
+async def _held_inside(
+    graph: prisma.models.AgentGraph, team_id: str, *, account: str, member: str
+) -> dict[str, tuple[str, str]]:
+    """What holds *graph* only inside its organization, each refusing its
+    delete (ON DELETE RESTRICT): the account's library entry and preset, a
+    team's entry, a grant to the team and another member's entry."""
+    org_id = graph.organizationId
+    of_graph = {"agentGraphId": graph.id, "agentGraphVersion": graph.version}
+    accounts_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={"userId": account, "organizationId": org_id, **of_graph}
+    )
+    teams_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "organizationId": org_id,
+            "teamId": team_id,
+            **of_graph,
+        }
+    )
+    members_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={"userId": member, "organizationId": org_id, **of_graph}
+    )
+    preset = await prisma.models.AgentPreset.prisma().create(
+        data={
+            "name": "Held",
+            "description": "",
+            "userId": account,
+            "organizationId": org_id,
+            **of_graph,
+        }
+    )
+    grant = await prisma.models.AgentGraphGrant.prisma().create(
+        data={
+            "principalType": prisma.enums.GrantPrincipalType.TEAM,
+            "principalId": team_id,
+            "organizationId": org_id,
+            "createdByUserId": account,
+            **of_graph,
+        }
+    )
+    return {
+        "account's entry": ("LibraryAgent", accounts_entry.id),
+        "team's entry": ("LibraryAgent", teams_entry.id),
+        "another member's entry": ("LibraryAgent", members_entry.id),
+        "account's preset": ("AgentPreset", preset.id),
+        "grant to the team": ("AgentGraphGrant", grant.id),
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_another_orgs_run_or_chat_in_a_team_of_the_org_lets_it_go(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """A run and a chat of another organization that name a team of the one
+    going with the account (the database checks neither table's team against
+    its organization) don't stop the erasure: they leave that team, staying in
+    their own organization, and the organization goes."""
+    user_id, outsider = await _account(), await _account()
+    org = await _org(user_id)
+    team = await _team(org, user_id)
+    outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
+    graph = await _agent(outsider, outsider_org, outsider_team)
+    elsewhere = {"userId": outsider, "organizationId": outsider_org, "teamId": team}
+    chat = await prisma.models.ChatSession.prisma().create(
+        data={"title": "Elsewhere", **elsewhere}
+    )
+    run = await prisma.models.AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            **elsewhere,
+        }
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    kept_chat = await prisma.models.ChatSession.prisma().find_unique_or_raise(
+        where={"id": chat.id}
+    )
+    kept_run = await prisma.models.AgentGraphExecution.prisma().find_unique_or_raise(
+        where={"id": run.id}
+    )
+    for kept in (kept_chat, kept_run):
+        assert (kept.organizationId, kept.teamId) == (outsider_org, outsider_team)
+    await _erase_rows(outsider)

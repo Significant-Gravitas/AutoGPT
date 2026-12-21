@@ -18,7 +18,16 @@ org and its default team, with their listings of it
 the organization (`hand_over_in_org`), but here the one active there is the
 account itself; the "deleted user" account takes only the erased account's
 own. Release D's clean-up moves what an erasure before it left the same way.
+
+Once their work there has stopped, and before any of their parts goes,
+whatever inside those organizations holds a workflow there is deleted,
+whoever's it is: library entries, presets with their saved inputs, and
+grants. It all goes with the organizations anyway (the account's own, a
+team's or the organization's, another member's), and the account's entry of
+a member's workflow, say, would refuse that workflow's delete.
 """
+
+from datetime import timedelta
 
 from backend.api.features.account_deletion.scheduled_work import stop_member_work_in_org
 from backend.api.features.orgs.member_runs import stop_member_runs
@@ -29,7 +38,7 @@ from backend.data.account_erasure.shared_agents import (
     hand_over_from_leaving_org,
     plan_transfer,
 )
-from backend.data.db import query_raw_with_schema
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 
 # Everyone but the account ($2) and the "deleted user" account ($3) who has
 # a part in the organizations that go with it ($1) and is not active there: a
@@ -76,6 +85,42 @@ _OTHER_MEMBERS = """
               AND active."status" = 'ACTIVE')
      ORDER BY 1, 2
 """
+# What holds a workflow inside the organizations that go with the account
+# ($1), whoever's it is, in an order the foreign keys accept: an entry's
+# search entry, the entries, a preset's saved inputs (ON DELETE SET NULL),
+# the presets, the grants. Each of the others holds its workflow with ON
+# DELETE RESTRICT.
+_HOLDERS: list[tuple[str, str]] = [
+    (
+        "held_search_entries",
+        'DELETE FROM {schema_prefix}"UnifiedContentEmbedding" '
+        'WHERE "contentType" = \'LIBRARY_AGENT\' AND "contentId" IN '
+        '(SELECT "id" FROM {schema_prefix}"LibraryAgent" '
+        'WHERE "organizationId" = ANY($1::text[]))',
+    ),
+    (
+        "held_library_entries",
+        'DELETE FROM {schema_prefix}"LibraryAgent" '
+        'WHERE "organizationId" = ANY($1::text[])',
+    ),
+    (
+        "held_preset_inputs",
+        'DELETE FROM {schema_prefix}"AgentNodeExecutionInputOutput" '
+        'WHERE "agentPresetId" IN (SELECT "id" FROM {schema_prefix}"AgentPreset" '
+        'WHERE "organizationId" = ANY($1::text[]))',
+    ),
+    (
+        "held_presets",
+        'DELETE FROM {schema_prefix}"AgentPreset" '
+        'WHERE "organizationId" = ANY($1::text[])',
+    ),
+    (
+        "held_grants",
+        'DELETE FROM {schema_prefix}"AgentGraphGrant" '
+        'WHERE "organizationId" = ANY($1::text[])',
+    ),
+]
+_TRANSACTION_TIMEOUT = timedelta(minutes=5)
 
 
 async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
@@ -95,9 +140,12 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
             name="other_members", status=StepStatus.WOULD_DO, counts=counts
         )
     for part in parts:
+        await stop_member_work_in_org(part["user_id"], part["organization_id"])
+        await stop_member_runs(part["organization_id"], part["user_id"])
+    if parts:
+        counts.update(await _delete_holders(subject.sole_org_ids))
+    for part in parts:
         user_id, organization_id = part["user_id"], part["organization_id"]
-        await stop_member_work_in_org(user_id, organization_id)
-        await stop_member_runs(organization_id, user_id)
         handed_over = await hand_over_from_leaving_org(user_id, organization_id)
         counts["agents_handed_over"] = counts.get("agents_handed_over", 0) + len(
             handed_over.graph_ids
@@ -111,3 +159,13 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
         subject.shared_graph_ids = plan.graph_ids
         subject.kept_listing_ids = plan.listing_ids
     return StepReport(name="other_members", status=StepStatus.DONE, counts=counts)
+
+
+async def _delete_holders(organization_ids: list[str]) -> dict[str, int]:
+    """Whatever inside *organization_ids* holds a workflow there, whoever's it
+    is, in one transaction; how much went, by kind."""
+    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        return {
+            label: await execute_raw_with_schema(sql, organization_ids, client=tx)
+            for label, sql in _HOLDERS
+        }

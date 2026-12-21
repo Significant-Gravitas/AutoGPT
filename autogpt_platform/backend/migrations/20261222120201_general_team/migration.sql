@@ -19,7 +19,8 @@
 -- calls outside a request do.
 SET LOCAL lock_timeout = '10s';
 
--- From 20261214130000_general_team_name, lines 1-215.
+-- From 20261214130000_general_team_name, lines 1-215, with its role sync
+-- limited to members active in the company.
 
 -- A company's default team is General (`api/features/orgs/general_team.py`):
 -- everyone in the company is in it, with their organization role. Personal
@@ -36,10 +37,11 @@ SET LOCAL lock_timeout = '10s';
 --    Every team counts, an archived one too: archiving renames a team with a
 --    "[deleted ...]" suffix, so one never matches, and an archived team keeps
 --    its name under the unique constraint.
--- 2. The roles. Each member of a company's live default team holds their
---    organization role there: the organization's owner and admins are its
---    admins, and its billing managers its billing managers. The writes keep them
---    so from now on.
+-- 2. The roles. Each member of a company's live default team who is active in
+--    the company holds their organization role there: the organization's owner
+--    and admins are its admins, and its billing managers its billing managers.
+--    Someone suspended, or whose removal didn't finish, keeps the team role
+--    they have. The writes keep them so from now on.
 -- 3. The members. Everyone active in a company is in its live default team, with
 --    their organization role.
 --
@@ -113,6 +115,7 @@ BEGIN
       AND t."archivedAt" IS NULL
       AND o."isPersonal" = false
       AND o."deletedAt" IS NULL
+      AND om."status" = 'ACTIVE'
       AND (
           m."isAdmin" <> (om."isOwner" OR om."isAdmin")
           OR m."isBillingManager" <> om."isBillingManager"
@@ -209,6 +212,7 @@ BEGIN
     WHERE m."id" = r.member_id
       AND om."orgId" = r.org_id
       AND om."userId" = r.user_id
+      AND om."status" = 'ACTIVE'
       AND (
           m."isAdmin" <> (om."isOwner" OR om."isAdmin")
           OR m."isBillingManager" <> om."isBillingManager"

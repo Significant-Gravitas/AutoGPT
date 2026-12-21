@@ -758,6 +758,34 @@ async def test_the_migration_puts_back_anyone_missing_from_general(
     ]
 
 
+async def test_the_migration_leaves_the_team_role_of_anyone_not_active(
+    accounts: Accounts,
+) -> None:
+    """An organization admin who is suspended, or whose removal didn't
+    finish, keeps the role they hold in General: only the roles of people
+    active in the company follow the organization's."""
+    _, _, org_id, general, _ = await _company(accounts)
+    people = [await _in_org(accounts, org_id, is_admin=True) for _ in range(2)]
+    for person, status in zip(
+        people, (OrgMemberStatus.SUSPENDED, OrgMemberStatus.REMOVED)
+    ):
+        await prisma.teammember.create(
+            data={"teamId": general, "userId": person.user_id, "status": "ACTIVE"}
+        )
+        await prisma.orgmember.update_many(
+            where={"orgId": org_id, "userId": person.user_id},
+            data={"status": status},
+        )
+
+    async def roles(tx: Prisma) -> list[tuple[str, bool, bool] | None]:
+        return [await _roles(general, person.user_id, tx) for person in people]
+
+    assert await _after_the_migration(roles) == [
+        ("ACTIVE", False, False),
+        ("ACTIVE", False, False),
+    ]
+
+
 async def test_converting_puts_everyone_in_general_with_their_organization_role(
     accounts: Accounts,
 ) -> None:
