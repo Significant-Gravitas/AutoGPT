@@ -3,10 +3,13 @@ its owner delete it, where the item lives, end to end through the real app:
 a member whose role in the team can't delete it there gets the same refusal
 through their key, the team's admin deletes it, and an admin being taken out
 of the team, their membership suspended as a removal's first step leaves it,
-is refused.
+is refused, by the delete's own check under the scope's locks when that
+happens after the delete found the item.
 """
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import ModuleType
 from typing import Literal
 
 import httpx
@@ -15,7 +18,10 @@ import pytest_asyncio
 from prisma.enums import APIKeyPermission
 from pydantic import BaseModel
 
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.external.v2 import runs as v2_runs
+from backend.api.external.v2.library import folders as v2_folders
+from backend.api.external.v2.library import presets as v2_presets
+from backend.api.request_path.conftest import LOCK_WAIT, Account, Accounts
 from backend.data import execution as execution_db
 from backend.data.auth import api_key
 from backend.data.db import prisma
@@ -218,4 +224,42 @@ async def test_an_admin_being_taken_out_of_the_team_cant_delete_it_with_their_ke
     with_the_key = await leaving.delete_with_the_key(api)
 
     assert with_the_key.status_code == SUSPENDED_ANSWER[kind], with_the_key.text
+    assert await leaving.still_there()
+
+
+# Where each delete finds its item, before its check where the item lives.
+LOOKUPS: dict[Kind, tuple[ModuleType, str]] = {
+    "run": (v2_runs, "_assert_own_run_in_tenant"),
+    "folder": (v2_folders, "folder_in_tenant"),
+    "preset": (v2_presets, "_preset_in_tenant"),
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_an_admin_taken_out_after_the_lookup_is_refused_by_the_deletes_check(
+    api: httpx.AsyncClient,
+    scene: MakeScene,
+    kind: Kind,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The delete finds the item while its admin is still in the team, and
+    they are taken out before its check: the check, under the scope's locks,
+    sees their place there gone and refuses, so nothing is deleted."""
+    leaving = await scene(kind, team_admin=True)
+    module, name = LOOKUPS[kind]
+    find = getattr(module, name)
+
+    async def found_then_taken_out(*args, **kwargs):
+        item = await find(*args, **kwargs)
+        await leaving.suspend_in_squad()
+        return item
+
+    monkeypatch.setattr(module, name, found_then_taken_out)
+
+    with_the_key = await asyncio.wait_for(leaving.delete_with_the_key(api), LOCK_WAIT)
+
+    assert (with_the_key.status_code, with_the_key.json()["error"]["message"]) == (
+        403,
+        "Resource scope is inactive",
+    ), with_the_key.text
     assert await leaving.still_there()
