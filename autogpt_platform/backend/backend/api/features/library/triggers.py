@@ -639,11 +639,11 @@ async def delete_preset_with_webhook_cleanup(
 ) -> None:
     """Delete a preset and prune its webhook if it becomes dangling.
 
-    Shared by the ``DELETE /presets/{id}`` route and the copilot ``delete_preset``
-    tool: the preset is deleted under the barrier
-    (`delete_preset_detaching_webhook`), then its webhook is pruned
+    For the copilot ``delete_preset`` tool: the preset is deleted under the
+    barrier (`delete_preset_detaching_webhook`), then its webhook is pruned
     (deregistered with the provider + deleted) if no other trigger references
-    it, once the barrier has let go.
+    it, once the barrier has let go. The ``DELETE /presets/{id}`` routes, which
+    hold a barrier of their own around the delete, prune after it.
 
     Raises:
         NotFoundError: if the preset doesn't exist for this user.

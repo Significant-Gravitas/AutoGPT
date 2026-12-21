@@ -1,8 +1,8 @@
 """A member's removal and a v2 delete of their run, library folder or preset,
 end to end through the real app: the delete holds the scope's locks until it
 is done, so a removal waits for a delete already under way; and a preset's
-webhook is deregistered once they are let go, so the removal never waits on
-the webhook's provider.
+webhook is deregistered once they are let go, by a v2 key's delete and the
+web app's alike, so the removal never waits on the webhook's provider.
 """
 
 import asyncio
@@ -88,10 +88,19 @@ async def test_a_removal_waits_for_a_delete_under_way(
     ), response.text
 
 
+@pytest.mark.parametrize("deleted", ["with the key", "in the web app"])
 async def test_a_removal_doesnt_wait_for_a_presets_webhook_to_be_deregistered(
-    api: httpx.AsyncClient, scene: MakeScene, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient,
+    scene: MakeScene,
+    monkeypatch: pytest.MonkeyPatch,
+    deleted: str,
 ):
     admin = await scene("preset", team_admin=True, webhook=True)
+    delete = (
+        admin.delete_with_the_key
+        if deleted == "with the key"
+        else admin.delete_in_the_web_app
+    )
     pruning, release = asyncio.Event(), asyncio.Event()
     pruned: list[str] = []
 
@@ -102,7 +111,7 @@ async def test_a_removal_doesnt_wait_for_a_presets_webhook_to_be_deregistered(
         pruned.append(webhook_id)
 
     monkeypatch.setattr(triggers, "_prune_dangling_webhook", held_prune)
-    request = asyncio.create_task(admin.delete_with_the_key(api))
+    request = asyncio.create_task(delete(api))
     try:
         await asyncio.wait_for(pruning.wait(), WAIT)
     except TimeoutError:
