@@ -20,6 +20,7 @@ from backend.notifications.push.apns_sender import (
     live_activities_enabled,
     send_live_activity_pushes,
 )
+from backend.notifications.push.live_activity_feed import MIN_INTERVAL_SECONDS
 
 TOKEN = "ab" * 32
 
@@ -176,6 +177,17 @@ async def test_keeps_one_connection_for_many_pushes(mocker, p8_key):
     await send_live_activity_pushes(credentials(p8_key), [push])
 
     assert len(opened) == 1
+
+
+def test_keeps_an_idle_connection_open_between_feed_pushes(mocker):
+    """httpx drops an idle connection after 5 s, the gap between two feed
+    pushes, so the client is built to hold one much longer."""
+    client = mocker.patch.object(apns_sender.httpx, "AsyncClient")
+
+    apns_sender._new_client()
+
+    limits = client.call_args.kwargs["limits"]
+    assert limits.keepalive_expiry > 10 * MIN_INTERVAL_SECONDS
 
 
 @pytest.mark.asyncio

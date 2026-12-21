@@ -137,9 +137,19 @@ async def send_live_activity_pushes(
     return outcome
 
 
+# How long an idle connection to APNs stays open. httpx closes one after 5 s
+# by default, and a running task pushes at most every 5 s, so nearly every
+# push would open a new connection, which Apple treats as abuse.
+_IDLE_CONNECTION_SECONDS = 3600.0
+
+
 def _new_client() -> httpx.AsyncClient:
     # APNs speaks HTTP/2 only.
-    return httpx.AsyncClient(http2=True, timeout=HTTP_TIMEOUT_SECONDS)
+    return httpx.AsyncClient(
+        http2=True,
+        timeout=HTTP_TIMEOUT_SECONDS,
+        limits=httpx.Limits(keepalive_expiry=_IDLE_CONNECTION_SECONDS),
+    )
 
 
 _clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
