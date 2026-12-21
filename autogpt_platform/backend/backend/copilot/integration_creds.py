@@ -360,10 +360,10 @@ async def get_provider_token(
     # Nothing is cached for a team's expert.
     cached = acting_team_expert() is None
 
-    # A refresh can invalidate our own read. Re-read once against the
-    # current credentials, just as for an independent change or disconnect.
+    # A refresh can produce both a local hook and a delayed Redis event.
+    # Allow a fresh read after each. Under continuous changes fail closed.
     # Never publish a stale token, credential ID, or negative result.
-    for _ in range(2):
+    for _ in range(3):
         with _identity_lock:
             if cached and cache_key in _null_cache:
                 return None
@@ -601,22 +601,23 @@ async def get_provider_credential_id(
         )
         if not token:
             return None
-        if picked := _credential_id_cache.get(cache_key):
-            # A scoped proxy grant already resolved this exact token. Link
-            # its warm author before the shell asks by the granted ID.
-            if epoch is not None:
-                with _identity_lock:
-                    profile = _profile_key(user_id, token)
-                    if _identity_epochs.get(
-                        (user_id, "github")
-                    ) is epoch and _cached_profile(profile):
-                        selection = (user_id, _scope(), picked, allowed_ids)
-                        _gh_identity_null_cache.pop(selection, None)
-                        _gh_identity_accounts[selection] = profile
+        with _identity_lock:
+            # A concurrent lookup can change the winning credential between
+            # the await and this read, even without an invalidation event.
+            if _token_cache.get(cache_key) != token:
+                continue
+            picked = _credential_id_cache.get(cache_key)
+            if not picked:
+                # The caches evict separately. Resolve the pair together.
+                _token_cache.pop(cache_key, None)
+                continue
+            if epoch is not None and _identity_epochs.get((user_id, provider)) is epoch:
+                profile = _profile_key(user_id, token)
+                if _cached_profile(profile):
+                    selection = (user_id, _scope(), picked, allowed_ids)
+                    _gh_identity_null_cache.pop(selection, None)
+                    _gh_identity_accounts[selection] = profile
             return picked
-        # The token was cached without its id (evicted apart from it): look
-        # both up again rather than guess.
-        _token_cache.pop(cache_key, None)
     return None
 
 
@@ -1017,6 +1018,12 @@ async def _profile_for_command(
     with _identity_lock:
         if _identity_epochs.get((user_id, "github")) is not epoch:
             return None
+        # Another request can have published a profile while we waited.
+        # A late response must not overwrite it or restart its TTL.
+        if cached := _cached_profile(key):
+            if selection is not None:
+                _gh_identity_accounts[selection] = key
+            return cached
         if identity:
             # Direct scoped commands have their own capacity. A shared hit
             # above never extends an existing profile's expiration time.

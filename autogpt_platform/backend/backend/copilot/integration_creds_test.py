@@ -955,6 +955,82 @@ class TestGitIdentityGoesThroughRequests:
         return response
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_concurrent_pick_never_links_another_tokens_author(self):
+        scopes = frozenset({"repo"})
+        key = (_USER, "github", scopes, None, None)
+        with patch(
+            "backend.copilot.integration_creds._GITHUB_API.get",
+            AsyncMock(return_value=self._response(200, {"login": "first"})),
+        ):
+            assert await github_git_identity_for_token(_USER, "first-token")
+
+        async def racing_lookup(*args, **kwargs):
+            # A second resolver publishes its pair just before the ID read.
+            _token_cache[key] = "second-token"
+            _credential_id_cache[key] = "second"
+            return "first-token"
+
+        with patch(
+            "backend.copilot.integration_creds.get_provider_token", racing_lookup
+        ):
+            picked = await get_provider_credential_id(
+                _USER, "github", scopes, allowed_ids=None
+            )
+        assert (_USER, "second", None) not in _gh_identity_accounts
+        assert picked is None
+        assert _token_cache[key] == "second-token"
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_refresh_hook_followed_by_redis_notification(self):
+        manager = MagicMock()
+        fresh = _github_oauth("a", "fresh", ["repo"])
+
+        async def read(user, provider):
+            if manager.store.get_creds_by_provider.await_count <= 2:
+                invalidate_user_provider_cache(user, provider)
+            return [fresh]
+
+        manager.store.get_creds_by_provider = AsyncMock(side_effect=read)
+        manager.refresh_if_needed = AsyncMock(return_value=fresh)
+        with patch("backend.copilot.integration_creds._manager", manager):
+            token = await get_provider_token(
+                _USER, "github", allowed_ids=None, strict=True
+            )
+        assert token == "fresh"
+        assert manager.store.get_creds_by_provider.await_count == 3
+        assert _credential_id_cache[(_USER, "github")] == "a"
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_late_direct_response_keeps_the_published_profile(self):
+        waiting = asyncio.Event()
+        release = asyncio.Event()
+
+        async def profile(*args, **kwargs):
+            if not waiting.is_set():
+                waiting.set()
+                await release.wait()
+                return self._response(200, {"login": "old"})
+            return self._response(200, {"login": "current"})
+
+        with (
+            patch("backend.copilot.integration_creds._GITHUB_API.get", profile),
+            patch(
+                "backend.copilot.integration_creds.get_provider_token",
+                AsyncMock(return_value="token"),
+            ),
+        ):
+            late = asyncio.create_task(github_git_identity_for_token(_USER, "token"))
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=5)
+                current = await get_github_user_git_identity(_USER, allowed_ids=None)
+            finally:
+                release.set()
+            assert await late == current
+            assert current and current["GIT_AUTHOR_NAME"] == "current"
+            assert await github_git_identity_for_token(_USER, "token") == current
+            assert not _direct_profiles
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_slow_profile_outlives_the_cache_ttl(self):
         now = 0
         profiles = _LockedTTLCache(maxsize=1, ttl=600, timer=lambda: now)
@@ -1052,9 +1128,9 @@ class TestGitIdentityGoesThroughRequests:
         from backend.copilot.integration_creds import _cache_key
 
         scopes = frozenset({"repo", "workflow"})
-        _credential_id_cache[_cache_key(_USER, "github", scopes, None, None)] = (
-            "granted"
-        )
+        key = _cache_key(_USER, "github", scopes, None, None)
+        _token_cache[key] = "token"
+        _credential_id_cache[key] = "granted"
         lookup = AsyncMock(side_effect=["token", "token"])
         get = AsyncMock(return_value=self._response(200, {"login": "ada"}))
         with (
