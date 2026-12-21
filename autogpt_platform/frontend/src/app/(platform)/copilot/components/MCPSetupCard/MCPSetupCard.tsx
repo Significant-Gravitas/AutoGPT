@@ -105,7 +105,13 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
   const service = output.setup_info.agent_name;
   const rejection = output.rejection ?? null;
   const catalog = output.mcp_catalog ?? null;
-  const tokenOnly = Boolean(catalog && !catalog.auth_methods.includes("oauth"));
+  // A token or password but no sign-in. A server that needs no credential
+  // at all is not one of them.
+  const tokenOnly = Boolean(
+    catalog &&
+      !catalog.auth_methods.includes("oauth") &&
+      catalog.auth_methods.some((m) => m === "bearer" || m === "basic"),
+  );
   const setupInstructions = tokenOnly
     ? (catalog?.setup_instructions ?? null)
     : null;

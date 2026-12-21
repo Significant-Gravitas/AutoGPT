@@ -13,6 +13,7 @@ from backend.data.model import OAuth2Credentials
 
 from ._test_data import make_session
 from .models import (
+    CredentialRejection,
     ErrorResponse,
     MCPToolOutputResponse,
     MCPToolsDiscoveredResponse,
@@ -1317,6 +1318,32 @@ async def test_build_setup_requirements_keeps_sign_in_for_oauth_catalog_server()
     assert "sign in to Notion" in result.message
     assert result.mcp_catalog is not None
     assert "oauth" in result.mcp_catalog.auth_methods
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_asks_token_only_server_for_a_new_token():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://api.githubcopilot.com/mcp/",
+        session_id="test-session",
+        rejection=CredentialRejection(
+            provider="mcp", detail="Bad credentials", status_code=401
+        ),
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert "Add a new token" in result.message
+    assert "Sign in" not in result.message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_does_not_ask_for_a_token_without_auth():
+    """A catalogued server that needs no credential is not token-only."""
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://knowledge-mcp.global.api.aws", session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.mcp_catalog is not None
+    assert result.mcp_catalog.auth_methods == ["none"]
+    assert "access token" not in result.message
 
 
 @pytest.mark.asyncio(loop_scope="session")

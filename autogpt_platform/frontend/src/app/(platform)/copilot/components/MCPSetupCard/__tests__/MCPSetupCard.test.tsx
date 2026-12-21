@@ -188,6 +188,40 @@ describe("MCPSetupCard", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("opens the token field on Reconnect of a connected token-only server", () => {
+    setMockLiveCreds([
+      { provider: "mcp", host: "https://api.githubcopilot.com/mcp/" },
+    ]);
+    render(
+      <MCPSetupCard
+        output={{
+          ...makeSetupOutput("https://api.githubcopilot.com/mcp/", true),
+          mcp_catalog: { auth_methods: ["bearer"] },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /reconnect/i }));
+
+    expect(postV2InitiateOauthLoginForAnMcpServer).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText(manualTokenPlaceholder)).toBeDefined();
+  });
+
+  it("keeps the sign-in for a catalog server that needs no credential", () => {
+    render(
+      <MCPSetupCard
+        output={{
+          ...makeSetupOutput(),
+          mcp_catalog: { auth_methods: ["none"] },
+        }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Add token" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /connect example\.com/i }),
+    ).toBeDefined();
+  });
+
   it("renders Connected/Reconnect when live creds say the server is connected even if the persisted snapshot was disconnected", () => {
     // Persisted card snapshot was emitted while the cred was missing (e.g.
     // John's stale-cred 401 path), but on chat refresh the cred now exists.

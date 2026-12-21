@@ -74,6 +74,11 @@ def _display_name(server_url: str) -> str:
     return entry.display_name if entry else _service_name(server_host(server_url))
 
 
+def _is_token_only(auth_methods: list[str]) -> bool:
+    """True when a server takes a token or password but offers no sign-in."""
+    return "oauth" not in auth_methods and bool({"bearer", "basic"} & set(auth_methods))
+
+
 def _args_contain_file_ref(value: Any) -> bool:
     """True if any nested string in *value* holds an ``@@agptfile:`` token.
 
@@ -691,6 +696,9 @@ class RunMCPToolTool(BaseTool):
             else None
         )
         service = _display_name(server_url)
+        # A server that takes only a token has no sign-in page to send the
+        # user to. One that needs no credential at all is not one of them.
+        token_only = catalog is not None and _is_token_only(catalog.auth_methods)
         if message is None:
             if rejection:
                 status = (
@@ -706,15 +714,18 @@ class RunMCPToolTool(BaseTool):
                 message = (
                     f"{service} rejected the saved credential{status}."
                     + (f" {reason[:400]}" if reason else "")
-                    + " Sign in again if the credential is simply stale; "
-                    "otherwise fix what the service reported first."
+                    + (
+                        " Add a new token if this one is simply stale; "
+                        if token_only
+                        else " Sign in again if the credential is simply stale; "
+                    )
+                    + "otherwise fix what the service reported first."
                 )
             elif connected:
                 message = (
                     f"You're connected to {service}. Use Reconnect to swap accounts."
                 )
-            elif catalog and "oauth" not in catalog.auth_methods:
-                # A token-only server has no sign-in page to send the user to.
+            elif token_only:
                 message = f"To continue, add your {service} access token."
             else:
                 message = f"To continue, sign in to {service} and approve access."
