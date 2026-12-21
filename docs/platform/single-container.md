@@ -1181,6 +1181,12 @@ older image against a volume already migrated by a newer image. Rollback means
 running the prior image with its matching pre-upgrade archive restored into a
 new volume.
 
+If the first start of the new image stops at one of the team-key migrations,
+`20261222120203` to `20261222120210`, a lock on a team was held for longer
+than the 2 seconds each one waits. Restore the pre-upgrade archive into a new
+volume and start the new image on it again, rather than resolving the
+migration by hand.
+
 ## Health and troubleshooting
 
 Docker health checks every bundled dependency and application role:

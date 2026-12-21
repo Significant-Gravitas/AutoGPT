@@ -604,6 +604,17 @@ If you upgraded and the migration stopped at
 `20261222120300_tenancy_keys_validate`, restore the backup you took before the
 upgrade, run the version you had, and ask for help the same way.
 
+If it stopped at one of `20261222120203` to `20261222120210` instead, each of
+which changes one team key, a transaction held a lock on a team for longer
+than the 2 seconds that migration waits, and nothing else changed. Mark it
+rolled back, with its full name from the migration log, and start the stack
+again:
+
+```bash
+docker compose run --rm migrate prisma migrate resolve --rolled-back <migration name>
+docker compose up -d
+```
+
 ### Upgrading an existing (Supabase-based) installation
 
 Older versions of the platform ran authentication on a bundled Supabase
