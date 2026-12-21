@@ -18,6 +18,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
 | `heygen.png`      | [HeyGen app icon](https://app.heygen.com/apple-touch-icon.png), linked from [app.heygen.com](https://app.heygen.com)                                                            |
 | `launchdarkly.png` | [LaunchDarkly MCP install page icon](https://mcp.launchdarkly.com/favicon.ico), served at [mcp.launchdarkly.com](https://mcp.launchdarkly.com); rounded to match the other logos |
+| `luxor.png`       | [Luxor app icon](https://luxor.ai/apple-icon.png), linked from [luxor.ai](https://luxor.ai)                                                                                    |
 | `mercury.png`     | [Mercury app icon](https://mercury.com/apple-icon.png), rounded to match the other logos                                                                                         |
 | `mixpanel.png`    | [Mixpanel app icon](https://framerusercontent.com/images/j6EPdIw4BKPE9dPx3zrTjkkAM14.png), linked from [mixpanel.com](https://mixpanel.com); rounded to match the other logos
 | `netlify.png`     | [Netlify app icon](https://www.netlify.com/favicon/v2/apple-touch-icon.png), linked from [netlify.com](https://www.netlify.com); rounded to match the other logos
@@ -26,6 +27,5 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `quickbooks.png`  | [Intuit QuickBooks for Business app icon](https://apps.apple.com/app/id584606479), 256x256 from the App Store                                                                    |
 | `rmfg.png`        | [RMFG app icon](https://rmfg.com/apple-icon.png)                                                                                                                                 |
 | `stripe_link.png` | [Link app icon](https://images.stripeassets.com/fzn2n1nzq965/35yClx6UuTze6h851WsJqW/18da88ac03bd96140d16bdac62b94578/app-icon.png), linked from [link.com](https://www.link.com) |
-| `tenki.png`       | [Tenki site icon](https://bcdn.tenki.cloud/images/favicon-tenki.png), linked from [tenki.cloud](https://tenki.cloud)                                                             |
 | `typesafe.png`    | [TypeSafe app icon](https://framerusercontent.com/images/kcuF2BEp5XaVfkmFB634IPRKQH0.png), linked from [typesafe.ai](https://typesafe.ai)                                        |
 | `zendesk.png`     | [Zendesk app icon](https://d1eipm3vz40hy0.cloudfront.net/images/logos/favicons/zendesk-icon-152.png), linked from [zendesk.com](https://www.zendesk.com)                         |

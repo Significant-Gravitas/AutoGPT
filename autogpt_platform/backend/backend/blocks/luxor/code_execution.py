@@ -18,10 +18,11 @@ from backend.sdk import (
     SchemaField,
 )
 
-from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, create_client, tenki
+from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, create_client, luxor
 
 logger = logging.getLogger(__name__)
 SANDBOX_CLEANUP_MARGIN_SECONDS = 60
+CLEANUP_TIMEOUT_SECONDS = 30
 SANDBOX_NAME_SUFFIX_LENGTH = 12
 TIMEOUT_OUTPUT_TAIL_CHARS = 1000
 
@@ -51,18 +52,18 @@ class SandboxExecution(BaseModel):
     startup_time_seconds: float
 
 
-class TenkiRunCodeBlock(Block):
+class LuxorRunCodeBlock(Block):
     class Input(BlockSchemaInput):
-        credentials: CredentialsMetaInput = tenki.credentials_field(
+        credentials: CredentialsMetaInput = luxor.credentials_field(
             description="Luxor API key from https://luxor.ai"
         )
         command: str = SchemaField(
             description="Shell command to run in a fresh Luxor sandbox",
-            placeholder="python3 -c \"print('hello from Tenki')\"",
+            placeholder="python3 -c \"print('hello from Luxor')\"",
             min_length=1,
         )
         working_directory: str = SchemaField(
-            description="Sandbox working directory; empty uses /home/tenki",
+            description="Working directory (defaults to the sandbox home directory)",
             default="",
             advanced=True,
         )
@@ -99,16 +100,14 @@ class TenkiRunCodeBlock(Block):
         startup_time_seconds: float = SchemaField(
             description="Sandbox create-to-ready time in seconds"
         )
-        sandbox_id: str = SchemaField(
-            description="ID of the terminated ephemeral sandbox"
-        )
+        sandbox_id: str = SchemaField(description="ID of the ephemeral sandbox")
 
     def __init__(self):
         super().__init__(
             id="327a0cac-3947-4d90-a32c-66509bf156c4",
             description=(
-                "Run a shell command in a fresh Luxor cloud sandbox. The sandbox "
-                "is always terminated after the command finishes or fails."
+                "Run a shell command in a fresh Luxor cloud sandbox. If cleanup fails, "
+                "the sandbox expires at its lifetime limit."
             ),
             categories={BlockCategory.DEVELOPER_TOOLS},
             effect=BlockEffect.EXTERNAL,
@@ -117,10 +116,10 @@ class TenkiRunCodeBlock(Block):
             test_credentials=TEST_CREDENTIALS,
             test_input={
                 "credentials": TEST_CREDENTIALS_INPUT,
-                "command": "printf 'hello from Tenki'",
+                "command": "printf 'hello from Luxor'",
             },
             test_output=[
-                ("stdout", "hello from Tenki"),
+                ("stdout", "hello from Luxor"),
                 ("stderr", ""),
                 ("exit_code", 0),
                 ("duration_seconds", 0.1),
@@ -130,7 +129,7 @@ class TenkiRunCodeBlock(Block):
             test_mock={
                 "execute_in_sandbox": lambda *args, **kwargs: SandboxExecution(
                     sandbox_id="sandbox-id",
-                    stdout="hello from Tenki",
+                    stdout="hello from Luxor",
                     stderr="",
                     exit_code=0,
                     duration_seconds=0.1,
@@ -148,7 +147,7 @@ class TenkiRunCodeBlock(Block):
             yield "error", str(error)
             return
         except Exception as error:
-            yield "error", f"Tenki sandbox execution failed: {error}"
+            yield "error", f"Luxor sandbox execution failed: {error}"
             return
 
         yield "stdout", result.stdout
@@ -169,6 +168,8 @@ class TenkiRunCodeBlock(Block):
                 name=(f"autogpt-{uuid.uuid4().hex[:SANDBOX_NAME_SUFFIX_LENGTH]}"),
                 wait=False,
                 allow_inbound=False,
+                disable_storage_defaults=True,
+                disable_tailnet=True,
                 max_duration=(
                     input_data.startup_timeout_seconds
                     + input_data.timeout_seconds
@@ -211,21 +212,19 @@ class TenkiRunCodeBlock(Block):
         async def close_resources() -> None:
             try:
                 if sandbox is not None:
-                    await sandbox.close_if_open()
-            except asyncio.CancelledError:
-                raise
+                    async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
+                        await sandbox.close_if_open()
             except Exception:
                 sandbox_id = sandbox.id if sandbox else ""
                 logger.warning(
-                    f"Failed to close Tenki sandbox {sandbox_id}", exc_info=True
+                    f"Failed to close Luxor sandbox {sandbox_id}", exc_info=True
                 )
             finally:
                 try:
-                    await client.close()
-                except asyncio.CancelledError:
-                    raise
+                    async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
+                        await client.close()
                 except Exception:
-                    logger.warning("Failed to close Tenki client", exc_info=True)
+                    logger.warning("Failed to close Luxor client", exc_info=True)
 
         cleanup_task = asyncio.create_task(close_resources())
         try:

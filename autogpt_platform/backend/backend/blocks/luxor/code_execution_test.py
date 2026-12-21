@@ -1,12 +1,12 @@
 import asyncio
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from backend.blocks.tenki import _config, code_execution
-from backend.blocks.tenki._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, tenki
-from backend.blocks.tenki.code_execution import TenkiRunCodeBlock
-from backend.sdk import BlockCostType
+from backend.blocks.luxor import _config, code_execution
+from backend.blocks.luxor._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, luxor
+from backend.blocks.luxor.code_execution import LuxorRunCodeBlock
+from backend.sdk import BlockCostType, SecretStr
 
 
 class FakeResult:
@@ -88,15 +88,15 @@ class FakeClient:
             raise self.close_error
 
 
-def _input(**overrides) -> TenkiRunCodeBlock.Input:
-    return TenkiRunCodeBlock.Input(
+def _input(**overrides) -> LuxorRunCodeBlock.Input:
+    return LuxorRunCodeBlock.Input(
         credentials=TEST_CREDENTIALS_INPUT,
         command="printf hello",
         **overrides,
     )
 
 
-async def _outputs(block: TenkiRunCodeBlock, input_data=None):
+async def _outputs(block: LuxorRunCodeBlock, input_data=None):
     return [
         item
         async for item in block.run(
@@ -105,13 +105,28 @@ async def _outputs(block: TenkiRunCodeBlock, input_data=None):
     ]
 
 
-def test_tenki_provider_supports_api_keys():
-    assert tenki.supported_auth_types == {"api_key"}
+@pytest.mark.parametrize(
+    "primary,legacy,expected",
+    [
+        ("key", "legacy", "LUXOR_API_KEY"),
+        ("", "legacy", "TENKI_API_KEY"),
+        ("", "", "LUXOR_API_KEY"),
+    ],
+)
+def test_provider_key_precedence(monkeypatch, primary, legacy, expected):
+    monkeypatch.setenv("LUXOR_API_KEY", primary)
+    monkeypatch.setenv("TENKI_API_KEY", legacy)
+    assert _config._api_key_env_var() == expected
 
 
-def test_tenki_provider_bills_per_walltime():
-    assert len(tenki.base_costs) == 1
-    cost = tenki.base_costs[0]
+def test_luxor_provider_supports_api_keys():
+    assert luxor.name == "luxor"
+    assert luxor.supported_auth_types == {"api_key"}
+
+
+def test_luxor_provider_bills_per_walltime():
+    assert len(luxor.base_costs) == 1
+    cost = luxor.base_costs[0]
     assert cost.cost_amount == 1
     assert cost.cost_type == BlockCostType.SECOND
     assert cost.cost_divisor == 10
@@ -124,7 +139,27 @@ def test_client_uses_api_key(monkeypatch):
     client = _config.create_client(TEST_CREDENTIALS)
 
     assert client is async_client.return_value
-    async_client.assert_called_once_with(auth_token="mock-tenki-api-key")
+    async_client.assert_called_once_with(auth_token="mock-luxor-api-key", timeout=30)
+
+
+def test_blank_key_does_not_fall_back_to_platform_credentials(monkeypatch):
+    async_client = Mock()
+    monkeypatch.setattr(_config, "AsyncClient", async_client)
+    blank = TEST_CREDENTIALS.model_copy(update={"api_key": SecretStr("  ")})
+    with pytest.raises(ValueError, match="Luxor API key"):
+        _config.create_client(blank)
+    async_client.assert_not_called()
+
+
+async def test_create_failure_closes_client(monkeypatch):
+    client = AsyncMock()
+    client.create.side_effect = RuntimeError("cannot start")
+    monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
+
+    outputs = await _outputs(LuxorRunCodeBlock())
+
+    assert outputs == [("error", "Luxor sandbox execution failed: cannot start")]
+    client.close.assert_awaited_once()
 
 
 async def test_success_uses_ephemeral_lifecycle(monkeypatch):
@@ -135,7 +170,7 @@ async def test_success_uses_ephemeral_lifecycle(monkeypatch):
         code_execution, "time", Mock(monotonic=Mock(side_effect=[10.0, 11.5]))
     )
 
-    outputs = await _outputs(TenkiRunCodeBlock())
+    outputs = await _outputs(LuxorRunCodeBlock())
 
     assert outputs == [
         ("stdout", "hello"),
@@ -147,6 +182,8 @@ async def test_success_uses_ephemeral_lifecycle(monkeypatch):
     ]
     assert client.create_kwargs["wait"] is False
     assert client.create_kwargs["allow_inbound"] is False
+    assert client.create_kwargs["disable_storage_defaults"] is True
+    assert client.create_kwargs["disable_tailnet"] is True
     assert client.create_kwargs["max_duration"] == 360
     assert sandbox.shell_command == "printf hello"
     assert sandbox.shell_kwargs == {"cwd": None, "env": {}, "timeout": 120}
@@ -160,7 +197,7 @@ async def test_shell_forwards_execution_options(monkeypatch):
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
     await _outputs(
-        TenkiRunCodeBlock(),
+        LuxorRunCodeBlock(),
         _input(
             working_directory="/workspace",
             environment={"MODE": "test"},
@@ -185,7 +222,7 @@ async def test_command_failure_returns_outputs_and_closes(monkeypatch):
         code_execution, "time", Mock(monotonic=Mock(side_effect=[10.0, 11.0]))
     )
 
-    outputs = await _outputs(TenkiRunCodeBlock())
+    outputs = await _outputs(LuxorRunCodeBlock())
 
     assert outputs == [
         ("stdout", "partial output"),
@@ -199,10 +236,11 @@ async def test_command_failure_returns_outputs_and_closes(monkeypatch):
     assert client.closed
 
 
-async def test_timed_out_command_reports_error_and_closes(monkeypatch):
+@pytest.mark.parametrize("exit_code", [-1, 0])
+async def test_timed_out_command_reports_error_and_closes(monkeypatch, exit_code):
     sandbox = FakeSandbox(
         FakeResult(
-            exit_code=-1,
+            exit_code=exit_code,
             stdout="start\n",
             signal="terminated",
             reason="timeout",
@@ -212,7 +250,7 @@ async def test_timed_out_command_reports_error_and_closes(monkeypatch):
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    outputs = await _outputs(TenkiRunCodeBlock(), _input(timeout_seconds=5))
+    outputs = await _outputs(LuxorRunCodeBlock(), _input(timeout_seconds=5))
 
     assert outputs == [
         (
@@ -238,7 +276,7 @@ async def test_timeout_error_keeps_only_the_output_tail(monkeypatch):
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    [(pin, message)] = await _outputs(TenkiRunCodeBlock(), _input(timeout_seconds=5))
+    [(pin, message)] = await _outputs(LuxorRunCodeBlock(), _input(timeout_seconds=5))
 
     assert pin == "error"
     assert message.startswith(
@@ -255,7 +293,7 @@ async def test_command_that_cannot_start_reports_reason(monkeypatch):
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    outputs = await _outputs(TenkiRunCodeBlock(), _input(working_directory="/missing"))
+    outputs = await _outputs(LuxorRunCodeBlock(), _input(working_directory="/missing"))
 
     assert outputs == [("error", f"Command could not start: {reason}")]
     assert sandbox.close_calls == 1
@@ -269,7 +307,7 @@ async def test_signaled_command_returns_outputs(monkeypatch):
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    outputs = await _outputs(TenkiRunCodeBlock())
+    outputs = await _outputs(LuxorRunCodeBlock())
 
     assert outputs[0:3] == [("stdout", "x\n"), ("stderr", ""), ("exit_code", -1)]
 
@@ -279,7 +317,7 @@ async def test_missing_command_duration_returns_zero(monkeypatch):
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    outputs = await _outputs(TenkiRunCodeBlock())
+    outputs = await _outputs(LuxorRunCodeBlock())
 
     assert ("duration_seconds", 0) in outputs
 
@@ -294,9 +332,9 @@ async def test_readiness_failure_closes(monkeypatch, error):
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    outputs = await _outputs(TenkiRunCodeBlock())
+    outputs = await _outputs(LuxorRunCodeBlock())
 
-    assert outputs == [("error", f"Tenki sandbox execution failed: {error}")]
+    assert outputs == [("error", f"Luxor sandbox execution failed: {error}")]
     assert sandbox.close_calls == 1
     assert client.closed
 
@@ -310,9 +348,9 @@ async def test_remote_command_exception_closes(monkeypatch, error):
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    outputs = await _outputs(TenkiRunCodeBlock())
+    outputs = await _outputs(LuxorRunCodeBlock())
 
-    assert outputs == [("error", f"Tenki sandbox execution failed: {error}")]
+    assert outputs == [("error", f"Luxor sandbox execution failed: {error}")]
     assert sandbox.close_calls == 1
     assert client.closed
 
@@ -324,7 +362,7 @@ async def test_cleanup_failure_does_not_mask_result(monkeypatch):
     client.close_error = RuntimeError("client teardown failed")
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    outputs = await _outputs(TenkiRunCodeBlock())
+    outputs = await _outputs(LuxorRunCodeBlock())
 
     assert outputs[0:3] == [("stdout", "hello"), ("stderr", ""), ("exit_code", 0)]
     assert sandbox.close_calls == 1
@@ -338,9 +376,9 @@ async def test_cleanup_failure_does_not_mask_command_exception(monkeypatch):
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
-    outputs = await _outputs(TenkiRunCodeBlock())
+    outputs = await _outputs(LuxorRunCodeBlock())
 
-    assert outputs == [("error", "Tenki sandbox execution failed: transport failed")]
+    assert outputs == [("error", "Luxor sandbox execution failed: transport failed")]
     assert sandbox.close_calls == 1
     assert client.closed
 
@@ -355,10 +393,22 @@ async def test_resource_cleanup_cancellation_propagates(cancel_resource):
         client.close_error = asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
-        await TenkiRunCodeBlock._cleanup(client, sandbox)
+        await LuxorRunCodeBlock._cleanup(client, sandbox)
 
     assert sandbox.close_calls == 1
     assert client.closed
+
+
+async def test_cleanup_timeout_closes_client(monkeypatch, caplog):
+    sandbox = FakeSandbox()
+    sandbox.close_release = asyncio.Event()
+    client = FakeClient(sandbox)
+    monkeypatch.setattr(code_execution, "CLEANUP_TIMEOUT_SECONDS", 0)
+
+    await LuxorRunCodeBlock._cleanup(client, sandbox)
+
+    assert client.closed
+    assert "Failed to close Luxor sandbox sandbox-123" in caplog.text
 
 
 async def test_cancellation_waits_for_cleanup_before_propagating():
@@ -366,8 +416,8 @@ async def test_cancellation_waits_for_cleanup_before_propagating():
     sandbox.close_release = asyncio.Event()
     client = FakeClient(sandbox)
 
-    task = asyncio.create_task(TenkiRunCodeBlock._cleanup(client, sandbox))
-    await sandbox.close_started.wait()
+    task = asyncio.create_task(LuxorRunCodeBlock._cleanup(client, sandbox))
+    await asyncio.wait_for(sandbox.close_started.wait(), timeout=30)
     task.cancel()
     await asyncio.sleep(0)
 
@@ -384,10 +434,10 @@ async def test_cancellation_closes(monkeypatch):
     sandbox.shell_release = asyncio.Event()
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
-    block = TenkiRunCodeBlock()
+    block = LuxorRunCodeBlock()
 
     task = asyncio.create_task(block.execute_in_sandbox(_input(), TEST_CREDENTIALS))
-    await sandbox.shell_started.wait()
+    await asyncio.wait_for(sandbox.shell_started.wait(), timeout=30)
     task.cancel()
 
     with pytest.raises(asyncio.CancelledError):
