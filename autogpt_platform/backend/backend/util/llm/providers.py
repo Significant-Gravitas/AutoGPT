@@ -565,6 +565,7 @@ async def _dispatch_sync(
             tools=tools,
             tool_choice=tool_choice,
             timeout_seconds=timeout_seconds,
+            max_tokens_ceiling=max_tokens_ceiling,
         )
     if provider == "groq":
         return await _call_groq(
@@ -773,6 +774,7 @@ async def _call_anthropic_messages(
     tools: list[dict] | None,
     tool_choice: dict | None,
     timeout_seconds: float,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
     an_tools = convert_openai_tool_fmt_to_anthropic(tools)
     # Cache tool definitions alongside the system prompt — placing
@@ -815,7 +817,9 @@ async def _call_anthropic_messages(
     if (thinking := small_call_anthropic_thinking(model, max_tokens)) is not None:
         create_kwargs["thinking"] = thinking
     elif _is_small_always_thinking_call(model, max_tokens):
-        create_kwargs["max_tokens"] = SMALL_CALL_REASONING_FLOOR
+        create_kwargs["max_tokens"] = max(
+            max_tokens, _reasoning_floor(max_tokens_ceiling)
+        )
         create_kwargs["output_config"] = {"effort": "low"}
     if sysprompt.strip():
         # Anthropic rejects empty text blocks (HTTP 400) — only attach
