@@ -86,7 +86,7 @@ def run_db(mocker: pytest_mock.MockFixture) -> SimpleNamespace:
         yield
 
     mocker.patch(
-        "backend.api.features.graph_executions.sharing" ".live_resource_delete_barrier",
+        "backend.api.features.graph_executions.sharing.live_resource_delete_barrier",
         new=allowed,
     )
     return db

@@ -8,39 +8,21 @@ happens after the delete found the item.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from types import ModuleType
-from typing import Literal
 
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import APIKeyPermission
-from pydantic import BaseModel
 
 from backend.api.external.v2 import runs as v2_runs
 from backend.api.external.v2.library import folders as v2_folders
 from backend.api.external.v2.library import presets as v2_presets
-from backend.api.request_path.conftest import LOCK_WAIT, Account, Accounts
-from backend.data import execution as execution_db
-from backend.data.auth import api_key
-from backend.data.db import prisma
+from backend.api.request_path.conftest import LOCK_WAIT, Accounts
+from backend.api.request_path.v2_delete_scene import KINDS, Kind, MakeScene, scenes
 from backend.data.tenancy import TEAM_ROLE_REFUSAL
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
-
-Kind = Literal["run", "folder", "preset"]
-KINDS: list[Kind] = ["run", "folder", "preset"]
-WEB_PATHS: dict[Kind, str] = {
-    "run": "/api/executions/{id}",
-    "folder": "/api/library/folders/{id}",
-    "preset": "/api/library/presets/{id}",
-}
-V2_PATHS: dict[Kind, str] = {
-    "run": "/api/v2/runs/{id}",
-    "folder": "/api/v2/library/folders/{id}",
-    "preset": "/api/v2/library/presets/{id}",
-}
 
 
 @pytest.fixture(autouse=True)
@@ -48,132 +30,10 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 
-class Scene(BaseModel):
-    """Someone in Squad, a team of a company organization, with an item of
-    theirs there and a v2 key of theirs for the organization."""
-
-    caller: Account
-    org_id: str
-    squad: str
-    kind: Kind
-    item_id: str
-    key: dict[str, str]
-
-    def delete_in_the_web_app(self, api: httpx.AsyncClient):
-        return api.delete(
-            WEB_PATHS[self.kind].format(id=self.item_id),
-            headers=self.caller.headers(self.org_id, self.squad),
-        )
-
-    def delete_with_the_key(self, api: httpx.AsyncClient):
-        return api.delete(V2_PATHS[self.kind].format(id=self.item_id), headers=self.key)
-
-    async def suspend_in_squad(self) -> None:
-        await prisma.teammember.update(
-            where={
-                "teamId_userId": {"teamId": self.squad, "userId": self.caller.user_id}
-            },
-            data={"status": "SUSPENDED"},
-        )
-
-    async def still_there(self) -> bool:
-        where = {"id": self.item_id}
-        if self.kind == "run":
-            run = await prisma.agentgraphexecution.find_unique(where=where)
-            return run is not None and not run.isDeleted
-        if self.kind == "folder":
-            folder = await prisma.libraryfolder.find_unique(where=where)
-            return folder is not None and not folder.isDeleted
-        preset = await prisma.agentpreset.find_unique(where=where)
-        return preset is not None and not preset.isDeleted
-
-
-MakeScene = Callable[..., Awaitable[Scene]]
-
-
 @pytest_asyncio.fixture(loop_scope="session")
 async def scene(accounts: Accounts) -> AsyncIterator[MakeScene]:
-    made: list[Scene] = []
-
-    async def make(kind: Kind, *, team_admin: bool) -> Scene:
-        owner, caller = await accounts.personal(), await accounts.personal()
-        org_id, general = await accounts.team_org(owner)
-        await accounts.join(caller, org_id, general)
-        squad = await accounts.team(org_id, owner)
-        await prisma.teammember.create(
-            data={
-                "teamId": squad,
-                "userId": caller.user_id,
-                "status": "ACTIVE",
-                "isAdmin": team_admin,
-            }
-        )
-        _, plaintext = await api_key.create_api_key(
-            name="v2 deletes",
-            user_id=caller.user_id,
-            permissions=list(APIKeyPermission),
-            organization_id=org_id,
-        )
-        made.append(
-            Scene(
-                caller=caller,
-                org_id=org_id,
-                squad=squad,
-                kind=kind,
-                item_id=await _item(accounts, kind, caller, org_id, squad),
-                key={"X-API-Key": plaintext},
-            )
-        )
-        return made[-1]
-
-    try:
+    async with scenes(accounts) as make:
         yield make
-    finally:
-        # A preset holds on to its workflow, which the accounts' clean-up
-        # deletes.
-        callers = [made_scene.caller.user_id for made_scene in made]
-        await prisma.agentpreset.delete_many(where={"userId": {"in": callers}})
-        await prisma.libraryfolder.delete_many(where={"userId": {"in": callers}})
-        await prisma.apikey.delete_many(where={"userId": {"in": callers}})
-
-
-async def _item(
-    accounts: Accounts, kind: Kind, caller: Account, org_id: str, team_id: str
-) -> str:
-    if kind == "folder":
-        folder = await prisma.libraryfolder.create(
-            data={
-                "userId": caller.user_id,
-                "name": "Plans",
-                "organizationId": org_id,
-                "teamId": team_id,
-            }
-        )
-        return folder.id
-    workflow = await accounts.workflow(caller, org_id, team_id)
-    if kind == "run":
-        run = await execution_db.create_graph_execution(
-            graph_id=workflow.graph_id,
-            graph_version=1,
-            starting_nodes_input=[],
-            inputs={},
-            user_id=caller.user_id,
-            organization_id=org_id,
-            team_id=team_id,
-        )
-        return run.id
-    preset = await prisma.agentpreset.create(
-        data={
-            "name": "Weekly report",
-            "description": "",
-            "userId": caller.user_id,
-            "agentGraphId": workflow.graph_id,
-            "agentGraphVersion": 1,
-            "organizationId": org_id,
-            "teamId": team_id,
-        }
-    )
-    return preset.id
 
 
 @pytest.mark.parametrize("kind", KINDS)
