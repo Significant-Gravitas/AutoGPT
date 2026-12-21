@@ -13034,7 +13034,7 @@
       "get": {
         "tags": ["v2", "invitations"],
         "summary": "Get invitation details",
-        "description": "What an invitation's link shows the signed-in account. An account it\nwasn't sent to sees where it went only partly, so it knows which account\nto sign in with.",
+        "description": "What an invitation's link shows the signed-in account. An account it\nwasn't sent to sees only which organization it is for and, partly, the\naddress it went to, so it knows which account to sign in with; and, as\na member of that organization already, how to open it.",
         "operationId": "getV2Get invitation details",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -34505,12 +34505,16 @@
       },
       "InvitationDetailsResponse": {
         "properties": {
-          "org_id": { "type": "string", "title": "Org Id" },
+          "org_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Org Id",
+            "description": "None for an account the invitation wasn't sent to, unless it is already a member of the org."
+          },
           "org_name": { "type": "string", "title": "Org Name" },
           "invited_by": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Invited By",
-            "description": "Who sent it, as the members list shows them: name, else email. None once their account is gone."
+            "description": "Who sent it, as the members list shows them: name, else email. None once their account is gone, and for an account it wasn't sent to."
           },
           "email": {
             "type": "string",
@@ -34519,24 +34523,38 @@
           },
           "email_matches": { "type": "boolean", "title": "Email Matches" },
           "status": {
-            "type": "string",
-            "enum": ["pending", "accepted", "revoked", "expired"],
-            "title": "Status"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["pending", "accepted", "revoked", "expired"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Status",
+            "description": "None for an account the invitation wasn't sent to."
           },
           "is_member": {
             "type": "boolean",
             "title": "Is Member",
             "description": "Whether the signed-in account is already a member of the org."
           },
-          "is_admin": { "type": "boolean", "title": "Is Admin" },
+          "is_admin": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Is Admin",
+            "description": "None for an account the invitation wasn't sent to."
+          },
           "is_billing_manager": {
-            "type": "boolean",
-            "title": "Is Billing Manager"
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Is Billing Manager",
+            "description": "None for an account the invitation wasn't sent to."
           },
           "expires_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Expires At"
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Expires At",
+            "description": "None for an account the invitation wasn't sent to."
           }
         },
         "type": "object",
@@ -34553,7 +34571,7 @@
           "expires_at"
         ],
         "title": "InvitationDetailsResponse",
-        "description": "An invitation as its link shows it to a signed-in account."
+        "description": "An invitation as its link shows it to a signed-in account. An account\nit wasn't sent to gets only the organization's name and, partly hidden,\nthe address it went to; the rest is None for it."
       },
       "InvitationResponse": {
         "properties": {

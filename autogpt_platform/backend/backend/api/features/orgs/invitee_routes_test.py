@@ -101,16 +101,40 @@ class TestDetails:
             "expires_at": response.json()["expires_at"],
         }
 
-    def test_another_account_sees_the_address_only_partly(
+    def test_another_account_sees_only_the_org_and_the_address_partly(
         self, db, client, org_gate, test_user_id
     ):
         db.people[test_user_id] = _person("bob@other.test")
 
         body = client.get("/invitations/tok-1/details").json()
 
-        assert (body["email"], body["email_matches"]) == ("s•••@example.com", False)
-        assert body["org_name"] == "Acme Inc"
+        assert body == {
+            "org_id": None,
+            "org_name": "Acme Inc",
+            "invited_by": None,
+            "email": "s•••@example.com",
+            "email_matches": False,
+            "status": None,
+            "is_member": False,
+            "is_admin": None,
+            "is_billing_manager": None,
+            "expires_at": None,
+        }
         org_gate.assert_not_awaited()
+
+    def test_another_account_already_a_member_can_open_the_org(
+        self, db, client, org_gate, test_user_id
+    ):
+        db.people[test_user_id] = _person("bob@other.test")
+        db.orgmember.find_unique = AsyncMock(return_value=MagicMock(status="ACTIVE"))
+
+        body = client.get("/invitations/tok-1/details").json()
+
+        assert (body["org_id"], body["is_member"], body["is_admin"]) == (
+            "org-1",
+            True,
+            None,
+        )
 
     @pytest.mark.parametrize(
         "change, status",
@@ -165,10 +189,10 @@ class TestDetails:
 
     @pytest.mark.parametrize(
         "viewer, invited_by",
-        [("Sam@Example.com", "jane@acme.test"), ("bob@other.test", "j•••@acme.test")],
+        [("Sam@Example.com", "jane@acme.test"), ("bob@other.test", None)],
         ids=["the invitee", "another account"],
     )
-    def test_an_inviter_without_a_name_is_shown_by_address_hidden_from_others(
+    def test_an_inviter_without_a_name_is_shown_by_address_to_the_invitee_only(
         self, db, client, org_gate, test_user_id, viewer, invited_by
     ):
         db.people["user-owner"] = _person("jane@acme.test")

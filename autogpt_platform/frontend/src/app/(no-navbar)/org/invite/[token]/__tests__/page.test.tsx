@@ -33,6 +33,19 @@ const DETAILS: InvitationDetailsResponse = {
   expires_at: new Date("2026-12-20T00:00:00Z"),
 };
 
+const ANOTHER_ACCOUNTS_VIEW: InvitationDetailsResponse = {
+  org_id: null,
+  org_name: "Acme Inc",
+  invited_by: null,
+  email: "s•••@example.com",
+  email_matches: false,
+  status: null,
+  is_member: false,
+  is_admin: null,
+  is_billing_manager: null,
+  expires_at: null,
+};
+
 const ACME: OrgResponse = {
   id: "org-acme",
   name: "Acme Inc",
@@ -256,9 +269,8 @@ describe("OrgInvitePage", () => {
 
   it("tells another account where the invitation went, and lets it switch", async () => {
     signIn("bob@other.test");
-    answerDetails(
-      detailsWith({ email: "s•••@example.com", email_matches: false }),
-    );
+    // All the server tells an account the invitation wasn't sent to.
+    answerDetails(detailsWith(ANOTHER_ACCOUNTS_VIEW));
     mockLogOut.mockResolvedValue(undefined);
 
     render(<OrgInvitePage />);
@@ -270,7 +282,12 @@ describe("OrgInvitePage", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "Jane Doe invited s•••@example.com to join Acme Inc, and you're signed in as bob@other.test.",
+        "An invitation to join Acme Inc was sent to s•••@example.com, and you're signed in as bob@other.test.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "Sign in with the address the invitation was sent to, or create an account with it, to accept.",
       ),
     ).toBeDefined();
     expect(
@@ -287,45 +304,6 @@ describe("OrgInvitePage", () => {
     );
     expect(mockLogOut).toHaveBeenCalled();
   });
-
-  it.each([
-    [
-      "expired",
-      "It has also expired, so ask Jane Doe to send a new one to that address.",
-    ],
-    [
-      "revoked",
-      "It has also been withdrawn or declined, so it can no longer be accepted.",
-    ],
-    [
-      "accepted",
-      "It has already been accepted. If that was you, sign in with that address to open the organization.",
-    ],
-  ] as const)(
-    "tells another account an invitation that is %s went elsewhere, and lets it switch",
-    async (status, advice) => {
-      signIn("bob@other.test");
-      answerDetails(
-        detailsWith({
-          status,
-          email: "s•••@example.com",
-          email_matches: false,
-        }),
-      );
-
-      render(<OrgInvitePage />);
-
-      expect(
-        await screen.findByRole("heading", {
-          name: "This invitation is for another account",
-        }),
-      ).toBeDefined();
-      expect(screen.getByText(advice)).toBeDefined();
-      expect(
-        screen.getByRole("button", { name: "Sign in with another account" }),
-      ).toBeDefined();
-    },
-  );
 
   it("offers a member their organization instead of an invitation to it", async () => {
     answerDetails(detailsWith({ status: "accepted", is_member: true }));
