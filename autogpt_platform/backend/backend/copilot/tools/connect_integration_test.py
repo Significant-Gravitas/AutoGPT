@@ -74,6 +74,9 @@ class TestConnectIntegrationTool:
                 user_id=_TEST_USER_ID, session=session, provider="github", **options
             )
         assert isinstance(result, SetupRequirementsResponse)
+        assert json.loads(result.model_dump_json())["for_shell"] is (
+            sandbox is not None
+        )
         if sandbox is not None:
             session.messages.extend(
                 [
@@ -271,6 +274,39 @@ class TestRequestedScopes:
         session = make_session("user-1", guide_read=False, library_check=False)
         assert requested_scopes(session) == {}
         assert requested_scopes(None) == {}
+
+    @pytest.mark.parametrize(
+        "name", ["connect_integration", "mcp__copilot__connect_integration"]
+    )
+    def test_saved_legacy_card_survives_new_standalone_setup(self, name):
+        session = make_session("user-1", guide_read=False, library_check=False)
+        session.messages.extend(
+            [
+                _connect_call(
+                    '{"provider":"github","scopes":["workflow"]}',
+                    name=name,
+                    call_id="old",
+                ),
+                ChatMessage(
+                    role="tool",
+                    tool_call_id="old",
+                    content='{"type":"setup_requirements"}',
+                ),
+                _connect_call(
+                    '{"provider":"github","scopes":["read:org"]}',
+                    name=name,
+                    call_id="new",
+                ),
+                ChatMessage(
+                    role="tool",
+                    tool_call_id="new",
+                    content='{"type":"setup_requirements","for_shell":false}',
+                ),
+            ]
+        )
+        assert requested_scopes(session)["github"] == {"repo", "workflow"}
+        session.messages = session.messages[-2:]
+        assert requested_scopes(session) == {}
 
     def test_sdk_standalone_card_preserves_prior_shell_scopes(self):
         session = make_session("user-1", guide_read=False, library_check=False)

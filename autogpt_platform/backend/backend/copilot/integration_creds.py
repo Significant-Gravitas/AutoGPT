@@ -21,6 +21,7 @@ creds-changed bus does.  See ``_ensure_cache_invalidation_listener``.
 """
 
 import asyncio
+import hashlib
 import logging
 import threading
 from collections.abc import Collection, Mapping
@@ -171,7 +172,9 @@ _credential_id_cache: _LockedTTLCache = _LockedTTLCache(
 # GitHub user identity caches, keyed (user_id, scope, credential_id,
 # allowed_ids): a user with two GitHub accounts has two identities, and a chat
 # that picked one must not be served the other's. credential_id is None when
-# no account was picked, allowed_ids None outside an expert.
+# no account was picked, allowed_ids None outside an expert. Direct token
+# lookups use a separate (user_id, token digest) key with the same TTL and
+# invalidation.
 # Declared here so invalidate_user_provider_cache() can reference them.
 _GH_IDENTITY_CACHE_TTL = 600.0  # 10 min — profile data rarely changes
 _IdentityKey = tuple[str, str | None, str | None, frozenset[str] | None]
@@ -908,7 +911,7 @@ async def get_github_user_git_identity(
         _gh_identity_null_cache[key] = True
         return None
 
-    identity = await github_git_identity_for_token(user_id, token)
+    identity = await _fetch_github_identity(user_id, token)
     if identity:
         _gh_identity_cache[key] = identity
     return identity
@@ -918,6 +921,16 @@ async def github_git_identity_for_token(
     user_id: str, token: str
 ) -> dict[str, str] | None:
     """Resolve the author from the precise token supplied to this command."""
+    key = (user_id, hashlib.sha256(token.encode()).digest())
+    if cached := _gh_identity_cache.get(key):
+        return cached
+    identity = await _fetch_github_identity(user_id, token)
+    if identity:
+        _gh_identity_cache[key] = identity
+    return identity
+
+
+async def _fetch_github_identity(user_id: str, token: str) -> dict[str, str] | None:
     try:
         response = await _GITHUB_API.get(
             "https://api.github.com/user",

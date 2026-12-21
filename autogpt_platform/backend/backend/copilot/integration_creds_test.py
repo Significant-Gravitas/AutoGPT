@@ -27,6 +27,7 @@ from backend.copilot.integration_creds import (
     get_provider_credential_id,
     get_provider_token,
     git_credential_helper_env,
+    github_git_identity_for_token,
     invalidate_user_provider_cache,
     placeholder_env,
     placeholder_grants,
@@ -934,6 +935,33 @@ class TestGitIdentityGoesThroughRequests:
         response.status = status
         response.json = MagicMock(return_value=body)
         return response
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_token_identity_is_cached_per_user_until_invalidation(self):
+        get = AsyncMock(
+            side_effect=[
+                self._response(200, {"login": "ada"}),
+                self._response(503, {}),
+                self._response(200, {"login": "bob"}),
+                self._response(200, {"login": "cara"}),
+                self._response(200, {"login": "renamed"}),
+            ]
+        )
+        with patch("backend.copilot.integration_creds._GITHUB_API.get", get):
+            first = await github_git_identity_for_token(_USER, "a")
+            assert first and first["GIT_AUTHOR_NAME"] == "ada"
+            assert await github_git_identity_for_token(_USER, "a") == first
+            assert get.await_count == 1
+            assert await github_git_identity_for_token(_USER, "b") is None
+            second = await github_git_identity_for_token(_USER, "b")
+            assert second and second["GIT_AUTHOR_NAME"] == "bob"
+            other = await github_git_identity_for_token("other", "a")
+            assert other and other["GIT_AUTHOR_NAME"] == "cara"
+            invalidate_user_provider_cache(_USER, "github")
+            refreshed = await github_git_identity_for_token(_USER, "a")
+            assert refreshed and refreshed["GIT_AUTHOR_NAME"] == "renamed"
+            assert await github_git_identity_for_token("other", "a") == other
+            assert get.await_count == 5
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_the_profile_becomes_the_commit_identity(self):

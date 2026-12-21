@@ -43,6 +43,12 @@ CONNECT_INTEGRATION_TOOL = "connect_integration"
 MANAGED_PROVIDERS: dict[str, str] = {AYRSHARE: "Ayrshare"}
 
 
+class _IntegrationSetupResponse(SetupRequirementsResponse):
+    # Persist the purpose even when the SDK omits default arguments. Older
+    # GitHub cards predate this field and may carry a shell account preference.
+    for_shell: bool | None = None
+
+
 def _supported_providers() -> list[str]:
     return [*SUPPORTED_PROVIDERS, *MANAGED_PROVIDERS]
 
@@ -92,37 +98,37 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
                 continue
             if tool == "run_capability" and provider != "github":
                 continue
-            if provider == "github" and args.get("for_shell") is not True:
-                # The SDK normalizes a dispatched call to its direct name.
-                # Standalone setup must not supersede a shell choice in either
-                # representation. Retain legacy hints without a paired result
-                # only as a fallback when no explicit shell card exists.
-                if tool != "run_capability" and str(call.get("id")) not in results:
-                    scopes = args.get("scopes")
-                    if legacy_github is None:
-                        legacy_github = _merged_scopes(
-                            provider,
-                            (
-                                [str(x).strip() for x in scopes]
-                                if isinstance(scopes, list)
-                                else []
-                            ),
-                        )
-                continue
-            if provider == "github":
-                # A dispatcher preview or isolated-shell guidance is not a
-                # setup. Only the paired card can change a later turn's scopes.
-                try:
-                    result = json.loads(results.get(str(call.get("id")), ""))
-                except ValueError:
-                    continue
-                if (
-                    not isinstance(result, dict)
-                    or result.get("type") != ResponseType.SETUP_REQUIREMENTS
-                ):
-                    continue
             scopes = args.get("scopes")
             extra = [str(x).strip() for x in scopes] if isinstance(scopes, list) else []
+            if provider == "github":
+                raw_result = results.get(str(call.get("id")))
+                result = {}
+                if raw_result is not None:
+                    try:
+                        result = json.loads(raw_result)
+                    except ValueError:
+                        continue
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("type") != ResponseType.SETUP_REQUIREMENTS
+                    ):
+                        continue
+                # A preview, refusal or new standalone card cannot change the
+                # shell account. Old direct calls (including SDK-normalized
+                # calls) are a fallback only when no explicit shell card exists.
+                if (
+                    tool == CONNECT_INTEGRATION_TOOL
+                    and "for_shell" not in args
+                    and "for_shell" not in result
+                ):
+                    if legacy_github is None:
+                        legacy_github = _merged_scopes(provider, extra)
+                    continue
+                if (
+                    not result
+                    or result.get("for_shell", args.get("for_shell")) is not True
+                ):
+                    continue
             found[provider] = _merged_scopes(provider, extra)
     if legacy_github is not None:
         found.setdefault("github", legacy_github)
@@ -341,8 +347,9 @@ class ConnectIntegrationTool(BaseTool):
                 user_id, session.expert_id, missing_credentials
             )
 
-        return SetupRequirementsResponse(
+        return _IntegrationSetupResponse(
             type=ResponseType.SETUP_REQUIREMENTS,
+            for_shell=for_shell if provider == "github" else None,
             message=" ".join(message_parts),
             session_id=session_id,
             setup_info=SetupInfo(
