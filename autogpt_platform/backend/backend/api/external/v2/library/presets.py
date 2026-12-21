@@ -276,13 +276,16 @@ async def delete_preset(
     async with live_resource_delete_barrier(
         auth.user_id, preset.organization_id, preset.team_id
     ):
-        await triggers.delete_preset_with_webhook_cleanup(
+        detached = await triggers.delete_preset_detaching_webhook(
             user_id=auth.user_id,
             preset_id=preset_id,
             organization_id=preset.organization_id,
             team_id=preset.team_id,
             enforce_team_scope=True,
         )
+    # Deregistering the webhook calls its provider, so it waits until the
+    # scope's locks are let go: a membership change there doesn't wait on it.
+    await triggers.prune_detached_webhook(auth.user_id, detached)
 
 
 @presets_router.post(
