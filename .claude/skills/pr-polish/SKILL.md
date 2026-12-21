@@ -110,7 +110,7 @@ gh api graphql -f query="
 
 # Top-level reviews — count + latest id per non-empty review
 gh api "repos/Significant-Gravitas/AutoGPT/pulls/${PR}/reviews" --paginate \
-  --jq '[.[] | select((.body // "") != "") | {id, user: .user.login, state, submitted_at}]' \
+  --jq '[.[] | select((.body // "") != "") | {id, user: .user.login, state, submitted_at, body}]' \
   > /tmp/baseline_reviews.json
 
 # Issue comments — count + latest id per non-bot, non-author comment.
@@ -126,7 +126,7 @@ gh api "repos/Significant-Gravitas/AutoGPT/issues/${PR}/comments" --paginate --s
   | jq --arg author "$AUTHOR" \
       '[.[][] | select(.user.type != "Bot" and .user.login != $author)
              | select((.body // "") | test("^\\s*/[a-z-]+\\s*$") | not)
-             | {id, user: .user.login, created_at}]' \
+             | {id, user: .user.login, created_at, body}]' \
   > /tmp/baseline_issue_comments.json
 ```
 
@@ -137,13 +137,13 @@ After `/pr-review` runs, any of these counting as "new findings" means another a
 - New inline thread `id` not in the baseline.
 - An existing thread whose latest comment `databaseId` is higher than the baseline's (new reply on an old thread).
 - A top-level review with `CHANGES_REQUESTED` or a concrete request for a change, test, or evidence. Generic summaries and completion notices do not count. Inline findings are counted through their review threads.
-- A new non-bot, non-author issue comment that raises a technical concern or requests a concrete change, test, or evidence. Acknowledgements and status-only updates do not count.
+- A new non-bot, non-author issue comment that raises a technical concern or requests a concrete change, including PR-description, documentation, test, or evidence updates. Acknowledgements and status-only updates do not count.
 
 If any actionable bucket is non-empty → not done; invoke `/pr-address` and loop.
 
 ## Polish polling
 
-`review_has_actionable_finding(review)` is true for `CHANGES_REQUESTED` or a concrete change/test/evidence request. `issue_comment_has_actionable_finding(comment)` is true for a non-bot, non-author request for a concrete change/test/evidence or a technical correctness concern. Generic bot summaries, empty resolution events, acknowledgements, and status-only updates are false. Inline findings are counted through unresolved review threads.
+`review_has_actionable_finding(review)` is true for `CHANGES_REQUESTED` or a concrete change request, including PR-description, documentation, testing, or evidence updates. `issue_comment_has_actionable_finding(comment)` is true for a non-bot, non-author request for a concrete change/test/evidence or a technical correctness concern. Generic bot summaries, empty resolution events, acknowledgements, and status-only updates are false. Inline findings are counted through unresolved review threads.
 
 
 Once `/pr-review` produces zero new findings, do **not** exit yet. Bots (coderabbitai, sentry, autogpt-pr-reviewer) commonly post late reviews after CI settles — 30–90 seconds after the final push. Poll at 60-second intervals:
@@ -320,7 +320,7 @@ A single green snapshot can be misleading — the final CI check often completes
 
 ## Actionability filters
 
-review_has_actionable_finding(review) is true when the state is CHANGES_REQUESTED or the review requests a concrete change, test, or evidence. issue_comment_has_actionable_finding(comment) is true for a non-bot, non-author technical concern or a concrete request for a change, test, or evidence. Generic summaries, completion notices, empty resolution events, acknowledgements, and status-only updates are false. Inline findings are counted through unresolved review threads.
+review_has_actionable_finding(review) is true when the state is CHANGES_REQUESTED or the review requests a concrete change, including PR-description, documentation, test, or evidence updates. issue_comment_has_actionable_finding(comment) is true for a non-bot, non-author technical concern or a concrete request for a change, test, or evidence. Generic summaries, completion notices, empty resolution events, acknowledgements, and status-only updates are false. Inline findings are counted through unresolved review threads.
 
 ## Address-result validation
 
@@ -340,6 +340,7 @@ def valid_address_result(result, limit):
         and type(actionable) is bool
         and type(exhausted) is bool
         and exhausted == (actionable and used >= limit)
+        and (not actionable or used >= limit)
     )
 ```
 
