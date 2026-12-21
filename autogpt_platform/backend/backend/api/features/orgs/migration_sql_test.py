@@ -472,6 +472,25 @@ def test_release_d_cleans_up_before_its_guards() -> None:
     )
 
 
+def test_release_d_analyzes_each_list_it_fills_before_reading_it() -> None:
+    """Autovacuum never analyzes a temporary table, and without statistics
+    the planner can scan a large table whole for each statement that reads
+    the list: each list the clean-up and the owner-key rewrite fill is
+    analyzed after it is filled and before anything reads it."""
+    fill = _sql(_ROLLOUT_FILL)
+    for table in ("gone_organization", "gone_workflow_in_use"):
+        filled = fill.index(f"INSERT INTO {table}")
+        analyzed = fill.index(f"ANALYZE {table};")
+        read = fill.index(f'(SELECT "id" FROM {table})', filled)
+        assert filled < analyzed < read, table
+    rewrite = _sql(_OWNER_KEYS_REWRITE)
+    assert (
+        rewrite.index("CREATE UNIQUE INDEX ON short_owner_keys_to_rewrite")
+        < rewrite.index("ANALYZE short_owner_keys_to_rewrite;")
+        < rewrite.index("FROM short_owner_keys_to_rewrite AS batch")
+    )
+
+
 def test_personal_slot_migration_normalizes_every_tenant_table() -> None:
     sql = _sql(_DATA_STEP_2)
 

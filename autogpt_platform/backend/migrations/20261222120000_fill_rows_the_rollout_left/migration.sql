@@ -321,9 +321,18 @@ WHERE "scopeKey" IS NULL;
 -- A kept workflow moves, every version, to its owner's personal organization
 -- and that organization's default team, still theirs, as erasure now moves
 -- one (shared_agents.hand_over_from_leaving_org), and where release C's
--- erasure put the same member's store listings. One whose owner has no
--- personal organization, or that names no person, stays; the release's SQL
--- counts them.
+-- erasure put the same member's store listings. A kept workflow the move
+-- can't rehome stays where it is, still naming the gone organization: one
+-- that names no person (a team's or the organization's), or whose owner has
+-- no live personal organization. A team's, its team gone too, fails
+-- AgentGraph_owner_matches_placement, so the deploy stops at
+-- 20261222120300_tenancy_keys_validate. The release's read-only SQL counts
+-- both kinds in its section D, which must be 0 before this release deploys.
+--
+-- Each list below is a temporary table, analyzed once filled: autovacuum
+-- never analyzes one, and without statistics the planner guesses a few
+-- thousand rows and can scan AgentGraphExecution whole for each statement
+-- that reads it, where the organization index finds the few rows there are.
 
 DROP TABLE IF EXISTS pg_temp.gone_organization;
 CREATE TEMP TABLE gone_organization ("id" TEXT PRIMARY KEY) ON COMMIT DROP;
@@ -362,13 +371,24 @@ SELECT ids."id" FROM (
 ) ids
 WHERE ids."id" IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM "Organization" o WHERE o."id" = ids."id");
+ANALYZE gone_organization;
 
--- The workflows there that someone outside still uses, as erasure finds them
+-- The workflows there that someone outside still uses, and the sub-workflows
+-- they run (AgentExecutorBlock) that are there too. The rule is erasure's
 -- (backend/data/account_erasure/shared_agents.py,
--- _LEAVING_MEMBER_GRAPHS_OTHERS_USE): a library entry, preset or run in an
--- organization that exists, a store listing of any owner, an expert's or a
--- grant's use; and the sub-workflows they run (AgentExecutorBlock) that are
--- there too.
+-- _LEAVING_MEMBER_GRAPHS_OTHERS_USE), and keeps more in two places:
+-- - A library entry, preset or run in an organization that exists counts, as
+--   there.
+-- - Any store listing version of the workflow counts, its owner's own too,
+--   where erasure counts only one of another account's listings (or an
+--   expert's use of one). Release C's erasure moved these members' listings
+--   to their personal organizations and kept them live, and a listing version
+--   holds its workflow (ON DELETE RESTRICT), so the workflow joins its
+--   listing there rather than taking the listing with it.
+-- - Any grant left on the workflow counts, where erasure leaves out grants to
+--   the member and to the organization's own teams. A gone organization's
+--   grants went with it (their organization key cascades), so one still here
+--   names a live organization.
 DROP TABLE IF EXISTS pg_temp.gone_workflow_in_use;
 CREATE TEMP TABLE gone_workflow_in_use ("id" TEXT PRIMARY KEY) ON COMMIT DROP;
 
@@ -411,6 +431,7 @@ WITH RECURSIVE in_use ("id") AS (
      AND sub."organizationId" IN (SELECT "id" FROM gone_organization)
 )
 SELECT "id" FROM in_use;
+ANALYZE gone_workflow_in_use;
 
 UPDATE "AgentGraph" g
 SET "organizationId" = home."orgId", "teamId" = home."teamId"

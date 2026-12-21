@@ -35,6 +35,7 @@ from backend.data.account_erasure.deleted_user import DELETED_USER_ID
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.org_segment import delete_org_segment
 from backend.data.account_erasure.shared_agents import (
+    clear_store_caches_quietly,
     hand_over_from_leaving_org,
     plan_transfer,
 )
@@ -121,6 +122,13 @@ _HOLDERS: list[tuple[str, str]] = [
     ),
 ]
 _TRANSACTION_TIMEOUT = timedelta(minutes=5)
+# A dry run clears nothing, so the steps after it still see these members'
+# part: the account's own hand-over, say, may count a workflow that only they
+# used, which a real run would delete with their part instead.
+_DRY_RUN_NOTE = (
+    "Later steps count before these members' parts are cleared: a real run "
+    "hands over no more than they show, and may hand over less."
+)
 
 
 async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
@@ -137,7 +145,10 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
     counts = {"other_members": len(parts)}
     if dry_run:
         return StepReport(
-            name="other_members", status=StepStatus.WOULD_DO, counts=counts
+            name="other_members",
+            status=StepStatus.WOULD_DO,
+            counts=counts,
+            note=_DRY_RUN_NOTE if parts else "",
         )
     for part in parts:
         await stop_member_work_in_org(part["user_id"], part["organization_id"])
@@ -154,6 +165,8 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
             await delete_org_segment(user_id, organization_id)
         ).items():
             counts[label] = counts.get(label, 0) + count
+    if counts.get("agents_handed_over"):
+        clear_store_caches_quietly()
     if parts:
         plan = await plan_transfer(subject.user_id, leaving=subject.sole_org_ids)
         subject.shared_graph_ids = plan.graph_ids

@@ -52,6 +52,9 @@ BEGIN
             'org:%'
         );
         CREATE UNIQUE INDEX ON short_owner_keys_to_rewrite (row_number);
+        -- Autovacuum never analyzes a temporary table: without statistics,
+        -- the batch update could scan the list whole for each batch.
+        ANALYZE short_owner_keys_to_rewrite;
         SELECT COUNT(*) INTO total_rows FROM short_owner_keys_to_rewrite;
         COMMIT;
         last_row := 0;

@@ -368,11 +368,11 @@ async def transfer_shared_agents(subject: Subject, *, dry_run: bool) -> StepRepo
         return _report(counts, dry_run)
     if subject.shared_graph_ids:
         await _transfer(subject)
-        _clear_store_caches()
+        clear_store_caches_quietly()
     return _report(counts, dry_run)
 
 
-def _clear_store_caches() -> None:
+def clear_store_caches_quietly() -> None:
     """So the marketplace shows the new creator now rather than within the
     caches' five minutes. Best effort: the transfer is already committed, and
     a rerun has nothing left to transfer, so failing the step would help
@@ -462,7 +462,7 @@ async def hand_over_in_org(
         if kept:
             owner = await _heir(tx, user_id, organization_id, None)
             await _transfer_listings(tx, user_id, kept, {}, others_to=owner.user_id)
-    _clear_store_caches()
+    clear_store_caches_quietly()
     return plan
 
 
@@ -478,7 +478,8 @@ async def hand_over_from_leaving_org(
     over (`hand_over_in_org`): the one active there is the account it goes
     with. Release D's clean-up (migration
     20261222120000_fill_rows_the_rollout_left) moves what an earlier erasure
-    left the same way. Returns what went over."""
+    left the same way. Returns what went over; the caller clears the store
+    caches once it has handed over everyone's (`clear_store_caches_quietly`)."""
     rows = await query_raw_with_schema(
         _LEAVING_MEMBER_GRAPHS_OTHERS_USE,
         user_id,
@@ -513,7 +514,6 @@ async def hand_over_from_leaving_org(
             rehome={organization_id: home_org_id},
             withdraw_pending=False,
         )
-    _clear_store_caches()
     return plan
 
 
