@@ -185,6 +185,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "google/gemini-4-carbon": "low",
     "google/gemini-4-hydrogen": "low",
     "google/gemini-4-neon": "low",
+    "meta/muse-glimmer-1.5": "low",
     "meta/muse-spark-open": "low",
     "openai/gpt-oss-120b": "low",
     "openai/gpt-oss-20b": "low",
