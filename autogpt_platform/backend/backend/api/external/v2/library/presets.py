@@ -58,7 +58,7 @@ from ..tenancy import (
     require_permission,
     within_tenant,
 )
-from .helpers import assert_can_pay, assert_inputs_match
+from .helpers import assert_can_pay, assert_inputs_match, deleting_where_it_lives
 
 logger = logging.getLogger(__name__)
 
@@ -267,12 +267,21 @@ async def delete_preset(
     preset_id: str,
     auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> None:
-    """Delete a preset. A webhook trigger's webhook is deregistered with it."""
-    await _preset_in_tenant(preset_id, auth)
+    """Delete a preset. A webhook trigger's webhook is deregistered with it.
 
-    await triggers.delete_preset_with_webhook_cleanup(
-        user_id=auth.user_id, preset_id=preset_id
-    )
+    Needs the role that deletes it in the web app, where the preset lives."""
+    preset = await _preset_in_tenant(preset_id, auth)
+
+    async with deleting_where_it_lives(
+        auth.user_id, preset.organization_id, preset.team_id
+    ):
+        await triggers.delete_preset_with_webhook_cleanup(
+            user_id=auth.user_id,
+            preset_id=preset_id,
+            organization_id=preset.organization_id,
+            team_id=preset.team_id,
+            enforce_team_scope=True,
+        )
 
 
 @presets_router.post(

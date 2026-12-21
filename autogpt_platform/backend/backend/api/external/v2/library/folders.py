@@ -20,7 +20,12 @@ from ..models import (
 )
 from ..pagination import Page, PageRequest, page_request
 from ..tenancy import TenantContext, require_permission
-from .helpers import folder_in_tenant, folder_reach, folder_reach_where
+from .helpers import (
+    deleting_where_it_lives,
+    folder_in_tenant,
+    folder_reach,
+    folder_reach_where,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -178,15 +183,20 @@ async def delete_folder(
 ) -> None:
     """
     Delete a folder and its subfolders. Agents in this folder will be moved to root.
+
+    Needs the role that deletes it in the web app, where the folder lives.
     """
     current = await folder_in_tenant(folder_id, auth)
 
-    await library_db.delete_folder(
-        folder_id=folder_id,
-        user_id=auth.user_id,
-        organization_id=current.organization_id,
-        team_id_restriction=current.team_id,
-    )
+    async with deleting_where_it_lives(
+        auth.user_id, current.organization_id, current.team_id
+    ):
+        await library_db.delete_folder(
+            folder_id=folder_id,
+            user_id=auth.user_id,
+            organization_id=current.organization_id,
+            team_id_restriction=current.team_id,
+        )
 
 
 def _reached_tree(

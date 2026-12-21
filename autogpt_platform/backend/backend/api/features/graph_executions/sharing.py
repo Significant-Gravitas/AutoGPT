@@ -6,10 +6,12 @@ checks only the allowlist. The web app's routes and External API v2 both come
 through here, so neither can update one and leave the others behind.
 
 Every function loads the caller's own run first and raises `NotFoundError`
-otherwise, so nothing is written for a run someone else owns. Sharing and
-deleting also need the caller's role in the run's own org and team to allow
-it (`require_role_where_resource_lives`), whatever org the request names;
-withdrawing a share doesn't, since it only takes exposure away.
+otherwise, so nothing is written for a run someone else owns. Sharing also
+needs the caller's role in the run's own org and team to allow it
+(`require_role_where_resource_lives`), whatever org the request names, and
+deleting the role the web app deletes a run with there, under that scope's
+locks (`live_resource_permission_barrier`); withdrawing a share needs
+neither, since it only takes exposure away.
 """
 
 from datetime import datetime, timezone
@@ -18,8 +20,11 @@ from autogpt_libs.auth.permissions import OrgAction, TeamAction
 
 from backend.data import execution as execution_db
 from backend.data.sharing.tokens import generate_share_token
-from backend.data.tenancy import require_role_where_resource_lives
-from backend.util.exceptions import NotFoundError
+from backend.data.tenancy import (
+    live_resource_permission_barrier,
+    require_role_where_resource_lives,
+)
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.settings import Settings
 
 settings = Settings()
@@ -77,22 +82,34 @@ async def unshare_execution(user_id: str, execution_id: str) -> None:
 async def delete_execution(user_id: str, execution_id: str) -> None:
     """Delete the caller's run, revoking the file downloads a share allowed.
 
+    It takes the role the web app deletes a run with, where the run lives,
+    checked under that scope's locks and held until the run is gone, as the
+    web app's delete holds them: a membership change waits for it, and once
+    the caller's place there is gone the delete is refused.
+
     The shared page already hides deleted runs, but the file download checks
     only the allowlist, which would otherwise outlive the run.
     """
     execution = await execution_db.get_graph_execution_meta(user_id, execution_id)
-    if execution is not None:
-        await require_role_where_resource_lives(
-            user_id,
-            execution.organization_id,
-            execution.team_id,
-            OrgAction.CREATE_RESOURCES,
-            TeamAction.CREATE_AGENTS,
+    if execution is None:
+        raise NotFoundError(f"Run #{execution_id} not found")
+    async with live_resource_permission_barrier(
+        user_id,
+        execution.organization_id,
+        execution.team_id,
+        OrgAction.CREATE_RESOURCES,
+        TeamAction.DELETE_AGENTS,
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        await execution_db.delete_graph_execution(
+            graph_exec_id=execution_id,
+            user_id=user_id,
+            organization_id=execution.organization_id,
+            team_id_restriction=execution.team_id,
+            exact_scope=True,
         )
-    await execution_db.delete_graph_execution(
-        graph_exec_id=execution_id, user_id=user_id
-    )
-    await execution_db.delete_shared_execution_files(execution_id=execution_id)
+        await execution_db.delete_shared_execution_files(execution_id=execution_id)
 
 
 def share_url(share_token: str) -> str:

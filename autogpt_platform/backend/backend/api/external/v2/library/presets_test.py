@@ -103,19 +103,36 @@ async def test_a_new_trigger_config_re_registers_the_webhook_with_saved_credenti
 async def test_deleting_a_trigger_cleans_up_its_webhook(
     mocker: pytest_mock.MockFixture,
 ):
+    preset = _preset(webhook=True)
     mocker.patch(
         "backend.api.features.library.db.get_preset",
         new_callable=AsyncMock,
-        return_value=_preset(webhook=True),
+        return_value=preset,
     )
     cleanup = mocker.patch(
         "backend.api.features.library.triggers.delete_preset_with_webhook_cleanup",
         new_callable=AsyncMock,
     )
 
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    mocker.patch(
+        "backend.api.external.v2.library.helpers.live_resource_permission_barrier",
+        allowed,
+    )
+
     await presets.delete_preset(preset_id="p-1", auth=_key())
 
-    cleanup.assert_awaited_once_with(user_id=USER_ID, preset_id="p-1")
+    # Deleted where the preset lives, checked there as the web app checks it.
+    cleanup.assert_awaited_once_with(
+        user_id=USER_ID,
+        preset_id="p-1",
+        organization_id=preset.organization_id,
+        team_id=preset.team_id,
+        enforce_team_scope=True,
+    )
 
 
 async def test_a_run_from_an_expert_preset_counts_against_that_expert(
