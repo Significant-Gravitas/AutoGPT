@@ -231,7 +231,7 @@ class TestRequestedScopes:
         ("tool", "shell", "result", "expected"),
         [
             ("tool:connect_integration", True, "setup_requirements", "workflow"),
-            ("tool:connect_integration", False, "setup_requirements", "workflow"),
+            ("tool:connect_integration", False, "setup_requirements", "read:org"),
             ("tool:connect_integration", False, "description", "read:org"),
             ("tool:connect_integration", True, "error", "read:org"),
             ("tool:other", True, "setup_requirements", "read:org"),

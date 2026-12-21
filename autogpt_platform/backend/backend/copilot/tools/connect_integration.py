@@ -89,9 +89,14 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
             provider = str(args.get("provider") or "").strip().lower()
             if not provider or provider in found:
                 continue
-            if tool == "run_capability" or (
-                provider == "github" and args.get("for_shell")
+            if tool == "run_capability" and not (
+                provider == "github" and args.get("for_shell") is True
             ):
+                # A standalone account connection is not a shell selection.
+                # Keep legacy direct calls readable and leave other providers
+                # on their existing transcript path.
+                continue
+            if provider == "github" and args.get("for_shell"):
                 # A dispatcher preview or isolated-shell guidance is not a
                 # setup. Only the paired card can change a later turn's scopes.
                 try:

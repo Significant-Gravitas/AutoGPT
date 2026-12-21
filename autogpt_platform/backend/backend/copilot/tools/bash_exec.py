@@ -441,8 +441,10 @@ class BashExecTool(BaseTool):
                 # egress was pinned, enforced by the swap service, is what
                 # holds.
                 providers = allowed_providers(get_current_permissions())
+                github_allowed = providers is None or "github" in providers
+                github_id = selected.get("github")
+                scopes = (required_scopes or {}).get("github")
                 github_token: str | None = None
-                grants: dict[str, str] | None = None
                 # What this box was pinned to at its create or reconnect,
                 # never the setting or the user's flag read again: a
                 # placeholder in a box that egresses directly fails at the
@@ -469,7 +471,19 @@ class BashExecTool(BaseTool):
                             exc_info=True,
                         )
                     envs.update(placeholder_env(grants))
+                    if scopes:
+                        github_id = grants.get("github")
                 else:
+                    # A shell setup card may select a different account by
+                    # scope. Pin it for this command before obtaining the token
+                    # so a cache invalidation cannot change its commit
+                    # attribution.
+                    if github_allowed and scopes and not github_id:
+                        github_id = await get_provider_credential_id(
+                            user_id, "github", scopes, allowed_ids=allowed_ids
+                        )
+                        if github_id:
+                            selected = {**selected, "github": github_id}
                     # Each injected token stays leased while the command runs:
                     # losing access to it stops the command.
                     integration_env = await stack.enter_async_context(
@@ -497,29 +511,15 @@ class BashExecTool(BaseTool):
                 # Nor for a team's expert whose shell gets no key, for GitHub or
                 # any other: the name would be on commits it can't push.
                 kept = await connections_kept_from_the_shell(prepared_pinned)
-                if (providers is None or "github" in providers) and not kept:
-                    github_id = selected.get("github")
-                    scopes = (required_scopes or {}).get("github")
-                    # When scopes disambiguate accounts, an unscoped lookup
-                    # could sign the commit as a different user. Use the actual
-                    # grant or the same cached selection that supplied the token.
-                    if scopes and not github_id:
-                        github_id = (
-                            grants.get("github")
-                            if grants is not None
-                            else await get_provider_credential_id(
-                                user_id, "github", scopes, allowed_ids=allowed_ids
-                            )
-                        )
-                    if github_id or not scopes:
-                        git_identity = await get_github_user_git_identity(
-                            user_id,
-                            github_id,
-                            allowed_ids=allowed_ids,
-                            access_token=github_token,
-                        )
-                        if git_identity:
-                            envs.update(git_identity)
+                if github_allowed and not kept and (github_id or not scopes):
+                    git_identity = await get_github_user_git_identity(
+                        user_id,
+                        github_id,
+                        allowed_ids=allowed_ids,
+                        access_token=github_token,
+                    )
+                    if git_identity:
+                        envs.update(git_identity)
 
             # The box's running-time limit was armed when this turn connected;
             # E2B pauses the box at it, breaking the command's stream mid-run.
