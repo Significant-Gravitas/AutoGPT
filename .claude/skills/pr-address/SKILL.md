@@ -137,15 +137,15 @@ gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate
 
 **CRITICAL — always `--paginate`.** Reviews default to 30 per page. PRs can have 80–170+ reviews (mostly empty resolution events). Without pagination you miss reviews past position 30 — including `autogpt-pr-reviewer[bot]`'s structured review which is typically posted after several CI runs and sits well beyond the first page.
 
-Two things to extract:
+Review records are classified as actionable or non-actionable before counting an address pass:
 - **Overall state**: look for `CHANGES_REQUESTED` or `APPROVED` reviews.
-- **Actionable feedback**: a review is actionable when it asks for a concrete change, test, or evidence, or has state `CHANGES_REQUESTED`. Empty-body reviews are thread-resolution events. Generic bot summaries or completion notices are not address passes by themselves. Read inline threads separately, since they are the canonical source for inline findings.
+- Actionable when `state == CHANGES_REQUESTED` or the body asks for a concrete code change, test, or evidence. Generic bot summaries, completion notices, and empty resolution events are non-actionable. Read inline threads separately because they are the canonical source for inline findings.
 
 **Where each reviewer posts:**
 - `autogpt-pr-reviewer[bot]` — posts detailed structured reviews ("Blockers", "Should Fix", "Nice to Have") as **top-level reviews**. Not present on every PR. Address ALL items.
 - `sentry[bot]` — posts bug predictions as **inline threads**. Fix real bugs, explain false positives.
 - `coderabbitai[bot]` — posts summaries as **top-level reviews** AND actionable items as **inline threads**. Address actionable items.
-- Human reviewers — can post in any source. Address ALL non-empty feedback.
+- Human reviewers — can post in any source. Address technical findings and concrete requests. Acknowledgements and status-only updates are non-actionable.
 
 ### 3. PR conversation comments — REST
 
@@ -155,21 +155,22 @@ gh api repos/Significant-Gravitas/AutoGPT/issues/{N}/comments --paginate
 
 > **Already REST — unaffected by GraphQL rate limits.**
 
-Mostly contains: bot summaries (`coderabbitai[bot]`), CI/conflict detection (`github-actions[bot]`), and author status updates. Scan for non-empty messages from non-bot human reviewers that aren't the PR author — those are the ones that need a response.
+Mostly contains bot summaries, CI/conflict detection, and author updates. Classify non-bot, non-author comments as actionable only when they raise a technical concern or request a concrete change, test, or evidence. Acknowledgements and status-only updates are non-actionable.
 
 **Slash-command trigger comments are never actionable items — skip them.** A comment whose entire body is a slash command (`/review` being the common one) exists to summon the review bot; it is not a request directed at you. Do not reply to it, do not treat it as feedback, and do not count it as a "new comment" that restarts the loop. The non-author filter above happens to hide the usual case where the PR author posted it, but that is incidental — a maintainer can post `/review` on someone else's PR, and it must still be skipped. The actionable content is the review it produces, which arrives as a top-level review and/or inline threads, not as a conversation comment.
 
 ## Address-pass budget
 
-A caller may provide max_address_passes. If it is omitted, use _MAX_ADDRESS_PASSES = 10 for this invocation. /pr-polish passes its remaining polling budget when it invokes this skill.
+Parse max_address_passes before the first snapshot. If omitted, use _MAX_ADDRESS_PASSES = 10. If supplied, require type(max_address_passes) is int and max_address_passes >= 1. Reject booleans and fractional values as invalid input before any GitHub write.
+
+For every valid return to an orchestrator, include the same fields: address_passes_used (integer), actionable_work_remains (Boolean), budget_exhausted (Boolean), and ci_summary. A completed return has actionable_work_remains=false and budget_exhausted=false. A capped return has actionable_work_remains=true and budget_exhausted=true. Never omit budget_exhausted from a valid return.
 
 One address pass is one batch of actionable work found in a fresh GitHub snapshot. It may include several unresolved threads and CI failures, while preserving the required per-comment fix → commit → push → reply → resolve sequence below. Do not count reads, clean polls, pending CI waits, or time spent waiting for a requested review.
 
-Initialize address_passes_used = 0 before the first work snapshot. Count one pass immediately before beginning each actionable batch, including the initial batch. If a fresh snapshot contains actionable comments or a terminal CI failure and address_passes_used == max_address_passes, stop before starting another fix cycle. Report NOT merge-ready, the unresolved threads and CI failures, and return address_passes_used plus budget_exhausted: true to the caller. Never silently return as though the PR were complete.
+Initialize address_passes_used = 0 before the first work snapshot. Count one pass immediately before beginning each actionable batch, including the initial batch. Before another batch, if address_passes_used >= max_address_passes and actionable work remains, stop. Report NOT merge-ready, set actionable_work_remains=true and budget_exhausted=true, and return the unresolved threads and CI failures. Never silently return as though the PR were complete.
 
 If the final allowed pass clears the last issue, continue the normal CI and two-clean-poll checks. Exhausting the numeric budget alone is not a stop condition when no actionable work remains.
 
-Every return to an orchestrator has the same explicit fields: address_passes_used (integer), actionable_work_remains (Boolean), budget_exhausted (Boolean), and ci_summary. Set budget_exhausted=false on every successful or non-capped return. Set it true only when actionable work remains and address_passes_used has reached max_address_passes. The caller adds the actual passes used to its own budget and re-reads GitHub state before deciding whether to continue.
 
 ## For each unaddressed comment
 
@@ -318,13 +319,13 @@ gh pr view {N} --repo Significant-Gravitas/AutoGPT --json mergeable --jq '.merge
    gh api repos/Significant-Gravitas/AutoGPT/issues/{N}/comments --paginate --slurp \
      | jq '[.[][] | select((.body // "") | test("^\\s*/[a-z-]+\\s*$") | not)]'
    ```
-   Compare total count and newest `id` against baseline. Filter to non-empty, non-bot, non-author-update messages.
+   Classify the new non-bot, non-author comments before comparing them with the baseline. Acknowledgements and status-only updates do not create an address pass. Consume non-actionable IDs in the baseline so they do not recur on the next poll.
 
    **Top-level reviews:**
    ```bash
    gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate
    ```
-   Watch for new non-empty reviews (`CHANGES_REQUESTED` or `COMMENTED` with body). Compare total count and newest `id` against baseline.
+   Classify new reviews with `review_has_actionable_finding`. A review is actionable when it has `CHANGES_REQUESTED` or requests a concrete change, test, or evidence. Generic summaries, completion notices, and empty resolution events do not create address passes. Consume non-actionable review IDs in the baseline.
 
 4. **React in this precedence order (first match wins):**
 
@@ -332,19 +333,19 @@ gh pr view {N} --repo Significant-Gravitas/AutoGPT --json mergeable --jq '.merge
 |---|---|
 | Merge conflict detected | See "Resolving merge conflicts" below. |
 | Mergeability is `UNKNOWN` | GitHub is still computing mergeability. Sleep 30 seconds, then restart polling from the top. |
-| New comments detected | Before the next address batch, check the remaining budget. If exhausted, stop and report the unresolved threads. Otherwise address the batch (fix → commit → push → reply), then re-fetch all comments and restart polling from the top (new commits invalidate CI status). |
-| CI failed (bucket == "fail") | Before the next address batch, check the remaining budget. If exhausted, stop and report the failed checks. Otherwise inspect the failed check logs, fix the failures, commit, push, and restart polling. |
-| CI green + no new comments, but a requested `/review` is unanswered | The bot is still working — quiet polls are exactly what that looks like. Keep polling; do **not** count these as the quiet polls below. See "Waiting on a requested review". |
-| CI green + no new comments | **Do not exit immediately.** Bots (coderabbitai, sentry) often post reviews shortly after CI settles. Continue polling for **2 more cycles (60s)** after CI goes green. Only exit after 2 consecutive green+quiet polls. |
-| CI pending + no new comments | Sleep 30 seconds, then poll again. |
+| Actionable comments detected | Start an address pass only for unresolved/new inline findings or actionable top-level/issue comments. If actionable work remains and `address_passes_used >= max_address_passes`, stop and return `budget_exhausted=true`. Otherwise address the actionable batch and re-fetch all sources. Non-actionable summaries, acknowledgements, and status updates are consumed in the baseline without a pass. |
+| CI failed (bucket == "fail") | A terminal CI failure is actionable. If `address_passes_used >= max_address_passes`, stop and return `budget_exhausted=true` with the failed checks. Otherwise inspect the failed check logs, fix the failures, commit, push, and restart polling. |
+| CI green + no actionable comments, but a requested `/review` is unanswered | The bot is still working — quiet polls are exactly what that looks like. Keep polling; do **not** count these as the quiet polls below. See "Waiting on a requested review". |
+| CI green + no actionable comments | **Do not exit immediately.** Bots (coderabbitai, sentry) often post reviews shortly after CI settles. Continue polling for **2 more cycles (60s)** after CI goes green. Only exit after 2 consecutive green+quiet polls. |
+| CI pending + no actionable comments | Sleep 30 seconds, then poll again. |
 
-**The loop ends successfully when:** CI fully green + all comments addressed + **2 consecutive polls with no new comments after CI settled** + no requested-but-unanswered review. If another actionable batch remains after the budget is used, stop and return the capped, not-merge-ready result described above.
+**The loop ends successfully when:** CI is fully green, all actionable comments are addressed, two consecutive post-CI polls have no actionable comments, and no requested review is unanswered. If actionable work remains after the budget is used, return the capped, not-merge-ready result described above.
 
 ### Waiting on a requested review
 
 If a `/review` comment was posted on this PR and the bot has not answered it yet, the "2 consecutive green+quiet polls" exit is **premature** — a pending bot review looks identical to a quiet PR. Keep polling until one of these is true:
 
-- **The review arrived.** An answer is *either* a top-level review or an inline review comment from `autogpt-pr-reviewer[bot]`, whichever is later — an inline-only reply is still an answer, and counting only top-level reviews leaves the gate waiting after its threads have already been addressed. Once it lands, treat it as "New comments detected" and address it normally.
+- **The review arrived.** An answer is either a top-level review or an inline review comment from `autogpt-pr-reviewer[bot]`, whichever is later. Classify its findings: actionable requests go through an address pass, while a summary-only review clears the pending-review gate and can proceed to clean polls.
 - **The budget ran out.** Stop waiting **60 minutes** after the `/review` comment's `created_at`. Then exit per the normal rule and tell the user the requested review never arrived. Never hang indefinitely on a bot.
 
 Recompute both timestamps from the API on every poll rather than tracking
