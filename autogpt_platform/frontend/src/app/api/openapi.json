@@ -12249,6 +12249,17 @@
               ],
               "title": "Set to native when the mobile app starts the sign-in"
             }
+          },
+          {
+            "name": "server",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "title": "The account's server, for a provider whose sign-in lives on it",
+              "description": "Required by a provider with one server per account, such as Zendesk (yourcompany.zendesk.com, or just yourcompany), and refused by every other. An upgrade (credential_id) signs in to its credential's own server."
+            },
+            "description": "Required by a provider with one server per account, such as Zendesk (yourcompany.zendesk.com, or just yourcompany), and refused by every other. An upgrade (credential_id) signs in to its credential's own server."
           }
         ],
         "responses": {

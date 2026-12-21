@@ -170,6 +170,7 @@ export function useExpertConnectServiceDialog({
       !selectedMethod ||
       (selectedMethod === AuthType.api_key && !apiKey.form.formState.isValid),
     isConnecting: oauth.isPending || apiKey.isPending,
+    oauthServer: oauth.server,
     handleSelect,
     handleBackToList,
     handleContinue,

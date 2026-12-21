@@ -199,6 +199,14 @@ model User {
   cookieMarketingConsent   Boolean?
   cookieMarketingConsentAt DateTime?
 
+  // Whether the account's sign-up has been reported: `signup_completed`, its
+  // PostHog properties and its lifecycle sync (backend/data/user.py). NULL for
+  // a row from before this column, which keeps the old rule: the call that
+  // made the row or its personal org reports. false, every new row's default:
+  // the account owes the report, which only POST /api/auth/user claims. true:
+  // reported, or never owed (a seeded account).
+  signupReported Boolean? @default(false)
+
   // Default AutoPilot connection for chats the caller didn't route explicitly
   // (bot links, schedules, a fresh /copilot session). NULL means "automatic" —
   // the server picks, exactly as it did before this setting existed. The
@@ -1015,7 +1023,7 @@ model BuilderSearchHistory {
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId String?
+  organizationId String
 
   // The team the search was made in.
   teamId String?
@@ -1070,7 +1078,7 @@ model ChatSession {
   Expert   Expert? @relation(fields: [expertId], references: [id])
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
@@ -1343,8 +1351,8 @@ model AgentGraph {
   StoreListingVersions StoreListingVersion[]
   Grants               AgentGraphGrant[]
 
-  // Tenancy columns (nullable until cutover migration backfills existing data)
-  organizationId String?
+  // Tenancy
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
@@ -1408,7 +1416,7 @@ model AgentPreset {
   isDeleted Boolean @default(false)
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
@@ -1543,7 +1551,7 @@ model UserNotificationBatch {
   Notifications NotificationEvent[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
 
   // Each user can only have one batch of a notification type at a time
@@ -1667,7 +1675,7 @@ model LibraryAgent {
   ExpertWorkflows ExpertWorkflow[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   // The organization and team as one key, for keys unique per place.
   scopeKey       String?
@@ -1703,7 +1711,7 @@ model LibraryFolder {
   LibraryAgents LibraryAgent[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
@@ -2579,8 +2587,8 @@ model AgentGraphExecution {
   SharedExecutionFiles SharedExecutionFile[]
   ChatLinkedShares     ChatLinkedShare[]
 
-  // Tenancy (nullable until cutover migration backfills existing data)
-  organizationId String?
+  // Tenancy
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
@@ -2697,7 +2705,7 @@ model PendingHumanReview {
   User User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
 
   @@unique([nodeExecId]) // One pending review per node execution
@@ -2730,7 +2738,7 @@ model IntegrationWebhook {
   AgentPresets AgentPreset[]
 
   // Tenancy
-  organizationId String?
+  organizationId String
   teamId         String?
   visibility     ResourceVisibility @default(PRIVATE)
   Team           Team?              @relation(fields: [teamId], references: [id], onDelete: SetNull)
@@ -2896,6 +2904,10 @@ model CreditTransaction {
 
   runningBalance Int?
 
+  // Inactive top-ups are also indexed by creation time, for the paid top-up
+  // reconciliation job, by a partial index Prisma can't express
+  // ("CreditTransaction_inactive_top_up_createdAt_idx", migration
+  // 20261219080000_credit_transaction_inactive_top_up_index).
   isActive Boolean @default(true)
   metadata Json?
 
@@ -3202,11 +3214,12 @@ model StoreListing {
   // Relations
   Versions StoreListingVersion[] @relation("ListingVersions")
 
-  // Tenancy — owningOrgId will be NOT NULL after cutover migration
-  owningOrgId String?
-  OwningOrg   Organization? @relation("OrgStoreListings", fields: [owningOrgId], references: [id])
+  // Tenancy
+  owningOrgId String
+  OwningOrg   Organization  @relation("OrgStoreListings", fields: [owningOrgId], references: [id])
 
   @@unique([owningUserId, slug])
+  @@unique([owningOrgId, slug])
   // Used in the view query
   @@index([isDeleted, hasApprovedVersion])
   @@index([owningOrgId])
@@ -3273,7 +3286,7 @@ model StoreListingVersion {
   // Use contentType=STORE_AGENT and contentId=storeListingVersionId
 
   // Tenancy
-  organizationId String?
+  organizationId String
 
   // The team of the listed workflow version.
   teamId String?
@@ -3573,7 +3586,7 @@ model APIKey {
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   // Tenancy
-  organizationId    String?
+  organizationId    String
   teamId            String?
   ownerType         CredentialOwnerType?
   teamIdRestriction String?

@@ -28,6 +28,7 @@ from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.context import get_current_envelope
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.llm_attribution import turn_trace_id
+from backend.copilot.org_cost_context import capture_org_cost_context
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.tree import (
     SpawnRequest,
@@ -40,7 +41,7 @@ from backend.copilot.tree import (
     release_turn,
     root_envelope,
 )
-from backend.copilot.trial_cost_context import TrialCostContext, capture_cost_context
+from backend.copilot.trial_cost_context import TrialCostContext
 from backend.data.db_accessors import chat_db
 from backend.data.rabbitmq import Exchange, ExchangeType, Queue, RabbitMQConfig
 from backend.util import tracing
@@ -419,7 +420,7 @@ async def enqueue_copilot_turn(
             else tracing.trace_propagation_headers()
         ),
         enqueued_at=time.time(),
-        cost_context=await capture_cost_context(user_id),
+        cost_context=await capture_org_cost_context(user_id, None),
         tool_name=tool_name,
     )
 

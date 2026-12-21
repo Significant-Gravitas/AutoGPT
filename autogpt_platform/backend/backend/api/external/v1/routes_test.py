@@ -542,7 +542,7 @@ def test_execute_graph_uses_key_org_not_user_default(
 
     app.dependency_overrides[require_auth] = fake_require_auth
 
-    monkeypatch.setattr(routes_mod, "enforce_payment_paywall", AsyncMock())
+    monkeypatch.setattr(routes_mod, "enforce_entitlement", AsyncMock())
     monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock())
     captured: dict = {}
 
@@ -586,7 +586,7 @@ def test_execute_graph_honors_key_team_restriction(
 
     app.dependency_overrides[require_auth] = fake_require_auth
 
-    monkeypatch.setattr(routes_mod, "enforce_payment_paywall", AsyncMock())
+    monkeypatch.setattr(routes_mod, "enforce_entitlement", AsyncMock())
     monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock())
     captured: dict = {}
 
@@ -612,7 +612,7 @@ def test_execute_graph_block_paywall_propagates(monkeypatch: pytest.MonkeyPatch)
     catch-all on this route, so we just lock the propagation."""
     monkeypatch.setattr(
         routes_mod,
-        "enforce_payment_paywall",
+        "enforce_entitlement",
         AsyncMock(side_effect=UserPaywalledError("subscription required")),
     )
 

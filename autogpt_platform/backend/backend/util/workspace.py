@@ -18,12 +18,12 @@ from typing import TYPE_CHECKING, Optional
 from prisma.errors import UniqueViolationError
 from pydantic import BaseModel
 
-from backend.copilot.rate_limit import get_workspace_storage_limit_bytes
 from backend.data.db_accessors import (
     workspace_db,
     workspace_folder_db,
     workspace_skill_db,
 )
+from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.skill_capacity import skill_owner_folder
 from backend.data.workspace import (
     WorkspaceFile,

@@ -14,6 +14,7 @@ from autogpt_libs import auth
 from fastapi import APIRouter, HTTPException, Security
 from pydantic import BaseModel, Field
 
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.chat.routes import (
     _validate_and_get_writable_session,
     enforce_model_entitlement,
@@ -35,7 +36,6 @@ from backend.copilot.pending_message_helpers import (
     StreamRegistryUnavailable,
     is_turn_in_flight,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.response_model import StreamStatus
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.integrations.codex.access import enforce_codex_access_http
@@ -123,10 +123,11 @@ async def _admit(session: ChatSessionInfo, user_id: str) -> None:
         # A continuation is a system note, and an interview takes only the
         # user's own messages: this refuses it with the interview's reason.
         await admit_onboarding_interview_turn(session, user_id, is_user_message=False)
+    await admit_chat_turn(user_id, None, route=route, action="send messages")
     if route == "platform":
-        await enforce_payment_paywall(user_id)
         await enforce_platform_allowance(user_id)
-    elif route == "codex":
+        return
+    if route == "codex":
         await enforce_codex_access_http(user_id)
     elif route == "microsoft_365_copilot":
         # Microsoft 365 Copilot answers plain messages: it has none of
