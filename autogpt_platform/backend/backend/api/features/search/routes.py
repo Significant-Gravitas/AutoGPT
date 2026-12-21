@@ -1,7 +1,8 @@
 """HTTP routes for the unified ``/api/search`` feature.
 
-``GET /api/search/global?q=…&per_type_limit=4`` — bucketed search across
-agents (library + store), workspace files, and chat sessions.
+``GET /api/search/global?q=…&per_type_limit=4&types=files`` — bucketed
+search across agents (library + store), workspace files, and chat sessions;
+``types`` (repeatable) narrows it to some of those buckets.
 
 - When ``q`` is non-empty: hybrid search (semantic + lexical + BM25),
   ranked independently inside each bucket and capped at
@@ -20,7 +21,7 @@ from backend.api.features.search.hybrid_search import MAX_SEARCH_QUERY_LENGTH
 from backend.data.entitlement import enforce_entitlement
 
 from . import service
-from .model import GlobalSearchResponse
+from .model import GlobalSearchResponse, SearchBucket
 from .rate_limit import enforce_global_search_rate_limit
 
 router = APIRouter(
@@ -54,6 +55,13 @@ async def global_search_endpoint(
             "the bucket has no/few matches."
         ),
     ),
+    types: list[SearchBucket] = Query(
+        default_factory=list,
+        description=(
+            "Buckets to search (agents, files, chats); repeat the parameter "
+            "for several. Empty or omitted searches all of them."
+        ),
+    ),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
 ) -> GlobalSearchResponse:
     # Only a query makes a paid embedding call; the empty one reads the
@@ -62,5 +70,8 @@ async def global_search_endpoint(
         await enforce_entitlement(user_id)
         await enforce_global_search_rate_limit(user_id)
     return await service.global_search(
-        query=q, user_id=user_id, per_type_limit=per_type_limit
+        query=q,
+        user_id=user_id,
+        per_type_limit=per_type_limit,
+        buckets=frozenset(types) or None,
     )

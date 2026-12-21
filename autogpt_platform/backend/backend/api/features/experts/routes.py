@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.api.features.experts import avatar_routes
 from backend.api.features.experts import credentials as expert_credentials
-from backend.api.features.experts import experts_db, onboarding
+from backend.api.features.experts import experts_db, notification_routes, onboarding
 from backend.api.features.experts import reset as expert_reset
 from backend.api.features.experts import routine_routes, scheduling
 from backend.api.features.experts import setup as expert_setup
@@ -79,6 +79,7 @@ router.include_router(avatar_routes.router)
 router.include_router(onboarding.router)
 router.include_router(starter_skills.router)
 router.include_router(routine_routes.router)
+router.include_router(notification_routes.router)
 
 # Templates are marketplace content: the expert page shows them to signed-out
 # visitors, so they live on a router without the session requirement. It must

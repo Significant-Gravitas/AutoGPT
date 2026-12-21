@@ -9722,6 +9722,94 @@
         }
       }
     },
+    "/api/experts/{expert_id}/notifications": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Get Expert Notification Settings",
+        "operationId": "get_expert_notification_settings",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpertNotificationSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Update Expert Notification Settings",
+        "operationId": "update_expert_notification_settings",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpertNotificationSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpertNotificationSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/experts/{expert_id}/onboarding": {
       "get": {
         "tags": ["v2", "experts", "experts", "private"],
@@ -17822,6 +17910,37 @@
         }
       }
     },
+    "/api/push/web-presence": {
+      "post": {
+        "tags": ["push"],
+        "summary": "Report whether a web tab is in use",
+        "description": "While one is, finished replies skip the phone and requests that wait on the user reach it only if still waiting a few minutes later.",
+        "operationId": "postPushReport whether a web tab is in use",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/WebPresenceReport" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/review/action": {
       "post": {
         "tags": ["v2", "executions", "review", "v2", "executions", "review"],
@@ -18455,6 +18574,21 @@
               "title": "Per Type Limit"
             },
             "description": "Maximum items returned per bucket. The response contains *at most* this many agents, files, and chats — fewer when the bucket has no/few matches."
+          },
+          {
+            "name": "types",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "enum": ["agents", "files", "chats"],
+                "type": "string"
+              },
+              "description": "Buckets to search (agents, files, chats); repeat the parameter for several. Empty or omitted searches all of them.",
+              "title": "Types"
+            },
+            "description": "Buckets to search (agents, files, chats); repeat the parameter for several. Empty or omitted searches all of them."
           }
         ],
         "responses": {
@@ -29621,6 +29755,13 @@
         "required": ["autopilot_mode"],
         "title": "ExpertModeUpdate",
         "description": "Set the approval mode new web chats with an expert start on.\n\n``None`` clears it back to the platform default. The field is required,\nso an empty body cannot clear it by accident."
+      },
+      "ExpertNotificationSettings": {
+        "properties": { "enabled": { "type": "boolean", "title": "Enabled" } },
+        "type": "object",
+        "required": ["enabled"],
+        "title": "ExpertNotificationSettings",
+        "description": "Whether the expert's replies and requests notify the person."
       },
       "ExpertOnboardingResponse": {
         "properties": {
@@ -45400,6 +45541,22 @@
         "required": ["label", "text"],
         "title": "VoiceSample",
         "description": "A short writing sample in a persona's own voice, offered as a pick in\nthe hire or raise flow. The first sample is choice \"a\", the second choice\n\"b\"."
+      },
+      "WebPresenceReport": {
+        "properties": {
+          "tab_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Tab Id"
+          },
+          "active": { "type": "boolean", "title": "Active" }
+        },
+        "type": "object",
+        "required": ["tab_id", "active"],
+        "title": "WebPresenceReport",
+        "description": "A web tab saying it is in use, or that it no longer is."
       },
       "WebhookWithoutSecrets": {
         "properties": {

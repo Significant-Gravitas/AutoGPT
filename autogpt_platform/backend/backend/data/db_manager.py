@@ -167,6 +167,11 @@ from backend.data.execution import (
     upsert_execution_input,
     upsert_execution_output,
 )
+from backend.data.expert_notifications import (
+    is_chat_muted,
+    is_expert_muted,
+    is_graph_execution_muted,
+)
 from backend.data.feedback_prompts import claim_feedback_prompt, count_feedback_prompts
 from backend.data.graph import (
     get_connected_output_nodes,
@@ -669,6 +674,9 @@ class DatabaseManager(AppService):
     get_deliverable_mobile_push_devices = _(get_deliverable_mobile_push_devices)
     delete_mobile_push_device = _(delete_mobile_push_device)
     delete_mobile_push_devices_by_token = _(delete_mobile_push_devices_by_token)
+    is_expert_muted = _(is_expert_muted)
+    is_chat_muted = _(is_chat_muted)
+    is_graph_execution_muted = _(is_graph_execution_muted)
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
@@ -1327,6 +1335,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_deliverable_mobile_push_devices = d.get_deliverable_mobile_push_devices
     delete_mobile_push_device = d.delete_mobile_push_device
     delete_mobile_push_devices_by_token = d.delete_mobile_push_devices_by_token
+    is_expert_muted = d.is_expert_muted
+    is_chat_muted = d.is_chat_muted
+    is_graph_execution_muted = d.is_graph_execution_muted
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers
