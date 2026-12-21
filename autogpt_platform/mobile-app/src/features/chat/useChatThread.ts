@@ -48,8 +48,9 @@ interface Args {
   onSent?: () => void;
   /** A reply streamed to its end on this screen. */
   onReplySeen?: () => void;
-  /** The server refused the send on purpose (a usage limit, no plan): no turn runs. */
-  onRefused?: () => void;
+  /** A send started no turn: the server refused it on purpose (a usage limit,
+   * no plan), or it failed and the server never took it. */
+  onNoTurn?: () => void;
 }
 
 export function useChatThread({
@@ -59,7 +60,7 @@ export function useChatThread({
   onFirstSend,
   onSent,
   onReplySeen,
-  onRefused,
+  onNoTurn,
 }: Args) {
   const [chat] = useState(
     () =>
@@ -87,7 +88,7 @@ export function useChatThread({
           if (chatError instanceof SignedOutError) void signOut();
           else if (isRecoverableChatError(chatError))
             void recover().catch(() => undefined);
-          else onRefused?.();
+          else onNoTurn?.();
         },
       }),
   );
@@ -194,12 +195,16 @@ export function useChatThread({
       fresh = await getSession(sessionID); // throws offline: the error line stays
       if (!isMounted.current || isChatBusy()) return;
       // Not taken, or taken but unanswered: keep the message and the error.
+      // No turn runs, so nothing on the server will end what it started.
       const local = messagesInWindow(
         sessionID,
         chat.messages,
         fresh.oldest_sequence,
       );
-      if (!turnLanded(fresh.messages, local, fresh.active_stream)) return;
+      if (!turnLanded(fresh.messages, local, fresh.active_stream)) {
+        onNoTurn?.();
+        return;
+      }
       earlier.showServerMessages(fresh);
       chat.clearError();
     } finally {

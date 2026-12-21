@@ -73,7 +73,7 @@ export function ChatThread({
     onFirstSend: handleFirstSend,
     onSent: handleSent,
     onReplySeen: handleReplySeen,
-    onRefused: handleRefused,
+    onNoTurn: handleNoTurn,
   });
   const files = useAttachments(sessionID);
   const { toast, show: showToast } = useToast();
@@ -132,7 +132,7 @@ export function ChatThread({
   }
 
   // No turn runs, so nothing would ever end it.
-  function handleRefused() {
+  function handleNoTurn() {
     void endTaskActivity(sessionID);
   }
 

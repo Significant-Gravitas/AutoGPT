@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import type { UIMessage } from "ai";
 
 import { hasAskedForPush, isPushOff } from "@/features/push/pushState";
 import { pushStatus } from "@/features/push/registerForPush";
 import { liveActivityKeys } from "@/features/taskActivity/liveActivitySwitch";
-import { startTaskActivity } from "@/features/taskActivity/taskActivity";
-import type { SessionDetail } from "@/lib/api/chat";
+import { endTaskActivity, startTaskActivity } from "@/features/taskActivity/taskActivity";
+import { getSession, type SessionDetail } from "@/lib/api/chat";
 
 import { ChatThread } from "../components/ChatThread";
 import { setPendingFirstMessage } from "../pendingFirstMessage";
@@ -15,20 +15,31 @@ const SESSION = "0b6f3c1e-5d2a-4c8b-9f1e-2a3b4c5d6e7f";
 const PRIMER = "Know when your team needs you";
 
 // The SDK's chat, cut down to what the thread reads: a send lands the
-// message at once, and the stream never starts.
+// message at once, and the stream never starts, or fails with the error a
+// test sets.
+let mockSendError: Error | null = null;
 jest.mock("@ai-sdk/react", () => {
   class Chat {
     messages: UIMessage[];
     status = "ready";
     error = undefined;
-    constructor({ messages }: { messages: UIMessage[] }) {
+    onError: (error: Error) => void;
+    constructor({
+      messages,
+      onError,
+    }: {
+      messages: UIMessage[];
+      onError: (error: Error) => void;
+    }) {
       this.messages = messages;
+      this.onError = onError;
     }
     async sendMessage({ text }: { text: string }) {
       this.messages = [
         ...this.messages,
         { id: `sent-${this.messages.length}`, role: "user", parts: [{ type: "text", text }] },
       ];
+      if (mockSendError) this.onError(mockSendError);
     }
     async stop() {}
     async resumeStream() {}
@@ -162,6 +173,8 @@ beforeEach(() => {
 afterEach(async () => {
   await cleanup();
   jest.clearAllMocks();
+  jest.useRealTimers();
+  mockSendError = null;
 });
 
 it("offers push after the first message of a new chat, and only then", async () => {
@@ -238,4 +251,47 @@ it.each([
   await send();
 
   expect(startTaskActivity).not.toHaveBeenCalled();
+});
+
+it("takes the task off the lock screen when the server refuses the send", async () => {
+  mockSendError = new Error("You have reached your usage limit. Try again later.");
+  await renderThread(detailWith([]));
+
+  await send();
+
+  await waitFor(() => expect(endTaskActivity).toHaveBeenCalledWith(SESSION));
+});
+
+it("takes the task off the lock screen when a failed send never reached the server", async () => {
+  jest.useFakeTimers();
+  mockSendError = new Error("Can't reach AutoGPT. Check your connection and try again.");
+  jest.mocked(getSession).mockResolvedValue(detailWith([]));
+  await renderThread(detailWith([]));
+
+  await send();
+  expect(endTaskActivity).not.toHaveBeenCalled();
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(2000);
+  });
+
+  expect(getSession).toHaveBeenCalledWith(SESSION);
+  expect(endTaskActivity).toHaveBeenCalledWith(SESSION);
+});
+
+it("keeps the task on the lock screen when a failed stream's turn is running", async () => {
+  jest.useFakeTimers();
+  mockSendError = new Error("Can't reach AutoGPT. Check your connection and try again.");
+  jest.mocked(getSession).mockResolvedValue({
+    ...detailWith([{ role: "user", content: "Plan my week", sequence: 1 }]),
+    active_stream: { turn_id: "turn-1", started_at: "2026-12-21T10:00:00Z" },
+  });
+  await renderThread(detailWith([]));
+
+  await send();
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(2000);
+  });
+
+  expect(getSession).toHaveBeenCalledWith(SESSION);
+  expect(endTaskActivity).not.toHaveBeenCalled();
 });
