@@ -755,8 +755,8 @@ class TestSignupRefusalReachesMailerLite:
         opted in, and a rolled-back refusal would still unsubscribe."""
         order: list[str] = []
         db.update_many.side_effect = lambda **_: order.append("write") or 1
-        queued.side_effect = lambda _: order.append("queue") or NotificationResult(
-            success=True, message=""
+        queued.side_effect = lambda _: (
+            order.append("queue") or NotificationResult(success=True, message="")
         )
 
         @asynccontextmanager
@@ -1016,6 +1016,11 @@ class TestIsMarketingOptedOut:
             ),
             pytest.param(_consent_row(timezone="Asia/Tehran"), True, id="tehran"),
             pytest.param(_consent_row(email="sam@firma.ru"), True, id="ru-address"),
+            pytest.param(
+                _consent_row(email="loadtest-1@previews.agpt.co"),
+                True,
+                id="preview-account",
+            ),
         ],
     )
     async def test_reads_the_row_not_the_cache(

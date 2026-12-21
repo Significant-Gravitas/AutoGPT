@@ -33,7 +33,7 @@ def test_a_preview_account_never_becomes_a_subscriber(email):
     "email",
     ["sam@notpreviews.agpt.co", "sam@sub.previews.agpt.co", "sam@previews.agpt.com"],
 )
-def test_an_address_that_only_looks_like_a_preview_one_still_is(email):
+def test_an_address_that_only_looks_like_a_preview_one_still_gets_an_event(email):
     event = subscriber_fields.audience_event(
         AudienceAction.CHECKOUT_OPENED, email, "u1"
     )

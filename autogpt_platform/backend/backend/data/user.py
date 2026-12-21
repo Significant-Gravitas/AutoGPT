@@ -49,6 +49,7 @@ from backend.data.profile import ensure_profile
 from backend.data.subscription_trial import get_subscription_trial
 from backend.notifications.audience_enrichment import points_at_excluded_country
 from backend.notifications.posthog_audience import set_account_properties
+from backend.notifications.preview_accounts import is_preview_address
 from backend.notifications.queue import queue_audience_change
 from backend.notifications.subscriber_fields import audience_event
 from backend.util.cache import cached
@@ -1346,7 +1347,8 @@ async def is_marketing_opted_out(user_id: str) -> bool:
     database rather than the user cache, for the last check before a
     MailerLite write: it refused marketing, or a signal places it in Iran or
     Russia, the country a checkout recorded included (`consent.py`). An
-    account that no longer exists counts too.
+    account that no longer exists counts too, and so does a preview account,
+    whose fake address would only fill MailerLite (`preview_accounts`).
 
     It is named for the opt-out it was first written for. The audience
     consumer calls it over the RPC, so a new name would fail every call made
@@ -1358,6 +1360,8 @@ async def is_marketing_opted_out(user_id: str) -> bool:
             f"Failed to read the marketing opt-out for user {user_id}: {e}"
         ) from e
     if row is None or row.marketingOptOutAt is not None:
+        return True
+    if is_preview_address(row.email):
         return True
     return points_at_excluded_country(
         email=row.email,
