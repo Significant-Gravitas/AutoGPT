@@ -1,12 +1,11 @@
--- Data step 4 (release D): the tenancy guard triggers on low-write tables.
--- Each refuses a row whose owner is not a live member where the row lives,
--- or whose place disagrees with what it hangs off (its workflow, listing,
--- chat, run, folder or source run); the workspace guards also make a
--- workspace row's scope immutable. An older server writes rows they refuse,
--- so they come in the release after the one whose code writes every row in
--- its place. AgentGraphExecution and ChatSession, high-write tables, get no
--- guard here (20261219180000_branch_only_run_and_chat_guards stays on the
--- branch).
+-- The tenancy guard triggers on low-write tables. Each refuses a row whose
+-- owner is not a live member where the row lives, or whose place disagrees with
+-- what it hangs off (its workflow, listing, chat, run, folder or source run);
+-- the workspace guards also make a workspace row's scope immutable. A server
+-- older than the code that writes every row in its place writes rows they
+-- refuse, so they come only once no such server runs. AgentGraphExecution and
+-- ChatSession, high-write tables, get no guard, unlike in the retired branch
+-- migration 20261219180000_branch_only_run_and_chat_guards.
 --
 -- Each guard function ships once, in its final form, with its search path set
 -- to the app schema as 20260827130000 and 20260827140000 set it.
@@ -29,8 +28,8 @@ SET LOCAL lock_timeout = '2s';
 -- enforce_store_listing_version_tenancy (lines 267-288) is defined below in
 -- its final form, from 20260826210000_scope_execution_notifications.
 
--- lock_org_member_tenancy_change and lock_team_member_tenancy_change ride in
--- release C (20261219140200_membership_tenancy_locks).
+-- lock_org_member_tenancy_change and lock_team_member_tenancy_change are
+-- defined in 20261219140200_membership_tenancy_locks.
 
 
 CREATE OR REPLACE FUNCTION enforce_agent_graph_grant_tenancy()
@@ -668,8 +667,8 @@ END $$;
 -- The triggers, from 20260826120000_org_single_owner lines 396-421 and
 -- 428-476, 20260826180000_scope_workspace_artifacts lines 382-400 and
 -- 20260826210000_scope_execution_notifications lines 57-60 and 124-126, in
--- their final forms. The membership lock triggers ride in release C
--- (20261219140200_membership_tenancy_locks).
+-- their final forms. The membership lock triggers are in
+-- 20261219140200_membership_tenancy_locks.
 
 CREATE OR REPLACE TRIGGER "AlertCondition_execution_scope_guard"
 BEFORE INSERT OR UPDATE ON "AlertCondition"

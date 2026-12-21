@@ -1,8 +1,7 @@
--- Data step 4 (release D): each company's default team is General, with
--- everyone in the company in it, holding their organization role
--- (`api/features/orgs/general_team.py`). This release's code keeps that so
--- for every change it makes; this brings the companies already there in
--- line. A personal organization is left alone.
+-- Each company's default team is General, with everyone in the company in it,
+-- holding their organization role (`api/features/orgs/general_team.py`). The
+-- current code keeps that so for every change it makes; this brings the
+-- companies already there in line. A personal organization is left alone.
 --
 -- Self-hosted installs see it too: a team organization's default team named
 -- "Default" becomes "General" (unless one of its teams already has that

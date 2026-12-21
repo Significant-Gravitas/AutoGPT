@@ -1,14 +1,15 @@
-"""Release D's clean-up (migration 20261222120000_fill_rows_the_rollout_left)
-clears what names an organization that no longer exists. Erasing an account
-deleted the organizations it was the last active member of, and before this
-release what a suspended or removed member had in one stayed, its team gone:
-a workflow someone outside still uses moves, with the sub-workflow it runs, to
-its owner's personal organization and default team, its store listing's
-versions with it; the rest goes; nothing names the organization after, and
-what the owner and the outsider have elsewhere stays. On the test database,
-in a transaction rolled back."""
+"""The clean-up migration 20261222120000_fill_rows_the_rollout_left clears
+what names an organization that no longer exists. Erasing an account deleted
+the organizations it was the last active member of, and until erasure
+cleared the other members' parts first, what a suspended or removed member
+had in one stayed, its team gone: a workflow someone outside still uses
+moves, with the sub-workflow it runs, to its owner's personal organization
+and default team, its store listing's versions with it; so does an OAuth app
+someone holds a live token for, out of any team; the rest goes; nothing names
+the organization after, and what the owner and the outsider have elsewhere
+stays. On the test database, in a transaction rolled back."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -22,10 +23,10 @@ from backend.util.testing import migration_sql, sql_statements
 
 CLEAN_UP = "20261222120000_fill_rows_the_rollout_left"
 _EXECUTOR_BLOCK = "e189baac-8c20-45a1-94a7-55177ea42565"  # AgentExecutorBlock
-# Data step 4's guards, which stand once the migrations are in: off around
-# rows only an older release wrote (a store listing release C's erasure moved
-# away from its workflow, and workspace rows), and around the clean-up, which
-# runs before them. Toggled only where they are.
+# The guards of 20261222120202_tenancy_guards, which stand once the migrations
+# are in: off around rows only an older server wrote (a store listing an
+# earlier erasure moved away from its workflow, and workspace rows), and
+# around the clean-up, which runs before them. Toggled only where they are.
 _GUARDS = """
 DO $$
 BEGIN
@@ -74,8 +75,11 @@ async def test_the_clean_up_clears_what_names_an_organization_that_is_gone(
                     (elsewhere, elsewhere_team),
                 )
                 deleted = await _member_part(tx, member, gone.id, used)
-                # As an erasure before this release left it: the organization
-                # and its teams deleted, the member's rows still naming it.
+                kept_apps, unused_apps = await _member_apps(
+                    tx, member, gone.id, outsider
+                )
+                # As an earlier erasure left it: the organization and its
+                # teams deleted, the member's rows still naming it.
                 await tx.organization.delete(where={"id": gone.id})
 
                 await tx.execute_raw(_GUARDS.format("DISABLE"))
@@ -103,6 +107,19 @@ async def test_the_clean_up_clears_what_names_an_organization_that_is_gone(
                     where={"agentGraphId": used, "userId": outsider}
                 )
                 assert await tx.agentgraph.count(where={"id": kept}) == 1
+                apps = await tx.oauthapplication.find_many(
+                    where={"id": {"in": kept_apps + unused_apps}}
+                )
+                assert {
+                    (a.id, a.ownerId, a.organizationId, a.teamIdRestriction)
+                    for a in apps
+                } == {(app_id, member, home, None) for app_id in kept_apps}
+                tokens = await tx.oauthaccesstoken.count(
+                    where={"applicationId": {"in": kept_apps}}
+                ) + await tx.oauthrefreshtoken.count(
+                    where={"applicationId": {"in": kept_apps}}
+                )
+                assert tokens == len(kept_apps)
                 for table, row_id in deleted:
                     assert not await tx.query_raw(
                         f'SELECT 1 FROM "{table}" WHERE "id" = $1', row_id
@@ -124,7 +141,7 @@ async def _member_work(
 ) -> tuple[str, str, str]:
     """A workflow of the member's at home, and two in the organization: one,
     in two versions, that an outsider installed in their own organization and
-    the member lists from home (where release C's erasure moved the listing),
+    the member lists from home (where an earlier erasure moved the listing),
     and the sub-workflow it runs. Returns their IDs: at home, used, sub."""
     there = {"userId": member, "organizationId": gone_id}
     kept = await tx.agentgraph.create(
@@ -343,6 +360,70 @@ async def _member_part(
         ("UserNotificationBatch", batch.id),
         ("NotificationEvent", event.id),
     ]
+
+
+async def _member_apps(
+    tx: Prisma, member: str, gone_id: str, outsider: str
+) -> tuple[list[str], list[str]]:
+    """The member's OAuth apps there, restricted to one of its teams: two
+    that someone holds a live token for (the outsider's access token, the
+    member's own refresh token), which stay theirs, and two nobody can use
+    any more (only an expired and a revoked token, or disabled), which go.
+    Returns the IDs: kept, unused."""
+    now = datetime.now(UTC)
+
+    async def app(active: bool = True) -> str:
+        created = await tx.oauthapplication.create(
+            data={
+                "name": f"App {uuid4()}",
+                "clientId": f"client-{uuid4()}",
+                "redirectUris": [],
+                "scopes": [],
+                "ownerId": member,
+                "isActive": active,
+                "organizationId": gone_id,
+                # The team it was restricted to, deleted with the organization.
+                "teamIdRestriction": str(uuid4()),
+            }
+        )
+        return created.id
+
+    used_by_another, used_by_its_owner, unused, disabled = (
+        await app(),
+        await app(),
+        await app(),
+        await app(active=False),
+    )
+    later, earlier = now + timedelta(hours=1), now - timedelta(minutes=1)
+    for app_id, holder, expires in (
+        (used_by_another, outsider, later),
+        (unused, outsider, earlier),
+        (disabled, outsider, later),
+    ):
+        await tx.oauthaccesstoken.create(
+            data={
+                "token": f"token-{uuid4()}",
+                "expiresAt": expires,
+                "applicationId": app_id,
+                "userId": holder,
+                "scopes": [],
+            }
+        )
+    for app_id, holder, revoked in (
+        (used_by_its_owner, member, None),
+        (unused, outsider, now),
+    ):
+        await tx.oauthrefreshtoken.create(
+            data={
+                "token": f"token-{uuid4()}",
+                "expiresAt": now + timedelta(days=30),
+                "revokedAt": revoked,
+                "applicationId": app_id,
+                "userId": holder,
+                "scopes": [],
+            }
+        )
+    return [used_by_another, used_by_its_owner], [unused, disabled]
 
 
 async def _naming(tx: Prisma, organization_id: str) -> dict[str, int]:

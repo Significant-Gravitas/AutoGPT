@@ -1,16 +1,16 @@
--- Data step 4 (release D): ChatSession's team key refuses a team's delete while
--- the team still holds the row (ON DELETE RESTRICT, as schema.prisma says),
--- where it set the row's team to NULL before and so moved the row out of the
--- team to its organization's home. This release's code archives a deleted
--- team and keeps its rows there; the account erasure deletes what is in a
--- team before the team (backend/data/account_erasure/database.py).
+-- ChatSession's team key refuses a team's delete while the team still holds the
+-- row (ON DELETE RESTRICT, as schema.prisma says), where it set the row's team
+-- to NULL before and so moved the row out of the team to its organization's
+-- home. The app archives a deleted team and keeps its rows there; account
+-- erasure deletes what is in a team before the team
+-- (backend/data/account_erasure/database.py).
 --
 -- Added NOT VALID here and validated in 20261222120300_tenancy_keys_validate:
 -- the swap takes an ACCESS EXCLUSIVE lock on "ChatSession" and on "Team" (the
 -- old key's triggers live on both), held only until this commit, so each
--- table's swap is in a file of its own and reads nothing. A short lock
--- timeout bounds the wait: a table busy past it fails the migration, which
--- can run again.
+-- table's swap is in a file of its own and reads nothing. A short lock timeout
+-- bounds the wait: a table busy past it fails the migration, which can run
+-- again.
 
 -- Fail rather than queue every query on the two tables behind a long
 -- transaction.

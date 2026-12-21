@@ -1,22 +1,21 @@
--- Release D's clean-up, before its checks and guards: what an older server
--- wrote while release C rolled out and nothing placed, filled as data step 1
--- (20261219130000_data_step_1) filled the rows it found. Release C placed
--- such rows as they were written (20261219120000_base_keys_and_views for
--- workspace files and folders, 20261219125900 for learned skills,
+-- A clean-up before the tenancy checks and guards that follow it. First,
+-- rows that a server older than 20261219120000_base_keys_and_views wrote
+-- while those migrations rolled out, and that nothing placed, are filled as
+-- 20261219130000_data_step_1 filled the rows it found. Those migrations
+-- placed such rows as they were written (20261219120000_base_keys_and_views
+-- for workspace files and folders, 20261219125900 for learned skills,
 -- 20261219125901 for experts, expert pods and skill listings, and
 -- personal_routine_organization for routines), except where the owner had no
 -- personal organization yet. Those are filled here if they can be now.
 --
 -- Every fill touches only rows still empty (or a memory row still missing),
 -- and the last part only rows whose organization no longer exists, so the
--- file can run again and leaves every row this release's code wrote as it
--- is.
+-- file can run again and leaves every row the current code wrote as it is.
 --
--- It runs first: data step 4's workspace guard
--- (20261222120202_tenancy_guards) makes a workspace row's scope immutable,
--- after which nothing could place one; the rewrite of the skill owner keys
--- (20261222120100) needs each row's organization; and the library scope key
--- becomes required (20261222120200).
+-- It runs first: the workspace guard of 20261222120202_tenancy_guards makes
+-- a workspace row's scope immutable, after which nothing could place one;
+-- the rewrite of the skill owner keys (20261222120100) needs each row's
+-- organization; and the library scope key becomes required (20261222120200).
 --
 -- A workspace row whose owner still has no personal organization stays set
 -- aside ("__legacy_quarantine__"), as it is now.
@@ -26,8 +25,8 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30min';
 
--- Workspace files and folders still unplaced, by data step 1's rules
--- (20261219130000_data_step_1, lines 48-160): a file under /skills/ becomes
+-- Workspace files and folders still unplaced, by the rules of
+-- 20261219130000_data_step_1 (lines 48-160): a file under /skills/ becomes
 -- its user's own config; a file under /sessions/<chat>/ takes that chat's
 -- organization and team; every other file, and a folder whose files don't
 -- share one scope, goes to its owner's personal organization and its default
@@ -148,10 +147,10 @@ WHERE folder."workspaceId" = owner_scopes.workspace_id
   AND NOT folder."scopeResolved";
 
 -- A user's own config under /skills/ goes into their personal organization's
--- default team, as data step 2 (20261219140000_data_step_2, lines 33-44)
--- moved it. Only a row placed above, or set aside as config while its owner
--- had no personal organization, is still there: this release's code stores
--- such a file in a team.
+-- default team, as 20261219140000_data_step_2 (lines 33-44) moved it. Only a
+-- row placed above, or set aside as config while its owner had no personal
+-- organization, is still there: the current code stores such a file in a
+-- team.
 UPDATE "UserWorkspaceFile" f
 SET "organizationId" = m."orgId", "teamId" = t."id", "isUserGlobalConfig" = false,
     "scopeKey" = m."orgId" || ':' || t."id", "scopeResolved" = true
@@ -166,7 +165,7 @@ WHERE f."workspaceId" = w."id" AND f."isUserGlobalConfig"
 AND (f."path" LIKE '/skills/%' OR f."path" ~ '^/experts/[^/]+/skills/');
 
 -- A file in a folder of another scope goes to the top level of its own
--- (data step 1, lines 162-166), where its scope lists it.
+-- (20261219130000_data_step_1, lines 162-166), where its scope lists it.
 UPDATE "UserWorkspaceFile" file
 SET "folderId" = NULL
 FROM "UserWorkspaceFolder" folder
@@ -174,10 +173,10 @@ WHERE file."folderId" = folder.id
   AND file."scopeKey" <> folder."scopeKey";
 
 -- Experts, learned skills, expert pods and skill listings still without an
--- organization (data step 1, lines 172-273): an expert takes its owner's
--- personal organization and its default team; a chat's learning source (and
--- its reviews) the chat's organization; every other row its owner's
--- personal organization.
+-- organization (20261219130000_data_step_1, lines 172-273): an expert takes
+-- its owner's personal organization and its default team; a chat's learning
+-- source (and its reviews) the chat's organization; every other row its
+-- owner's personal organization.
 
 UPDATE "Expert" e SET "organizationId" = m."orgId", "teamId" = t."id"
 FROM (
@@ -268,13 +267,14 @@ FROM (
 ) m
 WHERE s."owningUserId" = m."userId" AND s."organizationId" IS NULL;
 
--- Private memory (data step 1, lines 279-301): each user's original personal
--- organization, and the memory scopes of the user and of their experts in
--- it, where still missing. Only an expert in that organization: one of this
--- release's in another is registered under that organization's scope by the
--- code, on first use. A personal routine without an organization takes the
--- personal one; data step 1 rewrote every personal routine, which
--- personal_routine_organization refuses for one already placed elsewhere.
+-- Private memory (20261219130000_data_step_1, lines 279-301): each user's
+-- original personal organization, and the memory scopes of the user and of
+-- their experts in it, where still missing. Only an expert in that
+-- organization: the code registers one in another organization under that
+-- organization's scope, on first use. A personal routine without an
+-- organization takes the personal one; 20261219130000_data_step_1 rewrote
+-- every personal routine, which personal_routine_organization refuses for one
+-- already placed elsewhere.
 
 INSERT INTO "PersonalMemoryOrganization" ("userId", "organizationId")
 SELECT DISTINCT ON (m."userId") m."userId", m."orgId"
@@ -307,27 +307,27 @@ SET "scopeKey" = COALESCE("organizationId", '__personal__')
 WHERE "scopeKey" IS NULL;
 
 -- Rows whose organization is gone. Erasing an account deletes the
--- organizations it was the last active member of, and until this release
+-- organizations it was the last active member of. Until erasure cleared the
+-- other members' parts first (backend/data/account_erasure/other_members.py),
 -- what a suspended or removed member still had in one stayed: it names an
 -- organization that no longer exists, and its team, deleted with it, is
--- NULL. Erasure now clears that part first
--- (backend/data/account_erasure/other_members.py). What an earlier erasure
--- left goes here by the same rule, as removing the member would take it: a
--- workflow someone outside still uses is kept, and the rest is deleted, in
--- an order the foreign keys accept. The stored contents of the deleted
+-- NULL. It goes here by the rule removing the member follows, keeping more
+-- (below): what someone outside still uses is kept, and the rest is deleted,
+-- in an order the foreign keys accept. The stored contents of the deleted
 -- workspace files and the memory graphs are not in this database. The
 -- scheduler deletes a schedule whose workflow is gone the next time it fires.
 --
 -- A kept workflow moves, every version, to its owner's personal organization
 -- and that organization's default team, still theirs, as erasure now moves
--- one (shared_agents.hand_over_from_leaving_org), and where release C's
--- erasure put the same member's store listings. A kept workflow the move
+-- one (shared_agents.hand_over_from_leaving_org), and where the erasure that
+-- left it put the same member's store listings. A kept workflow the move
 -- can't rehome stays where it is, still naming the gone organization: one
 -- that names no person (a team's or the organization's), or whose owner has
 -- no live personal organization. A team's, its team gone too, fails
 -- AgentGraph_owner_matches_placement, so the deploy stops at
--- 20261222120300_tenancy_keys_validate. The release's read-only SQL counts
--- both kinds in its section D, which must be 0 before this release deploys.
+-- 20261222120300_tenancy_keys_validate. The read-only check
+-- backend/scripts/check_before_tenancy_keys.sql counts both kinds in its
+-- section D, which must be 0 before these migrations run.
 --
 -- Each list below is a temporary table, analyzed once filled: autovacuum
 -- never analyzes one, and without statistics the planner guesses a few
@@ -381,14 +381,14 @@ ANALYZE gone_organization;
 --   there.
 -- - Any store listing version of the workflow counts, its owner's own too,
 --   where erasure counts only one of another account's listings (or an
---   expert's use of one). Release C's erasure moved these members' listings
---   to their personal organizations and kept them live, and a listing version
---   holds its workflow (ON DELETE RESTRICT), so the workflow joins its
---   listing there rather than taking the listing with it.
+--   expert's use of one). The erasure that left these rows moved the
+--   members' listings to their personal organizations and kept them live,
+--   and a listing version holds its workflow (ON DELETE RESTRICT), so the
+--   workflow joins its listing there rather than taking the listing with it.
 -- - Any grant left on the workflow counts, where erasure leaves out grants to
---   the member and to the organization's own teams. A gone organization's
---   grants went with it (their organization key cascades), so one still here
---   names a live organization.
+--   the member and to the organization's own members and teams. A gone
+--   organization's grants went with it (their organization key cascades), so
+--   one still here names a live organization.
 DROP TABLE IF EXISTS pg_temp.gone_workflow_in_use;
 CREATE TEMP TABLE gone_workflow_in_use ("id" TEXT PRIMARY KEY) ON COMMIT DROP;
 
@@ -425,6 +425,7 @@ WITH RECURSIVE in_use ("id") AS (
     FROM in_use s
     JOIN "AgentNode" n
       ON n."agentGraphId" = s."id"
+     -- AgentExecutorBlock (backend/blocks/agent.py)
      AND n."agentBlockId" = 'e189baac-8c20-45a1-94a7-55177ea42565'
     JOIN "AgentGraph" sub
       ON sub."id" = n."constantInput"->>'graph_id'
@@ -570,8 +571,57 @@ UPDATE "SkillListingVersion" v SET "organizationId" = s."organizationId"
 FROM "SkillListing" s
 WHERE s."id" = v."skillListingId"
   AND v."organizationId" IN (SELECT "id" FROM gone_organization);
--- Their tokens and codes go with the app.
-DELETE FROM "OAuthApplication"
-WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- An OAuth app any account still holds a live token of, its owner's own
+-- included, moves to its owner's personal organization, out of any team of
+-- the gone one; the rest go, their tokens and codes with them. Erasure keeps
+-- one of a leaving member's only when another account holds the token
+-- (other_members.py), as a removal does; this keeps the owner's own too, as
+-- with listings above. One in use that can't move (it names no owner, or its
+-- owner has no live personal organization) stays where it is: no key refers
+-- to its organization. The read-only check counts each kind.
+UPDATE "OAuthApplication" a
+SET "organizationId" = home."orgId", "teamIdRestriction" = NULL
+FROM (
+    SELECT DISTINCT ON (m."userId") m."userId", m."orgId"
+    FROM "OrgMember" m JOIN "Organization" o ON o."id" = m."orgId"
+    WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
+      AND m."userId" IN (
+          SELECT "ownerId" FROM "OAuthApplication"
+          WHERE "organizationId" IN (SELECT "id" FROM gone_organization)
+      )
+    ORDER BY m."userId", m."createdAt", m."id"
+) home
+WHERE a."ownerId" = home."userId"
+  AND a."organizationId" IN (SELECT "id" FROM gone_organization)
+  AND a."isActive"
+  AND (
+      EXISTS (
+          SELECT 1 FROM "OAuthAccessToken" t
+          WHERE t."applicationId" = a."id"
+            AND t."revokedAt" IS NULL AND t."expiresAt" > now()
+      )
+      OR EXISTS (
+          SELECT 1 FROM "OAuthRefreshToken" t
+          WHERE t."applicationId" = a."id"
+            AND t."revokedAt" IS NULL AND t."expiresAt" > now()
+      )
+  );
+DELETE FROM "OAuthApplication" a
+WHERE a."organizationId" IN (SELECT "id" FROM gone_organization)
+  AND NOT (
+      a."isActive"
+      AND (
+          EXISTS (
+              SELECT 1 FROM "OAuthAccessToken" t
+              WHERE t."applicationId" = a."id"
+                AND t."revokedAt" IS NULL AND t."expiresAt" > now()
+          )
+          OR EXISTS (
+              SELECT 1 FROM "OAuthRefreshToken" t
+              WHERE t."applicationId" = a."id"
+                AND t."revokedAt" IS NULL AND t."expiresAt" > now()
+          )
+      )
+  );
 DELETE FROM "APIKey"
 WHERE "organizationId" IN (SELECT "id" FROM gone_organization);

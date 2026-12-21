@@ -1,6 +1,7 @@
--- Release D's last step: the triggers that placed what an older server wrote
--- while release C rolled out go, now that every server writes those rows in
--- their place and data step 4's checks refuse one that isn't:
+-- The last step: the triggers that placed what a server older than
+-- 20261219120000_base_keys_and_views wrote while those migrations rolled out
+-- go, now that every server writes those rows in their place and the guards and
+-- checks before this refuse one that isn't:
 -- - the workspace placing triggers (20261219120000_base_keys_and_views), now
 --   that enforce_workspace_artifact_scope and enforce_workspace_folder_scope
 --   (20261222120202_tenancy_guards) key every row;

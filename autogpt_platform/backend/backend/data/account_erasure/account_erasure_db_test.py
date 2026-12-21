@@ -1628,13 +1628,18 @@ async def test_another_orgs_run_or_chat_in_a_team_of_the_org_lets_it_go(
     """A run and a chat of another organization that name a team of the one
     going with the account (the database checks neither table's team against
     its organization) don't stop the erasure: they leave that team, staying in
-    their own organization, and the organization goes."""
+    their own organization, private, and the organization goes."""
     user_id, outsider = await _account(), await _account()
     org = await _org(user_id)
     team = await _team(org, user_id)
     outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
     graph = await _agent(outsider, outsider_org, outsider_team)
-    elsewhere = {"userId": outsider, "organizationId": outsider_org, "teamId": team}
+    elsewhere = {
+        "userId": outsider,
+        "organizationId": outsider_org,
+        "teamId": team,
+        "visibility": prisma.enums.ResourceVisibility.TEAM,
+    }
     chat = await prisma.models.ChatSession.prisma().create(
         data={"title": "Elsewhere", **elsewhere}
     )
@@ -1659,8 +1664,118 @@ async def test_another_orgs_run_or_chat_in_a_team_of_the_org_lets_it_go(
         where={"id": run.id}
     )
     for kept in (kept_chat, kept_run):
-        assert (kept.organizationId, kept.teamId) == (outsider_org, outsider_team)
+        assert (kept.organizationId, kept.teamId, kept.visibility) == (
+            outsider_org,
+            outsider_team,
+            prisma.enums.ResourceVisibility.PRIVATE,
+        )
     await _erase_rows(outsider)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_leaving_members_workflow_granted_outside_stays_theirs_with_the_grant(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """A suspended member of a team organization that goes with the account
+    granted a workflow there to someone outside the organization, and to one
+    of its teams. The grant to the outsider is a use outside: the workflow
+    stays the member's, moved to their own personal organization and default
+    team, and the grant goes with it. The grant to the team goes with the
+    organization."""
+    user_id, member_id, outsider = await _account(), await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id)
+    graph = await _agent(member_id, org, team)
+    to_outsider, _ = [
+        await prisma.models.AgentGraphGrant.prisma().create(
+            data={
+                "agentGraphId": graph.id,
+                "agentGraphVersion": graph.version,
+                "principalType": principal_type,
+                "principalId": principal_id,
+                "organizationId": org,
+                "createdByUserId": member_id,
+            }
+        )
+        for principal_type, principal_id in (
+            (prisma.enums.GrantPrincipalType.USER, outsider),
+            (prisma.enums.GrantPrincipalType.TEAM, team),
+        )
+    ]
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    member_home, member_team = await tenancy_for_new_row(member_id, None)
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert (kept.userId, kept.organizationId, kept.teamId) == (
+        member_id,
+        member_home,
+        member_team,
+    )
+    grants = await prisma.models.AgentGraphGrant.prisma().find_many(
+        where={"agentGraphId": graph.id}
+    )
+    assert [(g.id, g.principalId, g.organizationId) for g in grants] == [
+        (to_outsider.id, outsider, member_home)
+    ]
+    assert await _pointing_at(org) == {}
+    for account in (outsider, member_id):
+        await _erase_rows(account)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_leaving_members_oauth_app_others_use_stays_theirs(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """A suspended member of a team organization that goes with the account
+    registered OAuth apps there. One another account holds a live grant to
+    stays the member's, moved to their own personal organization with that
+    grant, rather than given to the account and deleted with it; one only
+    they use goes with their part, as their removal would take it. Preflight
+    refuses only for the account's own apps others use, so neither stops the
+    erasure."""
+    user_id, member_id, outsider = await _account(), await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id)
+    used, own = await _oauth_app(member_id), await _oauth_app(member_id)
+    await prisma.models.OAuthApplication.prisma().update_many(
+        where={"id": {"in": [used, own]}},
+        data={"organizationId": org, "teamIdRestriction": team},
+    )
+    await _grant(used, outsider)
+    await _grant(own, member_id)
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+    assert await _blocker_names(user_id) == []
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    member_home, _ = await tenancy_for_new_row(member_id, None)
+    apps = await prisma.models.OAuthApplication.prisma().find_many(
+        where={"id": {"in": [used, own]}}
+    )
+    assert [(a.id, a.ownerId, a.organizationId, a.teamIdRestriction) for a in apps] == [
+        (used, member_id, member_home, None)
+    ]
+    assert await prisma.models.OAuthRefreshToken.prisma().count(
+        where={"applicationId": used, "userId": outsider, "revokedAt": None}
+    )
+    for account in (outsider, member_id):
+        await _erase_rows(account)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1766,6 +1881,7 @@ async def test_a_transfer_committing_during_a_members_handover_keeps_its_org(
         ("an expert elsewhere", True),
         ("a grant to someone outside", True),
         ("a grant to a team of the org", False),
+        ("a grant to a member of the org", False),
         ("their own listing", False),
     ],
 )
@@ -1776,7 +1892,7 @@ async def test_a_leaving_members_workflow_goes_over_only_for_a_use_outside(
     """A member's workflow in an organization they leave with it goes over to
     their own personal organization when something outside it uses the
     workflow: an entry, a preset or a run in another organization, an expert
-    there, or a grant to someone outside. A grant to a team of the
+    there, or a grant to someone outside. A grant to a team or a member of the
     organization, or their own listing of it, isn't such a use: those go with
     the organization."""
     user_id, member_id, outsider = await _account(), await _account(), await _account()
@@ -1850,6 +1966,10 @@ async def _a_use(
         await _listing(member, graph, org_id=org_id)
     else:
         to_team = use == "a grant to a team of the org"
+        principal = {
+            "a grant to a team of the org": team_id,
+            "a grant to a member of the org": account,
+        }.get(use, outsider)
         await prisma.models.AgentGraphGrant.prisma().create(
             data={
                 "principalType": (
@@ -1857,7 +1977,7 @@ async def _a_use(
                     if to_team
                     else prisma.enums.GrantPrincipalType.USER
                 ),
-                "principalId": team_id if to_team else outsider,
+                "principalId": principal,
                 "organizationId": org_id,
                 "createdByUserId": account,
                 **of_graph,

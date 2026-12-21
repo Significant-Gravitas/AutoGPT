@@ -1,11 +1,11 @@
--- Data step 4 (release D): validates the team keys (20261222120203 to
--- 20261222120210) and the owner checks (20261222120211, 20261222120212)
--- added NOT VALID, in this transaction of their own: each scan holds a SHARE
--- UPDATE EXCLUSIVE lock on its table (and, for a key, a ROW SHARE lock on
--- "Team"), so reads and writes of both go on. AgentGraphExecution's scan is
--- the long one (about 1.5 million rows, 3 GB, on production), so it is last.
--- A row that fails a check stops the migration before anything here holds;
--- the release's SQL counts them first.
+-- Validates the team keys (20261222120203 to 20261222120210) and the owner
+-- checks (20261222120211, 20261222120212) added NOT VALID, in this transaction
+-- of their own: each scan holds a SHARE UPDATE EXCLUSIVE lock on its table
+-- (and, for a key, a ROW SHARE lock on "Team"), so reads and writes of both go
+-- on. AgentGraphExecution's scan is the long one, so it is last. A row that
+-- fails a check stops the migration before anything here holds; the read-only
+-- check (backend/scripts/check_before_tenancy_keys.sql) counts them first, in
+-- its section D.
 
 -- A scan of a large table can outlast the role's statement timeout.
 SET LOCAL statement_timeout = '30min';

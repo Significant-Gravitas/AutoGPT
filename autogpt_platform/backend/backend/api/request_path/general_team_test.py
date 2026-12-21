@@ -42,7 +42,7 @@ from backend.util.testing import cancel_left_running, moved_migration_sql
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-# The migration that brings existing companies' teams in line, in release D.
+# The migration that brings existing companies' teams in line.
 MIGRATION = moved_migration_sql(
     "20261214130000_general_team_name", "20261222120201_general_team"
 )

@@ -1,4 +1,4 @@
--- Data step 4 (release D): a workflow's library entry's (LibraryAgent) owner agrees with its place.
+-- A workflow's library entry's (LibraryAgent) owner agrees with its place.
 -- A person's row names its person; a team's row lives in that team and names
 -- no person; the organization's lives in the org's home.
 -- A team's or the organization's entry sits in no folder: folders are a

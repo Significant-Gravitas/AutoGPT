@@ -201,7 +201,7 @@ async def _as_the_previous_release_left_it(
     )
 
 
-# The workspace guards of release D (20261222120202_tenancy_guards), which
+# The workspace guards of 20261222120202_tenancy_guards, which
 # refuse a row left unplaced and keep a placed row's scope as it is.
 _WORKSPACE_GUARDS = {
     "UserWorkspaceFile": "enforce_workspace_artifact_scope",

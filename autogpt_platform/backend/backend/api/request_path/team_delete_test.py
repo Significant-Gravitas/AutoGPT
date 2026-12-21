@@ -1,7 +1,6 @@
 """Deleting a team that still holds work, end to end through the real app and
-database. From release D every team key refuses a team row's delete while the
-team holds a row (ON DELETE RESTRICT, migrations 20261222120203 to
-20261222120210). The delete route archives the team instead of deleting its
+database. Every team key refuses a team row's delete while the team holds a
+row (ON DELETE RESTRICT, migrations 20261222120203 to 20261222120210). The delete route archives the team instead of deleting its
 row, so what the team holds stays in it, reached through it alone, and the
 route answers 204, never a 500; the organization's default team is refused in
 words."""

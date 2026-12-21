@@ -1,12 +1,13 @@
-"""Release D's clean-up (migration 20261222120000_fill_rows_the_rollout_left)
-places what an older server wrote while release C rolled out and nothing
-placed, as data step 1 placed the rows it found: a workspace row set aside
-while its owner had no personal organization, and an expert, expert pod, skill
-listing, learned skill or personal routine without an organization. It runs
-before data step 4's workspace guards make a row's scope immutable, so they
+"""The clean-up migration 20261222120000_fill_rows_the_rollout_left places
+what a server older than the organization migrations wrote while they rolled
+out and nothing placed, as 20261219130000_data_step_1 placed the rows it
+found: a workspace row set aside while its owner had no personal
+organization, and an expert, expert pod, skill listing, learned skill or
+personal routine without an organization. It runs before the workspace
+guards of 20261222120202_tenancy_guards make a row's scope immutable, so they
 are off around it here, as the migrations' order has them. A second run fills
-only what is still empty, and a row this release's code placed keeps its
-place. On the test database, in a transaction rolled back."""
+only what is still empty, and a row the current code placed keeps its place.
+On the test database, in a transaction rolled back."""
 
 from datetime import timedelta
 from uuid import uuid4
@@ -21,8 +22,8 @@ from backend.util.test import SpinTestServer
 from backend.util.testing import migration_sql, sql_statements
 
 CLEAN_UP = "20261222120000_fill_rows_the_rollout_left"
-# Data step 4's workspace guards, which stand once the migrations are in:
-# toggled only where they are.
+# The workspace guards of 20261222120202_tenancy_guards, which stand once the
+# migrations are in: toggled only where they are.
 _WORKSPACE_GUARDS = """
 DO $$
 BEGIN
@@ -55,9 +56,9 @@ async def test_the_clean_up_places_every_workspace_row_it_finds_set_aside(
 ):
     """A Files-page upload at the top level, a file in a folder, a file a
     workflow run wrote, a chat's file and a skill's file, each set aside as
-    release C's placing trigger left it when the owner had no personal
-    organization: each is placed where the owner's reads find it, the file in
-    the folder still in its folder."""
+    the placing trigger (20261219120000_base_keys_and_views) left it when the
+    owner had no personal organization: each is placed where the owner's
+    reads find it, the file in the folder still in its folder."""
     user_id = str(uuid4())
     await prisma.user.create(
         data={"id": user_id, "email": f"{user_id}@example.invalid", "name": "P"}
@@ -145,7 +146,7 @@ async def test_the_clean_up_gives_rows_without_an_organization_the_owners(
 ):
     """An expert, an expert pod, a skill listing, learned skills and a
     personal routine written without an organization take the owner's
-    personal one (an expert, its default team too); a row this release's code
+    personal one (an expert, its default team too); a row the current code
     placed in a team organization keeps its place; the memory rows the code
     adds on first use are added where missing and kept where there."""
     user_id = str(uuid4())
@@ -192,7 +193,7 @@ async def test_the_clean_up_gives_rows_without_an_organization_the_owners(
                 listing = await tx.skilllisting.create(
                     data={"owningUserId": user_id, "slug": str(uuid4())}
                 )
-                # Written by this release's code in a team organization.
+                # Written by the current code in a team organization.
                 await tx.skillhead.create(
                     data={
                         "userId": user_id,
@@ -259,7 +260,7 @@ async def test_the_clean_up_gives_rows_without_an_organization_the_owners(
 async def test_a_routine_saved_in_a_team_organization_survives_the_clean_up(
     server: SpinTestServer,
 ):
-    """Release C saves a routine with no expert in the team organization a
+    """The code saves a routine with no expert in the team organization a
     request names, and once a routine has an organization its trigger
     (personal_routine_organization) refuses any change to it. The clean-up
     fills only routines without one: it runs through and leaves this one as

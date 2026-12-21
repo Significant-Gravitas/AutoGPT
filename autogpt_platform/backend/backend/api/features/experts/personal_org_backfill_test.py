@@ -17,9 +17,9 @@ pytestmark = pytest.mark.asyncio
 
 # The backfill of the two retired migrations, which the later steps now hold:
 # the fills in data step 1, the skill files' move in data step 2 and the owner
-# keys in data step 3: the merge with the heads' and suppressions' keys, then
-# the other four tables' keys in batches, which commit between them and so run
-# whole here, without their COMMITs.
+# keys in 20261222120100 and 20261222120101: the merge with the heads' and
+# suppressions' keys, then the other four tables' keys in batches, which
+# commit between them and so run whole here, without their COMMITs.
 _BACKFILL = sql_statements(
     moved_migration_sql(
         "20261016173000_private_experts_skills_org",

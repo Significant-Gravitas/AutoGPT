@@ -1,14 +1,14 @@
--- Data step 3's skill owner keys (release D), part 2: the short key on each
--- learned-skill source, review, version and use event takes the organization
--- its row carries, as part 1 (20261222120100_skill_owner_keys_merge) did for
--- heads and suppressions. None of these four tables has a unique key that
+-- Skill owner keys, part 2: the short key on each learned-skill source, review,
+-- version and use event takes the organization its row carries, as part 1
+-- (20261222120100_skill_owner_keys_merge) did for heads and suppressions.
+-- None of these four tables has a unique key that
 -- holds the owner key, so no row needs a merge, and the code reads both forms
 -- until every row is in the full one.
 --
 -- These tables can be large, so each goes in batches, each committed on its
 -- own: no row is held locked for longer than one batch, and a write to a row
 -- waits at most that long. Which rows change is listed once per table,
--- numbered, then taken in turn. This release's code writes the full form, so
+-- numbered, then taken in turn. The current code writes the full form, so
 -- no new short-form row appears while this runs. Only short keys with an
 -- organization change, so this can run again.
 --

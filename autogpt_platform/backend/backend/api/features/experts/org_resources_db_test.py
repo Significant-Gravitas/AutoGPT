@@ -292,8 +292,8 @@ async def test_legacy_packages_and_history_stay_in_original_personal_org(organiz
 
 # The backfill of the retired 20261016173000, which the later steps now hold:
 # the fills in data step 1, the skill files' move in data step 2 and the owner
-# keys' merge in data step 3 (the rest of the keys, rewritten in batches that
-# commit, change nothing this test reads).
+# keys' merge in 20261222120100_skill_owner_keys_merge (the rest of the keys,
+# rewritten in batches that commit, change nothing this test reads).
 _BACKFILL = sql_statements(
     moved_migration_sql(
         "20261016173000_private_experts_skills_org",

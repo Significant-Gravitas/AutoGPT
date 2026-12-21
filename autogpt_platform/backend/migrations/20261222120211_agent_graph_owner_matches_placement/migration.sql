@@ -1,4 +1,4 @@
--- Data step 4 (release D): a workflow's (AgentGraph) owner agrees with its place.
+-- A workflow's (AgentGraph) owner agrees with its place.
 -- A person's row names its person; a team's row lives in that team and names
 -- no person; the organization's lives in the org's home. The code
 -- (the graph and library modules) already writes rows so; the database now

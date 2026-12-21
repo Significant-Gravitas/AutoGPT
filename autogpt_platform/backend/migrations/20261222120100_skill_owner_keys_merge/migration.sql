@@ -1,6 +1,6 @@
--- Data step 3's skill owner keys (release D), part 1: each short key on a
--- learned-skill head or suppression takes the organization its row carries,
--- as the code reads keys (backend/data/skill_owner_keys.py). Part 2
+-- Skill owner keys, part 1: each short key on a learned-skill head or
+-- suppression takes the organization its row carries, as the code reads keys
+-- (backend/data/skill_owner_keys.py). Part 2
 -- (20261222120101_skill_owner_keys_rewrite) rewrites the other four tables,
 -- whose unique keys don't hold the owner key, in batches. Until both are in,
 -- the code reads both forms, so a row in either form stays found.
@@ -25,7 +25,7 @@
 -- hold the owner key, and a use event names its version by id.
 --
 -- One transaction: the merges and the rewrite of the two tables whose unique
--- keys hold the owner key, so no key is taken twice. This release's code
+-- keys hold the owner key, so no key is taken twice. The current code
 -- writes the full form, and finds a short-form head or suppression before it
 -- would make a second, so no new pair appears while this runs.
 

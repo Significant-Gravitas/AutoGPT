@@ -81,22 +81,27 @@ _EXECUTIONS = f"""
          WHERE {_IN_SCOPE}
          LIMIT {_EXECUTION_BATCH})
 """
-# An app another account still holds a live grant to keeps working: it goes
-# to the organization's owner. The rest go with the member.
-_OAUTH_APPS_TO_OWNER = """
-    UPDATE {schema_prefix}"OAuthApplication" a
-       SET "ownerId" = (
-           SELECT m."userId" FROM {schema_prefix}"OrgMember" m
-            WHERE m."orgId" = $2 AND m."isOwner" AND m."status" = 'ACTIVE'
-              AND m."userId" <> $1)
-     WHERE $3::text IS NULL AND a."ownerId" = $1 AND a."organizationId" = $2
-       AND a."isActive"
+# An OAuth app ("a") that an account other than $1, its owner, still holds a
+# live grant to.
+OAUTH_APP_OTHERS_USE = """
+       a."isActive"
        AND (EXISTS (SELECT 1 FROM {schema_prefix}"OAuthAccessToken" t
                      WHERE t."applicationId" = a."id" AND t."userId" <> $1
                        AND t."revokedAt" IS NULL AND t."expiresAt" > NOW())
             OR EXISTS (SELECT 1 FROM {schema_prefix}"OAuthRefreshToken" t
                         WHERE t."applicationId" = a."id" AND t."userId" <> $1
                           AND t."revokedAt" IS NULL AND t."expiresAt" > NOW()))
+"""
+# An app another account still holds a live grant to keeps working: it goes
+# to the organization's owner. The rest go with the member.
+_OAUTH_APPS_TO_OWNER = f"""
+    UPDATE {{schema_prefix}}"OAuthApplication" a
+       SET "ownerId" = (
+           SELECT m."userId" FROM {{schema_prefix}}"OrgMember" m
+            WHERE m."orgId" = $2 AND m."isOwner" AND m."status" = 'ACTIVE'
+              AND m."userId" <> $1)
+     WHERE $3::text IS NULL AND a."ownerId" = $1 AND a."organizationId" = $2
+       AND {OAUTH_APP_OTHERS_USE}
 """
 
 # (label, table, condition), in order.

@@ -190,9 +190,10 @@ _SOLE_ORG_GRAPHS_OTHERS_USE = """
 # The workflows a member ($1) has in an organization that goes with another
 # account ($2), that something outside it uses: a library entry, preset or run
 # in another organization, a listing or an expert of someone else's, or a grant
-# to anyone but the member or the organization's own teams; with every
-# workflow of theirs there they run. What is inside that organization goes
-# with it, so nothing there counts. $3 = the block that runs a sub-workflow.
+# to someone outside it (neither the member, one of its members nor one of its
+# teams); with every workflow of theirs there they run. What is inside that
+# organization goes with it, so nothing there counts. $3 = the block that runs
+# a sub-workflow.
 _LEAVING_MEMBER_GRAPHS_OTHERS_USE = """
     WITH RECURSIVE shared("id") AS (
         SELECT g."id"
@@ -222,7 +223,11 @@ _LEAVING_MEMBER_GRAPHS_OTHERS_USE = """
              OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphGrant" gr
                          WHERE gr."agentGraphId" = g."id"
                            AND NOT (gr."principalType" = 'USER'
-                                    AND gr."principalId" = $1)
+                                    AND (gr."principalId" = $1
+                                         OR EXISTS (
+                                           SELECT 1 FROM {schema_prefix}"OrgMember" m
+                                            WHERE m."orgId" = $2
+                                              AND m."userId" = gr."principalId")))
                            AND NOT (gr."principalType" = 'TEAM'
                                     AND gr."principalId" IN (
                                       SELECT t."id" FROM {schema_prefix}"Team" t
@@ -238,6 +243,17 @@ _LEAVING_MEMBER_GRAPHS_OTHERS_USE = """
            AND sub."organizationId" = $2
     )
     SELECT DISTINCT "id" FROM shared ORDER BY "id"
+"""
+# A grant to someone outside the organization a workflow leaves ($3) goes
+# with the workflow, to the organization it moves to ($1): one to the
+# organization's teams or members goes with the organization.
+# $2 = the workflows.
+_GRANTS_FOLLOW = """
+    UPDATE {schema_prefix}"AgentGraphGrant" gr SET "organizationId" = $1
+     WHERE gr."agentGraphId" = ANY($2::text[]) AND gr."organizationId" = $3
+       AND gr."principalType" = 'USER'
+       AND NOT EXISTS (SELECT 1 FROM {schema_prefix}"OrgMember" m
+                        WHERE m."orgId" = $3 AND m."userId" = gr."principalId")
 """
 _KEPT_LISTINGS = """
     SELECT l."id" FROM {schema_prefix}"StoreListing" l
@@ -472,14 +488,16 @@ async def hand_over_from_leaving_org(
     """Take what something outside *organization_id* uses, of a member's
     there, out of it as it goes with another account: to the member's own
     personal org and its default team, still theirs, with their listings of
-    it under a slug free there. Their account stays, so they keep what they
-    made; the "deleted user" account takes only an erased account's own
-    (`_transfer`). Not to someone in the organization, as a removal hands it
-    over (`hand_over_in_org`): the one active there is the account it goes
-    with. Release D's clean-up (migration
-    20261222120000_fill_rows_the_rollout_left) moves what an earlier erasure
-    left the same way. Returns what went over; the caller clears the store
-    caches once it has handed over everyone's (`clear_store_caches_quietly`)."""
+    it under a slug free there and the grants that open it to someone outside
+    the organization. Their account stays, so they keep what they made; the
+    "deleted user" account takes only an erased account's own (`_transfer`).
+    Not to someone in the organization, as a removal hands it over
+    (`hand_over_in_org`): the one active there is the account it goes with.
+    The clean-up migration 20261222120000_fill_rows_the_rollout_left moves
+    what an earlier erasure left to the same place, by a broader rule: any
+    store listing version or grant still on a workflow keeps it. Returns what
+    went over; the caller clears the store caches once it has handed over
+    everyone's (`clear_store_caches_quietly`)."""
     rows = await query_raw_with_schema(
         _LEAVING_MEMBER_GRAPHS_OTHERS_USE,
         user_id,
@@ -503,6 +521,9 @@ async def hand_over_from_leaving_org(
             to_organization_id=home_org_id,
             to_team_id=home_team_id,
             tx=tx,
+        )
+        await execute_raw_with_schema(
+            _GRANTS_FOLLOW, home_org_id, plan.graph_ids, organization_id, client=tx
         )
         # Still theirs, so a submission waiting for review stays.
         await _transfer_listings(

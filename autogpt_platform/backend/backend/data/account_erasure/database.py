@@ -8,7 +8,8 @@ identity goes in the same transaction as the `User` row, so the
 orphan-healing job (`heal_orphaned_auth_identities`) never sees an identity
 without its account and re-creates it. A run or chat of another org that
 names a team of one of those orgs leaves that team first, in the same
-transaction, as the team's delete would otherwise be refused.
+transaction, as the team's delete would otherwise be refused, and becomes
+private.
 
 Kept on purpose:
 - The credit ledger (`CreditTransaction`), a billing record kept for six
@@ -41,11 +42,11 @@ _EXECUTIONS = """
 _EXECUTION_BATCH = 200
 _TRANSACTION_TIMEOUT = timedelta(minutes=5)
 # A run or chat of another org naming a team of an org that goes with the
-# account ($1). The database checks neither table's team against its org
-# (data step 4 left both to the app), and each team key refuses the team's
-# delete (ON DELETE RESTRICT). The row stays in its own org without that
-# team; in a personal org, its trigger (a0_normalize_personal_team) puts it
-# in that org's default team.
+# account ($1). No trigger checks either table's team against its org, and
+# each team key refuses the team's delete (ON DELETE RESTRICT). The row stays
+# in its own org without that team, and private, so whoever could see it
+# through the team can't through the org; in a personal org, its trigger
+# (a0_normalize_personal_team) puts it in that org's default team.
 _IN_TEAMS_OF_OTHER_ORGS = (
     '"teamId" IN (SELECT "id" FROM {schema_prefix}"Team" '
     'WHERE "orgId" = ANY($1::text[])) '
@@ -92,7 +93,8 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
         if subject.sole_org_ids:
             for label, table in _UNTEAMED:
                 counts[label] = await execute_raw_with_schema(
-                    f'UPDATE {{schema_prefix}}"{table}" SET "teamId" = NULL '
+                    f'UPDATE {{schema_prefix}}"{table}" '
+                    'SET "teamId" = NULL, "visibility" = \'PRIVATE\' '
                     f"WHERE {_IN_TEAMS_OF_OTHER_ORGS}",
                     subject.sole_org_ids,
                     client=tx,

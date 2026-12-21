@@ -1,4 +1,4 @@
--- Data step 4 (release D): a library entry's scope key becomes required.
+-- A library entry's scope key becomes required.
 -- sync_library_agent_scope (20261219120000_base_keys_and_views) sets it on
 -- every write, and 20261222120000_fill_rows_the_rollout_left filled any entry
 -- still without one; the fill is here again, in this transaction, so no entry

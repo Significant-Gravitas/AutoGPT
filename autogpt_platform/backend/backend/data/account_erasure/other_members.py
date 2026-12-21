@@ -4,27 +4,34 @@ organizations are deleted.
 
 An organization goes with the account when nobody else is an active member
 of it (`preflight._orgs`). A member who is suspended, or whose removal from it
-or from one of its teams didn't finish, can still have workflows, runs, chats
-and the like in its teams. Deleting the organization deletes its teams, and
-every team key refuses a team's delete while the team holds a row (ON DELETE
-RESTRICT), so their part goes first, by the rule their removal follows
-(`orgs.member_removal.remove_org_member`): their schedules, Otto turns and
-runs there stop, what others use goes over, and the rest of what they had
-there is deleted (`org_segment.delete_org_segment`).
+didn't finish, keeps a membership there that isn't active, and can still have
+workflows, runs, chats and the like in its teams. Deleting the organization
+deletes its teams, and every team key refuses a team's delete while the team
+holds a row (ON DELETE RESTRICT), so their part goes first, by the rule their
+removal follows (`orgs.member_removal.remove_org_member`): their schedules,
+Otto turns and runs there stop, what others use goes over, and the rest of
+what they had there is deleted (`org_segment.delete_org_segment`).
 
-What others use leaves the organization, still theirs: to their own personal
-org and its default team, with their listings of it
-(`shared_agents.hand_over_from_leaving_org`). A removal gives it to someone in
-the organization (`hand_over_in_org`), but here the one active there is the
-account itself; the "deleted user" account takes only the erased account's
-own. Release D's clean-up moves what an erasure before it left the same way.
+What others use leaves the organization, still theirs, to their own personal
+org: a workflow, to its default team, with their listings of it and the
+grants that open it to someone outside the organization
+(`shared_agents.hand_over_from_leaving_org`), and an OAuth app another
+account holds a live grant to. A removal gives these to someone in the
+organization (`hand_over_in_org`, and the owner for an app), but here the one
+active there is the account itself; the "deleted user" account takes only the
+erased account's own. The clean-up migration
+20261222120000_fill_rows_the_rollout_left moves what an earlier erasure left
+to the same places by a broader rule: any store listing version or grant left
+on a workflow keeps it, and so does any live token on an app, its owner's too.
 
 Once their work there has stopped, and before any of their parts goes,
 whatever inside those organizations holds a workflow there is deleted,
-whoever's it is: library entries, presets with their saved inputs, and
-grants. It all goes with the organizations anyway (the account's own, a
-team's or the organization's, another member's), and the account's entry of
-a member's workflow, say, would refuse that workflow's delete.
+whoever's it is: library entries, presets with their saved inputs, and the
+grants to the organizations' own teams and members. It all goes with the
+organizations anyway (the account's own, a team's or the organization's,
+another member's), and the account's entry of a member's workflow, say,
+would refuse that workflow's delete. A grant to someone outside stays, so
+the hand-over sees it.
 """
 
 from datetime import timedelta
@@ -33,64 +40,36 @@ from backend.api.features.account_deletion.scheduled_work import stop_member_wor
 from backend.api.features.orgs.member_runs import stop_member_runs
 from backend.data.account_erasure.deleted_user import DELETED_USER_ID
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
-from backend.data.account_erasure.org_segment import delete_org_segment
+from backend.data.account_erasure.org_segment import (
+    OAUTH_APP_OTHERS_USE,
+    delete_org_segment,
+)
 from backend.data.account_erasure.shared_agents import (
     clear_store_caches_quietly,
     hand_over_from_leaving_org,
     plan_transfer,
 )
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.org_migration import personal_org_tenancy
 
-# Everyone but the account ($2) and the "deleted user" account ($3) who has
-# a part in the organizations that go with it ($1) and is not active there: a
-# membership, or a row in a table whose team key refuses the team's delete.
+# Everyone but the account ($2) and the "deleted user" account ($3) who is a
+# member of an organization that goes with it ($1), and not an active one:
+# suspended, invited, or whose removal didn't finish. Whoever has rows there
+# has a membership: only an active member makes rows there, and a removal
+# deletes them before the membership goes (`member_removal`), as erasing that
+# member's account does. So no table of rows is read whole to find them.
 _OTHER_MEMBERS = """
-    SELECT DISTINCT part."orgId" AS organization_id, part."userId" AS user_id
-      FROM (
-        SELECT "orgId", "userId" FROM {schema_prefix}"OrgMember"
-         WHERE "orgId" = ANY($1::text[])
-        UNION ALL
-        SELECT "organizationId", "userId" FROM {schema_prefix}"AgentGraph"
-         WHERE "organizationId" = ANY($1::text[])
-        UNION ALL
-        SELECT "organizationId", "userId" FROM {schema_prefix}"LibraryAgent"
-         WHERE "organizationId" = ANY($1::text[])
-        UNION ALL
-        SELECT "organizationId", "userId" FROM {schema_prefix}"LibraryFolder"
-         WHERE "organizationId" = ANY($1::text[])
-        UNION ALL
-        SELECT "organizationId", "userId" FROM {schema_prefix}"AgentPreset"
-         WHERE "organizationId" = ANY($1::text[])
-        UNION ALL
-        SELECT "organizationId", "userId" FROM {schema_prefix}"AgentGraphExecution"
-         WHERE "organizationId" = ANY($1::text[])
-        UNION ALL
-        SELECT "organizationId", "userId" FROM {schema_prefix}"ChatSession"
-         WHERE "organizationId" = ANY($1::text[])
-        UNION ALL
-        SELECT "organizationId", "userId" FROM {schema_prefix}"IntegrationWebhook"
-         WHERE "organizationId" = ANY($1::text[])
-        UNION ALL
-        SELECT "organizationId", "ownerUserId" FROM {schema_prefix}"Expert"
-         WHERE "organizationId" = ANY($1::text[])
-        UNION ALL
-        SELECT "owningOrgId", "owningUserId" FROM {schema_prefix}"StoreListing"
-         WHERE "owningOrgId" = ANY($1::text[])
-      ) part
-     WHERE part."userId" IS NOT NULL
-       AND part."userId" <> $2 AND part."userId" <> $3
-       AND NOT EXISTS (
-           SELECT 1 FROM {schema_prefix}"OrgMember" active
-            WHERE active."orgId" = part."orgId"
-              AND active."userId" = part."userId"
-              AND active."status" = 'ACTIVE')
-     ORDER BY 1, 2
+    SELECT m."orgId" AS organization_id, m."userId" AS user_id
+      FROM {schema_prefix}"OrgMember" m
+     WHERE m."orgId" = ANY($1::text[]) AND m."status" <> 'ACTIVE'
+       AND m."userId" <> $2 AND m."userId" <> $3
+     ORDER BY m."orgId", m."userId"
 """
 # What holds a workflow inside the organizations that go with the account
 # ($1), whoever's it is, in an order the foreign keys accept: an entry's
 # search entry, the entries, a preset's saved inputs (ON DELETE SET NULL),
-# the presets, the grants. Each of the others holds its workflow with ON
-# DELETE RESTRICT.
+# the presets, the grants to the organization's own teams and members. Each
+# of the others holds its workflow with ON DELETE RESTRICT.
 _HOLDERS: list[tuple[str, str]] = [
     (
         "held_search_entries",
@@ -117,10 +96,31 @@ _HOLDERS: list[tuple[str, str]] = [
     ),
     (
         "held_grants",
-        'DELETE FROM {schema_prefix}"AgentGraphGrant" '
-        'WHERE "organizationId" = ANY($1::text[])',
+        'DELETE FROM {schema_prefix}"AgentGraphGrant" gr '
+        'WHERE gr."organizationId" = ANY($1::text[]) AND ('
+        '(gr."principalType" = \'TEAM\' AND gr."principalId" IN '
+        '(SELECT t."id" FROM {schema_prefix}"Team" t '
+        'WHERE t."orgId" = gr."organizationId")) '
+        "OR (gr.\"principalType\" = 'USER' AND EXISTS "
+        '(SELECT 1 FROM {schema_prefix}"OrgMember" m '
+        'WHERE m."orgId" = gr."organizationId" '
+        'AND m."userId" = gr."principalId")))',
     ),
 ]
+# A member's ($1) OAuth apps in an organization ($2) that another account
+# holds a live grant to.
+_APPS_OTHERS_USE = f"""
+    SELECT a."id" FROM {{schema_prefix}}"OAuthApplication" a
+     WHERE a."ownerId" = $1 AND a."organizationId" = $2
+       AND {OAUTH_APP_OTHERS_USE}
+"""
+# They move to the member's personal organization ($3), out of the
+# organization that goes and any team of it. $4 = the apps.
+_APPS_TO_PERSONAL_ORG = """
+    UPDATE {schema_prefix}"OAuthApplication"
+       SET "organizationId" = $3, "teamIdRestriction" = NULL
+     WHERE "id" = ANY($4::text[]) AND "ownerId" = $1 AND "organizationId" = $2
+"""
 _TRANSACTION_TIMEOUT = timedelta(minutes=5)
 # A dry run clears nothing, so the steps after it still see these members'
 # part: the account's own hand-over, say, may count a workflow that only they
@@ -158,12 +158,13 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
     for part in parts:
         user_id, organization_id = part["user_id"], part["organization_id"]
         handed_over = await hand_over_from_leaving_org(user_id, organization_id)
-        counts["agents_handed_over"] = counts.get("agents_handed_over", 0) + len(
-            handed_over.graph_ids
-        )
+        kept_apps = await _keep_apps_others_use(user_id, organization_id)
+        deleted = await delete_org_segment(user_id, organization_id)
         for label, count in (
-            await delete_org_segment(user_id, organization_id)
-        ).items():
+            ("agents_handed_over", len(handed_over.graph_ids)),
+            ("oauth_apps_kept", kept_apps),
+            *deleted.items(),
+        ):
             counts[label] = counts.get(label, 0) + count
     if counts.get("agents_handed_over"):
         clear_store_caches_quietly()
@@ -182,3 +183,23 @@ async def _delete_holders(organization_ids: list[str]) -> dict[str, int]:
             label: await execute_raw_with_schema(sql, organization_ids, client=tx)
             for label, sql in _HOLDERS
         }
+
+
+async def _keep_apps_others_use(user_id: str, organization_id: str) -> int:
+    """Move the member's OAuth apps in the organization that another account
+    holds a live grant to into the member's own personal org, so they stay
+    the member's, with the tokens others hold. `delete_org_segment` would
+    give them to the organization's owner, here the account being erased,
+    whose delete takes them. Returns how many moved; the rest go with the
+    member's part."""
+    rows = await query_raw_with_schema(_APPS_OTHERS_USE, user_id, organization_id)
+    if not rows:
+        return 0
+    home_org_id, _ = await personal_org_tenancy(user_id)
+    return await execute_raw_with_schema(
+        _APPS_TO_PERSONAL_ORG,
+        user_id,
+        organization_id,
+        home_org_id,
+        [row["id"] for row in rows],
+    )

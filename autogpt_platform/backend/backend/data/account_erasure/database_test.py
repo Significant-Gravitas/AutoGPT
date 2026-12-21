@@ -285,7 +285,9 @@ async def test_the_identity_and_the_account_go_in_the_same_transaction(db):
         "AgentGraphExecution",
         "ChatSession",
     ]
-    assert all('SET "teamId" = NULL' in sql for sql in unteamed)
+    assert all(
+        'SET "teamId" = NULL, "visibility" = \'PRIVATE\'' in sql for sql in unteamed
+    )
     assert in_tx[: len(unteamed)] == unteamed
     assert all(sql.startswith("DELETE FROM") for sql in in_tx[len(unteamed) :])
     assert report.status == StepStatus.DONE

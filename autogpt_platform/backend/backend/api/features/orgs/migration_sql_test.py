@@ -43,8 +43,8 @@ _SEARCH_PATH_FUNCTIONS = {
 
 # The branch's organization migrations, as the later steps of the landing hold
 # them (base keys and views, then data steps 1 to 4) beside the two that stay
-# on the branch. Data steps 3 and 4 are release D's, cut into files that each
-# hold a lock for the least time.
+# on the branch. Steps 3 and 4 are 20261222120000 to 20261222120400, cut into
+# files that each hold a lock for the least time.
 _BASE_KEYS_AND_VIEWS = "20261219120000_base_keys_and_views"
 _DATA_STEP_2 = "20261219140000_data_step_2"
 _ROLLOUT_FILL = "20261222120000_fill_rows_the_rollout_left"
@@ -94,7 +94,7 @@ def test_no_base_step_holds_up_the_apps_writes() -> None:
 
 def _landing_files() -> list[Path]:
     """Every file of the landing: the migrations from the base's scope-key fill
-    on, release D's included."""
+    on, through 20261222120400_drop_rollout_triggers."""
     return sorted(
         path / "migration.sql"
         for path in MIGRATIONS.iterdir()
@@ -249,7 +249,7 @@ async def test_migrated_trigger_search_paths_match_the_live_schema(
     server, setup_test_user: str
 ) -> None:
     await ensure_personal_org(setup_test_user)
-    # Every one is in the migrations Prisma applies, data step 4's too.
+    # Every one is in the migrations Prisma applies, the guards' too.
     applied = "".join(
         path.read_text(encoding="utf-8") for path in MIGRATIONS.glob("*/migration.sql")
     )
@@ -290,7 +290,7 @@ def test_rows_an_older_server_writes_take_an_organization_before_data_step_1() -
     """An expert, expert pod or skill listing an older server writes during the
     rollout takes its owner's organization from a trigger that stands before
     data step 1 fills the rows already there, runs first on its table, and
-    goes in release D, after the guards."""
+    goes in 20261222120400_drop_rollout_triggers, after the guards."""
     sql = _sql(_FILL_OWNER_ORGANIZATION)
     step_4 = _sql(_DROP_ROLLOUT_TRIGGERS)
 
@@ -418,7 +418,7 @@ def test_release_d_validates_nothing_it_adds_in_the_same_file() -> None:
     """A constraint added NOT VALID, a dropped or replaced key, a column made
     required and a trigger take a lock that holds up the table's reads or
     writes until the file commits; a validation scans a whole table. So no
-    file of release D's does both."""
+    file from 20261222120000 on does both."""
     locking = (
         "ADD CONSTRAINT",
         "DROP CONSTRAINT",
