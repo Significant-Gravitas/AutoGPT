@@ -14,6 +14,9 @@ SearchItemType = Literal[
     "chat_session",
 ]
 
+# The response's buckets, by the name of their field.
+SearchBucket = Literal["agents", "files", "chats"]
+
 
 class SearchResultItem(pydantic.BaseModel):
     """One row in a /search/global bucket.

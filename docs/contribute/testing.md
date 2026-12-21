@@ -82,15 +82,35 @@ credentials in traced requests or application output.
 The [backend workflow](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/workflows/platform-backend-ci.yml)
 and [frontend workflow](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/workflows/platform-frontend-ci.yml)
 define the shard matrix. CI divides the backend and frontend integration suites into disjoint parallel
-shards. Backend shards select the data, copilot, copilot-sdk, util, executor
-and api paths (`.github/scripts/backend_test_shard.py`); the remainder uses normal workspace discovery excluding those paths, including new
-top-level test files and directories. All shards explicitly load the backend's
+shards. The backend's tests fall into groups: the data, copilot, copilot-sdk, util, executor
+and api paths (`.github/scripts/backend_test_shard.py`), and a remainder that uses normal workspace discovery excluding those paths, including new
+top-level test files and directories. Each group runs as several shards: every shard collects the
+whole group and keeps the test files assigned to it by the time they took in CI
+(`.github/scripts/backend-test-durations.json`), so every test runs in exactly one shard and the shards
+of a group take about as long as each other. A new test file runs in the shard with the least
+time so far. The data, copilot, executor and api groups
+started the backend's server at or near their first test when each ran in one job, so every
+shard of theirs starts it for its tests too. All shards explicitly load the backend's
 pytest configuration. Backend shards use real PostgreSQL, RabbitMQ, and Redis,
 with an isolated database, virtual host, and Redis cluster for each shard.
-Each shard pays its own service-startup cost, so adding shards also multiplies setup work.
+Each shard pays its own setup, service-startup and collection cost, about 5 minutes, so a shard
+holds about 4 minutes of tests. The shards keep only their coverage data; one coverage job per
+Python version checks that every shard's data arrived, combines it, and uploads the single
+report to Codecov.
 The source checks in `backend/util/architecture*_test.py` run in no shard: they
 read the code and start nothing, so one `test (static)` job runs them once, on
 one Python version, with no services and no coverage.
+
+To refresh the durations, download a green run's test reports and run `update` from the
+repository root, on a checkout of the commit that run tested. It rewrites the times of the
+groups the reports hold, keeps the others, and prints each shard's projected minutes. A group
+whose shards near 5 minutes needs more of them: raise its `PARTS` in
+`.github/scripts/backend_test_shard.py` and add the matching entries to the workflow's matrix.
+
+```bash
+gh run download <run-id> --pattern 'backend-test-reports-*' --dir backend-shard-reports
+python .github/scripts/backend_test_split.py update backend-shard-reports
+```
 
 ### Caching
 
@@ -141,9 +161,17 @@ from the run summary. JUnit failures identify the test and traceback; validator
 errors identify missing, malformed, or unexpected skipped results. Do not treat
 a successful upload as proof the tests passed.
 
-To reproduce a backend shard after configuring the same local services, run
-`poetry run pytest -c pyproject.toml backend/copilot` from the backend workspace
-(substitute the failing shard's paths). For a frontend shard, run
+To reproduce a backend shard after configuring the same local services, run it the way CI
+does, from the backend workspace, with the shard name from the failed job's name
+(`test (3.12, api-3)` runs `api-3`):
+
+```bash
+python ../../.github/scripts/backend_test_shard.py api-3 -- -q
+```
+
+It collects the shard's whole group and keeps that shard's part (`--test-part`), starts the
+server first where CI does (`--test-part-server`), and writes the files the part ran to
+`split-api-3.json`. Put other pytest options after `--`. For a frontend shard, run
 `pnpm test:unit --shard=1/4` from the frontend workspace, using its CI shard number.
 
 ### Debugging tests

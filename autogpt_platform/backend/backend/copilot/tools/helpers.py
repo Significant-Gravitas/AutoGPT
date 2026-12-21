@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from time import perf_counter
@@ -18,7 +17,6 @@ from backend.blocks.helpers.review import ReviewReadError
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
 from backend.copilot.constants import (
-    COPILOT_NODE_EXEC_ID_SEPARATOR,
     COPILOT_NODE_PREFIX,
     COPILOT_SESSION_PREFIX,
     MAX_TOOL_WAIT_SECONDS,
@@ -28,7 +26,7 @@ from backend.copilot.credential_selection import (
     host_selection_key,
     turn_credential_pins,
 )
-from backend.copilot.model import ChatSession, ChatSessionMetadata
+from backend.copilot.model import ChatSession
 from backend.copilot.pending_messages import finish_despite_cancellation
 from backend.copilot.permissions import denied_block_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
@@ -39,13 +37,12 @@ from backend.copilot.tree import charge_credits
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import (
     credit_db,
-    review_db,
     spend_approval_db,
     user_db,
     workspace_db,
 )
 from backend.data.execution import ExecutionContext
-from backend.data.expert_spend import add_weekly_spend
+from backend.data.expert_spend import SpendReceipt, add_weekly_spend
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsFieldInfo,
@@ -73,7 +70,7 @@ from backend.util.exceptions import (
     InsufficientBalanceError,
 )
 from backend.util.file import separate_exec_files
-from backend.util.json import same_json, to_dict
+from backend.util.json import to_dict
 from backend.util.request import HTTPClientError
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -281,14 +278,15 @@ async def _charge_block_credits(
     cost_filter: dict[str, Any],
     session_id: str,
     expert_id: str | None = None,
-) -> None:
+) -> SpendReceipt | None:
     """Debit a block run before it starts.
 
     ``spend_credits`` checks the balance and debits in one atomic step, so it
     is the only balance check: it raises ``InsufficientBalanceError`` when the
     balance cannot cover ``cost``, and any other failure propagates too, so
     the caller never runs a block it could not charge for. ``expert_id`` also
-    meters the charge on the expert's spend counters.
+    meters the charge on the expert's spend counters; the receipt names the
+    counters that took it, for the run's settlement to give back from.
     """
     await _credit_db.spend_credits(
         user_id=user_id,
@@ -306,7 +304,7 @@ async def _charge_block_credits(
         # Before the expert metering, which can fail after the debit landed.
         await charge_credits(user_id, lambda: cost)
         if expert_id:
-            await add_weekly_spend(expert_id, cost)
+            return await add_weekly_spend(expert_id, cost)
     except Exception as e:
         # The debit landed, so the run is paid for and goes ahead; only the
         # chat's spend metering missed it. Log it for reconciliation.
@@ -326,6 +324,7 @@ async def _charge_block_credits(
                 }
             },
         )
+    return None
 
 
 async def execute_block(
@@ -337,7 +336,6 @@ async def execute_block(
     session_id: str,
     node_exec_id: str,
     matched_credentials: dict[str, CredentialsMetaInput],
-    sensitive_action_safe_mode: bool = False,
     dry_run: bool,
     organization_id: str | None = None,
     team_id: str | None = None,
@@ -348,14 +346,13 @@ async def execute_block(
     ``expert_id`` is the session's expert; it attributes the run so
     ``workspace://`` inputs resolve inside that expert's file scope.
 
-    This is the shared execution path used by both ``run_capability`` (after
-    review check) and ``resume_capability`` (after approval).
+    This is the shared execution path used by both ``run_capability`` and
+    ``resume_capability`` (after an approval).
 
     Returns:
         BlockOutputResponse on success, ErrorResponse on failure.
     """
     # Dry-run path: simulate the block with an LLM, no real execution.
-    # HITL review is intentionally skipped — no real execution occurs.
     if dry_run:
         try:
             # Coerce types to match the block's input schema, same as real execution.
@@ -423,7 +420,6 @@ async def execute_block(
             node_exec_id=node_exec_id,
             workspace_id=workspace.id,
             session_id=session_id,
-            sensitive_action_safe_mode=sensitive_action_safe_mode,
             user_timezone=user_timezone,
             organization_id=organization_id,
             team_id=team_id,
@@ -604,7 +600,7 @@ async def execute_block(
             # Debited before it runs, as the graph executor charges a node,
             # and settled to what the run cost once it ends (below).
             cost, cost_filter = _pre_run_charge(block, input_data)
-            refused = await _debit_block_run(
+            refused, metered = await _debit_block_run(
                 block=block,
                 input_data=input_data,
                 cost=cost,
@@ -667,6 +663,7 @@ async def execute_block(
                             cost=cost,
                             cost_filter=cost_filter,
                             expert_id=expert_id,
+                            metered=metered,
                         )
                     )
                 raise
@@ -714,6 +711,7 @@ async def execute_block(
                             session_id=session_id,
                             node_exec_id=node_exec_id,
                             expert_id=expert_id,
+                            metered=metered,
                         )
                     )
                     try:
@@ -799,8 +797,9 @@ async def _debit_block_run(
     session_id: str,
     node_exec_id: str,
     expert_id: str | None,
-) -> ErrorResponse | None:
-    """Charge a block run before it starts, or say why it may not run.
+) -> tuple[ErrorResponse | None, SpendReceipt | None]:
+    """Charge a block run before it starts, or say why it may not run, and
+    name the expert spend counters that took the charge.
 
     The debit is the balance check: ``spend_credits`` checks the balance and
     debits it in one atomic step, refusing to overdraw.
@@ -812,7 +811,7 @@ async def _debit_block_run(
     read, which stops before its provider is called.
     """
     if cost <= 0:
-        return None
+        return None, None
     # Invalid input fails in the block before any provider call, so refuse
     # it here rather than charge for it.
     if error := block.input_schema.validate_data(input_data):
@@ -822,7 +821,7 @@ async def _debit_block_run(
             block_id=block.id,
         )
     try:
-        await _charge_block_credits(
+        metered = await _charge_block_credits(
             credit_db(),
             user_id=user_id,
             block_name=block.name,
@@ -834,14 +833,15 @@ async def _debit_block_run(
             expert_id=await metered_expert_id(user_id, expert_id),
         )
     except InsufficientBalanceError:
-        return ErrorResponse(
+        refusal = ErrorResponse(
             message=(
                 f"Insufficient credits to run '{block.name}'. "
                 "Please top up your credits to continue."
             ),
             session_id=session_id,
         ).from_outside()
-    return None
+        return refusal, None
+    return None, metered
 
 
 def _pre_run_charge(
@@ -870,6 +870,7 @@ async def _settle_block_run(
     session_id: str,
     node_exec_id: str,
     expert_id: str | None,
+    metered: SpendReceipt | None,
 ) -> None:
     """Charge, or give back, the difference between a run's debit and what
     it cost, as the graph executor settles a node
@@ -877,7 +878,9 @@ async def _settle_block_run(
     recorded and the run's wall time, plus, for a run stopped during a model
     call, that request's estimated input. A charge may take the balance
     below zero, since the provider has already been paid. A failure is
-    logged, never raised, so the run's result still reaches the user."""
+    logged, never raised, so the run's result still reaches the user.
+    ``metered`` names the expert spend counters that took the debit: a
+    refund comes off those only, as long as they still hold it."""
     try:
         stats = block.execution_stats.model_copy(update={"walltime": walltime})
         cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
@@ -916,8 +919,8 @@ async def _settle_block_run(
         # ``_refund_block_run`` does.
         if delta > 0:
             await charge_credits(user_id, lambda: delta)
-        if metered := await metered_expert_id(user_id, expert_id):
-            await add_weekly_spend(metered, delta)
+        if metered_id := await metered_expert_id(user_id, expert_id):
+            await add_weekly_spend(metered_id, delta, refund_of=metered)
     except Exception as e:
         logger.error(
             "SPEND_METERING_MISSED: block run settled but spend metering "
@@ -964,9 +967,12 @@ async def _refund_block_run(
     cost: int,
     cost_filter: dict[str, Any],
     expert_id: str | None,
+    metered: SpendReceipt | None,
 ) -> None:
     """Give back a run's debit. The chat's spend ledger keeps the charge, so
-    it errs towards stopping a chat early, never late."""
+    it errs towards stopping a chat early, never late. The expert's spend
+    counters give it back only where ``metered``, the debit's receipt, says
+    they still hold it."""
     try:
         await credit_db().spend_credits(
             user_id=user_id,
@@ -986,8 +992,8 @@ async def _refund_block_run(
             f"{block.id} (node_exec_id={node_exec_id}): {e}"
         )
         return
-    if metered := await metered_expert_id(user_id, expert_id):
-        await add_weekly_spend(metered, -cost)
+    if metered_id := await metered_expert_id(user_id, expert_id):
+        await add_weekly_spend(metered_id, -cost, refund_of=metered)
 
 
 def _credential_rejected_response(
@@ -1422,8 +1428,7 @@ async def prepare_block_for_execution(
     unrecognized-field validation.
 
     Does NOT check for missing required fields (tools differ: run_capability shows a
-    schema preview) and does NOT run the HITL review check (use check_hitl_review
-    separately).
+    schema preview).
 
     Args:
         block_id: Block UUID to prepare.
@@ -1732,97 +1737,6 @@ def required_input_keys(block: AnyBlockSchema) -> set[str]:
     with the schema and runs nothing. Credentials resolve on their own."""
     credentials = set(block.input_schema.get_credentials_fields())
     return set(block.input_schema.jsonschema().get("required", [])) - credentials
-
-
-async def check_hitl_review(
-    prep: BlockPreparation,
-    user_id: str,
-    session_id: str,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-    metadata: ChatSessionMetadata | None = None,
-) -> "tuple[str, dict[str, Any]] | ToolResponseBase":
-    """Check for an existing or new HITL review requirement.
-
-    If a review is needed, stores the review record and returns a
-    ReviewRequiredResponse.  Otherwise returns
-    ``(synthetic_node_exec_id, input_data)`` ready for execute_block.
-    *metadata* is the session's, which decides where the reply says the card is.
-    """
-    block = prep.block
-    block_id = prep.block_id
-    synthetic_node_id = prep.synthetic_node_id
-    input_data = prep.input_data
-
-    # Reuse an existing WAITING review for identical input (LLM retry guard)
-    existing_reviews = await review_db().get_pending_reviews_for_chat_session(
-        session_id, user_id
-    )
-    existing_review = next(
-        (
-            r
-            for r in existing_reviews
-            if r.node_id == synthetic_node_id
-            and r.status.value == "WAITING"
-            and same_json(r.payload, input_data)
-        ),
-        None,
-    )
-    if existing_review:
-        return ReviewRequiredResponse(
-            message=(
-                f"Block '{block.name}' requires human review. "
-                f"After the user approves, call resume_capability with "
-                f"review_id='{existing_review.node_exec_id}' to execute. "
-                f"{review_card_location(metadata)}"
-            ),
-            session_id=session_id,
-            block_id=block_id,
-            block_name=block.name,
-            review_id=existing_review.node_exec_id,
-            input_data=input_data,
-        ).from_outside()
-
-    synthetic_node_exec_id = (
-        f"{synthetic_node_id}{COPILOT_NODE_EXEC_ID_SEPARATOR}{uuid.uuid4().hex[:8]}"
-    )
-
-    review_context = ExecutionContext(
-        user_id=user_id,
-        node_id=synthetic_node_id,
-        node_exec_id=synthetic_node_exec_id,
-        session_id=session_id,
-        sensitive_action_safe_mode=True,
-        organization_id=organization_id,
-        team_id=team_id,
-    )
-    should_pause, input_data = await block.is_block_exec_need_review(
-        input_data,
-        user_id=user_id,
-        node_id=synthetic_node_id,
-        node_exec_id=synthetic_node_exec_id,
-        graph_exec_id=None,
-        graph_id=None,
-        graph_version=None,
-        execution_context=review_context,
-        is_graph_execution=False,
-    )
-    if should_pause:
-        return ReviewRequiredResponse(
-            message=(
-                f"Block '{block.name}' requires human review. "
-                f"After the user approves, call resume_capability with "
-                f"review_id='{synthetic_node_exec_id}' to execute. "
-                f"{review_card_location(metadata)}"
-            ),
-            session_id=session_id,
-            block_id=block_id,
-            block_name=block.name,
-            review_id=synthetic_node_exec_id,
-            input_data=input_data,
-        ).from_outside()
-
-    return synthetic_node_exec_id, input_data
 
 
 async def check_spend_approval(

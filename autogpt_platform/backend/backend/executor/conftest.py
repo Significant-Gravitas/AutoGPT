@@ -17,11 +17,11 @@ def _bypass_paywall(mocker):
     lookup either fails or returns NO_TIER and trips the gate. Bypass it
     here so the executor tests can exercise their own logic without
     concerning themselves with paywall state. Tests that specifically
-    exercise the paywall live in ``backend/copilot/rate_limit_test.py``.
+    exercise the paywall live in ``backend/data/entitlement_test.py``.
     """
     # Patch the *bound* name in executor.utils (where the gate fires).
-    # ``utils.py`` does ``from backend.copilot.rate_limit import is_user_paywalled``
-    # at import time, so patching ``backend.copilot.rate_limit.is_user_paywalled``
+    # ``utils.py`` does ``from backend.data.entitlement import is_user_paywalled``
+    # at import time, so patching ``backend.data.entitlement.is_user_paywalled``
     # alone does not affect the call site here.
     mocker.patch(
         "backend.executor.utils.is_user_paywalled",

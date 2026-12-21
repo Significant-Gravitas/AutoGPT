@@ -17,16 +17,18 @@ from backend.api.external.middleware import (
     require_resource_permission,
 )
 from backend.api.external.rate_limit import EXECUTION_LIMIT, READ_LIMIT
+from backend.api.features.search.hybrid_search import bound_search_query
 from backend.api.utils.json_body import json_body_response
 from backend.blocks._base import AnyBlockSchema
 from backend.copilot.capabilities.block_meta import is_graph_only_block
-from backend.copilot.rate_limit import UserPaywalledError, enforce_payment_paywall
+from backend.copilot.rate_limit import UserPaywalledError
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data import user as user_db
 from backend.data.auth.api_key import APIKeyInfo
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.block import BlockInput, CompletedBlockOutput
+from backend.data.entitlement import enforce_entitlement
 from backend.data.execution import ExecutionContext, ExecutionTrigger
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
@@ -131,7 +133,7 @@ async def execute_graph_block(
     # of JWT so the JWT-based dep doesn't apply either. Inline strict
     # gate with the same fail-closed (503-on-blip) posture as the dep —
     # consistent with chat / internal block / internal graph routes.
-    await enforce_payment_paywall(auth.user_id)
+    await enforce_entitlement(auth.user_id)
 
     obj = backend.blocks.get_block(block_id)
     if not obj:
@@ -286,7 +288,7 @@ async def execute_graph(
     # Strict route-level paywall: 503 on tier-lookup failure (rather
     # than fail-open via the deep gate inside add_graph_execution).
     # Consistent with the JWT-gated internal graph-execute route.
-    await enforce_payment_paywall(auth.user_id)
+    await enforce_entitlement(auth.user_id)
 
     # The run is attributed to the organization the credential acts in, and to
     # its team when it is restricted to one; it acts only on workflows there.
@@ -403,13 +405,13 @@ async def get_graph_execution_results(
 @v1_router.get(
     path="/store/agents",
     tags=["store"],
-    dependencies=[
-        Security(require_auth),  # data is public; auth required as anti-DDoS
-        READ_LIMIT,
-    ],
+    dependencies=[READ_LIMIT],
     response_model=store_model.StoreAgentsResponse,
 )
 async def get_store_agents(
+    # Data is public; auth is required as anti-DDoS, and names whoever asked
+    # when their query is too long for the search engine.
+    auth: APIAuthorizationInfo = Security(require_auth),
     featured: bool = False,
     creator: str | None = None,
     sorted_by: store_db.StoreAgentsSortOptions | None = None,
@@ -442,6 +444,11 @@ async def get_store_agents(
     # page_size stays uncapped in v1, but the query's offset and limit are 64-bit.
     if page * page_size >= 2**63:
         raise HTTPException(status_code=422, detail="Page size is too large")
+
+    # Bounded here rather than inside the cached call, whose key is its
+    # arguments: a user id there would fragment a cache of public listings.
+    if search_query:
+        search_query, _ = bound_search_query(search_query, user_id=auth.user_id)
 
     agents = await store_cache.get_cached_store_agents(
         featured=featured,

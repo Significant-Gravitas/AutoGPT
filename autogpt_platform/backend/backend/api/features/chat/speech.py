@@ -13,19 +13,15 @@ from pydantic import BaseModel, Field
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.limit_tracking import track_limit_exceeded
-from backend.copilot.rate_limit import (
-    RateLimitExceeded,
-    RateLimitUnavailable,
-    check_rate_limit,
-    enforce_payment_paywall,
-    get_global_rate_limits,
-)
+from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
 from backend.copilot.speech import (
     AUDIO_MEDIA_TYPE,
     MAX_SPEECH_CHARS,
     SpeechUnavailable,
     synthesize_speech,
 )
+from backend.data.entitlement import enforce_entitlement
+from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 logger = logging.getLogger(__name__)
@@ -91,7 +87,7 @@ async def _enforce_spend_allowance(user_id: str) -> None:
     Metering after the fact only slows the *next* turn down; without this a
     caller past their cap keeps synthesising and the platform pays.
     """
-    await enforce_payment_paywall(user_id)
+    await enforce_entitlement(user_id)
 
     try:
         daily_limit, weekly_limit, usage_tier = await get_global_rate_limits(

@@ -267,6 +267,9 @@ SCHEDULER_DREAM_OPERATION_TIMEOUT_SECONDS = 1800
 # The Stripe tier sweep pages through every active subscription, so it needs a
 # generous ceiling relative to the per-op default.
 STRIPE_RECONCILE_TIMEOUT_SECONDS = 1800  # 30 minutes
+# The paid top-up job lists payments for each customer with an inactive top-up;
+# there are few, and it must end well before its next run.
+TOP_UP_RECONCILE_TIMEOUT_SECONDS = 600
 # The trial last-call pass makes one Stripe round trip per due trial; give it
 # the same ceiling so a slow pass cannot overlap the next hourly one.
 TRIAL_LAST_CALL_TIMEOUT_SECONDS = 1800
@@ -570,13 +573,19 @@ async def _skip_inactive_expert_scope(
         await _reschedule_one_shot_after_expert_unavailable(args)
 
 
+class _RoutineDeleted(Exception):
+    """The job names a routine whose row is gone."""
+
+
 async def _routine_for_turn(args: "CopilotTurnJobArgs") -> ExpertRoutine | None:
     """Load the routine behind this job, if it is one.
 
     A failed lookup returns ``None``, which is the cautious side of both
     decisions it feeds: the turn lands in a fresh chat rather than one it
     cannot confirm belongs to this routine, and it runs muted rather than
-    assuming an owner granted it anything.
+    assuming an owner granted it anything. A lookup that answers with no row
+    raises ``_RoutineDeleted``: the routine was removed, so its job must not
+    run at all.
     """
     if args.routine_id is None:
         return None
@@ -591,6 +600,8 @@ async def _routine_for_turn(args: "CopilotTurnJobArgs") -> ExpertRoutine | None:
             exc_info=True,
         )
         return None
+    if routine is None:
+        raise _RoutineDeleted(args.routine_id)
     return routine
 
 
@@ -636,7 +647,21 @@ async def _execute_copilot_turn(**kwargs):
     if args.purpose != "followup":
         await _execute_at_reset_turn(args, args.purpose)
         return
-    routine = await _routine_for_turn(args)
+    try:
+        routine = await _routine_for_turn(args)
+    except _RoutineDeleted:
+        # Deleting a routine removes its jobs first, but a job an earlier
+        # switch-off could not delete is no longer on the row, so it outlives
+        # the delete. With no row there is nothing left that should run.
+        logger.info(
+            "Copilot turn schedule %s skipped — its routine was deleted; "
+            "removing the schedule that outlived it",
+            args.schedule_id,
+        )
+        await _best_effort_unschedule(
+            args.schedule_id, args.user_id, reason="routine deleted"
+        )
+        return
     if routine is not None and not routine.enabled:
         # Deleting a routine's jobs is best effort — the scheduler can refuse,
         # and a spent one-shot's row outlives its job either way. So "off" has
@@ -2447,6 +2472,16 @@ def reconcile_stripe_tiers():
     run_async(_reconcile(), timeout=STRIPE_RECONCILE_TIMEOUT_SECONDS)
 
 
+def reconcile_paid_top_ups():
+    """Activate paid top-ups whose credits were never activated."""
+
+    async def _reconcile():
+        db = get_database_manager_async_client()
+        return await db.run_top_up_reconciliation()
+
+    run_async(_reconcile(), timeout=TOP_UP_RECONCILE_TIMEOUT_SECONDS)
+
+
 def send_trial_last_calls():
     """Queue the one-day reminder for trials set not to renew (SECRT-3324)."""
 
@@ -3316,6 +3351,18 @@ class Scheduler(AppService):
                 replace_existing=True,
                 max_instances=1,  # Prevent overlapping sweeps
                 seconds=config.stripe_tier_reconcile_interval_hours * 3600,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # Paid top-ups whose credits were never activated: the activation
+            # failed after the charge. Activates each once Stripe confirms it.
+            system_jobs.add_job(
+                reconcile_paid_top_ups,
+                id="reconcile_paid_top_ups",
+                trigger="interval",
+                replace_existing=True,
+                max_instances=1,
+                minutes=config.stripe_top_up_reconcile_interval_minutes,
                 jobstore=Jobstores.EXECUTION.value,
             )
 
