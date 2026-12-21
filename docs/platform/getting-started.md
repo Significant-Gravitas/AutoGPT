@@ -602,7 +602,7 @@ three things changed:
 
    The old bundled stack ran `supabase/postgres:15.8.1.049` and the new `db`
    service runs `pgvector/pgvector:pg15` — the same Postgres major, so
-   reusing the data directory as-is is plausible rather than impossible. It
+   reusing the data directory as-is plausible rather than impossible. It
    is not guaranteed: a data directory is only portable between servers on
    the same major *and* with a compatible extension set /
    `shared_preload_libraries`. The Supabase image ships extensions and roles
