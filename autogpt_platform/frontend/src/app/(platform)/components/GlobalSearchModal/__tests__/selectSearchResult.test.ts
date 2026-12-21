@@ -64,7 +64,7 @@ describe("selectSearchResult", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     selectSearchResult(router, asItem({ id: "file1", type: "workspace_file" }));
     expect(openSpy).toHaveBeenCalledWith(
-      "/api/workspace/files/file1/download?teamId=",
+      "/api/workspace/files/file1/download",
       "_blank",
       "noopener,noreferrer",
     );
