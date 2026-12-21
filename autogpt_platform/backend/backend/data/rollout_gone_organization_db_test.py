@@ -1,0 +1,366 @@
+"""Release D's clean-up (migration 20261222120000_fill_rows_the_rollout_left)
+clears what names an organization that no longer exists. Erasing an account
+deleted the organizations it was the last active member of, and before this
+release what a suspended or removed member had in one stayed, its team gone:
+a workflow someone outside still uses moves, with the sub-workflow it runs, to
+its owner's personal organization and default team, its store listing's
+versions with it; the rest goes; nothing names the organization after, and
+what the owner and the outsider have elsewhere stays. On the test database,
+in a transaction rolled back."""
+
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from prisma import Prisma
+
+from backend.data.db import prisma
+from backend.data.org_migration import personal_org_tenancy
+from backend.util.json import SafeJson
+from backend.util.test import SpinTestServer
+from backend.util.testing import migration_sql, sql_statements
+
+CLEAN_UP = "20261222120000_fill_rows_the_rollout_left"
+_EXECUTOR_BLOCK = "e189baac-8c20-45a1-94a7-55177ea42565"  # AgentExecutorBlock
+# Data step 4's guards, which stand once the migrations are in: off around
+# rows only an older release wrote (a store listing release C's erasure moved
+# away from its workflow, and workspace rows), and around the clean-up, which
+# runs before them. Toggled only where they are.
+_GUARDS = """
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_trigger WHERE tgname = 'enforce_listing_version_tenancy'
+    ) THEN
+        ALTER TABLE "StoreListing" {0} TRIGGER enforce_live_tenant_owner;
+        ALTER TABLE "StoreListingVersion" {0} TRIGGER enforce_listing_version_tenancy;
+        ALTER TABLE "UserWorkspaceFile" {0} TRIGGER enforce_workspace_artifact_scope;
+        ALTER TABLE "UserWorkspaceFolder" {0} TRIGGER enforce_workspace_folder_scope;
+    END IF;
+END $$;
+"""
+
+
+class _Rollback(Exception):
+    pass
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_clean_up_clears_what_names_an_organization_that_is_gone(
+    server: SpinTestServer,
+):
+    member, outsider = str(uuid4()), str(uuid4())
+    for user_id in (member, outsider):
+        await prisma.user.create(
+            data={"id": user_id, "email": f"{user_id}@example.invalid", "name": "G"}
+        )
+    home, home_team = await personal_org_tenancy(member)
+    elsewhere, elsewhere_team = await personal_org_tenancy(outsider)
+    try:
+        with pytest.raises(_Rollback):
+            async with prisma.tx(timeout=timedelta(seconds=120)) as tx:
+                gone = await tx.organization.create(
+                    data={"name": "Gone", "slug": f"gone-{uuid4()}"}
+                )
+                await tx.orgmember.create(
+                    data={"orgId": gone.id, "userId": member, "status": "ACTIVE"}
+                )
+                kept, used, sub = await _member_work(
+                    tx,
+                    member,
+                    gone.id,
+                    (home, home_team),
+                    outsider,
+                    (elsewhere, elsewhere_team),
+                )
+                deleted = await _member_part(tx, member, gone.id, used)
+                # As an erasure before this release left it: the organization
+                # and its teams deleted, the member's rows still naming it.
+                await tx.organization.delete(where={"id": gone.id})
+
+                await tx.execute_raw(_GUARDS.format("DISABLE"))
+                for _ in range(2):
+                    for statement in sql_statements(migration_sql(CLEAN_UP)):
+                        await tx.execute_raw(statement)
+                await tx.execute_raw(_GUARDS.format("ENABLE"))
+
+                moved = await tx.agentgraph.find_many(
+                    where={"id": {"in": [used, sub]}}, order={"version": "asc"}
+                )
+                assert sorted((g.id, g.version) for g in moved) == sorted(
+                    [(used, 1), (used, 2), (sub, 1)]
+                )
+                assert {(g.userId, g.organizationId, g.teamId) for g in moved} == {
+                    (member, home, home_team)
+                }
+                versions = await tx.storelistingversion.find_many(
+                    where={"agentGraphId": used}
+                )
+                assert [(v.organizationId, v.teamId) for v in versions] == [
+                    (home, home_team)
+                ]
+                assert await tx.libraryagent.count(
+                    where={"agentGraphId": used, "userId": outsider}
+                )
+                assert await tx.agentgraph.count(where={"id": kept}) == 1
+                for table, row_id in deleted:
+                    assert not await tx.query_raw(
+                        f'SELECT 1 FROM "{table}" WHERE "id" = $1', row_id
+                    ), table
+                assert await _naming(tx, gone.id) == {}
+                raise _Rollback
+    finally:
+        await prisma.user.delete_many(where={"id": {"in": [member, outsider]}})
+        await prisma.organization.delete_many(where={"id": {"in": [home, elsewhere]}})
+
+
+async def _member_work(
+    tx: Prisma,
+    member: str,
+    gone_id: str,
+    home: tuple[str, str | None],
+    outsider: str,
+    elsewhere: tuple[str, str | None],
+) -> tuple[str, str, str]:
+    """A workflow of the member's at home, and two in the organization: one,
+    in two versions, that an outsider installed in their own organization and
+    the member lists from home (where release C's erasure moved the listing),
+    and the sub-workflow it runs. Returns their IDs: at home, used, sub."""
+    there = {"userId": member, "organizationId": gone_id}
+    kept = await tx.agentgraph.create(
+        data={
+            "userId": member,
+            "name": "At home",
+            "organizationId": home[0],
+            "teamId": home[1],
+        }
+    )
+    sub = await tx.agentgraph.create(data={"name": "Sub", **there})
+    used = await tx.agentgraph.create(data={"name": "Used", **there})
+    await tx.agentgraph.create(
+        data={"id": used.id, "version": 2, "name": "Used", **there}
+    )
+    await tx.agentnode.create(
+        data={
+            "agentBlockId": _EXECUTOR_BLOCK,
+            "agentGraphId": used.id,
+            "agentGraphVersion": 1,
+            "constantInput": SafeJson({"graph_id": sub.id, "graph_version": 1}),
+        }
+    )
+    await tx.libraryagent.create(
+        data={
+            "userId": outsider,
+            "agentGraphId": used.id,
+            "agentGraphVersion": 1,
+            "organizationId": elsewhere[0],
+            "teamId": elsewhere[1],
+        }
+    )
+    await tx.profile.create(
+        data={
+            "userId": member,
+            "name": "Member",
+            "username": str(uuid4()),
+            "description": "",
+            "links": [],
+        }
+    )
+    await tx.execute_raw(_GUARDS.format("DISABLE"))
+    listing = await tx.storelisting.create(
+        data={
+            "slug": str(uuid4()),
+            "agentGraphId": used.id,
+            "owningUserId": member,
+            "owningOrgId": home[0],
+        }
+    )
+    await tx.storelistingversion.create(
+        data={
+            "agentGraphId": used.id,
+            "agentGraphVersion": 1,
+            "name": "Used",
+            "subHeading": "",
+            "description": "",
+            "imageUrls": [],
+            "categories": [],
+            "storeListingId": listing.id,
+            "organizationId": listing.owningOrgId,
+            # The team it was listed from, deleted with the organization.
+            "teamId": str(uuid4()),
+        }
+    )
+    await tx.execute_raw(_GUARDS.format("ENABLE"))
+    return kept.id, used.id, sub.id
+
+
+async def _member_part(
+    tx: Prisma, member: str, gone_id: str, used: str
+) -> list[tuple[str, str]]:
+    """The rest of the member's part there, each row's table and ID: their
+    unused workflow, their library entries in a folder, a preset with saved
+    inputs, runs, a chat and its search entry, a webhook, an expert, an
+    expert pod, workspace files in a folder, a learned skill, a skill listing,
+    an API key and a notification batch with its event."""
+    there = {"userId": member, "organizationId": gone_id}
+    unused = await tx.agentgraph.create(data={"name": "Unused", **there})
+    folder = await tx.libraryfolder.create(data={"name": "Folder", **there})
+    entries = [
+        await tx.libraryagent.create(
+            data={
+                "agentGraphId": graph_id,
+                "agentGraphVersion": 1,
+                "isCreatedByUser": True,
+                "folderId": folder.id,
+                **there,
+            }
+        )
+        for graph_id in (used, unused.id)
+    ]
+    preset = await tx.agentpreset.create(
+        data={
+            "name": "Preset",
+            "description": "",
+            "agentGraphId": unused.id,
+            "agentGraphVersion": 1,
+            **there,
+        }
+    )
+    saved = await tx.agentnodeexecutioninputoutput.create(
+        data={"name": "topic", "agentPresetId": preset.id}
+    )
+    runs = [
+        await tx.agentgraphexecution.create(
+            data={"agentGraphId": graph_id, "agentGraphVersion": 1, **there}
+        )
+        for graph_id in (used, unused.id)
+    ]
+    chat = await tx.chatsession.create(data={"title": "Chat", **there})
+    await tx.execute_raw(
+        'INSERT INTO "UnifiedContentEmbedding" ("id", "contentType", "contentId", '
+        '"userId", "embedding", "searchableText", "updatedAt") '
+        "VALUES ($1, 'CHAT_SESSION', $2, $3, "
+        "array_fill(0::real, ARRAY[1536])::vector, 'Chat', now())",
+        str(uuid4()),
+        chat.id,
+        member,
+    )
+    embedding = await tx.query_raw(
+        'SELECT "id" FROM "UnifiedContentEmbedding" WHERE "contentId" = $1', chat.id
+    )
+    webhook = await tx.integrationwebhook.create(
+        data={
+            "provider": "github",
+            "credentialsId": str(uuid4()),
+            "webhookType": "repo",
+            "resource": "owner/repo",
+            "events": ["created"],
+            "config": SafeJson({}),
+            "secret": uuid4().hex,
+            "providerWebhookId": uuid4().hex,
+            **there,
+        }
+    )
+    expert = await tx.expert.create(
+        data={
+            "ownerUserId": member,
+            "organizationId": gone_id,
+            "name": "Helper",
+            "role": "Helper",
+            "identity": "Private",
+        }
+    )
+    pod = await tx.expertpod.create(data={"name": "Pod", **there})
+    workspace = await tx.userworkspace.create(data={"userId": member})
+    scope = {
+        "organizationId": gone_id,
+        "scopeResolved": True,
+        "scopeKey": f"{gone_id}:__org__",
+    }
+    await tx.execute_raw(_GUARDS.format("DISABLE"))
+    files_folder = await tx.userworkspacefolder.create(
+        data={"workspaceId": workspace.id, "name": "Docs", **scope}
+    )
+    file = await tx.userworkspacefile.create(
+        data={
+            "workspaceId": workspace.id,
+            "name": "a.txt",
+            "path": "/Docs/a.txt",
+            "storagePath": f"local://test/{uuid4()}",
+            "mimeType": "text/plain",
+            "sizeBytes": 1,
+            "folderId": files_folder.id,
+            **scope,
+        }
+    )
+    await tx.execute_raw(_GUARDS.format("ENABLE"))
+    skill = await tx.skillhead.create(
+        data={
+            "userId": member,
+            "organizationId": gone_id,
+            "ownerKey": f"org:{gone_id}:{member}",
+            "skillName": "weekly",
+        }
+    )
+    skill_listing = await tx.skilllisting.create(
+        data={"slug": str(uuid4()), "owningUserId": member, "organizationId": gone_id}
+    )
+    key = await tx.apikey.create(
+        data={
+            "name": "Key",
+            "head": "agpt",
+            "tail": "1234",
+            "hash": uuid4().hex,
+            "permissions": [],
+            **there,
+        }
+    )
+    batch = await tx.usernotificationbatch.create(data={"type": "ALERT", **there})
+    event = await tx.notificationevent.create(
+        data={
+            "type": "ALERT",
+            "data": SafeJson({}),
+            "userNotificationBatchId": batch.id,
+        }
+    )
+    return [
+        ("AgentGraph", unused.id),
+        ("LibraryFolder", folder.id),
+        *(("LibraryAgent", entry.id) for entry in entries),
+        ("AgentPreset", preset.id),
+        ("AgentNodeExecutionInputOutput", saved.id),
+        *(("AgentGraphExecution", run.id) for run in runs),
+        ("ChatSession", chat.id),
+        ("UnifiedContentEmbedding", embedding[0]["id"]),
+        ("IntegrationWebhook", webhook.id),
+        ("Expert", expert.id),
+        ("ExpertPod", pod.id),
+        ("UserWorkspaceFolder", files_folder.id),
+        ("UserWorkspaceFile", file.id),
+        ("SkillHead", skill.id),
+        ("SkillListing", skill_listing.id),
+        ("APIKey", key.id),
+        ("UserNotificationBatch", batch.id),
+        ("NotificationEvent", event.id),
+    ]
+
+
+async def _naming(tx: Prisma, organization_id: str) -> dict[str, int]:
+    """Every table's rows that still name *organization_id*, by table."""
+    columns = await tx.query_raw(
+        "SELECT c.table_name, c.column_name FROM information_schema.columns c "
+        "JOIN information_schema.tables t ON t.table_schema = c.table_schema "
+        "AND t.table_name = c.table_name AND t.table_type = 'BASE TABLE' "
+        "WHERE c.table_schema = current_schema() "
+        "AND c.column_name IN ('organizationId', 'owningOrgId', 'orgId')"
+    )
+    found = {}
+    for column in columns:
+        rows = await tx.query_raw(
+            f'SELECT count(*)::int AS n FROM "{column["table_name"]}" '
+            f'WHERE "{column["column_name"]}" = $1',
+            organization_id,
+        )
+        if rows[0]["n"]:
+            found[column["table_name"]] = rows[0]["n"]
+    return found

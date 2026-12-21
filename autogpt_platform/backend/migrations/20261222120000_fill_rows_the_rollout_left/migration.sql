@@ -7,9 +7,10 @@
 -- personal_routine_organization for routines), except where the owner had no
 -- personal organization yet. Those are filled here if they can be now.
 --
--- Every statement touches only rows still empty (or a memory row still
--- missing), so the file can run again and leaves every row this release's
--- code wrote as it is.
+-- Every fill touches only rows still empty (or a memory row still missing),
+-- and the last part only rows whose organization no longer exists, so the
+-- file can run again and leaves every row this release's code wrote as it
+-- is.
 --
 -- It runs first: data step 4's workspace guard
 -- (20261222120202_tenancy_guards) makes a workspace row's scope immutable,
@@ -304,3 +305,253 @@ UPDATE "LibraryAgent"
 SET "scopeKey" = COALESCE("organizationId", '__personal__')
     || ':' || COALESCE("teamId", '__org__')
 WHERE "scopeKey" IS NULL;
+
+-- Rows whose organization is gone. Erasing an account deletes the
+-- organizations it was the last active member of, and until this release
+-- what a suspended or removed member still had in one stayed: it names an
+-- organization that no longer exists, and its team, deleted with it, is
+-- NULL. Erasure now clears that part first
+-- (backend/data/account_erasure/other_members.py). What an earlier erasure
+-- left goes here by the same rule, as removing the member would take it: a
+-- workflow someone outside still uses is kept, and the rest is deleted, in
+-- an order the foreign keys accept. The stored contents of the deleted
+-- workspace files and the memory graphs are not in this database. The
+-- scheduler deletes a schedule whose workflow is gone the next time it fires.
+--
+-- A kept workflow moves, every version, to its owner's personal organization
+-- and that organization's default team, where release C's erasure put the
+-- same member's store listings. Erasure gives such a workflow to the deleted
+-- user's account instead, but that account's organization is made by the
+-- code on its first use, not here. One whose owner has no personal
+-- organization, or that names no person, stays; the release's SQL counts
+-- them.
+
+DROP TABLE IF EXISTS pg_temp.gone_organization;
+CREATE TEMP TABLE gone_organization ("id" TEXT PRIMARY KEY) ON COMMIT DROP;
+
+-- Every table whose organization column has no foreign key: the others went
+-- with the organization.
+INSERT INTO gone_organization
+SELECT ids."id" FROM (
+    SELECT DISTINCT "organizationId" AS "id" FROM "AgentGraph"
+    UNION SELECT DISTINCT "organizationId" FROM "LibraryAgent"
+    UNION SELECT DISTINCT "organizationId" FROM "LibraryFolder"
+    UNION SELECT DISTINCT "organizationId" FROM "AgentPreset"
+    UNION SELECT DISTINCT "organizationId" FROM "AgentGraphExecution"
+    UNION SELECT DISTINCT "organizationId" FROM "ChatSession"
+    UNION SELECT DISTINCT "organizationId" FROM "IntegrationWebhook"
+    UNION SELECT DISTINCT "organizationId" FROM "Expert"
+    UNION SELECT DISTINCT "organizationId" FROM "ExpertPod"
+    UNION SELECT DISTINCT "organizationId" FROM "UserWorkspaceFile"
+    UNION SELECT DISTINCT "organizationId" FROM "UserWorkspaceFolder"
+    UNION SELECT DISTINCT "organizationId" FROM "PendingHumanReview"
+    UNION SELECT DISTINCT "organizationId" FROM "AlertCondition"
+    UNION SELECT DISTINCT "organizationId" FROM "BuilderSearchHistory"
+    UNION SELECT DISTINCT "organizationId" FROM "ActivityEvent"
+    UNION SELECT DISTINCT "organizationId" FROM "UserNotificationBatch"
+    UNION SELECT DISTINCT "organizationId" FROM "APIKey"
+    UNION SELECT DISTINCT "organizationId" FROM "OAuthApplication"
+    UNION SELECT DISTINCT "organizationId" FROM "SkillHead"
+    UNION SELECT DISTINCT "organizationId" FROM "SkillVersion"
+    UNION SELECT DISTINCT "organizationId" FROM "SkillLearningSource"
+    UNION SELECT DISTINCT "organizationId" FROM "SkillLearningReview"
+    UNION SELECT DISTINCT "organizationId" FROM "SkillSuppression"
+    UNION SELECT DISTINCT "organizationId" FROM "SkillUseEvent"
+    UNION SELECT DISTINCT "organizationId" FROM "SkillListing"
+    UNION SELECT DISTINCT "organizationId" FROM "SkillListingVersion"
+    UNION SELECT DISTINCT "organizationId" FROM "StoreListingVersion"
+) ids
+WHERE ids."id" IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM "Organization" o WHERE o."id" = ids."id");
+
+-- The workflows there that someone outside still uses, as erasure finds them
+-- (backend/data/account_erasure/shared_agents.py,
+-- _LEAVING_MEMBER_GRAPHS_OTHERS_USE): a library entry, preset or run in an
+-- organization that exists, a store listing of any owner, an expert's or a
+-- grant's use; and the sub-workflows they run (AgentExecutorBlock) that are
+-- there too.
+DROP TABLE IF EXISTS pg_temp.gone_workflow_in_use;
+CREATE TEMP TABLE gone_workflow_in_use ("id" TEXT PRIMARY KEY) ON COMMIT DROP;
+
+INSERT INTO gone_workflow_in_use
+WITH RECURSIVE in_use ("id") AS (
+    SELECT DISTINCT g."id"
+    FROM "AgentGraph" g
+    WHERE g."organizationId" IN (SELECT "id" FROM gone_organization)
+      AND (
+          EXISTS (
+              SELECT 1 FROM "LibraryAgent" la
+              WHERE la."agentGraphId" = g."id"
+                AND la."organizationId" NOT IN (SELECT "id" FROM gone_organization)
+          )
+          OR EXISTS (
+              SELECT 1 FROM "AgentPreset" p
+              WHERE p."agentGraphId" = g."id"
+                AND p."organizationId" NOT IN (SELECT "id" FROM gone_organization)
+          )
+          OR EXISTS (
+              SELECT 1 FROM "AgentGraphExecution" e
+              WHERE e."agentGraphId" = g."id"
+                AND e."organizationId" NOT IN (SELECT "id" FROM gone_organization)
+          )
+          OR EXISTS (
+              SELECT 1 FROM "StoreListingVersion" v WHERE v."agentGraphId" = g."id"
+          )
+          OR EXISTS (
+              SELECT 1 FROM "AgentGraphGrant" gr WHERE gr."agentGraphId" = g."id"
+          )
+      )
+    UNION
+    SELECT sub."id"
+    FROM in_use s
+    JOIN "AgentNode" n
+      ON n."agentGraphId" = s."id"
+     AND n."agentBlockId" = 'e189baac-8c20-45a1-94a7-55177ea42565'
+    JOIN "AgentGraph" sub
+      ON sub."id" = n."constantInput"->>'graph_id'
+     AND sub."organizationId" IN (SELECT "id" FROM gone_organization)
+)
+SELECT "id" FROM in_use;
+
+UPDATE "AgentGraph" g
+SET "organizationId" = home."orgId", "teamId" = home."teamId"
+FROM (
+    SELECT DISTINCT ON (m."userId") m."userId", m."orgId",
+           (SELECT t."id" FROM "Team" t
+            WHERE t."orgId" = m."orgId" AND t."isDefault" AND t."archivedAt" IS NULL
+            ORDER BY t."createdAt", t."id"
+            LIMIT 1) AS "teamId"
+    FROM "OrgMember" m JOIN "Organization" o ON o."id" = m."orgId"
+    WHERE m."isOwner" AND o."isPersonal" AND o."deletedAt" IS NULL
+      AND m."userId" IN (
+          SELECT "userId" FROM "AgentGraph"
+          WHERE "id" IN (SELECT "id" FROM gone_workflow_in_use)
+      )
+    ORDER BY m."userId", m."createdAt", m."id"
+) home
+WHERE g."userId" = home."userId"
+  AND g."id" IN (SELECT "id" FROM gone_workflow_in_use)
+  AND g."organizationId" IN (SELECT "id" FROM gone_organization);
+
+-- A store listing version sits where its workflow does
+-- (enforce_store_listing_version_tenancy).
+UPDATE "StoreListingVersion" v
+SET "organizationId" = g."organizationId", "teamId" = g."teamId"
+FROM "AgentGraph" g
+WHERE g."id" = v."agentGraphId" AND g."version" = v."agentGraphVersion"
+  AND (v."organizationId" IN (SELECT "id" FROM gone_organization)
+       OR v."agentGraphId" IN (SELECT "id" FROM gone_workflow_in_use))
+  AND g."organizationId" NOT IN (SELECT "id" FROM gone_organization)
+  AND (v."organizationId", v."teamId")
+      IS DISTINCT FROM (g."organizationId", g."teamId");
+
+-- The rest, in the order removing a member deletes it
+-- (backend/data/account_erasure/org_segment.py, _ROWS). Learned skills:
+-- reviews go with their sources, versions with their heads.
+DELETE FROM "SkillLearningSource"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "SkillHead"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "SkillSuppression"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "SkillUseEvent"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- A review or version whose source or head lives on takes its organization.
+UPDATE "SkillLearningReview" r SET "organizationId" = s."organizationId"
+FROM "SkillLearningSource" s
+WHERE s."id" = r."sourceId"
+  AND r."organizationId" IN (SELECT "id" FROM gone_organization);
+UPDATE "SkillVersion" v SET "organizationId" = h."organizationId"
+FROM "SkillHead" h
+WHERE h."id" = v."headId"
+  AND v."organizationId" IN (SELECT "id" FROM gone_organization);
+
+-- Search entries of what goes below, while they can still be found.
+DELETE FROM "UnifiedContentEmbedding"
+WHERE "contentType" = 'CHAT_SESSION' AND "contentId" IN (
+    SELECT "id" FROM "ChatSession"
+    WHERE "organizationId" IN (SELECT "id" FROM gone_organization)
+);
+DELETE FROM "UnifiedContentEmbedding"
+WHERE "contentType" = 'WORKSPACE_FILE' AND "contentId" IN (
+    SELECT "id" FROM "UserWorkspaceFile"
+    WHERE "organizationId" IN (SELECT "id" FROM gone_organization)
+);
+DELETE FROM "UnifiedContentEmbedding"
+WHERE "contentType" = 'LIBRARY_AGENT' AND "contentId" IN (
+    SELECT "id" FROM "LibraryAgent"
+    WHERE "organizationId" IN (SELECT "id" FROM gone_organization)
+);
+
+-- Messages, participants, shared files and links go with their chat.
+DELETE FROM "ChatSession"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+
+-- Library entries, presets and grants hold a workflow (ON DELETE RESTRICT),
+-- so they go before it; an entry elsewhere filed in a folder that goes
+-- leaves it (LibraryAgent_folderId_fkey is RESTRICT too).
+UPDATE "LibraryAgent" SET "folderId" = NULL
+WHERE "folderId" IN (
+    SELECT "id" FROM "LibraryFolder"
+    WHERE "organizationId" IN (SELECT "id" FROM gone_organization)
+)
+  AND "organizationId" NOT IN (SELECT "id" FROM gone_organization);
+DELETE FROM "LibraryAgent"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- A preset's saved inputs would outlive it (ON DELETE SET NULL).
+DELETE FROM "AgentNodeExecutionInputOutput"
+WHERE "agentPresetId" IN (
+    SELECT "id" FROM "AgentPreset"
+    WHERE "organizationId" IN (SELECT "id" FROM gone_organization)
+);
+DELETE FROM "AgentPreset"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "NotificationEvent"
+WHERE "userNotificationBatchId" IN (
+    SELECT "id" FROM "UserNotificationBatch"
+    WHERE "organizationId" IN (SELECT "id" FROM gone_organization)
+);
+DELETE FROM "UserNotificationBatch"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "IntegrationWebhook"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- Node runs, shared run files and links go with their run.
+DELETE FROM "AgentGraphExecution"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- Nodes go with their workflow; one in use stays (above).
+DELETE FROM "AgentGraph"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization)
+  AND "id" NOT IN (SELECT "id" FROM gone_workflow_in_use);
+DELETE FROM "LibraryFolder"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- An expert's routines, skill listings and credentials go with it.
+DELETE FROM "Expert"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "ExpertPod"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- Shared chat and run files go with their file.
+DELETE FROM "UserWorkspaceFile"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "UserWorkspaceFolder"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "PendingHumanReview"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "AlertCondition"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "BuilderSearchHistory"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "ActivityEvent"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- Versions, their files and the experts' installs go with the listing.
+DELETE FROM "SkillListing"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+-- A version of a listing that lives on takes the listing's organization.
+UPDATE "SkillListingVersion" v SET "organizationId" = s."organizationId"
+FROM "SkillListing" s
+WHERE s."id" = v."skillListingId"
+  AND v."organizationId" IN (SELECT "id" FROM gone_organization);
+-- Their tokens and codes go with the app.
+DELETE FROM "OAuthApplication"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);
+DELETE FROM "APIKey"
+WHERE "organizationId" IN (SELECT "id" FROM gone_organization);

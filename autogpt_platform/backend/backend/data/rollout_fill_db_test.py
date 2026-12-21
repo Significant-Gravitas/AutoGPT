@@ -253,3 +253,47 @@ async def test_the_clean_up_gives_rows_without_an_organization_the_owners(
         # The user first: their memory row refuses their organization's delete.
         await prisma.user.delete_many(where={"id": user_id})
         await prisma.organization.delete_many(where={"id": personal})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_saved_in_a_team_organization_survives_the_clean_up(
+    server: SpinTestServer,
+):
+    """Release C saves a routine with no expert in the team organization a
+    request names, and once a routine has an organization its trigger
+    (personal_routine_organization) refuses any change to it. The clean-up
+    fills only routines without one: it runs through and leaves this one as
+    it was."""
+    user_id = str(uuid4())
+    await prisma.user.create(
+        data={"id": user_id, "email": f"{user_id}@example.invalid", "name": "T"}
+    )
+    personal, _ = await personal_org_tenancy(user_id)
+    try:
+        with pytest.raises(_Rollback):
+            async with prisma.tx(timeout=timedelta(seconds=120)) as tx:
+                company = await tx.organization.create(
+                    data={"name": "Routines", "slug": f"routines-{uuid4()}"}
+                )
+                await tx.orgmember.create(
+                    data={"orgId": company.id, "userId": user_id, "status": "ACTIVE"}
+                )
+                routine = await tx.expertroutine.create(
+                    data={
+                        "userId": user_id,
+                        "organizationId": company.id,
+                        "title": "Weekly",
+                        "prompt": "Sum up the week",
+                    }
+                )
+
+                await _clean_up_twice(tx)
+
+                after = await tx.expertroutine.find_unique_or_raise(
+                    where={"id": routine.id}
+                )
+                assert after.model_dump() == routine.model_dump()
+                raise _Rollback
+    finally:
+        await prisma.user.delete_many(where={"id": user_id})
+        await prisma.organization.delete_many(where={"id": personal})
