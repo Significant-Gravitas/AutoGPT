@@ -4,8 +4,8 @@ import autogpt_libs.auth as autogpt_auth_lib
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, status
 
 from backend.api.features.experts import experts_db
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data import graph as graph_db
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import ExecutionTrigger, GraphExecutionMeta
 from backend.data.model import CredentialsMetaInput
 from backend.data.tenancy import require_role_where_resource_lives

@@ -1119,6 +1119,28 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="google/gemini-helium",
+                display_name="Gemini Helium",
+                provider="open_router",
+                creator="google",
+                context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=65536,
+                price_tier=2,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Live OpenRouter listing 2026-12-18, Google's successor to
+                # Gemini 4 Hydrogen: $1.50/$7.50 per Mtok, cache read $0.075/1M.
+                cost=CatalogModelCost(
+                    run_credits=4,
+                    input_credits_per_1m=225.0,
+                    output_credits_per_1m=1125.0,
+                    cache_read_credits_per_1m=11.25,
+                ),
+            ),
+            CatalogModel(
                 slug="google/gemini-4-carbon",
                 display_name="Gemini 4 Carbon",
                 provider="open_router",
@@ -1288,6 +1310,28 @@ def _build_catalog() -> CatalogPayload:
                     input_credits_per_1m=15.0,
                     output_credits_per_1m=30.0,
                     cache_read_credits_per_1m=0.3,
+                ),
+            ),
+            CatalogModel(
+                slug="meta/muse-glimmer-1.5",
+                display_name="Muse Glimmer 1.5",
+                provider="open_router",
+                creator="meta",
+                context_window=1048576,
+                supports_image_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Meta's 30B open-weight model. Live OpenRouter listing
+                # 2026-12-19 (DeepInfra and Inworld agree): $0.30/$1.20 per
+                # Mtok, cache read $0.04/1M.
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=45.0,
+                    output_credits_per_1m=180.0,
+                    cache_read_credits_per_1m=6.0,
                 ),
             ),
             CatalogModel(

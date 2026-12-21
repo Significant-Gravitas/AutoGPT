@@ -197,7 +197,7 @@ async def test_a_committed_rename_invalidates_after_failure(error):
         assert await _names() == ["brief"]
         with pytest.raises(type(error)):
             await routes.rename_workspace_file_route(
-                USER, "file-1", routes.RenameFileRequest(name="notes.md")
+                USER, "org-1", "file-1", routes.RenameFileRequest(name="notes.md")
             )
         assert await _names() == []
 

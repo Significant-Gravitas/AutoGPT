@@ -1,0 +1,13 @@
+-- CreateIndex
+-- The inactive top-ups the paid top-up reconciliation job looks at
+-- (backend/data/top_up_candidates.py, users_newest_first): every run, every
+-- 15 minutes by default, finds them by type, activity and creation time,
+-- across all users. Without this index that query reads the whole ledger;
+-- with it, only the inactive top-ups. Partial, so only those rows are
+-- indexed, and the query's "type" and "isActive" conditions are written as
+-- literals so that a generic plan can still prove this index's condition.
+-- schema.prisma can't declare a partial index; this one is named in a comment
+-- on CreditTransaction there.
+-- CONCURRENTLY and alone in its file, as 20261218120300 explains, which also
+-- says how to recover from an interrupted build.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "CreditTransaction_inactive_top_up_createdAt_idx" ON "CreditTransaction"("createdAt") WHERE "type" = 'TOP_UP' AND "isActive" = false;

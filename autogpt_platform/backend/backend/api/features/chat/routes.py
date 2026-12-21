@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.chat.local_create_lock import client_named_local_create
 from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
@@ -153,15 +154,9 @@ from backend.copilot.rate_limit import (
     RateLimitExceeded,
     RateLimitUnavailable,
     acquire_reset_lock,
-    check_rate_limit,
-    enforce_payment_paywall,
     get_daily_reset_count,
-    get_global_rate_limits,
-    get_usage_status,
     increment_daily_reset_count,
-    is_user_paywalled,
     release_reset_lock,
-    reset_daily_usage,
 )
 from backend.copilot.reply_timing import is_answer_text, is_model_output
 from backend.copilot.response_model import (
@@ -249,6 +244,13 @@ from backend.copilot.transports import (
 from backend.copilot.trial_reads import sharing_trial_reads
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import background_task_db
+from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
+from backend.data.entitlement_limits import (
+    check_rate_limit,
+    get_global_rate_limits,
+    get_usage_status,
+    reset_daily_usage,
+)
 from backend.data.redis_client import get_redis_async
 from backend.data.understanding import get_business_understanding
 from backend.data.workspace import build_files_block
@@ -1446,8 +1448,13 @@ async def create_session(
         raise route
     llm_auth_provider, llm_credential_id = route
 
-    if llm_auth_provider == "platform":
-        await enforce_payment_paywall(user_id)
+    await admit_chat_turn(
+        user_id,
+        None,
+        route=llm_auth_provider,
+        action="start chats",
+        expert=expert is not None,
+    )
 
     logger.info(
         f"Creating session with user_id: "
@@ -2665,9 +2672,14 @@ async def stream_chat_post(
         )
 
         is_platform_route = session.metadata.llm_auth_provider == "platform"
-        if is_platform_route and interview_plan is None:
-            await enforce_payment_paywall(user_id)
-        elif session.metadata.llm_auth_provider == "codex":
+        await admit_chat_turn(
+            user_id,
+            None,
+            route=session.metadata.llm_auth_provider,
+            action="send messages",
+            interview=interview_plan is not None,
+        )
+        if session.metadata.llm_auth_provider == "codex":
             await enforce_codex_access_http(user_id)
 
         if request.is_user_message:
@@ -3227,7 +3239,8 @@ async def queue_pending_message(
 ):
     """Queue a follow-up message while the session has an active turn."""
     session = await _validate_and_get_writable_session(session_id, user_id)
-    if is_onboarding_interview(session):
+    interview = is_onboarding_interview(session)
+    if interview:
         await admit_onboarding_interview_turn(
             session,
             user_id,
@@ -3235,9 +3248,14 @@ async def queue_pending_message(
         )
         # An interview's turns carry no page context.
         request = request.model_copy(update={"context": None})
-    elif session.metadata.llm_auth_provider == "platform":
-        await enforce_payment_paywall(user_id)
-    elif session.metadata.llm_auth_provider == "codex":
+    await admit_chat_turn(
+        user_id,
+        None,
+        route=session.metadata.llm_auth_provider,
+        action="send messages",
+        interview=interview,
+    )
+    if not interview and session.metadata.llm_auth_provider == "codex":
         await enforce_codex_access_http(user_id)
     client_message_id = (
         scoped_client_message_id(user_id, session_id, request.message_id)

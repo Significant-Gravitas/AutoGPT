@@ -47,12 +47,11 @@ async def test_an_event_takes_its_chats_org_or_else_the_personal_one(user_id):
     chat = await prisma.chatsession.create(
         data={"userId": user_id, "organizationId": shared.id}
     )
-    chat_without_org = await prisma.chatsession.create(data={"userId": user_id})
     files = await _agent_files(
         user_id,
         {
             "made in a chat": f"/sessions/{chat.id}/report.md",
-            "made in a chat with no org": f"/sessions/{chat_without_org.id}/notes.md",
+            "made in a chat since deleted": f"/sessions/{uuid.uuid4()}/notes.md",
             "made in no chat": "/reports/weekly.md",
         },
     )
@@ -63,7 +62,7 @@ async def test_an_event_takes_its_chats_org_or_else_the_personal_one(user_id):
     events = await prisma.activityevent.find_many(where={"userId": user_id})
     assert {event.title: event.organizationId for event in events} == {
         "made in a chat": shared.id,
-        "made in a chat with no org": personal_org_id,
+        "made in a chat since deleted": personal_org_id,
         "made in no chat": personal_org_id,
     }
 

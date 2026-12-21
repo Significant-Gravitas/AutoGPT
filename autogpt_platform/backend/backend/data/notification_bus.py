@@ -8,6 +8,7 @@ from typing import AsyncGenerator
 from pydantic import BaseModel, field_serializer
 
 from backend.api.model import NotificationPayload
+from backend.data.db_accessors import expert_notifications_db
 from backend.data.event_bus import AsyncRedisEventBus
 from backend.data.push_sender import send_push_for_user
 from backend.notifications.push.live_activity_push import finish_live_activities
@@ -37,9 +38,20 @@ class NotificationEvent(BaseModel):
 async def _safe_send_push(user_id: str, payload: NotificationPayload) -> None:
     """Deliver web push for a notification, swallowing errors."""
     try:
+        if await _from_muted_expert(user_id, payload):
+            return
         await send_push_for_user(user_id, payload)
     except Exception:
         logger.exception("Failed to send web push for user %s", user_id)
+
+
+async def _from_muted_expert(user_id: str, payload: NotificationPayload) -> bool:
+    """Whether a finished chat is with an expert the user turned off."""
+    data = payload.model_dump()
+    session_id = data.get("session_id")
+    if data.get("type") != "copilot_completion" or not isinstance(session_id, str):
+        return False
+    return await expert_notifications_db().is_chat_muted(user_id, session_id)
 
 
 def _hold(task: asyncio.Task) -> None:

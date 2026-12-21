@@ -4,6 +4,7 @@ import { BlockMenu } from "./NewBlockMenu/BlockMenu/BlockMenu";
 import { Separator } from "@/components/atoms/Separator/Separator";
 import { NewSaveControl } from "./NewSaveControl/NewSaveControl";
 import { GraphSearchMenu } from "./NewSearchGraph/GraphMenu/GraphMenu";
+import { OpenWorkflowMenu } from "./OpenWorkflowMenu/OpenWorkflowMenu";
 import { UndoRedoButtons } from "./UndoRedoButtons";
 import { useGraphSearchShortcut } from "./useGraphSearchShortcut";
 
@@ -28,6 +29,8 @@ export const NewControlPanel = memo(function NewControlPanel({
         ) : (
           <>
             <BlockMenu />
+            <Separator />
+            <OpenWorkflowMenu />
             <Separator />
             <GraphSearchMenu />
             <Separator />

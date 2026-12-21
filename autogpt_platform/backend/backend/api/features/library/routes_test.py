@@ -11,7 +11,7 @@ from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from pytest_snapshot.plugin import Snapshot
 
 from backend.api.rest_api import app as rest_app
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import GraphExecutionMeta
 from backend.data.onboarding_steps import OnboardingStep
 from backend.util.exceptions import MissingConfigError, NotAuthorizedError

@@ -9,7 +9,7 @@ from autogpt_libs.auth.dependencies import (
 )
 from autogpt_libs.auth.models import RequestContext
 
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.integrations.providers import ProviderName
 from backend.util.models import MAX_PAGE, Pagination
 

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
 from backend.api.features.workspace.routes import router
@@ -17,6 +18,7 @@ def client(mock_jwt_user):
     app = fastapi.FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     return fastapi.testclient.TestClient(app)
 
 

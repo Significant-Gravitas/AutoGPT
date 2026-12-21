@@ -1,5 +1,6 @@
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 
+import { clearAllDrafts } from "@/features/chat/drafts";
 import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
 import { clearShortcutExperts } from "@/features/shortcuts/shortcutExperts";
 import { endTaskActivities } from "@/features/taskActivity/taskActivity";
@@ -85,6 +86,7 @@ async function clearSession() {
   void queryPersister.removeClient();
   clearSharedFiles();
   clearShortcutExperts();
+  clearAllDrafts();
   releaseHeldPrompt();
   clearDeliveredNotifications();
   endTaskActivities();

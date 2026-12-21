@@ -6,7 +6,7 @@ from typing import Any
 from prisma.enums import APIKeyPermission
 
 from backend.copilot.model import ChatSession
-from backend.copilot.rate_limit import get_user_tier
+from backend.data.entitlement import get_user_tier
 from backend.util.platform_payment import is_platform_payment_enabled
 
 from .base import BaseTool
