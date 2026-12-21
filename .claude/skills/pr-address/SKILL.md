@@ -130,7 +130,7 @@ Only after this loop completes (all pages fetched, count confirmed) should you b
 ### 2. Top-level reviews — REST (MUST paginate)
 
 ```bash
-gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate
+gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate --jq '[.[] | {id, user: .user.login, state, submitted_at, body}]'
 ```
 
 > **Already REST — unaffected by GraphQL rate limits or outages. Continue polling reviews normally even when GraphQL is exhausted.**
@@ -139,7 +139,7 @@ gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate
 
 Review records are classified as actionable or non-actionable before counting an address pass:
 - **Overall state**: look for `CHANGES_REQUESTED` or `APPROVED` reviews.
-- Actionable when `state == CHANGES_REQUESTED` or the body asks for a concrete code change, test, or evidence. Generic bot summaries, completion notices, and empty resolution events are non-actionable. Read inline threads separately because they are the canonical source for inline findings.
+- Actionable when the review state is CHANGES_REQUESTED or the full body requests any concrete change, including PR-description, documentation, testing, or evidence updates, or raises a technical correctness concern. Generic bot summaries, completion notices, and empty resolution events are non-actionable. Inline threads remain the canonical source for inline findings.
 
 **Where each reviewer posts:**
 - `autogpt-pr-reviewer[bot]` — posts detailed structured reviews ("Blockers", "Should Fix", "Nice to Have") as **top-level reviews**. Not present on every PR. Address ALL items.
@@ -161,7 +161,7 @@ Mostly contains bot summaries, CI/conflict detection, and author updates. Classi
 
 ## Address-pass budget
 
-Parse max_address_passes before the first snapshot. If omitted, use _MAX_ADDRESS_PASSES = 10. If supplied, require type(max_address_passes) is int and max_address_passes >= 1. Reject booleans and fractional values as invalid input before any GitHub write.
+Parse max_address_passes before the first snapshot. If omitted, use _MAX_ADDRESS_PASSES = 10. If supplied, require type(max_address_passes) is int and max_address_passes >= 1. Reject booleans and fractional values before any GitHub write.
 
 For every valid return to an orchestrator, include the same fields: address_passes_used (integer), actionable_work_remains (Boolean), budget_exhausted (Boolean), and ci_summary. A completed return has actionable_work_remains=false and budget_exhausted=false. A capped return has actionable_work_remains=true and budget_exhausted=true. Never omit budget_exhausted from a valid return.
 
@@ -297,7 +297,7 @@ After pushing, poll for **both** CI status and new comments in a single loop. Do
 ```bash
 gh pr checks {N} --repo Significant-Gravitas/AutoGPT --json bucket,name,link
 ```
-   Parse the results: if every check has `bucket` of `"pass"` or `"skipping"`, CI is green. If any has `"fail"`, CI has failed. Otherwise CI is still pending.
+   Parse the results: pass/skipping are green. fail/cancel are terminal failures. Pending is still running; neutral is non-blocking only if repository branch protection treats it as satisfied.
 
 2. Check for merge conflicts:
 ```bash
@@ -323,7 +323,7 @@ gh pr view {N} --repo Significant-Gravitas/AutoGPT --json mergeable --jq '.merge
 
    **Top-level reviews:**
    ```bash
-   gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate
+gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate --jq '[.[] | {id, user: .user.login, state, submitted_at, body}]'
    ```
    Classify new reviews with `review_has_actionable_finding`. A review is actionable when it has `CHANGES_REQUESTED` or requests a concrete change, test, or evidence. Generic summaries, completion notices, and empty resolution events do not create address passes. Consume non-actionable review IDs in the baseline.
 
@@ -334,9 +334,9 @@ gh pr view {N} --repo Significant-Gravitas/AutoGPT --json mergeable --jq '.merge
 | Merge conflict detected | See "Resolving merge conflicts" below. |
 | Mergeability is `UNKNOWN` | GitHub is still computing mergeability. Sleep 30 seconds, then restart polling from the top. |
 | Actionable comments detected | Start an address pass only for unresolved/new inline findings or actionable top-level/issue comments. If actionable work remains and `address_passes_used >= max_address_passes`, stop and return `budget_exhausted=true`. Otherwise address the actionable batch and re-fetch all sources. Non-actionable summaries, acknowledgements, and status updates are consumed in the baseline without a pass. |
-| CI failed (bucket == "fail") | A terminal CI failure is actionable. If `address_passes_used >= max_address_passes`, stop and return `budget_exhausted=true` with the failed checks. Otherwise inspect the failed check logs, fix the failures, commit, push, and restart polling. |
+| CI failed or cancelled (bucket == fail or cancel) | Both fail and cancel are terminal actionable blockers. If address_passes_used >= max_address_passes, stop and return budget_exhausted=true with the affected checks. Otherwise inspect logs, fix or rerun the check as appropriate, and restart polling. |
 | CI green + no actionable comments, but a requested `/review` is unanswered | The bot is still working — quiet polls are exactly what that looks like. Keep polling; do **not** count these as the quiet polls below. See "Waiting on a requested review". |
-| CI green + no actionable comments | **Do not exit immediately.** Bots (coderabbitai, sentry) often post reviews shortly after CI settles. Continue polling for **2 more cycles (60s)** after CI goes green. Only exit after 2 consecutive green+quiet polls. |
+| CI green + no actionable comments | Continue two post-CI clean polls. |
 | CI pending + no actionable comments | Sleep 30 seconds, then poll again. |
 
 **The loop ends successfully when:** CI is fully green, all actionable comments are addressed, two consecutive post-CI polls have no actionable comments, and no requested review is unanswered. If actionable work remains after the budget is used, return the capped, not-merge-ready result described above.
