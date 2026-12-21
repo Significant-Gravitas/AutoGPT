@@ -71,9 +71,10 @@ export function noticeFor(
 }
 
 /** What an account the invitation wasn't sent to can do about it. The server
- *  tells such an account only the organization and, partly, the address. */
+ *  tells such an account only the organization and, partly, the address, so
+ *  this says nothing of whether the invitation can still be accepted. */
 export const WRONG_ACCOUNT_ADVICE =
-  "Sign in with the address the invitation was sent to, or create an account with it, to accept.";
+  "To open it, sign in with the address it was sent to, or create an account with that address.";
 
 function formatDay(date: Date | string | null | undefined) {
   if (!date) return "its last day";

@@ -287,7 +287,7 @@ describe("OrgInvitePage", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "Sign in with the address the invitation was sent to, or create an account with it, to accept.",
+        "To open it, sign in with the address it was sent to, or create an account with that address.",
       ),
     ).toBeDefined();
     expect(
