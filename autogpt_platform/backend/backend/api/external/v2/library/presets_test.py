@@ -116,10 +116,10 @@ async def test_deleting_a_trigger_cleans_up_its_webhook(
 
     @asynccontextmanager
     async def allowed(*_args, **_kwargs):
-        yield True
+        yield
 
     mocker.patch(
-        "backend.api.external.v2.library.helpers.live_resource_permission_barrier",
+        "backend.api.external.v2.library.presets.live_resource_delete_barrier",
         allowed,
     )
 

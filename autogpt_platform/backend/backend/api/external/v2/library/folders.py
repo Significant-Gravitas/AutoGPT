@@ -10,6 +10,7 @@ from starlette import status
 
 from backend.api.features.library import db as library_db
 from backend.api.features.library.model import LibraryFolderTree as InternalFolderTree
+from backend.data.tenancy import live_resource_delete_barrier
 
 from ..models import (
     LibraryFolder,
@@ -20,12 +21,7 @@ from ..models import (
 )
 from ..pagination import Page, PageRequest, page_request
 from ..tenancy import TenantContext, require_permission
-from .helpers import (
-    deleting_where_it_lives,
-    folder_in_tenant,
-    folder_reach,
-    folder_reach_where,
-)
+from .helpers import folder_in_tenant, folder_reach, folder_reach_where
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +184,7 @@ async def delete_folder(
     """
     current = await folder_in_tenant(folder_id, auth)
 
-    async with deleting_where_it_lives(
+    async with live_resource_delete_barrier(
         auth.user_id, current.organization_id, current.team_id
     ):
         await library_db.delete_folder(

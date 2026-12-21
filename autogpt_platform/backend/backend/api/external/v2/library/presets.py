@@ -25,6 +25,7 @@ from backend.api.features.library.model import (
 )
 from backend.blocks import get_blocks
 from backend.data import graph as graph_db
+from backend.data.tenancy import live_resource_delete_barrier
 from backend.executor import utils as execution_utils
 from backend.util.exceptions import (
     ConflictError,
@@ -58,7 +59,7 @@ from ..tenancy import (
     require_permission,
     within_tenant,
 )
-from .helpers import assert_can_pay, assert_inputs_match, deleting_where_it_lives
+from .helpers import assert_can_pay, assert_inputs_match
 
 logger = logging.getLogger(__name__)
 
@@ -272,7 +273,7 @@ async def delete_preset(
     Needs the role that deletes it in the web app, where the preset lives."""
     preset = await _preset_in_tenant(preset_id, auth)
 
-    async with deleting_where_it_lives(
+    async with live_resource_delete_barrier(
         auth.user_id, preset.organization_id, preset.team_id
     ):
         await triggers.delete_preset_with_webhook_cleanup(

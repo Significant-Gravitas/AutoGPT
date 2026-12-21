@@ -1,16 +1,14 @@
 """
 V2 External API - Library route helpers
 
-Shared logic for the endpoints that start runs, the folder check every
-route that names a folder makes, and the check a library delete makes.
+Shared logic for the endpoints that start runs, and the folder check every
+route that names a folder makes.
 """
 
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from typing import Any, Mapping, Optional
 
 import prisma.types
-from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
 from starlette import status
@@ -19,8 +17,8 @@ from backend.api.features.library import db as library_db
 from backend.api.features.library.model import LibraryFolder as InternalFolder
 from backend.data.credit import get_credit_model
 from backend.data.graph import missing_inputs, unknown_inputs
-from backend.data.tenancy import get_user_team_ids, live_resource_permission_barrier
-from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.data.tenancy import get_user_team_ids
+from backend.util.exceptions import NotFoundError
 
 from ..tenancy import TenantContext, reaches
 
@@ -95,25 +93,3 @@ async def folder_reach(
     return lambda organization_id, team_id: reaches(
         auth, organization_id, team_id
     ) and (team_id is None or team_id in teams)
-
-
-@asynccontextmanager
-async def deleting_where_it_lives(
-    user_id: str, organization_id: Optional[str], team_id: Optional[str]
-) -> AsyncIterator[None]:
-    """A library delete by the role the web app deletes with, where the item
-    lives (`OrgAction.CREATE_RESOURCES`, `TeamAction.DELETE_AGENTS`), checked
-    under that scope's locks and held until the delete is done, as the web
-    app's library deletes hold them (`require_live_library_delete`): a
-    membership change waits for it, and once the caller's place there is
-    gone the delete is refused."""
-    async with live_resource_permission_barrier(
-        user_id,
-        organization_id,
-        team_id,
-        OrgAction.CREATE_RESOURCES,
-        TeamAction.DELETE_AGENTS,
-    ) as allowed:
-        if not allowed:
-            raise NotAuthorizedError("Resource scope is inactive")
-        yield

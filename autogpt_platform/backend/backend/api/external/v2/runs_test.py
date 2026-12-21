@@ -83,11 +83,10 @@ def run_db(mocker: pytest_mock.MockFixture) -> SimpleNamespace:
 
     @asynccontextmanager
     async def allowed(*_args, **_kwargs):
-        yield True
+        yield
 
     mocker.patch(
-        "backend.api.features.graph_executions.sharing"
-        ".live_resource_permission_barrier",
+        "backend.api.features.graph_executions.sharing" ".live_resource_delete_barrier",
         new=allowed,
     )
     return db
