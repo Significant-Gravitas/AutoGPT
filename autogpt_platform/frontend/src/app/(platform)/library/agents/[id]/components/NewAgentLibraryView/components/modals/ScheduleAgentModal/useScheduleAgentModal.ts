@@ -7,7 +7,7 @@ import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-sc
 import { scheduleCreateErrorToast } from "@/services/schedules/schedule-create-error";
 import {
   forgetScheduleCreateKey,
-  withScheduleCreateKey,
+  withLibraryScheduleCreateKey,
 } from "@/services/schedules/schedule-create-key";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
@@ -77,19 +77,22 @@ export function useScheduleAgentModal(
 
       return new Promise<void>((resolve, reject) => {
         createScheduleMutation.mutate(
-          withScheduleCreateKey({
-            userId,
-            create: {
-              graphId: agent.graph_id,
-              data: {
-                name: scheduleName,
-                cron: cronExpression,
-                inputs: inputValues,
-                graph_version: agent.graph_version,
-                credentials: inputCredentials,
+          withLibraryScheduleCreateKey(
+            {
+              userId,
+              create: {
+                graphId: agent.graph_id,
+                data: {
+                  name: scheduleName,
+                  cron: cronExpression,
+                  inputs: inputValues,
+                  graph_version: agent.graph_version,
+                  credentials: inputCredentials,
+                },
               },
             },
-          }),
+            agent.recommended_schedule_cron,
+          ),
           {
             onSuccess: () => resolve(),
             onError: (error) => reject(error),
@@ -100,6 +103,7 @@ export function useScheduleAgentModal(
     [
       agent.graph_id,
       agent.graph_version,
+      agent.recommended_schedule_cron,
       inputValues,
       inputCredentials,
       createScheduleMutation,

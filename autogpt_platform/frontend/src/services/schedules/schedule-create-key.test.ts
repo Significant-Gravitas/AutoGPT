@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
   forgetScheduleCreateKey,
   withScheduleCreateKey,
+  withLibraryScheduleCreateKey,
 } from "./schedule-create-key";
 
 const create = {
@@ -39,3 +40,34 @@ describe("schedule create keys", () => {
     ).toBe(first.data.schedule_id);
   });
 });
+
+test.each([
+  ["0 8 * * 1-5", "0 8 * * 1"],
+  ["0,45 * * * *", "0 * * * *"],
+])(
+  "an unanswered Library request keeps its ID after upgrading %s",
+  (cron, previous) => {
+    const userId = "user-1";
+    const original = withScheduleCreateKey({
+      userId,
+      create: { ...create, data: { ...create.data, cron: previous } },
+    });
+    const args = {
+      userId,
+      create: { ...create, data: { ...create.data, cron } },
+    };
+    const attempt = withLibraryScheduleCreateKey(args, cron);
+    expect(attempt.data.schedule_id).toBe(original.data.schedule_id);
+    expect(attempt.data.cron).toBe(cron);
+    expect(
+      withScheduleCreateKey({ userId, create: original }).data.schedule_id,
+    ).toBe(original.data.schedule_id);
+    expect(withLibraryScheduleCreateKey(args, cron).data.schedule_id).toBe(
+      original.data.schedule_id,
+    );
+    forgetScheduleCreateKey({ userId, create: attempt });
+    expect(withLibraryScheduleCreateKey(args, cron).data.schedule_id).not.toBe(
+      original.data.schedule_id,
+    );
+  },
+);

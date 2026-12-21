@@ -31,6 +31,70 @@ interface Args {
   create: ScheduleCreate;
 }
 
+// Earlier Library builds shortened a saved recommendation to the fields the
+// picker could represent. A lost response can leave that request in this tab.
+// Reuse its ID so a committed create returns a conflict instead of silently
+// scheduling a second workflow. Never use the old timing for a new request.
+export function withLibraryScheduleCreateKey(
+  args: Args,
+  recommendation?: string | null,
+): ScheduleCreate {
+  const { userId, create } = args;
+  const slot = slotFor(args);
+  if (
+    recommendation &&
+    create.data.cron === recommendation &&
+    !storage.get(slot)
+  ) {
+    const previous = previousLibraryCron(recommendation);
+    if (previous && previous !== recommendation) {
+      const oldSlot = slotFor({
+        userId,
+        create: { ...create, data: { ...create.data, cron: previous } },
+      });
+      const pending = storage.get(oldSlot);
+      if (pending) {
+        storage.set(slot, pending);
+        // Keep the original slot usable until the server answers. Switching
+        // back to the old timing after another lost response must be safe.
+      }
+    }
+  }
+  return withScheduleCreateKey(args);
+}
+
+function previousLibraryCron(cron: string): string | undefined {
+  const [minute, hour, day, month, weekday] = cron.trim().split(/\s+/);
+  const list = (value: string) =>
+    value
+      .split(",")
+      .map((part) => Number.parseInt(part, 10))
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b)
+      .join(",");
+  if (
+    !weekday ||
+    minute.includes("/") ||
+    hour.includes("/") ||
+    day.startsWith("*/")
+  )
+    return;
+  const m = Number.parseInt(minute, 10);
+  const h = Number.parseInt(hour, 10);
+  if (!Number.isFinite(m)) return;
+  if (hour === "*" && day === "*" && month === "*" && weekday === "*")
+    return `${m} * * * *`;
+  if (!Number.isFinite(h)) return;
+  if (day === "*" && month === "*") {
+    const days = weekday === "*" ? "*" : list(weekday);
+    if (days) return `${m} ${h} * * ${days}`;
+  }
+  if (weekday === "*" && day !== "*") {
+    if (month === "*" && list(day)) return `${m} ${h} ${list(day)} * *`;
+    if (month !== "*" && list(month)) return `${m} ${h} 1 ${list(month)} *`;
+  }
+}
+
 export function withScheduleCreateKey({
   userId,
   create,
@@ -54,7 +118,17 @@ export function forgetScheduleCreateKey({
 }: Args & { error?: unknown }) {
   if (error !== undefined && !isFinalRefusal(error)) return;
   const slot = slotFor({ userId, create });
-  if (storage.get(slot) === create.data.schedule_id) storage.clean(slot);
+  if (storage.get(slot) !== create.data.schedule_id) return;
+  storage.clean(slot);
+  const previous = previousLibraryCron(create.data.cron);
+  if (previous && previous !== create.data.cron) {
+    const oldSlot = slotFor({
+      userId,
+      create: { ...create, data: { ...create.data, cron: previous } },
+    });
+    if (storage.get(oldSlot) === create.data.schedule_id)
+      storage.clean(oldSlot);
+  }
 }
 
 function isFinalRefusal(error: unknown) {

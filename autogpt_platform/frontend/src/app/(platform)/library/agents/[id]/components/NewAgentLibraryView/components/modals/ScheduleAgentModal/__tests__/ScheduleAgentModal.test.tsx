@@ -58,7 +58,13 @@ function scheduleButton() {
 }
 
 describe("ScheduleAgentModal custom interval (#15275)", () => {
-  test.each(["*/45 * * * *", "0,45 * * * *", "0 8 * * 1/8", "0 8 * * 1-5"])(
+  test.each([
+    "*/45 * * * *",
+    "0,45 * * * *",
+    "0 8 * * 1/8",
+    "0 8 * * 1-5",
+    "0 8 * * 1,1,1,1,1,1,1,1,1",
+  ])(
     "sends an untouched recommendation without changing its timing (%s)",
     async (cron) => {
       const user = userEvent.setup();

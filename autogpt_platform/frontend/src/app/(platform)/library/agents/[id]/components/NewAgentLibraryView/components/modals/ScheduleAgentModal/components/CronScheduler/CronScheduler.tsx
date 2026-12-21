@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   makeCronExpression,
   expandWeekDays,
@@ -33,8 +33,11 @@ type Props = {
 
 export function CronScheduler({
   onCronExpressionChange,
-  initialCronExpression,
+  initialCronExpression: initialValue,
 }: Props) {
+  // The modal echoes the draft back as a prop. Only the original value
+  // can be preserved, including while the fields are being initialized.
+  const [initialCronExpression] = useState(initialValue);
   const [frequency, setFrequency] = useState<CronFrequency>("daily");
   const [selectedMinute, setSelectedMinute] = useState<string>("0");
   const [selectedTime, setSelectedTime] = useState<string>("09:00");
@@ -48,12 +51,10 @@ export function CronScheduler({
 
   const { preservedCron, edit } = useSavedCron(initialCronExpression);
 
-  // Parse provided cron only once to avoid feedback loops
-  const parsedOnceRef = useRef(false);
+  const [initialized, setInitialized] = useState(false);
 
   useEffect(() => {
-    if (parsedOnceRef.current) return;
-    parsedOnceRef.current = true;
+    setInitialized(true);
 
     if (!initialCronExpression) {
       setFrequency("daily");
@@ -234,8 +235,8 @@ export function CronScheduler({
   );
 
   useEffect(() => {
-    onCronExpressionChange(preservedCron ?? cronExpression);
-  }, [preservedCron, cronExpression, onCronExpressionChange]);
+    if (initialized) onCronExpressionChange(preservedCron ?? cronExpression);
+  }, [initialized, preservedCron, cronExpression, onCronExpressionChange]);
 
   return (
     <div>

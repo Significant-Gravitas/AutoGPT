@@ -345,7 +345,11 @@ function getDayNames(dayOfWeek: string): string | null {
   return days ? days.map((day) => WEEKDAY_NAMES[day]).join(", ") : null;
 }
 
+// Same input bound as backend/util/cron.py. Repeated weekdays are valid.
+const MAX_CRON_LENGTH = 200;
+
 export function expandWeekDays(dayOfWeek: string): number[] | null {
+  if (dayOfWeek.length > MAX_CRON_LENGTH) return null;
   const names = WEEKDAY_NAMES;
   function weekdayNumber(value: string): number {
     const numeric = parseCronNumber(value, 0, 7);
@@ -356,9 +360,7 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
   }
 
   const days = new Set<number>();
-  const tokens = dayOfWeek.split(",", names.length + 2);
-  if (tokens.length > names.length + 1) return null;
-  for (const token of tokens) {
+  for (const token of dayOfWeek.split(",")) {
     const [range, stepText, extraStep] = token.split("/", 3);
     if (extraStep !== undefined) return null;
     const step =
@@ -384,6 +386,7 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
 }
 
 export function isSupportedCronExpression(expression: string): boolean {
+  if (expression.length > MAX_CRON_LENGTH) return false;
   const fields = expression.trim().split(/\s+/);
   return (
     fields.length === 5 &&
