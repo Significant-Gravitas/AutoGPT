@@ -18,12 +18,12 @@ import { GET } from "../route";
 const FILE_ID = "8a6e0804-2bd0-4672-b79d-d97358d55b77";
 const STORED_AT = "https://storage.test/bucket/object?signature=abc";
 
-function download(query = "") {
+function download(query = "", fileId = FILE_ID) {
   return GET(
     new NextRequest(
-      `https://app.test/api/workspace/files/${FILE_ID}/download${query}`,
+      `https://app.test/api/workspace/files/${encodeURIComponent(fileId)}/download${query}`,
     ),
-    { params: Promise.resolve({ fileId: FILE_ID }) },
+    { params: Promise.resolve({ fileId }) },
   );
 }
 
@@ -62,6 +62,7 @@ describe("workspace file download route", () => {
     expect(res.headers.get("content-disposition")).toBe("attachment");
     expect(res.headers.get("content-security-policy")).toBe("sandbox");
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(res.headers.get("content-type")).toBe(
       contentType ?? "application/octet-stream",
     );
@@ -102,7 +103,27 @@ describe("workspace file download route", () => {
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
-  it("passes on a refusal with the same headers", async () => {
+  it("serves a large file whole, as a download", async () => {
+    const bytes = new Uint8Array(6 * 1024 * 1024).map((_, i) => i % 251);
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(bytes, {
+        status: 200,
+        headers: { "content-type": "application/zip" },
+      }),
+    );
+
+    const res = await download();
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toBe("attachment");
+    expect(res.headers.get("content-security-policy")).toBe("sandbox");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("content-length")).toBe(String(bytes.byteLength));
+    const served = Buffer.from(await res.arrayBuffer());
+    expect(served.equals(Buffer.from(bytes))).toBe(true);
+  });
+
+  it("answers a refusal readably with its status, not as a file", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(
       new Response(JSON.stringify({ detail: "File not found" }), {
         status: 404,
@@ -113,8 +134,49 @@ describe("workspace file download route", () => {
     const res = await download();
 
     expect(res.status).toBe(404);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect(res.headers.get("content-disposition")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(await res.json()).toEqual({ detail: "File not found" });
-    expect(res.headers.get("content-security-policy")).toBe("sandbox");
-    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
   });
+
+  it("answers a plain-text refusal as readable JSON", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response("Not yours", { status: 403 }),
+    );
+
+    const res = await download();
+
+    expect(res.status).toBe(403);
+    expect(res.headers.get("content-disposition")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(await res.json()).toEqual({ detail: "Not yours" });
+  });
+
+  it.each(["not-a-file", "../../users/me", `${FILE_ID}/x`])(
+    "refuses %s as a file ID without asking the backend",
+    async (fileId) => {
+      const res = await download("", fileId);
+
+      expect(res.status).toBe(400);
+      expect(res.headers.get("content-disposition")).toBeNull();
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(await res.json()).toEqual({ detail: "Not a file ID" });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([204, 304])(
+    "passes on a %d from the backend as it came",
+    async (status) => {
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status }));
+
+      const res = await download();
+
+      expect(res.status).toBe(status);
+      expect(res.headers.get("content-disposition")).toBeNull();
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(await res.text()).toBe("");
+    },
+  );
 });

@@ -9,12 +9,12 @@ Shared memory and shared chats stay off even then (see
 `SHOW_ORG_SETTINGS`. It checks, in order:
 
 1. **Installation override.** `FORCE_FLAG_SHOW_ORG_SETTINGS=true` or `false` on
-   the backend decides for every account; build the frontend with the matching
-   `NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS`. Leave both unset to decide per
-   account. Set the two together or neither: the frontend's variable only
-   shows or hides the organization screens, so with it on and the backend's
-   gate off for an account, those screens show and their requests fail with a
-   403.
+   the backend decides for every account, and the web app follows it through
+   `GET /api/feature-flags`, with nothing to rebuild. Leave it unset to decide
+   per account. The frontend's `NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS` is
+   for development and tests only: it shows or hides the organization screens
+   without asking the backend, so with it on and the backend's gate off for an
+   account, those screens show and their requests fail with a 403.
 2. **An admin's grant.** **Admin → Organization Access** turns organizations on
    for one account, found by its sign-in email, with an optional note such as the
    plan. The Users page shows the same switch for the account being looked up.

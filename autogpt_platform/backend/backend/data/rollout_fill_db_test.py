@@ -193,7 +193,7 @@ async def test_the_clean_up_gives_rows_without_an_organization_the_owners(
                     data={"owningUserId": user_id, "slug": str(uuid4())}
                 )
                 # Written by this release's code in a team organization.
-                placed = await tx.skillhead.create(
+                await tx.skillhead.create(
                     data={
                         "userId": user_id,
                         "organizationId": company.id,
@@ -223,8 +223,8 @@ async def test_the_clean_up_gives_rows_without_an_organization_the_owners(
                     row.skillName: row.organizationId
                     for row in await tx.skillhead.find_many(where={"userId": user_id})
                 }
+                # Read after both runs: the placed row kept its organization.
                 assert heads == {"placed": company.id, "old": personal}
-                assert placed.organizationId == company.id
                 filled = await tx.expert.find_unique_or_raise(where={"id": expert.id})
                 assert (filled.organizationId, filled.teamId) == (
                     personal,

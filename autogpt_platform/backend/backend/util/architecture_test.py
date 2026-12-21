@@ -1464,6 +1464,9 @@ _ORG_LEDGER_CALL_SITES: dict[str, tuple[int, str]] = {
     "copilot/credit_billing.py _balance get_org_credits": (1, _PINNED),
     "copilot/credit_billing.py _debit spend_org_credits": (1, _PINNED),
     "copilot/credit_billing.py bill_to_credits get_personal_org_owner": (1, _ADMITS),
+    # Otto's block run: its debit, settlement and refund, all on the wallet
+    # execute_block decides once (`_bills_own_wallet`, `billed_org_id`).
+    "copilot/tools/helpers.py _spend_on_run_wallet spend_org_credits": (1, _PINNED),
     "executor/billing.py charge_reconciled_usage get_personal_org_owner": (
         1,
         "picks the low-balance alert only, after the charge has landed",

@@ -542,6 +542,33 @@ describe("proxy route — handler pass-through", () => {
     },
   );
 
+  it.each([
+    [200, "artifact"],
+    [304, ""],
+  ])(
+    "relays a workspace download's %d uncached, its body as it came",
+    async (status, body) => {
+      vi.mocked(fetch).mockResolvedValue(
+        new Response(body || null, {
+          status,
+          headers: { "Content-Type": "text/plain" },
+        }),
+      );
+
+      const fileId = "550e8400-e29b-41d4-a716-446655440000";
+      const res = await GET(
+        new NextRequest(
+          `https://app.test/api/proxy/api/workspace/files/${fileId}/download`,
+        ),
+        makeParams(["api", "workspace", "files", fileId, "download"]),
+      );
+
+      expect(res.status).toBe(status);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(await res.text()).toBe(body);
+    },
+  );
+
   it("keeps an encoded ?, # or / inside its path segment", async () => {
     vi.mocked(fetch).mockResolvedValue(
       new Response("{}", {

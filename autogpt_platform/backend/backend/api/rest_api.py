@@ -843,6 +843,9 @@ async def _test_request_context(
     )
     if membership is None:
         if allow_missing:
+            # An account with no organization left, as a test's clean-up
+            # meets one: no scope a request could resolve, so none of the
+            # personal-scope facts, and in_own_personal_scope() is False.
             return RequestContext(
                 user_id=user_id,
                 org_id=f"missing-test-org-{user_id}",
@@ -855,7 +858,9 @@ async def _test_request_context(
                 seat_status="NONE",
             )
         raise RuntimeError(f"Test user {user_id} has no active organization")
-    # In the personal org's default team, as get_request_context resolves it.
+    # In the personal org's default team, as get_request_context resolves it
+    # for a signed-in request with no headers, with the facts that make it the
+    # caller's own personal scope (RequestContext.in_own_personal_scope).
     default_member = await default_team_membership(user_id, membership.orgId)
     return RequestContext(
         user_id=user_id,
@@ -869,6 +874,8 @@ async def _test_request_context(
             default_member and default_member.isBillingManager
         ),
         seat_status="ACTIVE",
+        org_is_personal=True,
+        team_is_default=default_member is not None,
     )
 
 

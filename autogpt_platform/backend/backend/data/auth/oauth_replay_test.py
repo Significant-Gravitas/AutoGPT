@@ -36,7 +36,9 @@ def _racing_delegate(record):
         arrivals += 1
         if arrivals == 2:
             ready.set()
-        await ready.wait()
+        # Bounded: code that keeps the second exchange from reading until the
+        # first is done fails here instead of hanging the test.
+        await asyncio.wait_for(ready.wait(), timeout=5)
         return record
 
     async def update_many(*args, **kwargs):
