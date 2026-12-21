@@ -825,3 +825,31 @@ async def test_a_job_dropping_itself_mid_switch_off_does_not_lose_the_filter():
     assert calls == 2
     assert CopilotPermissions.model_validate(stored["permissions"]) == _LIMITS
     assert stored["scheduleIds"] == []
+
+
+async def test_a_job_dropping_itself_while_the_listing_fails_still_marks_the_filter_lost():
+    """A job that drops itself from the row while the listing fails changes
+    the row under the switch-off. The lost marker still lands with the
+    switch-off, so switching back on from the app is refused and creates no
+    job."""
+    stored = _stored_row(crons=["0 9 * * *", "0 18 * * *"])
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    async def job_drops_itself_then_listing_fails(*_):
+        stored["scheduleIds"] = stored["scheduleIds"][1:]
+        raise RuntimeError("scheduler unavailable")
+
+    with patch(
+        f"{_ROUTINES}.jobs_permissions",
+        side_effect=job_drops_itself_then_listing_fails,
+    ):
+        await _switch(disable_routine, stored, scheduler)
+
+    assert stored["permissions"] == LOST_FILTER
+    assert stored["enabledAt"] is None
+    scheduler.jobs.clear()
+    with pytest.raises(RoutineUnreadableLimitsError):
+        await _switch(enable_routine, stored, scheduler)
+    assert scheduler.jobs == {}

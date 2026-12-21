@@ -449,7 +449,14 @@ async def disable_routine(
         "enabledAt": None,
         "pausedByExpertArchive": False,
     }
-    row = await _keep_job_filter(user_id, expert_id, routine_id, row)
+    row, filter_lost = await _keep_job_filter(user_id, expert_id, routine_id, row)
+    if filter_lost:
+        # Written with the switch-off itself, so it lands however the row moved
+        # meanwhile. It only makes the routine stricter: a switch-on that
+        # landed in between is refused next time from the app rather than run
+        # with no filter, and this update already replaces such a switch-on's
+        # jobs.
+        data["permissions"] = prisma.Json(LOST_FILTER)
     await delete_routine_schedules(user_id, row)
     updated = await prisma.models.ExpertRoutine.prisma().update(
         where={"id": row.id}, data=data
@@ -475,10 +482,10 @@ async def _keep_job_filter(
     expert_id: str | None,
     routine_id: str,
     row: prisma.models.ExpertRoutine,
-) -> prisma.models.ExpertRoutine:
+) -> tuple[prisma.models.ExpertRoutine, bool]:
     """Copy the filter of a routine switched on before the row kept one from
-    its jobs onto the row, before switching it off deletes them; returns the
-    row as last read.
+    its jobs onto the row, before switching it off deletes them. Returns the
+    row as last read, and whether the filter was lost.
 
     The jobs hold the only copy, and switching back on from the app passes
     none. The copy is saved only while the row still names the jobs it came
@@ -486,14 +493,14 @@ async def _keep_job_filter(
     job dropping itself changes the list, so the row is read again.
 
     Switching off always goes ahead. When the copy can't be made, because the
-    scheduler can't be listed or the row keeps changing, the row gets
-    ``LOST_FILTER`` instead, so a later switch-on that brings no filter of its
-    own is refused rather than run with none. One that brings a filter
-    replaces the marker.
+    scheduler can't be listed or the row keeps changing, the filter is lost,
+    and the caller stores ``LOST_FILTER`` with the switch-off so a later
+    switch-on that brings no filter of its own is refused rather than run with
+    none. One that brings a filter replaces the marker.
     """
     for _ in range(_DELETE_ATTEMPTS):
         if row.permissions is not None or not row.scheduleIds:
-            return row
+            return row, False
         try:
             kept = await jobs_permissions(user_id, list(row.scheduleIds))
         except Exception:
@@ -503,24 +510,22 @@ async def _keep_job_filter(
                 row.id,
                 exc_info=True,
             )
-            await _save_filter_if_unchanged(row, prisma.Json(LOST_FILTER))
-            return row
+            return row, True
         if kept is None:
-            return row
+            return row, False
         if await _save_filter_if_unchanged(
             row, prisma.Json(kept.model_dump(mode="json"))
         ):
-            return row
+            return row, False
         row = await _owned_routine(user_id, expert_id, routine_id)
     if row.permissions is not None or not row.scheduleIds:
-        return row
+        return row, False
     logger.warning(
         "Routine %s kept changing while its tool filter was saved; "
         "switching it off with the filter marked lost",
         row.id,
     )
-    await _save_filter_if_unchanged(row, prisma.Json(LOST_FILTER))
-    return row
+    return row, True
 
 
 async def _save_filter_if_unchanged(
