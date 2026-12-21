@@ -1,11 +1,13 @@
 import {
-  buildSafeWorkspaceDownloadHeaders,
-  fetchWorkspaceDownloadOnce,
+  fetchWorkspaceDownloadWithRetry,
+  isWorkspaceFileId,
+  relayWorkspaceDownload,
+  workspaceDownloadRefusal,
 } from "@/app/api/proxy/[...path]/route.helpers";
 import { getServerAuthToken } from "@/lib/auth/server/getServerAuthToken";
 import { environment } from "@/services/environment";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +16,9 @@ export async function GET(
   { params }: { params: Promise<{ fileId: string }> },
 ) {
   const { fileId } = await params;
+  if (!isWorkspaceFileId(fileId)) {
+    return workspaceDownloadRefusal("Not a file ID", 400);
+  }
   const token = await getServerAuthToken();
   const backendUrl = new URL(
     `/api/workspace/files/${encodeURIComponent(fileId)}/download`,
@@ -30,20 +35,13 @@ export async function GET(
   if (teamId !== null) headers.set(TEAM_HEADER_NAME, teamId);
 
   // Served as the proxy serves a workspace download: the backend's redirect
-  // followed by hand, and the file always sent as a download.
-  const response = await fetchWorkspaceDownloadOnce(
+  // followed by hand, a passing failure tried again, and the answer relayed
+  // by the same rules (`relayWorkspaceDownload`).
+  const response = await fetchWorkspaceDownloadWithRetry(
     backendUrl.toString(),
     headers,
+    2,
+    500,
   );
-  const body = await response.arrayBuffer();
-
-  return new NextResponse(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: buildSafeWorkspaceDownloadHeaders(
-      response.headers.get("content-type"),
-      response.headers.get("content-disposition"),
-      body.byteLength,
-    ),
-  });
+  return await relayWorkspaceDownload(response);
 }
