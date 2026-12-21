@@ -106,7 +106,7 @@ def fresh_membership_answers():
 
 @pytest.fixture
 def queue(mocker) -> AsyncMock:
-    mocker.patch.object(v1_routes, "enforce_payment_paywall", AsyncMock())
+    mocker.patch.object(v1_routes, "enforce_entitlement", AsyncMock())
     return mocker.patch.object(
         v1_routes, "add_graph_execution", AsyncMock(return_value=MagicMock(id="run"))
     )

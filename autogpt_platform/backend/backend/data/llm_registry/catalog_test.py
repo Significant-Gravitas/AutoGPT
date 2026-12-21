@@ -1069,6 +1069,28 @@ def test_gemini_3_1_flash_lite_bills_at_authored_rates():
     assert lite_entry.supports_tools is True
 
 
+def test_muse_glimmer_1_5_bills_at_authored_rates():
+    """Muse Glimmer 1.5 (OpenRouter, $0.30/$1.20 per 1M, $0.04/1M cached
+    read, 2026-12-19) must match the authored catalog entry."""
+    glimmer = LLMModel("meta/muse-glimmer-1.5")
+    assert glimmer is LLMModel.META_MUSE_GLIMMER_1_5
+    assert MODEL_COST[glimmer] == 1
+    assert TOKEN_COST[glimmer].model_dump() == {
+        "input": 45.0,
+        "output": 180.0,
+        "cache_read": 6.0,
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[glimmer].max_output_tokens == 943718
+    entry = next(m for m in CATALOG.models if m.slug == "meta/muse-glimmer-1.5")
+    assert entry.price_tier == 1
+    assert entry.context_window == 1048576
+    assert entry.supports_image_input is True
+    assert entry.supports_tools is True
+    assert entry.supports_json_output is True
+    assert entry.supports_reasoning is True
+
+
 def test_muse_spark_1_3_bills_at_authored_rates():
     """Muse Spark 1.3 (OpenRouter, Meta list price $1.25/$4.25 per 1M) —
     flat tier and per-1M projections must match the authored catalog

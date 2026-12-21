@@ -80,6 +80,7 @@ from backend.data import db
 from backend.data import dream_pass as dream_pass_db
 from backend.data import memory_schedule as memory_schedule_db
 from backend.data import org_access as org_access_db
+from backend.data import org_plan as org_plan_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
 from backend.data import skill_publication as skill_publication_data
@@ -165,6 +166,11 @@ from backend.data.execution import (
     update_node_execution_status_batch,
     upsert_execution_input,
     upsert_execution_output,
+)
+from backend.data.expert_notifications import (
+    is_chat_muted,
+    is_expert_muted,
+    is_graph_execution_muted,
 )
 from backend.data.feedback_prompts import claim_feedback_prompt, count_feedback_prompts
 from backend.data.graph import (
@@ -668,6 +674,9 @@ class DatabaseManager(AppService):
     get_deliverable_mobile_push_devices = _(get_deliverable_mobile_push_devices)
     delete_mobile_push_device = _(delete_mobile_push_device)
     delete_mobile_push_devices_by_token = _(delete_mobile_push_devices_by_token)
+    is_expert_muted = _(is_expert_muted)
+    is_chat_muted = _(is_chat_muted)
+    is_graph_execution_muted = _(is_graph_execution_muted)
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
@@ -687,6 +696,11 @@ class DatabaseManager(AppService):
     get_user_default_team = _(get_user_default_team)
     query_org_access = _(org_access_db.query_org_access)
     query_own_org_access = _(org_access_db.query_own_org_access)
+    query_org_plan_snapshot = _(org_plan_db.query_org_plan_snapshot)
+    query_active_membership = _(org_plan_db.query_active_membership)
+    query_renewal_role = _(org_plan_db.query_renewal_role)
+    query_owner_display_name = _(org_plan_db.query_owner_display_name)
+    query_member_org_ids = _(org_plan_db.query_member_org_ids)
     is_active_member = _(is_active_member)
     resolve_default_tenancy = _(resolve_default_tenancy)
     resolve_member_tenancy = _(resolve_member_tenancy)
@@ -1321,6 +1335,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_deliverable_mobile_push_devices = d.get_deliverable_mobile_push_devices
     delete_mobile_push_device = d.delete_mobile_push_device
     delete_mobile_push_devices_by_token = d.delete_mobile_push_devices_by_token
+    is_expert_muted = d.is_expert_muted
+    is_chat_muted = d.is_chat_muted
+    is_graph_execution_muted = d.is_graph_execution_muted
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers
@@ -1336,6 +1353,11 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_default_team = d.get_user_default_team
     query_org_access = d.query_org_access
     query_own_org_access = d.query_own_org_access
+    query_org_plan_snapshot = d.query_org_plan_snapshot
+    query_active_membership = d.query_active_membership
+    query_renewal_role = d.query_renewal_role
+    query_owner_display_name = d.query_owner_display_name
+    query_member_org_ids = d.query_member_org_ids
     is_active_member = d.is_active_member
     resolve_default_tenancy = d.resolve_default_tenancy
     resolve_member_tenancy = d.resolve_member_tenancy

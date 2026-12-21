@@ -30,6 +30,7 @@ from backend.data.org_migration import (
     _soft_delete_blocking_orphan,
     create_personal_org,
 )
+from backend.data.org_plan import forget_org_plan
 from backend.data.organization_access import enable_for_owner_grant, lock_account_orgs
 from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotFoundError
@@ -535,8 +536,10 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
         # The new personal org is a membership like any other.
         check_first=lambda tx: _check_membership_count(tx, user_id),
     )
-    # New runs bill the team org's balance now, not after the cached minute.
+    # New runs bill the team org's balance now, not after the cached minute,
+    # and its own plan, not its owner's, decides what its members may use.
     forget_personal_org_owner(org_id)
+    forget_org_plan(org_id)
 
     return await get_org(org_id)
 
