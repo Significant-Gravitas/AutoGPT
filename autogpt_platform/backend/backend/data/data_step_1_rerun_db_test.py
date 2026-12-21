@@ -48,7 +48,7 @@ async def test_data_step_1_runs_twice_and_fills_only_what_is_empty(
                     },
                 )
                 # Written by this release's code in a team organization.
-                placed = await tx.skillhead.create(
+                await tx.skillhead.create(
                     data={
                         "userId": user_id,
                         "organizationId": company.id,
@@ -73,8 +73,8 @@ async def test_data_step_1_runs_twice_and_fills_only_what_is_empty(
                     row.skillName: row.organizationId
                     for row in await tx.skillhead.find_many(where={"userId": user_id})
                 }
+                # Read after both runs: the placed row kept its organization.
                 assert heads == {"placed": company.id, "old": personal}
-                assert placed.organizationId == company.id
                 memory = await tx.personalmemoryorganization.find_many(
                     where={"userId": user_id}
                 )
