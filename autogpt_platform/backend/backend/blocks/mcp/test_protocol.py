@@ -13,6 +13,9 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import sentry_sdk
+from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.transport import Transport
 
 from backend.blocks.mcp.client import (
     MAX_CONTENT_ITEMS,
@@ -21,6 +24,7 @@ from backend.blocks.mcp.client import (
     MAX_TOOLS_PER_SERVER,
     MCPClient,
     MCPClientError,
+    _log_limit_hit,
 )
 from backend.blocks.mcp.protocol import (
     ERROR_HEADER_MISMATCH,
@@ -699,6 +703,47 @@ class TestEraDetection:
         assert transport.methods() == ["server/discover"]
         assert era_cache.get(SERVER_URL) == cached
 
+    @pytest.mark.parametrize(
+        ("era", "method"),
+        [
+            (MCPProtocolEra.MODERN, "server/discover"),
+            (MCPProtocolEra.LEGACY, "initialize"),
+        ],
+    )
+    async def test_an_oversized_handshake_reply_keeps_the_cached_era(
+        self, era: MCPProtocolEra, method: str
+    ):
+        """A reply we refused to read says nothing about the protocol era.
+
+        Treated as a protocol mismatch it cost a second request and a second
+        logged limit hit for every action on a server whose handshake is too
+        big, and the re-probe met the same reply.
+        """
+        cached = MCPServerProtocol(
+            era=era,
+            protocol_version=(
+                MODERN_PROTOCOL_VERSION
+                if era is MCPProtocolEra.MODERN
+                else LEGACY_PROTOCOL_VERSION
+            ),
+        )
+        era_cache.set(SERVER_URL, cached)
+        client = MCPClient(SERVER_URL)
+        patch.object(client, "_send_notification").start()
+        with patch("backend.blocks.mcp.client.Requests") as MockRequests:
+            MockRequests.return_value.post = AsyncMock(
+                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES)
+            )
+            with pytest.raises(MCPClientError, match="too large"):
+                await client.initialize()
+        assert era_cache.get(SERVER_URL) == cached
+        post = MockRequests.return_value.post
+        assert post.await_count == 1
+        sent = post.await_args
+        assert sent is not None
+        assert sent.args[0] == SERVER_URL
+        assert sent.kwargs["json"]["method"] == method
+
     async def test_cached_legacy_reprobes_after_jsonrpc_error(self):
         """A 200 carrying a JSON-RPC error on initialize also re-detects."""
         era_cache.set(
@@ -1024,10 +1069,14 @@ class TestReplySize:
 
     @pytest.mark.parametrize("status", [401, 503])
     @pytest.mark.parametrize(
-        ("method", "may_have_run"), [("initialize", False), ("tools/call", True)]
+        ("method", "may_have_run", "cap"),
+        [
+            ("initialize", False, MAX_REPLY_BYTES),
+            ("tools/call", True, MAX_TOOL_RESULT_BYTES),
+        ],
     )
     async def test_an_oversized_rejection_keeps_its_status(
-        self, status: int, method: str, may_have_run: bool, caplog
+        self, status: int, method: str, may_have_run: bool, cap: int, caplog
     ):
         """A refusal stays a refusal, so a credential probe still sees it.
 
@@ -1038,7 +1087,7 @@ class TestReplySize:
         client = MCPClient(SERVER_URL)
         with patch("backend.blocks.mcp.client.Requests") as MockRequests:
             MockRequests.return_value.post = AsyncMock(
-                side_effect=ResponseTooLargeError(MAX_REPLY_BYTES, status)
+                side_effect=ResponseTooLargeError(cap, status)
             )
             with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
                 with pytest.raises((HTTPClientError, HTTPServerError)) as raised:
@@ -1050,7 +1099,7 @@ class TestReplySize:
         assert fields == {
             "limit": "MAX_TOOL_RESULT_BYTES" if may_have_run else "MAX_REPLY_BYTES",
             "mcp_server_host": "mcp.example.com",
-            "cap_bytes": MAX_REPLY_BYTES,
+            "cap_bytes": cap,
             "method": method,
             "status": status,
         }
@@ -1071,13 +1120,18 @@ class TestReplySize:
             with pytest.raises(MCPClientError, match="too large"):
                 await client._send_notification("notifications/initialized")
 
-    async def test_an_oversized_notification_reply_logs_the_hit_and_keeps_status(
+    async def test_an_oversized_notification_reply_logs_the_hit_without_a_status(
         self, caplog
     ):
-        """The notification sender reports a hit the way ``_post`` does.
+        """The notification sender reports a hit the way ``_post`` does, but
+        does not hand its status on.
 
         It raised a bare ``MCPClientError`` and logged nothing, so a handshake
-        refused for its size was the one cap hit that passed unnoticed.
+        refused for its size was the one cap hit that passed unnoticed.  The
+        status still belongs in the log and not in the error: a notification's
+        reply is read for nothing, so a small 401 on one is ignored, and an
+        oversized 401 that arrived as ``HTTPClientError`` instead made the
+        same reply invalidate the credential.
         """
         client = MCPClient(SERVER_URL)
         with patch("backend.blocks.mcp.client.Requests") as MockRequests:
@@ -1085,9 +1139,9 @@ class TestReplySize:
                 side_effect=ResponseTooLargeError(MAX_REPLY_BYTES, 401)
             )
             with caplog.at_level(logging.ERROR, logger="backend.blocks.mcp.client"):
-                with pytest.raises(HTTPClientError) as raised:
+                with pytest.raises(MCPClientError) as raised:
                     await client._send_notification("notifications/initialized")
-        assert raised.value.status_code == 401
+        assert not isinstance(raised.value, (HTTPClientError, HTTPServerError))
         ((message, fields),) = _limit_hits(caplog)
         assert message == "MCP server limit hit"
         assert fields == {
@@ -1097,6 +1151,47 @@ class TestReplySize:
             "method": "notifications/initialized",
             "status": 401,
         }
+
+    async def test_a_limit_hit_groups_in_sentry_per_cap_and_host(self):
+        """A cap that depends only on the server is hit by every user on every
+        discovery, so without a fingerprint the issue count follows traffic."""
+        captured: list[dict] = []
+
+        class Recorder(Transport):
+            def capture_envelope(self, envelope):
+                for item in envelope.items:
+                    if item.type == "event" and item.payload.json is not None:
+                        captured.append(item.payload.json)
+
+        # Restore the original client: init(dsn=None) would leave one bound
+        # and active for the rest of the session.
+        original_client = sentry_sdk.get_client()
+        sentry_sdk.init(
+            dsn="https://public@example.invalid/1",
+            transport=Recorder(),
+            integrations=[LoggingIntegration()],
+            default_integrations=False,
+        )
+        try:
+            _log_limit_hit("MAX_TOOLS_PER_SERVER", "a.example.com", listed=2000)
+            _log_limit_hit("MAX_TOOLS_PER_SERVER", "a.example.com", listed=2001)
+            _log_limit_hit("MAX_TOOLS_PER_SERVER", "b.example.com", listed=2000)
+            _log_limit_hit("MAX_HEADER_PARAMS", "a.example.com", tools_dropped=1)
+        finally:
+            sentry_sdk.get_global_scope().set_client(original_client)
+
+        assert [event["fingerprint"] for event in captured] == [
+            ["MCP server limit hit", "MAX_TOOLS_PER_SERVER", "a.example.com"],
+            ["MCP server limit hit", "MAX_TOOLS_PER_SERVER", "a.example.com"],
+            ["MCP server limit hit", "MAX_TOOLS_PER_SERVER", "b.example.com"],
+            ["MCP server limit hit", "MAX_HEADER_PARAMS", "a.example.com"],
+        ]
+        assert [event["tags"]["mcp_limit"] for event in captured] == [
+            "MAX_TOOLS_PER_SERVER",
+            "MAX_TOOLS_PER_SERVER",
+            "MAX_TOOLS_PER_SERVER",
+            "MAX_HEADER_PARAMS",
+        ]
 
     async def test_an_oversized_tool_list_reaches_the_caller_as_a_client_error(self):
         client = MCPClient(SERVER_URL)

@@ -23,6 +23,7 @@ import logging
 import re
 from typing import Any, NoReturn
 
+import sentry_sdk
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.blocks.mcp.protocol import (
@@ -319,7 +320,7 @@ class MCPClient:
             )
         except ResponseTooLargeError as e:
             raise _oversized_reply_error(
-                e, self._server_host, payload.get("method"), is_tool_call
+                e, self._server_host, payload.get("method"), is_tool_call=is_tool_call
             ) from e
 
     def _decode_reply(self, response: Response, *, strict: bool) -> _Reply:
@@ -404,8 +405,14 @@ class MCPClient:
                 allow_redirects=self.follow_redirects,
             )
         except ResponseTooLargeError as e:
+            # A small 401 on a notification is ignored, so an oversized one
+            # must not arrive as a refusal a credential probe acts on.
             raise _oversized_reply_error(
-                e, self._server_host, notification.get("method"), False
+                e,
+                self._server_host,
+                notification["method"],
+                is_tool_call=False,
+                keep_status=False,
             ) from e
 
     async def _legacy_initialize(self) -> dict[str, Any]:
@@ -696,12 +703,15 @@ class MCPClient:
         # A cached era is an assumption.  If the matching handshake is rejected
         # for a protocol-shaped reason (the server rolled back or upgraded),
         # drop it and probe once from scratch.  Credential and rate-limit
-        # errors say nothing about the era and propagate unchanged.
+        # errors, and a reply we refused to read, say nothing about the era and
+        # propagate unchanged.
         if self.era is MCPProtocolEra.MODERN:
             try:
                 result = await self._send_modern("server/discover")
             except (MCPClientError, HTTPClientError) as e:
-                if self._is_credential_or_rate_error(e):
+                if self._is_credential_or_rate_error(e) or isinstance(
+                    e.__cause__, ResponseTooLargeError
+                ):
                     raise
                 self._forget_era()
                 return await self.initialize()
@@ -710,7 +720,9 @@ class MCPClient:
         try:
             result = await self._legacy_initialize()
         except (MCPClientError, HTTPClientError) as e:
-            if self._is_credential_or_rate_error(e):
+            if self._is_credential_or_rate_error(e) or isinstance(
+                e.__cause__, ResponseTooLargeError
+            ):
                 raise
             self._forget_era()
             return await self.initialize()
@@ -1057,10 +1069,15 @@ class MCPClient:
 
 
 def _oversized_reply_error(
-    e: ResponseTooLargeError, host: str, method: str | None, is_tool_call: bool
+    e: ResponseTooLargeError,
+    host: str,
+    method: str | None,
+    *,
+    is_tool_call: bool,
+    keep_status: bool = True,
 ) -> Exception:
     """Log the hit and build the error, so both senders report one alike."""
-    message = f"MCP server reply is too large: {e}"
+    message = f"MCP server reply is too large: over {e.limit / (1024 * 1024):.6g} MB"
     if is_tool_call:
         message += _MAY_HAVE_RUN
     _log_limit_hit(
@@ -1072,7 +1089,7 @@ def _oversized_reply_error(
     )
     # An oversized body doesn't unsay the status: a credential probe reads it
     # to tell a refusal from a call that merely failed.
-    if e.status_code is not None and e.status_code >= 400:
+    if keep_status and e.status_code is not None and e.status_code >= 400:
         refused = HTTPClientError if e.status_code < 500 else HTTPServerError
         return refused(message, e.status_code)
     return MCPClientError(message)
@@ -1080,8 +1097,18 @@ def _oversized_reply_error(
 
 def _log_limit_hit(limit: str, host: str, **fields: Any) -> None:
     """One ERROR per hit, because only ERROR becomes a Sentry event: a user
-    losing tools or a refused reply must not pass unnoticed."""
-    logger.error(
-        _LIMIT_HIT,
-        extra={"json_fields": {"limit": limit, "mcp_server_host": host, **fields}},
-    )
+    losing tools or a refused reply must not pass unnoticed.
+
+    Every user of one server hits the same cap on every discovery, so the
+    events are fingerprinted to one issue per cap and host rather than growing
+    with traffic.
+    """
+    with sentry_sdk.isolation_scope() as scope:
+        # Earlier log lines ride along as breadcrumbs, and some name a URL.
+        scope.clear_breadcrumbs()
+        scope.set_tag("mcp_limit", limit)
+        scope.fingerprint = [_LIMIT_HIT, limit, host]
+        logger.error(
+            _LIMIT_HIT,
+            extra={"json_fields": {"limit": limit, "mcp_server_host": host, **fields}},
+        )
