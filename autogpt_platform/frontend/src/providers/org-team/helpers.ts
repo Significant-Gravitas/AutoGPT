@@ -3,7 +3,7 @@ import {
   isAccountBannedResponse,
 } from "@/lib/auth/account-banned";
 import { isAccountClosedResponse } from "@/lib/auth/closed-account";
-import { handleRefusedOrganization } from "@/services/org-team/lost-organization";
+import { handleRefusedScope } from "@/services/org-team/lost-organization";
 
 // A refused workspace request gets the handling every other request gets:
 // the account-closed screen, or signing a banned account out, and the
@@ -16,7 +16,7 @@ export async function handleRefusedLookup(
 ) {
   const body: unknown = await response.json().catch(() => null);
   handleRefusedAccount(response.status, body);
-  handleRefusedOrganization(response.status, body, orgID);
+  handleRefusedScope(response.status, body, orgID);
   return (
     isAccountClosedResponse(response.status, body) ||
     isAccountBannedResponse(response.status, body)

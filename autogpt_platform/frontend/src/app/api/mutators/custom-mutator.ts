@@ -17,7 +17,7 @@ import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
 } from "@/services/org-team/headers";
-import { handleRefusedOrganization } from "@/services/org-team/lost-organization";
+import { handleRefusedScope } from "@/services/org-team/lost-organization";
 import { transformDates } from "./date-transformer";
 import {
   fetchWithFailureLog,
@@ -225,7 +225,7 @@ export const customMutator = async <
     } else {
       logClientRequestFailure(failure);
       handleRefusedAccount(response.status, responseData);
-      handleRefusedOrganization(
+      handleRefusedScope(
         response.status,
         responseData,
         headers[ORG_HEADER_NAME],

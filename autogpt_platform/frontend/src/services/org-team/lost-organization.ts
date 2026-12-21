@@ -59,7 +59,7 @@ export function organizationRefusalMessage(status: number, body: unknown) {
  * that team and it is the open one, the organization's home opens in its
  * place the same way.
  */
-export function handleRefusedOrganization(
+export function handleRefusedScope(
   status: number,
   body: unknown,
   orgID: string | undefined,
@@ -75,7 +75,7 @@ export function handleRefusedOrganization(
 
 /**
  * `fetch` with the API client's handling of a refused request
- * (`handleRefusedOrganization`), for requests made outside it, such as a
+ * (`handleRefusedScope`), for requests made outside it, such as a
  * chat's stream: the organization and team refused are the ones the request
  * named.
  */
@@ -90,7 +90,7 @@ export function withLostOrganizationHandling(
         .json()
         .catch(() => null);
       const sent = new Headers(init?.headers);
-      handleRefusedOrganization(
+      handleRefusedScope(
         response.status,
         body,
         sent.get(ORG_HEADER_NAME) ?? undefined,
