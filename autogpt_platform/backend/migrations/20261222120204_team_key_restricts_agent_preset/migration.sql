@@ -1,9 +1,7 @@
 -- AgentPreset's team key refuses a team's delete while the team still holds the
--- row (ON DELETE RESTRICT, as schema.prisma says), where it set the row's team
--- to NULL before and so moved the row out of the team to its organization's
--- home. The app archives a deleted team and keeps its rows there; account
--- erasure deletes what is in a team before the team
--- (backend/data/account_erasure/database.py).
+-- row (ON DELETE RESTRICT, as schema.prisma says). The app archives a deleted
+-- team and keeps its rows there, and account erasure clears what is in an
+-- organization's teams before it deletes them (backend/data/account_erasure).
 --
 -- Added NOT VALID here and validated in 20261222120300_tenancy_keys_validate:
 -- the swap takes an ACCESS EXCLUSIVE lock on "AgentPreset" and on "Team" (the
