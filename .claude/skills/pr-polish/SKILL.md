@@ -323,7 +323,7 @@ After each child invocation, re-query GitHub state directly — never trust a su
 - Do NOT wait for user confirmation to continue.
 - Immediately, in the same response, perform the next loop step: state diff → decide next action → next `Skill()` call or polling sleep.
 
-The child skill returning is a **loop iteration boundary**, not a conversation turn boundary. You are expected to keep going until one of the exit conditions in the opening section is met (2 consecutive clean polls, `_MAX_ROUNDS` hit, or an unrecoverable error).
+The child skill returning is a **loop iteration boundary**, not a conversation turn boundary. Keep going until one of the exit conditions is met: two consecutive clean polls, the outer review-round cap, the polling address-pass cap with actionable work remaining, or an unrecoverable error.
 
 If the user needs to approve a risky action mid-loop (e.g., a force-push or a destructive git operation), pause there — but not at the routine "round N finished, round N+1 needed" boundary. Those are silent transitions.
 
@@ -349,13 +349,13 @@ This skill issues many GraphQL calls (one review-thread query per outer iteratio
 
 ## Safety valves
 
-- `_MAX_ROUNDS = 10` — if review+address rounds exceed this, stop and escalate to the user with a summary of what's still unresolved. A PR that cannot converge in 10 rounds has systemic issues that need human judgment.
+- `_MAX_ROUNDS = 10` caps the outer review+address rounds. If that outer loop exhausts the cap, stop and escalate with the unreviewed final address changes.
 - After each commit, run `poetry run format` / `pnpm format && pnpm lint && pnpm types` per the target codebase's conventions. A failing format check is CI `failure` that will never self-resolve.
 - Every `/pr-review` round checks for **duplicate** concerns first (via `pr-review`'s own "Fetch existing review comments" step) so the loop does not re-post the same finding that a prior round already resolved.
 
 ## Reporting
 
-When the skill finishes (either via two clean polls or hitting `_MAX_ROUNDS`), produce a compact summary:
+When the skill finishes via two clean polls, outer review-round exhaustion, or a polling address-pass cap with actionable work remaining, produce a compact summary:
 
 ```
 PR #{N} polish complete ({rounds_completed} rounds):
@@ -365,13 +365,22 @@ PR #{N} polish complete ({rounds_completed} rounds):
 Final state: CI green, {total} threads all resolved, mergeable.
 ```
 
-If exiting via `_MAX_ROUNDS`, flag explicitly and note that the round 10 address changes were not re-reviewed:
+If the outer review-round loop exits via `_MAX_ROUNDS`, flag that condition explicitly and note that the final address changes were not re-reviewed:
 
 ```
 PR #{N} polish stopped at {_MAX_ROUNDS} rounds — NOT merge-ready:
 - {N} threads still unresolved: {titles}
 - CI status: {summary}
 - Round 10 address changes have not been re-reviewed.
+Needs human review.
+```
+
+If the polling address-pass cap is reached while actionable work remains, use a separate report. Do not describe this as outer-round exhaustion or as unreviewed round-10 changes:
+
+```text
+PR #{N} polish stopped after {address_passes_used} polling address passes — NOT merge-ready:
+- {N} unresolved threads or findings: {titles}
+- CI status: {summary}
 Needs human review.
 ```
 
