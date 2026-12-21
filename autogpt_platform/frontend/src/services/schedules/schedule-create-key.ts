@@ -31,99 +31,6 @@ interface Args {
   create: ScheduleCreate;
 }
 
-// During an upgrade, several timings can share one unresolved request ID.
-// Only an acknowledgement tells us which one the server actually created.
-function aliasesFor(key: string): StorageKey {
-  return `schedule-create:aliases:${key}`;
-}
-
-function aliases(key: string) {
-  return (storage.get(aliasesFor(key)) ?? "")
-    .split(",")
-    .filter((slot): slot is StorageKey =>
-      /^schedule-create:[a-z0-9]+$/.test(slot),
-    );
-}
-
-// Earlier Library builds shortened a saved recommendation to the fields the
-// picker could represent. A lost response can leave that request in this tab.
-// Reuse its ID so a committed create returns a conflict instead of silently
-// scheduling a second workflow. Never use the old timing for a new request.
-export function withLibraryScheduleCreateKey(
-  args: Args,
-  recommendation?: string | null,
-): ScheduleCreate {
-  const { userId, create } = args;
-  const slot = slotFor(args);
-  if (
-    recommendation &&
-    create.data.cron === recommendation &&
-    !storage.get(slot)
-  ) {
-    const previous = previousLibraryCron(recommendation);
-    if (previous && previous !== recommendation) {
-      const oldSlot = slotFor({
-        userId,
-        create: { ...create, data: { ...create.data, cron: previous } },
-      });
-      const pending = storage.get(oldSlot);
-      // Only join an existing request once. A linked slot with no key was
-      // refused or replaced. Keep that fact for the lifetime of this ID.
-      const linked = new Set(pending ? aliases(pending) : []);
-      if (!linked.has(slot)) {
-        const key = pending ?? uuidv4({});
-        linked.add(oldSlot);
-        linked.add(slot);
-        storage.set(aliasesFor(key), [...linked].join(","));
-        // An older picker can read only the old timing after a rollback.
-        if (!pending) storage.set(oldSlot, key);
-        storage.set(slot, key);
-      }
-    }
-  }
-  return withScheduleCreateKey(args);
-}
-
-// Mirror the old picker only to locate a pending ID. It took the first
-// numeric part of each time field, or the default time when either was absent.
-function previousLibraryCron(cron: string): string | undefined {
-  const [minute, hour, day, month, weekday] = cron.trim().split(/\s+/);
-  if (!weekday) return;
-  const list = (value: string) =>
-    value
-      .split(",")
-      .map((part) => Number.parseInt(part, 10))
-      .filter(Number.isFinite)
-      .toSorted((a, b) => a - b)
-      .join(",");
-  const m = Number.parseInt(minute, 10);
-  const h = Number.parseInt(hour, 10);
-  const time = Number.isFinite(m) && Number.isFinite(h) ? `${m} ${h}` : "0 9";
-  const interval = (field: string) => Number.parseInt(field.slice(2), 10);
-  if (day === "*" && month === "*" && weekday === "*") {
-    if (hour === "*" && minute === "*") return "* * * * *";
-    if (hour === "*" && minute.startsWith("*/"))
-      return `*/${interval(minute)} * * * *`;
-    if (hour === "*" && !minute.includes("/")) return `${m} * * * *`;
-    if (minute === "0" && hour.startsWith("*/"))
-      return `0 */${interval(hour)} * * *`;
-    return `${time} * * *`;
-  }
-  if (day === "*" && month === "*") {
-    const days = list(weekday);
-    if (days) return `${time} * * ${days}`;
-    return;
-  }
-  if (weekday !== "*" || day === "*") return;
-  if (month !== "*") {
-    if (list(month)) return `${time} 1 ${list(month)} *`;
-    return;
-  }
-  if (day.startsWith("*/") && !minute.includes("/") && !hour.includes("/"))
-    return `${time} */${interval(day)} * *`;
-  if (list(day)) return `${time} ${list(day)} * *`;
-}
-
 export function withScheduleCreateKey({
   userId,
   create,
@@ -147,20 +54,7 @@ export function forgetScheduleCreateKey({
 }: Args & { error?: unknown }) {
   if (error !== undefined && !isFinalRefusal(error)) return;
   const slot = slotFor({ userId, create });
-  const key = create.data.schedule_id;
-  if (!key || storage.get(slot) !== key) return;
-  storage.clean(slot);
-  const linked = aliases(key);
-  if (!linked.length) return;
-  if (error !== undefined) {
-    // A conflict may mean one of the other requests already committed.
-    // Preserve their retry ID but never borrow it again for this attempt.
-    return;
-  }
-  for (const other of linked) {
-    if (storage.get(other) === key) storage.clean(other);
-  }
-  storage.clean(aliasesFor(key));
+  if (storage.get(slot) === create.data.schedule_id) storage.clean(slot);
 }
 
 function isFinalRefusal(error: unknown) {
