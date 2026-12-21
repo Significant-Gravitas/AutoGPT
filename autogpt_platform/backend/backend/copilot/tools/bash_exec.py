@@ -55,7 +55,7 @@ from backend.copilot.integration_creds import (
     connections_kept_from_the_shell,
     expert_allowed_ids,
     get_github_user_git_identity,
-    get_provider_credential_id,
+    github_git_identity_for_token,
     grant_to_box,
     leased_integration_env_vars,
     placeholder_env,
@@ -474,16 +474,6 @@ class BashExecTool(BaseTool):
                     if scopes:
                         github_id = grants.get("github")
                 else:
-                    # A shell setup card may select a different account by
-                    # scope. Pin it for this command before obtaining the token
-                    # so a cache invalidation cannot change its commit
-                    # attribution.
-                    if github_allowed and scopes and not github_id:
-                        github_id = await get_provider_credential_id(
-                            user_id, "github", scopes, allowed_ids=allowed_ids
-                        )
-                        if github_id:
-                            selected = {**selected, "github": github_id}
                     # Each injected token stays leased while the command runs:
                     # losing access to it stops the command.
                     integration_env = await stack.enter_async_context(
@@ -511,13 +501,23 @@ class BashExecTool(BaseTool):
                 # Nor for a team's expert whose shell gets no key, for GitHub or
                 # any other: the name would be on commits it can't push.
                 kept = await connections_kept_from_the_shell(prepared_pinned)
-                if github_allowed and not kept and (github_id or not scopes):
-                    git_identity = await get_github_user_git_identity(
-                        user_id,
-                        github_id,
-                        allowed_ids=allowed_ids,
-                        access_token=github_token,
-                    )
+                if github_allowed and not kept:
+                    git_identity = None
+                    if scopes and not prepared_pinned:
+                        # Use the exact credential already chosen for the
+                        # command. A second lookup can fail or select a
+                        # different account.
+                        if github_token:
+                            git_identity = await github_git_identity_for_token(
+                                user_id, github_token
+                            )
+                    elif github_id or not scopes:
+                        git_identity = await get_github_user_git_identity(
+                            user_id,
+                            github_id,
+                            allowed_ids=allowed_ids,
+                            access_token=github_token,
+                        )
                     if git_identity:
                         envs.update(git_identity)
 

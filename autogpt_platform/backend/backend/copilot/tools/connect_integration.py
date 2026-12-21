@@ -61,6 +61,7 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
     same rule. Read from the transcript, which already survives every turn.
     """
     found: dict[str, frozenset[str]] = {}
+    legacy_github: frozenset[str] | None = None
     results: dict[str, str] = {}
     for message in reversed(session.messages if session else []):
         if message.role == "tool" and message.tool_call_id and message.content:
@@ -89,14 +90,26 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
             provider = str(args.get("provider") or "").strip().lower()
             if not provider or provider in found:
                 continue
-            if tool == "run_capability" and not (
-                provider == "github" and args.get("for_shell") is True
-            ):
-                # A standalone account connection is not a shell selection.
-                # Keep legacy direct calls readable and leave other providers
-                # on their existing transcript path.
+            if tool == "run_capability" and provider != "github":
                 continue
-            if provider == "github" and args.get("for_shell"):
+            if provider == "github" and args.get("for_shell") is not True:
+                # The SDK normalizes a dispatched call to its direct name.
+                # Standalone setup must not supersede a shell choice in either
+                # representation. Retain legacy hints without a paired result
+                # only as a fallback when no explicit shell card exists.
+                if tool != "run_capability" and str(call.get("id")) not in results:
+                    scopes = args.get("scopes")
+                    if legacy_github is None:
+                        legacy_github = _merged_scopes(
+                            provider,
+                            (
+                                [str(x).strip() for x in scopes]
+                                if isinstance(scopes, list)
+                                else []
+                            ),
+                        )
+                continue
+            if provider == "github":
                 # A dispatcher preview or isolated-shell guidance is not a
                 # setup. Only the paired card can change a later turn's scopes.
                 try:
@@ -111,6 +124,8 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
             scopes = args.get("scopes")
             extra = [str(x).strip() for x in scopes] if isinstance(scopes, list) else []
             found[provider] = _merged_scopes(provider, extra)
+    if legacy_github is not None:
+        found.setdefault("github", legacy_github)
     return found
 
 

@@ -364,9 +364,9 @@ class TestBashExecE2BTokenInjection:
                 new=AsyncMock(return_value={"GH_TOKEN": "token"}),
             ) as get_env,
             patch(
-                f"{module}.get_provider_credential_id",
-                new=AsyncMock(return_value="work"),
-            ) as lookup,
+                f"{module}.github_git_identity_for_token",
+                new=AsyncMock(return_value={"GIT_AUTHOR_NAME": "Work"}),
+            ) as profile,
             patch(
                 f"{module}.get_github_user_git_identity",
                 new=AsyncMock(return_value=None),
@@ -380,12 +380,16 @@ class TestBashExecE2BTokenInjection:
                 _USER,
                 required_scopes={"github": scopes},
             )
-        identity.assert_awaited_once_with(_USER, "work", allowed_ids=None)
         if proxy:
-            lookup.assert_not_awaited()
+            identity.assert_awaited_once_with(_USER, "work", allowed_ids=None)
+            profile.assert_not_awaited()
+            get_env.assert_not_awaited()
         else:
-            lookup.assert_awaited_once_with(_USER, "github", scopes, allowed_ids=None)
-            assert get_env.await_args.args[2] == {"github": "work"}
+            profile.assert_awaited_once_with(_USER, "token")
+            identity.assert_not_awaited()
+            get_env.assert_awaited_once_with(
+                _USER, {"github": scopes}, {}, None, allowed_ids=None
+            )
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_token_injected_when_user_id_set(self):

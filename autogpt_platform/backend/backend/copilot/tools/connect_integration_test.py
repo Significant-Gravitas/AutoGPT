@@ -272,6 +272,26 @@ class TestRequestedScopes:
         assert requested_scopes(session) == {}
         assert requested_scopes(None) == {}
 
+    def test_sdk_standalone_card_preserves_prior_shell_scopes(self):
+        session = make_session("user-1", guide_read=False, library_check=False)
+        for call_id, options in [
+            ("shell", {"for_shell": True, "scopes": ["workflow"]}),
+            ("account", {"scopes": ["read:org"]}),
+        ]:
+            session.messages.extend(
+                [
+                    _connect_call(
+                        json.dumps({"provider": "github", **options}), call_id=call_id
+                    ),
+                    ChatMessage(
+                        role="tool",
+                        tool_call_id=call_id,
+                        content='{"type":"setup_requirements"}',
+                    ),
+                ]
+            )
+        assert requested_scopes(session)["github"] == {"repo", "workflow"}
+
     def test_scopes_include_the_provider_defaults(self):
         # The card is built from defaults + requested, so the sandbox must be too.
         session = make_session("user-1", guide_read=False, library_check=False)

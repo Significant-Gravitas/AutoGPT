@@ -908,6 +908,16 @@ async def get_github_user_git_identity(
         _gh_identity_null_cache[key] = True
         return None
 
+    identity = await github_git_identity_for_token(user_id, token)
+    if identity:
+        _gh_identity_cache[key] = identity
+    return identity
+
+
+async def github_git_identity_for_token(
+    user_id: str, token: str
+) -> dict[str, str] | None:
+    """Resolve the author from the precise token supplied to this command."""
     try:
         response = await _GITHUB_API.get(
             "https://api.github.com/user",
@@ -948,5 +958,4 @@ async def get_github_user_git_identity(
         "GIT_COMMITTER_NAME": name,
         "GIT_COMMITTER_EMAIL": email,
     }
-    _gh_identity_cache[key] = identity
     return identity
