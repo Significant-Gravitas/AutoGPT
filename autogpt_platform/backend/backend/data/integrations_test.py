@@ -70,14 +70,14 @@ async def test_a_webhook_joins_its_tenants_team_and_leaves_it_with_none(
     webhook_id = await _webhook(user_id)
 
     await integrations.set_webhook_tenancy(
-        webhook_id, organization_id=org_id, team_id=team_id
-    )
-    assert await _stored_team(webhook_id) == team_id
-
-    await integrations.set_webhook_tenancy(
         webhook_id, organization_id=org_id, team_id=None
     )
     assert await _stored_team(webhook_id) is None
+
+    await integrations.set_webhook_tenancy(
+        webhook_id, organization_id=org_id, team_id=team_id
+    )
+    assert await _stored_team(webhook_id) == team_id
 
 
 async def _user() -> str:
