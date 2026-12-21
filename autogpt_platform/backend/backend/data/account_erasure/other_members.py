@@ -31,16 +31,26 @@ grants to the organizations' own teams and members. It all goes with the
 organizations anyway (the account's own, a team's or the organization's,
 another member's), and the account's entry of a member's workflow, say,
 would refuse that workflow's delete. A grant to someone outside stays, so
-the hand-over sees it. Under each organization's lock, which a membership
-change takes too, the account must still be its only active member first.
+the hand-over sees it.
+
+Each of these changes runs only while those organizations are still the
+account's alone (`sole_orgs`): a membership turned active again stops the
+step before its next change. What it changed until then stays changed, as
+it was right to when it ran.
 """
 
-from datetime import timedelta
+from functools import partial
 
 from backend.api.features.account_deletion.scheduled_work import stop_member_work_in_org
 from backend.api.features.orgs.member_runs import stop_member_runs
 from backend.data.account_erasure.deleted_user import DELETED_USER_ID
-from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.models import (
+    ERASURE_TRANSACTION_TIMEOUT,
+    SoleOrgsHold,
+    StepReport,
+    StepStatus,
+    Subject,
+)
 from backend.data.account_erasure.org_segment import (
     OAUTH_APP_OTHERS_USE,
     delete_org_segment,
@@ -50,16 +60,9 @@ from backend.data.account_erasure.shared_agents import (
     hand_over_from_leaving_org,
     plan_transfer,
 )
+from backend.data.account_erasure.sole_orgs import check_sole_orgs, hold_sole_orgs
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.org_migration import personal_org_tenancy
-from backend.data.tenancy import lock_live_org_scope
-
-
-class MemberActiveAgainError(Exception):
-    """An organization that was to go with the account has another active
-    member since the erasure loaded the account: nothing inside it was
-    deleted, and the next run finds that it no longer goes."""
-
 
 # Everyone but the account ($2) and the "deleted user" account ($3) who is a
 # member of an organization that goes with it ($1), and not an active one:
@@ -127,14 +130,6 @@ _HOLDERS: list[tuple[str, str]] = [
         """,
     ),
 ]
-# Someone other than the account ($2) active in an organization that was to
-# go with it ($1).
-_ACTIVE_AGAIN = """
-    SELECT m."orgId" FROM {schema_prefix}"OrgMember" m
-     WHERE m."orgId" = ANY($1::text[]) AND m."status" = 'ACTIVE'
-       AND m."userId" <> $2
-     LIMIT 1
-"""
 # A member's ($1) OAuth apps in an organization ($2) that another account
 # holds a live grant to.
 _APPS_OTHERS_USE = f"""
@@ -143,13 +138,21 @@ _APPS_OTHERS_USE = f"""
        AND {OAUTH_APP_OTHERS_USE}
 """
 # They move to the member's personal organization ($3), out of the
-# organization that goes and any team of it. $4 = the apps.
+# organization that goes and any team of it. $4 = the apps. An app's tokens
+# act in its organization, for active members there only
+# (`api/external/middleware._refuse_former_member`): another account's token
+# was refused in the organization that goes, where nobody but the account is
+# active, and stays refused in the member's personal organization, where the
+# member's own acts. What the move keeps is the app (its client ID, secret and
+# redirect URIs) with the member who registered it, rather than deleting it
+# and every token with it; clearing its organization instead would let each
+# holder's token act in their own personal organization, which none of them
+# granted.
 _APPS_TO_PERSONAL_ORG = """
     UPDATE {schema_prefix}"OAuthApplication"
        SET "organizationId" = $3, "teamIdRestriction" = NULL
      WHERE "id" = ANY($4::text[]) AND "ownerId" = $1 AND "organizationId" = $2
 """
-_TRANSACTION_TIMEOUT = timedelta(minutes=5)
 # A dry run clears nothing, so the steps after it still see these members'
 # part: the account's own hand-over, say, may count a workflow that only they
 # used, which a real run would delete with their part instead.
@@ -163,31 +166,40 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
     """Clear every other member's part of the organizations that go with the
     account, as their removal would. Then plan the account's own hand-over
     again, as what they used of it there is gone."""
-    parts = (
+    memberships = (
         await query_raw_with_schema(
             _OTHER_MEMBERS, subject.sole_org_ids, subject.user_id, DELETED_USER_ID
         )
         if subject.sole_org_ids
         else []
     )
-    counts = {"other_members": len(parts)}
+    counts = {"other_members": len(memberships)}
     if dry_run:
         return StepReport(
             name="other_members",
             status=StepStatus.WOULD_DO,
             counts=counts,
-            note=_DRY_RUN_NOTE if parts else "",
+            note=_DRY_RUN_NOTE if memberships else "",
         )
-    for part in parts:
-        await stop_member_work_in_org(part["user_id"], part["organization_id"])
-        await stop_member_runs(part["organization_id"], part["user_id"])
-    if parts:
-        counts.update(await _delete_holders(subject))
-    for part in parts:
-        user_id, organization_id = part["user_id"], part["organization_id"]
-        handed_over = await hand_over_from_leaving_org(user_id, organization_id)
-        kept_apps = await _keep_apps_others_use(user_id, organization_id)
-        deleted = await delete_org_segment(user_id, organization_id)
+    if not memberships:
+        return StepReport(name="other_members", status=StepStatus.DONE, counts=counts)
+    hold = partial(hold_sole_orgs, subject=subject)
+    for membership in memberships:
+        await check_sole_orgs(subject)
+        await stop_member_work_in_org(
+            membership["user_id"], membership["organization_id"]
+        )
+        await stop_member_runs(membership["organization_id"], membership["user_id"])
+    counts.update(await _delete_holders(subject))
+    for membership in memberships:
+        user_id, organization_id = membership["user_id"], membership["organization_id"]
+        handed_over = await hand_over_from_leaving_org(
+            user_id, organization_id, hold=hold
+        )
+        kept_apps = await _keep_apps_others_use(user_id, organization_id, hold)
+        # Before their memory and stored files go, which no transaction holds.
+        await check_sole_orgs(subject)
+        deleted = await delete_org_segment(user_id, organization_id, hold=hold)
         for label, count in (
             ("agents_handed_over", len(handed_over.graph_ids)),
             ("oauth_apps_kept", kept_apps),
@@ -196,49 +208,46 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
             counts[label] = counts.get(label, 0) + count
     if counts.get("agents_handed_over"):
         clear_store_caches_quietly()
-    if parts:
-        plan = await plan_transfer(subject.user_id, leaving=subject.sole_org_ids)
-        subject.shared_graph_ids = plan.graph_ids
-        subject.kept_listing_ids = plan.listing_ids
+    plan = await plan_transfer(subject.user_id, leaving=subject.sole_org_ids)
+    subject.shared_graph_ids = plan.graph_ids
+    subject.kept_listing_ids = plan.listing_ids
     return StepReport(name="other_members", status=StepStatus.DONE, counts=counts)
 
 
 async def _delete_holders(subject: Subject) -> dict[str, int]:
     """Whatever inside the organizations that go with the account holds a
-    workflow there, whoever's it is, in one transaction; how much went, by
-    kind. First, under each organization's lock, which a membership change
-    takes too, the account must still be the only active member there:
-    someone active again since preflight stops the step before anything
-    goes, rather than lose their entries (`MemberActiveAgainError`)."""
-    organization_ids = sorted(subject.sole_org_ids)
-    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
-        for organization_id in organization_ids:
-            await lock_live_org_scope(tx, organization_id)
-        if await query_raw_with_schema(
-            _ACTIVE_AGAIN, organization_ids, subject.user_id, client=tx
-        ):
-            raise MemberActiveAgainError()
+    workflow there, whoever's it is, in one transaction while they are still
+    the account's alone; how much went, by kind."""
+    async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
+        await hold_sole_orgs(tx, subject)
         return {
-            label: await execute_raw_with_schema(sql, organization_ids, client=tx)
+            label: await execute_raw_with_schema(
+                sql, sorted(subject.sole_org_ids), client=tx
+            )
             for label, sql in _HOLDERS
         }
 
 
-async def _keep_apps_others_use(user_id: str, organization_id: str) -> int:
+async def _keep_apps_others_use(
+    user_id: str, organization_id: str, hold: SoleOrgsHold
+) -> int:
     """Move the member's OAuth apps in the organization that another account
     holds a live grant to into the member's own personal org, so they stay
-    the member's, with the tokens others hold. `delete_org_segment` would
-    give them to the organization's owner, here the account being erased,
-    whose delete takes them. Returns how many moved; the rest go with the
-    member's part."""
+    the member's (`_APPS_TO_PERSONAL_ORG` says what that means for their
+    tokens). `delete_org_segment` would give them to the organization's
+    owner, here the account being erased, whose delete takes them. Returns
+    how many moved; the rest go with the member's part."""
     rows = await query_raw_with_schema(_APPS_OTHERS_USE, user_id, organization_id)
     if not rows:
         return 0
     home_org_id, _ = await personal_org_tenancy(user_id)
-    return await execute_raw_with_schema(
-        _APPS_TO_PERSONAL_ORG,
-        user_id,
-        organization_id,
-        home_org_id,
-        [row["id"] for row in rows],
-    )
+    async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
+        await hold(tx)
+        return await execute_raw_with_schema(
+            _APPS_TO_PERSONAL_ORG,
+            user_id,
+            organization_id,
+            home_org_id,
+            [row["id"] for row in rows],
+            client=tx,
+        )

@@ -59,7 +59,13 @@ from backend.data.account_erasure.deleted_user import (
     DELETED_USER_ID,
     ensure_deleted_user,
 )
-from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.models import (
+    SoleOrgsHold,
+    StepReport,
+    StepStatus,
+    Subject,
+)
+from backend.data.account_erasure.sole_orgs import hold_sole_orgs
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.graph import (
     hand_over_graphs,
@@ -403,6 +409,8 @@ async def _transfer(subject: Subject) -> None:
     uid = subject.user_id
     placeholder_profile, placeholder_org_id, placeholder_team_id = await _placeholder()
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        # Only while the orgs it takes agents out of still go with it.
+        await hold_sole_orgs(tx, subject)
         heirs = await _hand_over_in_orgs(
             tx, uid, subject.shared_graph_ids, leaving=subject.sole_org_ids
         )
@@ -483,7 +491,7 @@ async def hand_over_in_org(
 
 
 async def hand_over_from_leaving_org(
-    user_id: str, organization_id: str
+    user_id: str, organization_id: str, *, hold: SoleOrgsHold | None = None
 ) -> TransferPlan:
     """Take what something outside *organization_id* uses, of a member's
     there, out of it as it goes with another account: to the member's own
@@ -497,7 +505,9 @@ async def hand_over_from_leaving_org(
     what an earlier erasure left to the same place, by a broader rule: any
     store listing version or grant still on a workflow keeps it. Returns what
     went over; the caller clears the store caches once it has handed over
-    everyone's (`clear_store_caches_quietly`)."""
+    everyone's (`clear_store_caches_quietly`). *hold* runs first in the
+    move's transaction: erasure's check that the organization still goes
+    with the account."""
     rows = await query_raw_with_schema(
         _LEAVING_MEMBER_GRAPHS_OTHERS_USE,
         user_id,
@@ -513,6 +523,8 @@ async def hand_over_from_leaving_org(
     )
     home_org_id, home_team_id = await personal_org_tenancy(user_id)
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        if hold is not None:
+            await hold(tx)
         await move_graphs_out_of_orgs(
             plan.graph_ids,
             from_user_id=user_id,

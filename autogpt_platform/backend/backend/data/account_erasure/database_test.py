@@ -144,8 +144,11 @@ def db(monkeypatch):
     scrub = AsyncMock(return_value=5)
     monkeypatch.setattr(database, "scrub_ledger", scrub)
     monkeypatch.setattr(database, "count_unscrubbed", AsyncMock(return_value=6))
+    hold = AsyncMock()
+    monkeypatch.setattr(database, "hold_sole_orgs", hold)
     return MagicMock(
         tx=tx,
+        hold=hold,
         execute=execute,
         query=query,
         invalidate=invalidate,
@@ -252,6 +255,8 @@ async def test_erasure_removes_only_its_skill_metadata_and_rebuild_claims(
 async def test_the_identity_and_the_account_go_in_the_same_transaction(db):
     report = await database.delete_rows(SUBJECT, dry_run=False)
 
+    # Its sole orgs go only while they are still its alone (`sole_orgs`).
+    db.hold.assert_awaited_once_with(db.tx, SUBJECT)
     in_tx = [
         call.args[0]
         for call in db.execute.await_args_list

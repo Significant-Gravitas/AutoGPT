@@ -21,13 +21,17 @@ Kept on purpose:
 - `AuditLog` rows of shared orgs the account acted in.
 """
 
-from datetime import timedelta
-
 from pydantic import BaseModel
 
 from backend.data.account_erasure.ledger import count_unscrubbed, scrub_ledger
-from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.models import (
+    ERASURE_TRANSACTION_TIMEOUT,
+    StepReport,
+    StepStatus,
+    Subject,
+)
 from backend.data.account_erasure.skills_cache import delete_skills_cache
+from backend.data.account_erasure.sole_orgs import hold_sole_orgs
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.user import _invalidate_user_caches
 
@@ -40,7 +44,6 @@ _EXECUTIONS = """
    WHERE e."userId" = $1
 """
 _EXECUTION_BATCH = 200
-_TRANSACTION_TIMEOUT = timedelta(minutes=5)
 # A run or chat of another org naming a team of an org that goes with the
 # account ($1). No trigger checks either table's team against its org, and
 # each team key refuses the team's delete (ON DELETE RESTRICT). The row stays
@@ -89,7 +92,9 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
         return StepReport(name="database", status=StepStatus.WOULD_DO, counts=counts)
 
     counts = {"executions": await _delete_executions(subject.user_id)}
-    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+    async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
+        # The orgs below go only while they are still the account's alone.
+        await hold_sole_orgs(tx, subject)
         if subject.sole_org_ids:
             for label, table in _UNTEAMED:
                 counts[label] = await execute_raw_with_schema(

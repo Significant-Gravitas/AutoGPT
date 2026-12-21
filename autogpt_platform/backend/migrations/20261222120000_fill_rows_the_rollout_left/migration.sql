@@ -579,6 +579,15 @@ WHERE s."id" = v."skillListingId"
 -- with listings above. One in use that can't move (it names no owner, or its
 -- owner has no live personal organization) stays where it is: no key refers
 -- to its organization. The read-only check counts each kind.
+--
+-- An app's tokens act in its organization, for active members there only
+-- (backend/api/external/middleware.py, _refuse_former_member): in a gone
+-- organization each one is refused. After the move, the owner's own act in
+-- their personal organization and other accounts' are still refused. What the
+-- move keeps is the app (its client ID, secret and redirect URIs) with its
+-- owner, rather than deleting it and every token for good; clearing its
+-- organization instead would let each holder's token act in their own
+-- personal organization, which none of them granted.
 UPDATE "OAuthApplication" a
 SET "organizationId" = home."orgId", "teamIdRestriction" = NULL
 FROM (
