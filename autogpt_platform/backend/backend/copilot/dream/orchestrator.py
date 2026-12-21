@@ -45,7 +45,7 @@ from backend.copilot.inference.context import (
     InferenceScope,
 )
 from backend.copilot.inference.routing import resolve_route
-from backend.copilot.trial_cost_context import attributed_usage
+from backend.copilot.org_cost_context import attributed_usage
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .apply import apply_operations, drain_status_from_stats

@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from backend.data import db
 from backend.data.expert_attribution import resolve_attributable_expert
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.json import SafeJson, dumps, sanitize_string
 from backend.util.sql import escape_like
@@ -96,6 +97,45 @@ async def get_chat_session_expert_ids(
     return {row.id: row.expertId for row in rows}
 
 
+class ChatSessionSource(BaseModel):
+    """Where a chat session came from: its expert (if any), whether the chat
+    page would open it, and then its title."""
+
+    expert_id: str | None = None
+    opens: bool = False
+    title: str | None = None
+
+
+async def get_chat_session_sources(
+    user_id: str, session_ids: list[str], *, organization_id: str
+) -> dict[str, ChatSessionSource]:
+    """Map each session in *session_ids* that *user_id* can see in
+    *organization_id* to its expert, and say whether the chat page would open
+    it there, with its title only if so.
+
+    Visibility is the chat page's own (``_own_org_scope``), so a session left
+    out is one that page would not open: deleted, someone else's, or one of
+    the user's chats in another organization. An expert's chat is visible in
+    every organization, so its expert is always named. An archived chat (an
+    expert reset archives that expert's chats) keeps its expert but does not
+    open: the chat page refuses it."""
+    if not session_ids:
+        return {}
+    where: ChatSessionWhereInput = {"id": {"in": session_ids}, "userId": user_id}
+    if org_scope := _own_org_scope(organization_id):
+        where["AND"] = org_scope
+    rows = await PrismaChatSession.prisma().find_many(where=where)
+    opening = {row.id for row in rows if row.archivedAt is None}
+    return {
+        row.id: ChatSessionSource(
+            expert_id=row.expertId,
+            opens=row.id in opening,
+            title=row.title if row.id in opening else None,
+        )
+        for row in rows
+    }
+
+
 async def get_chat_session_metadata(session_id: str) -> ChatSessionInfo | None:
     """Get chat session metadata (without messages) for ownership validation."""
     session = await PrismaChatSession.prisma().find_unique(
@@ -145,12 +185,9 @@ async def get_chat_messages_by_ids(
 def _own_org_scope(organization_id: str | None) -> list[ChatSessionWhereInput]:
     """AND-clause scoping a user's own sessions to the active org.
 
-    Includes untagged pre-backfill rows (``organizationId`` null) so sessions
-    created before the org migration stay visible and loadable in the user's
-    personal-org context. Mirrors library visibility
-    (``api/features/library/db.py``); exact ``organizationId`` equality would
-    silently hide them. Always paired with a ``userId`` filter, so it only
-    ever widens to the caller's own rows.
+    Only the expert carve-out below reaches outside the active org, and the
+    clause is always paired with a ``userId`` filter, so that reach covers
+    only the caller's own rows.
 
     Expert-scoped sessions (``expertId`` set) are exempt from org scoping:
     they are pinned to the owner's personal organization by design (see
@@ -164,7 +201,6 @@ def _own_org_scope(organization_id: str | None) -> list[ChatSessionWhereInput]:
         {
             "OR": [
                 {"organizationId": organization_id},
-                {"organizationId": None},
                 {"expertId": {"not": None}},
             ]
         }
@@ -371,6 +407,9 @@ async def create_chat_session(
     ``title`` names the session from the start, for one whose first message
     is not something to generate a title from.
     """
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     requested_expert_id = expert_id
     if requested_expert_id:
         async with db.transaction() as tx:
@@ -418,7 +457,7 @@ def _chat_session_create_input(
     *,
     session_id: str,
     user_id: str,
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
     metadata: ChatSessionMetadata | None,
     expert_id: str | None,
@@ -430,8 +469,7 @@ def _chat_session_create_input(
         credentials=SafeJson({}),
         successfulAgentRuns=SafeJson({}),
         successfulAgentSchedules=SafeJson({}),
-        # Tenancy dual-write fields
-        **({"organizationId": organization_id} if organization_id else {}),
+        organizationId=organization_id,
         **({"teamId": team_id} if team_id else {}),
         **({"expertId": expert_id} if expert_id else {}),
         **({"title": title} if title else {}),
@@ -1125,8 +1163,7 @@ def _visible_sessions_where(
         # Same carve-out as _own_org_scope: the owner's expert sessions are
         # personal-org resources and stay visible under any active org.
         conditions.append(
-            f'("organizationId" = ${len(params)} OR "organizationId" IS NULL'
-            ' OR "expertId" IS NOT NULL)'
+            f'("organizationId" = ${len(params)} OR "expertId" IS NOT NULL)'
         )
     if title_contains:
         params.append(f"%{escape_like(title_contains)}%")
@@ -2208,11 +2245,12 @@ async def append_plain_session_message(
         return None
 
     session_id = str(uuid.uuid4())
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     data = _chat_session_create_input(
         session_id=session_id,
         user_id=user_id,
-        organization_id=None,
-        team_id=None,
+        organization_id=organization_id,
+        team_id=team_id,
         expert_id=None,
         metadata=await _default_route_metadata(user_id, origin="interactive"),
     )

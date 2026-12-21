@@ -19,8 +19,8 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
 from backend.api.features.experts import routine_routes
 from backend.api.features.experts.models import ExpertRoutine
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.scheduled_chats.run_log import RoutineRun
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import (
     RoutineChangingError,
     RoutineNotFoundError,

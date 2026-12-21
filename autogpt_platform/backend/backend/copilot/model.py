@@ -370,15 +370,6 @@ async def chat_of_origin(
     return None
 
 
-async def pauses_irreversible_actions(metadata: ChatSessionMetadata) -> bool:
-    """Whether a workflow started from this session pauses before irreversible
-    blocks, decided by the chat the work started in. One that cannot be found
-    cannot prove nobody is watching, so the workflow pauses."""
-    origin = await chat_of_origin(metadata)
-    # A legacy row cannot prove nobody is watching, so it pauses too.
-    return origin is None or origin.origin != "automation"
-
-
 class ChatMessage(BaseModel):
     id: str | None = None
     """Stable per-send id.  When supplied by the caller (e.g. AI SDK's
@@ -1376,7 +1367,7 @@ async def _save_session_to_db(
 
         if not existing:
             # Create new session
-            await db.create_chat_session(
+            persisted = await db.create_chat_session(
                 session_id=session.session_id,
                 user_id=session.user_id,
                 organization_id=session.organization_id,
@@ -1384,6 +1375,8 @@ async def _save_session_to_db(
                 metadata=session.metadata,
                 expert_id=session.expert_id,
             )
+            session.organization_id = persisted.organization_id
+            session.team_id = persisted.team_id
             existing_message_count = 0
 
     fields = ChatSessionSaveFields(
@@ -1779,6 +1772,9 @@ async def create_chat_session(
             metadata=session.metadata,
             expert_id=expert_id,
         )
+        # The row's tenancy is authoritative: without an org it got the personal one.
+        session.organization_id = persisted.organization_id
+        session.team_id = persisted.team_id
         session.expert_id = persisted.expert_id
     except ExpertNotFoundError:
         # Domain error, not a persistence failure: the expert lost the

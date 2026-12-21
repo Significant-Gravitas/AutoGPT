@@ -117,8 +117,22 @@ def _queries(write: Exception, ownership: Exception | None = None):
         find_many=AsyncMock(return_value=[]),
         count=AsyncMock(return_value=0),
     )
+    # The user's folder, in an org and team they still work in: these tests
+    # are about the request's bounds, not about where a folder may nest.
+    folder = MagicMock(organization_id="org-1", team_id="team-1")
     with (
         patch.object(prisma.models.LibraryFolder, "prisma", return_value=client),
-        patch.object(library_db, "get_folder", AsyncMock(side_effect=ownership)),
+        patch.object(
+            library_db,
+            "get_folder",
+            AsyncMock(side_effect=ownership, return_value=folder),
+        ),
+        patch.object(library_db, "_assert_can_act_in", AsyncMock()),
+        # The write tags the row with the user's org, which this user does not have.
+        patch.object(
+            library_db,
+            "tenancy_for_new_row",
+            AsyncMock(return_value=("org-1", "team-1")),
+        ),
     ):
         yield

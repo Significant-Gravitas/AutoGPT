@@ -5,11 +5,12 @@ from datetime import UTC, datetime
 from typing import NoReturn
 
 from prisma import Prisma
+from prisma.errors import UniqueViolationError
 from prisma.models import TransferRequest
 from prisma.types import TransferRequestWhereInput
 
 from backend.data.db import prisma, transaction
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.json import SafeJson
 
 from .model import TransferResponse
@@ -326,6 +327,10 @@ async def _move_resource(
     """Move the resource from the source to the target organization.
 
     Returns the number of rows moved; 0 means the source org no longer owns it.
+
+    Raises:
+        ConflictError: the target organization already has a listing with the
+            moved listing's slug. Nothing moves, and the transfer stays open.
     """
     db = db if db is not None else prisma
     if resource_type == "AgentGraph":
@@ -339,10 +344,19 @@ async def _move_resource(
         )
 
     elif resource_type == "StoreListing":
-        return await db.storelisting.update_many(
-            where={"id": resource_id, "owningOrgId": source_org_id},
-            data={"owningOrgId": target_org_id},
-        )
+        listing = await db.storelisting.find_unique(where={"id": resource_id})
+        try:
+            return await db.storelisting.update_many(
+                where={"id": resource_id, "owningOrgId": source_org_id},
+                data={"owningOrgId": target_org_id},
+            )
+        except UniqueViolationError as e:
+            # A listing's slug is unique within its organization.
+            slug = listing.slug if listing else resource_id
+            raise ConflictError(
+                f"The receiving organization already has a marketplace listing "
+                f"with the slug '{slug}', so this one can't move there"
+            ) from e
 
     return 0
 

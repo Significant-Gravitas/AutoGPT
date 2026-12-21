@@ -25,10 +25,10 @@ from backend.api.features.schedules.model import (
     ScheduleUpdateRequest,
     SetScheduledChatCadenceRequest,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.scheduled_chats import cadence_service, forget
 from backend.copilot.scheduled_chats import service as scheduled_chats
 from backend.data import graph as graph_db
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
 from backend.data.tenancy import get_user_team_ids
 from backend.data.user import get_user_by_id

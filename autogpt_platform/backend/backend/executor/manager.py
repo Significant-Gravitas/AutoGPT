@@ -26,11 +26,11 @@ from backend.blocks import get_block, get_blocks
 from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.mcp.block import MCPToolBlock
-from backend.copilot.rate_limit import platform_spend_refusal
 from backend.data import redis_client as redis
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
 from backend.data.db_accessors import experts_db
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
+from backend.data.entitlement_limits import platform_spend_refusal
 from backend.data.execution import (
     STARTABLE_GRAPH_EXECUTION_STATUSES,
     TERMINAL_GRAPH_EXECUTION_STATUSES,
@@ -678,6 +678,14 @@ async def execute_node(
         "execution_context": execution_context,
         "execution_processor": execution_processor,
         "nodes_to_skip": nodes_to_skip or set(),
+        # A named argument of Block._execute, never passed on to run(): a step
+        # dispatched again from REVIEW is held to its stored review, and so is
+        # one dispatched again from RUNNING, since the step is marked RUNNING
+        # before the block reads that review and a crash can fall in between.
+        # A review that can't be read fails the step rather than running it
+        # unreviewed, even a RUNNING replay that never paused: fail closed.
+        "resumed_from_review": data.redispatched_from
+        in (ExecutionStatus.REVIEW, ExecutionStatus.RUNNING),
     }
 
     # For special blocks in dry-run, prepare_dry_run returns a (possibly
