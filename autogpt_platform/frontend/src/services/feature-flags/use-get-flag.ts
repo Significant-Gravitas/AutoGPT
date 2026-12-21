@@ -92,6 +92,9 @@ function readEnvOverride(flag: Flag): string | undefined {
     case Flag.DREAM_PASS_INVALIDATE_ENTITY:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_DREAM_PASS_INVALIDATE_ENTITY;
     case Flag.SHOW_ORG_SETTINGS:
+      // Development and tests only: it shows the organization screens, but
+      // the backend's gate still answers their requests (FORCE_FLAG_SHOW_ORG_SETTINGS
+      // there), so a deployment sets only the backend's variable.
       return process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     case Flag.DREAM_SKILL_LEARNING_ENABLED:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_DREAM_SKILL_LEARNING_ENABLED;
