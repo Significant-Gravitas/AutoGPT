@@ -79,9 +79,7 @@ export function handleRefusedScope(
  * chat's stream: the organization and team refused are the ones the request
  * named.
  */
-export function withLostOrganizationHandling(
-  inner: typeof fetch,
-): typeof fetch {
+export function withRefusedScopeHandling(inner: typeof fetch): typeof fetch {
   return async (input, init) => {
     const response = await inner(input, init);
     if (response.status === 403) {
