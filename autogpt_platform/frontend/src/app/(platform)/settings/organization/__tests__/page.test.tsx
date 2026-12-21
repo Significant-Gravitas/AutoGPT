@@ -287,6 +287,10 @@ describe("OrganizationSettingsPage", () => {
       fireEvent.click(screen.getByRole("combobox", { name: "Role" }));
       fireEvent.click(await screen.findByRole("option", { name: role }));
       expect(await screen.findByText(hint)).toBeDefined();
+      // Read out with the select, not only shown beside it.
+      expect(
+        screen.getByRole("combobox", { name: "Role", description: hint }),
+      ).toBeDefined();
 
       fireEvent.click(screen.getByRole("combobox", { name: "Role" }));
       fireEvent.click(await screen.findByRole("option", { name: "Member" }));

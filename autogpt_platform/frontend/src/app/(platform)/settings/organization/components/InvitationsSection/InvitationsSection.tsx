@@ -20,6 +20,8 @@ import { InvitationLinkNotice } from "./components/InvitationLinkNotice/Invitati
 import { assignedTeamLabels, ROLE_INVITATION_HINT } from "./helpers";
 import { useInvitationsSection } from "./useInvitationsSection";
 
+const ROLE_HINT_ID = "invite-role-hint";
+
 interface Props {
   orgId: string;
   isAdmin: boolean;
@@ -94,6 +96,9 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
                     <OrgRoleSelect
                       id="invite-role"
                       ariaLabel="Role"
+                      ariaDescribedBy={
+                        roleNeedsVerifiedAddress ? ROLE_HINT_ID : undefined
+                      }
                       value={field.value}
                       onChange={field.onChange}
                       size="medium"
@@ -109,7 +114,7 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
         </div>
 
         {roleNeedsVerifiedAddress ? (
-          <Text variant="small" tone="muted">
+          <Text id={ROLE_HINT_ID} variant="small" tone="muted">
             {ROLE_INVITATION_HINT}
           </Text>
         ) : null}
