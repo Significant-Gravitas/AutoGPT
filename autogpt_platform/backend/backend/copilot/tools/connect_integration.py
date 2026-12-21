@@ -88,7 +88,10 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
                 continue
             # Baseline records the dispatcher. The SDK records the tool it ran.
             if tool == "run_capability":
-                if args.get("id") != f"tool:{CONNECT_INTEGRATION_TOOL}":
+                if (
+                    str(args.get("id") or "").strip().lower()
+                    != f"tool:{CONNECT_INTEGRATION_TOOL}"
+                ):
                     continue
                 args = args.get("input")
                 if not isinstance(args, dict):
@@ -113,8 +116,8 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
                         or result.get("type") != ResponseType.SETUP_REQUIREMENTS
                     ):
                         continue
-                # A preview, refusal or new standalone card cannot change the
-                # shell account. Old direct calls (including SDK-normalized
+                # Previews, refusals and standalone cards leave shell scopes
+                # unchanged. Old direct calls (including SDK-normalized
                 # calls) are a fallback only when no explicit shell card exists.
                 if (
                     tool == CONNECT_INTEGRATION_TOOL

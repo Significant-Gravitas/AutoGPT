@@ -21,6 +21,7 @@ from backend.copilot.integration_creds import (
     _gh_identity_accounts,
     _gh_identity_cache,
     _gh_identity_null_cache,
+    _grant_profiles,
     _identity_epochs,
     _LockedTTLCache,
     _null_cache,
@@ -91,6 +92,7 @@ def clear_caches():
     _identity_epochs.clear()
     _direct_profiles.clear()
     _gh_identity_accounts.clear()
+    _grant_profiles.clear()
     _gh_identity_cache.clear()
     _gh_identity_null_cache.clear()
     yield
@@ -100,6 +102,7 @@ def clear_caches():
     _identity_epochs.clear()
     _direct_profiles.clear()
     _gh_identity_accounts.clear()
+    _grant_profiles.clear()
     _gh_identity_cache.clear()
     _gh_identity_null_cache.clear()
 
@@ -180,7 +183,7 @@ class TestGitHubIdentityFollowsThePick:
                 is None
             )
         lookup.assert_awaited_once_with(
-            _USER, "github", frozenset(), "cred-b", allowed_ids=None
+            _USER, "github", frozenset(), "cred-b", allowed_ids=None, strict=True
         )
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -955,6 +958,27 @@ class TestGitIdentityGoesThroughRequests:
         return response
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_store_outage_does_not_cache_a_missing_author(self):
+        manager = MagicMock()
+        fresh = _github_oauth("a", "token", ["repo"])
+        manager.store.get_creds_by_provider = AsyncMock(
+            side_effect=[RuntimeError("unavailable"), [fresh]]
+        )
+        manager.refresh_if_needed = AsyncMock(return_value=fresh)
+        with (
+            patch("backend.copilot.integration_creds._manager", manager),
+            patch(
+                "backend.copilot.integration_creds._GITHUB_API.get",
+                AsyncMock(return_value=self._response(200, {"login": "ada"})),
+            ),
+        ):
+            assert await get_github_user_git_identity(_USER, allowed_ids=None) is None
+            assert not _gh_identity_null_cache
+            author = await get_github_user_git_identity(_USER, allowed_ids=None)
+        assert author and author["GIT_AUTHOR_NAME"] == "ada"
+        assert manager.store.get_creds_by_provider.await_count == 2
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_concurrent_pick_never_links_another_tokens_author(self):
         scopes = frozenset({"repo"})
         key = (_USER, "github", scopes, None, None)
@@ -977,6 +1001,7 @@ class TestGitIdentityGoesThroughRequests:
                 _USER, "github", scopes, allowed_ids=None
             )
         assert (_USER, "second", None) not in _gh_identity_accounts
+        assert (_USER, "second", None) not in _grant_profiles
         assert picked is None
         assert _token_cache[key] == "second-token"
 
@@ -1025,7 +1050,8 @@ class TestGitIdentityGoesThroughRequests:
                 current = await get_github_user_git_identity(_USER, allowed_ids=None)
             finally:
                 release.set()
-            assert await late == current
+                result = await late
+            assert result == current
             assert current and current["GIT_AUTHOR_NAME"] == "current"
             assert await github_git_identity_for_token(_USER, "token") == current
             assert not _direct_profiles
@@ -1142,6 +1168,9 @@ class TestGitIdentityGoesThroughRequests:
                 _USER, "github", scopes, allowed_ids=None
             )
             assert granted == "granted"
+            assert (_USER, "granted", None) in _grant_profiles
+            assert (_USER, "granted", None) not in _gh_identity_accounts
+            assert (_USER, None, None) in _gh_identity_accounts
             author = await get_github_user_git_identity(
                 _USER, granted, allowed_ids=None
             )

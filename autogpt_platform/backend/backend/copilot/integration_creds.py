@@ -181,6 +181,8 @@ _IdentityKey = tuple[str, str | None, str | None, frozenset[str] | None]
 _gh_identity_accounts: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
+# A burst of scoped grants must not evict ordinary chat selections.
+_grant_profiles = _LockedTTLCache(maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL)
 _gh_identity_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
@@ -241,6 +243,7 @@ def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
         if provider == "github":
             _direct_profiles.pop_prefix((user_id,))
             _gh_identity_accounts.pop_prefix((user_id,))
+            _grant_profiles.pop_prefix((user_id,))
             _gh_identity_cache.pop_prefix((user_id,))
             _gh_identity_null_cache.pop_prefix((user_id,))
 
@@ -558,6 +561,7 @@ def _invalidate_all_provider_caches() -> None:
             _identity_epochs,
             _direct_profiles,
             _gh_identity_accounts,
+            _grant_profiles,
             _gh_identity_cache,
             _gh_identity_null_cache,
         ):
@@ -616,7 +620,7 @@ async def get_provider_credential_id(
                 if _cached_profile(profile):
                     selection = (user_id, _scope(), picked, allowed_ids)
                     _gh_identity_null_cache.pop(selection, None)
-                    _gh_identity_accounts[selection] = profile
+                    _grant_profiles[selection] = profile
             return picked
     return None
 
@@ -968,13 +972,22 @@ async def get_github_user_git_identity(
         epoch = _identity_epoch(user_id)
         if key in _gh_identity_null_cache:
             return None
-        profile_key = _gh_identity_accounts.get(key)
+        profile_key = _grant_profiles.get(key) or _gh_identity_accounts.get(key)
         if profile_key is not None and (cached := _cached_profile(profile_key)):
             return cached
 
-    token = access_token or await get_provider_token(
-        user_id, "github", frozenset(), credential_id, allowed_ids=allowed_ids
-    )
+    try:
+        token = access_token or await get_provider_token(
+            user_id,
+            "github",
+            frozenset(),
+            credential_id,
+            allowed_ids=allowed_ids,
+            strict=True,
+        )
+    except ProviderTokenUnavailable:
+        # A failed read says nothing about whether an account is connected.
+        return None
     with _identity_lock:
         if _identity_epochs.get((user_id, "github")) is not epoch:
             # Only accept a result revalidated and published after the change.
