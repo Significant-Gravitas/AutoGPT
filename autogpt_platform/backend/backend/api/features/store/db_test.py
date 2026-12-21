@@ -595,6 +595,7 @@ def _patch_submission(
             VersionHistoryRow(
                 id=v.id,
                 version=v.version,
+                isAvailable=v.isAvailable,
                 description=v.description,
                 submissionStatus=v.submissionStatus,
             )
@@ -605,6 +606,25 @@ def _patch_submission(
     mock_slv.return_value.create = AsyncMock(return_value=mock_version)
     mock_slv.return_value.update_many = AsyncMock()
     return mock_agent_graph.return_value, mock_slv.return_value, attachment_barriers
+
+
+def test_description_fallback_ignores_hidden_dependency_text():
+    hidden = VersionHistoryRow(
+        id="hidden",
+        version=2,
+        isAvailable=False,
+        description="Sub-agent of Parent v1",
+        submissionStatus=prisma.enums.SubmissionStatus.APPROVED,
+    )
+    pending = VersionHistoryRow(
+        id="creator",
+        version=1,
+        isAvailable=True,
+        description="Creator text",
+        submissionStatus=prisma.enums.SubmissionStatus.PENDING,
+    )
+    assert db.kept_description([hidden, pending], None, "") == "Creator text"
+    assert db.kept_description([hidden], None, " ") == " "
 
 
 async def _submit(organization_id: str | None = None, team_id: str | None = None):
