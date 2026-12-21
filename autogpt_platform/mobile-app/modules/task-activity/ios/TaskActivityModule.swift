@@ -55,29 +55,32 @@ public class TaskActivityModule: Module {
         startedAt: Date()
       )
       Task.detached { await AvatarStore.save(options.avatarUrl) }
+      let content = ActivityContent(
+        state: TaskActivityAttributes.ContentState(phase: "working"),
+        staleDate: nil
+      )
       // Under the same lock a sign-out takes, so it either comes first and
       // this start gives up, or waits and then finds this activity to end.
-      guard
-        let activity = try self.generation.ifCurrent(started, {
-          try Activity.request(
-            attributes: attributes,
-            content: ActivityContent(
-              state: TaskActivityAttributes.ContentState(phase: "working"),
-              staleDate: nil
-            ),
-            pushType: .token
-          )
+      let request: () throws -> Activity<TaskActivityAttributes>? = {
+        try self.generation.ifCurrent(started, {
+          try Activity.request(attributes: attributes, content: content, pushType: .token)
         })
-      else { return nil }
+      }
+      let requested: Activity<TaskActivityAttributes>?
+      do {
+        requested = try request()
+      } catch ActivityAuthorizationError.targetMaximumExceeded {
+        // At the app's limit, which a few chats left on "Needs you" reach.
+        // This chat's older activities give way to the new one anyway, so
+        // they end first to free a slot, and it asks once more.
+        await Self.endEarlier(in: options.sessionId, than: attributes.startedAt, except: nil)
+        requested = try request()
+      }
+      guard let activity = requested else { return nil }
       // One activity per chat: a new task there replaces the ones before it.
       // Ended after this one exists, and only older ones, so two starts at
       // once still leave the newest.
-      for other in Activity<TaskActivityAttributes>.activities
-      where other.attributes.sessionId == options.sessionId
-        && other.id != activity.id
-        && other.attributes.startedAt <= attributes.startedAt {
-        await other.end(nil, dismissalPolicy: .immediate)
-      }
+      await Self.endEarlier(in: options.sessionId, than: attributes.startedAt, except: activity.id)
       self.watch(activity, resend: false)
       return activity.id
     }
@@ -111,6 +114,16 @@ public class TaskActivityModule: Module {
         await activity.end(nil, dismissalPolicy: .immediate)
       }
       AvatarStore.clear()
+    }
+  }
+
+  // The chat's activities started no later than `startedAt`, all but `kept`.
+  private static func endEarlier(in sessionId: String, than startedAt: Date, except kept: String?) async {
+    for other in Activity<TaskActivityAttributes>.activities
+    where other.attributes.sessionId == sessionId
+      && other.id != kept
+      && other.attributes.startedAt <= startedAt {
+      await other.end(nil, dismissalPolicy: .immediate)
     }
   }
 
