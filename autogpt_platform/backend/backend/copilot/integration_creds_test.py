@@ -937,6 +937,27 @@ class TestGitIdentityGoesThroughRequests:
         return response
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_implicit_account_and_proxy_grant_share_only_the_same_token(self):
+        lookup = AsyncMock(side_effect=["token-a", "token-a", "token-b"])
+        get = AsyncMock(
+            side_effect=[
+                self._response(200, {"login": "ada"}),
+                self._response(200, {"login": "bob"}),
+            ]
+        )
+        with (
+            patch("backend.copilot.integration_creds.get_provider_token", lookup),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", get),
+        ):
+            implicit = await get_github_user_git_identity(_USER, allowed_ids=None)
+            grant = await get_github_user_git_identity(_USER, "a", allowed_ids=None)
+            assert implicit and grant == implicit
+            assert get.await_count == 1
+            other = await get_github_user_git_identity(_USER, "b", allowed_ids=None)
+            assert other and other["GIT_AUTHOR_NAME"] == "bob"
+            assert get.await_count == 2
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_token_identity_is_cached_per_user_until_invalidation(self):
         get = AsyncMock(
             side_effect=[

@@ -911,7 +911,9 @@ async def get_github_user_git_identity(
         _gh_identity_null_cache[key] = True
         return None
 
-    identity = await _fetch_github_identity(user_id, token)
+    # An implicit pick and a later scoped grant can name the same account.
+    # Reuse its warm profile only after resolving the grant's actual token.
+    identity = await github_git_identity_for_token(user_id, token)
     if identity:
         _gh_identity_cache[key] = identity
     return identity
