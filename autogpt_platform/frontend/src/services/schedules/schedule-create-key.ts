@@ -45,10 +45,6 @@ function aliases(key: string) {
     );
 }
 
-function refusedFor(slot: StorageKey): StorageKey {
-  return `schedule-create:refused:${slot}`;
-}
-
 // Earlier Library builds shortened a saved recommendation to the fields the
 // picker could represent. A lost response can leave that request in this tab.
 // Reuse its ID so a committed create returns a conflict instead of silently
@@ -71,10 +67,17 @@ export function withLibraryScheduleCreateKey(
         create: { ...create, data: { ...create.data, cron: previous } },
       });
       const pending = storage.get(oldSlot);
-      if (pending && storage.get(refusedFor(slot)) !== pending) {
-        const linked = new Set([...aliases(pending), oldSlot, slot]);
-        storage.set(aliasesFor(pending), [...linked].join(","));
-        storage.set(slot, pending);
+      // Only join an existing request once. A linked slot with no key was
+      // refused or replaced. Keep that fact for the lifetime of this ID.
+      const linked = new Set(pending ? aliases(pending) : []);
+      if (!linked.has(slot)) {
+        const key = pending ?? uuidv4({});
+        linked.add(oldSlot);
+        linked.add(slot);
+        storage.set(aliasesFor(key), [...linked].join(","));
+        // An older picker can read only the old timing after a rollback.
+        if (!pending) storage.set(oldSlot, key);
+        storage.set(slot, key);
       }
     }
   }
@@ -128,7 +131,6 @@ export function withScheduleCreateKey({
   const slot = slotFor({ userId, create });
   // uuidv4({}) rather than crypto.randomUUID, which is missing on plain HTTP.
   const key = storage.get(slot) ?? uuidv4({});
-  storage.clean(refusedFor(slot));
   storage.set(slot, key);
   return { ...create, data: { ...create.data, schedule_id: key } };
 }
@@ -153,13 +155,10 @@ export function forgetScheduleCreateKey({
   if (error !== undefined) {
     // A conflict may mean one of the other requests already committed.
     // Preserve their retry ID but never borrow it again for this attempt.
-    storage.set(refusedFor(slot), key);
     return;
   }
   for (const other of linked) {
     if (storage.get(other) === key) storage.clean(other);
-    if (storage.get(refusedFor(other)) === key)
-      storage.clean(refusedFor(other));
   }
   storage.clean(aliasesFor(key));
 }

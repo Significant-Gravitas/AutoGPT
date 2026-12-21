@@ -168,3 +168,58 @@ test("a conflict for the source preserves the committed Library retry", () => {
     borrowed.data.schedule_id,
   );
 });
+
+test("a first unanswered recommendation survives a rollback to the old picker", () => {
+  const userId = "user-1";
+  const cron = "0 8 * * 1-5";
+  const args = {
+    userId,
+    create: { ...create, data: { ...create.data, cron } },
+  };
+  const legacy = {
+    userId,
+    create: { ...create, data: { ...create.data, cron: "0 8 * * 1" } },
+  };
+  const request = withLibraryScheduleCreateKey(args, cron);
+  forgetScheduleCreateKey({
+    userId,
+    create: request,
+    error: new Error("reply lost"),
+  });
+  expect(withScheduleCreateKey(legacy).data.schedule_id).toBe(
+    request.data.schedule_id,
+  );
+  forgetScheduleCreateKey({ userId, create: request });
+  expect(withScheduleCreateKey(legacy).data.schedule_id).not.toBe(
+    request.data.schedule_id,
+  );
+});
+
+test("a replacement cannot cause an earlier refused ID to be borrowed again", () => {
+  const userId = "user-1";
+  const cron = "0 8 * * 1-5";
+  const args = {
+    userId,
+    create: { ...create, data: { ...create.data, cron } },
+  };
+  const legacy = {
+    userId,
+    create: { ...create, data: { ...create.data, cron: "0 8 * * 1" } },
+  };
+  const original = withScheduleCreateKey(legacy);
+  const first = withLibraryScheduleCreateKey(args, cron);
+  forgetScheduleCreateKey({
+    userId,
+    create: first,
+    error: new ApiError("conflict", 409, {}),
+  });
+  const second = withLibraryScheduleCreateKey(args, cron);
+  expect(second.data.schedule_id).not.toBe(original.data.schedule_id);
+  forgetScheduleCreateKey({ userId, create: second });
+  const third = withLibraryScheduleCreateKey(args, cron);
+  expect(third.data.schedule_id).not.toBe(original.data.schedule_id);
+  expect(third.data.schedule_id).not.toBe(second.data.schedule_id);
+  expect(withScheduleCreateKey(legacy).data.schedule_id).toBe(
+    original.data.schedule_id,
+  );
+});
