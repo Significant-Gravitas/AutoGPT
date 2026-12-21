@@ -1,7 +1,9 @@
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from luxor_ai import CommandResult
 
 from backend.blocks.luxor import _config, code_execution
 from backend.blocks.luxor._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, luxor
@@ -9,37 +11,53 @@ from backend.blocks.luxor.code_execution import LuxorRunCodeBlock
 from backend.sdk import BlockCostType, SecretStr
 
 
-class FakeResult:
-    def __init__(
-        self,
-        *,
-        exit_code: int = 0,
-        stdout: str = "hello",
-        stderr: str = "",
-        duration_ms: int | None = 125,
-        signal: str | None = None,
-        reason: str | None = "exit",
-        timed_out: bool = False,
-    ):
-        self.exit_code = exit_code
-        self.stdout_text = stdout
-        self.stderr_text = stderr
-        self.duration_ms = duration_ms
-        self.signal = signal
-        self.reason = reason
-        self.timed_out = timed_out
+class FakeStream:
+    def __init__(self, *chunks: bytes):
+        self.chunks = chunks
+        self.cancelled = False
+        self.sync: asyncio.Barrier | None = None
+
+    async def __aiter__(self):
+        if self.sync:
+            await self.sync.wait()
+        for chunk in self.chunks:
+            yield chunk
+
+    async def cancel(self):
+        self.cancelled = True
+
+
+class FakeProcess:
+    def __init__(self, result: CommandResult):
+        self.result = result
+        self.stdout = FakeStream(result.stdout)
+        self.stderr = FakeStream(result.stderr)
+        self.stdin_closed = False
+        self.killed = False
+
+    async def close_stdin(self):
+        self.stdin_closed = True
+
+    async def wait(self, timeout=None):
+        return replace(self.result, stdout=b"", stderr=b"")
+
+    async def kill(self):
+        self.killed = True
 
 
 class FakeSandbox:
-    def __init__(self, result: FakeResult | None = None):
+    def __init__(self, result: CommandResult | None = None):
         self.id = "sandbox-123"
         self.state = "CREATING"
-        self.result = result or FakeResult()
+        self.process = FakeProcess(
+            result
+            or CommandResult(argv=[], exit_code=0, stdout=b"hello", duration_ms=125)
+        )
         self.close_calls = 0
         self.wait_error: Exception | None = None
         self.shell_error: Exception | None = None
         self.close_error: BaseException | None = None
-        self.shell_command: str | None = None
+        self.argv: tuple[str, ...] = ()
         self.shell_kwargs: dict = {}
         self.shell_started = asyncio.Event()
         self.shell_release: asyncio.Event | None = None
@@ -51,15 +69,15 @@ class FakeSandbox:
             raise self.wait_error
         self.state = "RUNNING"
 
-    async def shell(self, command: str, **kwargs):
-        self.shell_command = command
+    async def start(self, *argv: str, **kwargs):
+        self.argv = argv
         self.shell_kwargs = kwargs
         self.shell_started.set()
         if self.shell_release:
             await self.shell_release.wait()
         if self.shell_error:
             raise self.shell_error
-        return self.result
+        return self.process
 
     async def close_if_open(self):
         self.close_calls += 1
@@ -142,7 +160,7 @@ def test_client_uses_api_key(monkeypatch):
     async_client.assert_called_once_with(auth_token="mock-luxor-api-key", timeout=30)
 
 
-def test_blank_key_does_not_fall_back_to_platform_credentials(monkeypatch):
+def test_blank_key_rejected_before_client_creation(monkeypatch):
     async_client = Mock()
     monkeypatch.setattr(_config, "AsyncClient", async_client)
     blank = TEST_CREDENTIALS.model_copy(update={"api_key": SecretStr("  ")})
@@ -185,8 +203,14 @@ async def test_success_uses_ephemeral_lifecycle(monkeypatch):
     assert client.create_kwargs["disable_storage_defaults"] is True
     assert client.create_kwargs["disable_tailnet"] is True
     assert client.create_kwargs["max_duration"] == 360
-    assert sandbox.shell_command == "printf hello"
-    assert sandbox.shell_kwargs == {"cwd": None, "env": {}, "timeout": 120}
+    assert sandbox.argv == ("bash", "-lc", "printf hello")
+    assert sandbox.process.stdin_closed
+    assert sandbox.shell_kwargs == {
+        "cwd": None,
+        "env": {},
+        "timeout": 120,
+        "stream_only": True,
+    }
     assert sandbox.close_calls == 1
     assert client.closed
 
@@ -205,16 +229,72 @@ async def test_shell_forwards_execution_options(monkeypatch):
         ),
     )
 
+    assert client.create_kwargs["max_duration"] == 282
     assert sandbox.shell_kwargs == {
         "cwd": "/workspace",
         "env": {"MODE": "test"},
         "timeout": 42,
+        "stream_only": True,
     }
+
+
+async def test_streams_share_one_byte_limit(monkeypatch):
+    sandbox = FakeSandbox()
+    client = FakeClient(sandbox)
+    monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
+    monkeypatch.setattr(code_execution, "MAX_SANDBOX_OUTPUT_SIZE", 5)
+    process = sandbox.process
+    process.stdout = FakeStream(b"ab", b"c")
+    process.stderr = FakeStream(b"xyz")
+
+    [(pin, message)] = await _outputs(LuxorRunCodeBlock())
+
+    assert pin == "error" and "output exceeds" in message
+    assert process.killed and process.stdout.cancelled and process.stderr.cancelled
+    assert sandbox.close_calls == 1 and client.closed
+
+
+async def test_drains_concurrently_and_decodes_split_utf8_at_limit(monkeypatch):
+    sandbox = FakeSandbox()
+    client = FakeClient(sandbox)
+    monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
+    monkeypatch.setattr(code_execution, "MAX_SANDBOX_OUTPUT_SIZE", 5)
+    process = sandbox.process
+    process.stdout = FakeStream(b"\xe2", b"\x82\xac")
+    process.stderr = FakeStream(b"ok")
+    process.stdout.sync = process.stderr.sync = asyncio.Barrier(2)
+
+    async with asyncio.timeout(30):
+        outputs = await _outputs(LuxorRunCodeBlock())
+
+    assert outputs[:2] == [("stdout", "€"), ("stderr", "ok")]
+    assert not process.killed
+
+
+async def test_local_deadline_stops_stalled_stream(monkeypatch):
+    sandbox = FakeSandbox()
+    client = FakeClient(sandbox)
+    monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
+    monkeypatch.setattr(code_execution, "COMMAND_GRACE_SECONDS", -1)
+    sandbox.process.stdout.sync = asyncio.Barrier(2)
+
+    async with asyncio.timeout(30):
+        outputs = await _outputs(LuxorRunCodeBlock(), _input(timeout_seconds=1))
+
+    assert outputs == [("error", "Timed out waiting for Luxor command output")]
+    assert sandbox.process.killed and sandbox.process.stdout.cancelled
+    assert sandbox.close_calls == 1 and client.closed
 
 
 async def test_command_failure_returns_outputs_and_closes(monkeypatch):
     sandbox = FakeSandbox(
-        FakeResult(exit_code=17, stdout="partial output", stderr="broken dependency")
+        CommandResult(
+            argv=[],
+            exit_code=17,
+            stdout=b"partial output",
+            stderr=b"broken dependency",
+            duration_ms=125,
+        )
     )
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
@@ -239,9 +319,10 @@ async def test_command_failure_returns_outputs_and_closes(monkeypatch):
 @pytest.mark.parametrize("exit_code", [-1, 0])
 async def test_timed_out_command_reports_error_and_closes(monkeypatch, exit_code):
     sandbox = FakeSandbox(
-        FakeResult(
+        CommandResult(
+            argv=[],
             exit_code=exit_code,
-            stdout="start\n",
+            stdout=b"start\n",
             signal="terminated",
             reason="timeout",
             timed_out=True,
@@ -264,10 +345,11 @@ async def test_timed_out_command_reports_error_and_closes(monkeypatch, exit_code
 
 async def test_timeout_error_keeps_only_the_output_tail(monkeypatch):
     sandbox = FakeSandbox(
-        FakeResult(
+        CommandResult(
+            argv=[],
             exit_code=-1,
-            stdout="",
-            stderr="x" * 5000 + "last line",
+            stdout=b"",
+            stderr=b"x" * 5000 + b"last line",
             signal="terminated",
             reason="timeout",
             timed_out=True,
@@ -289,7 +371,9 @@ async def test_timeout_error_keeps_only_the_output_tail(monkeypatch):
 
 async def test_command_that_cannot_start_reports_reason(monkeypatch):
     reason = "cwd /missing: stat /missing: no such file or directory"
-    sandbox = FakeSandbox(FakeResult(exit_code=-1, stdout="", reason=reason))
+    sandbox = FakeSandbox(
+        CommandResult(argv=[], exit_code=-1, stdout=b"", reason=reason)
+    )
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 
@@ -302,7 +386,9 @@ async def test_command_that_cannot_start_reports_reason(monkeypatch):
 
 async def test_signaled_command_returns_outputs(monkeypatch):
     sandbox = FakeSandbox(
-        FakeResult(exit_code=-1, stdout="x\n", signal="killed", reason="signaled")
+        CommandResult(
+            argv=[], exit_code=-1, stdout=b"x\n", signal="killed", reason="signaled"
+        )
     )
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
@@ -313,7 +399,7 @@ async def test_signaled_command_returns_outputs(monkeypatch):
 
 
 async def test_missing_command_duration_returns_zero(monkeypatch):
-    sandbox = FakeSandbox(FakeResult(duration_ms=None))
+    sandbox = FakeSandbox(CommandResult(argv=[], exit_code=0, duration_ms=None))
     client = FakeClient(sandbox)
     monkeypatch.setattr(code_execution, "create_client", lambda credentials: client)
 

@@ -36,7 +36,7 @@ TEST_CREDENTIALS_INPUT = {
 
 
 def create_client(credentials: APIKeyCredentials) -> AsyncClient:
-    key = credentials.api_key.get_secret_value().strip()
-    if not key:
+    api_key = credentials.api_key.get_secret_value().strip()
+    if not api_key:
         raise ValueError("A Luxor API key is required")
-    return AsyncClient(auth_token=key, timeout=30)
+    return AsyncClient(auth_token=api_key, timeout=30)

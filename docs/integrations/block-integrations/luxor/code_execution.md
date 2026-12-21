@@ -22,7 +22,7 @@ The block creates a fresh sandbox with inbound access, workspace storage default
 
 Each sandbox has a hard lifetime limit equal to the startup timeout, command timeout, and a 60-second cleanup margin. The block requests termination after success, command failure, timeout, or workflow cancellation. A completed command emits all result outputs even when its exit code is non-zero. A timeout emits only the `error` output, even if the command reports exit code zero. Commands that fail to start and sandbox or SDK failures also emit only `error`. A timeout error ends with the last 1,000 characters of any output the command printed before it was stopped.
 
-Standard output and standard error are returned in full and are not treated as sensitive. Keep command output bounded, and do not pass environment values that the command may print. See the [Luxor documentation](https://luxor.ai/docs) for API key and sandbox concepts.
+Standard output and standard error share a 10 MiB limit. If their combined size exceeds the limit, the block stops the command and emits only an error. Command output is visible to the workflow, so avoid passing environment values that the command may print. See the [Luxor documentation](https://luxor.ai/docs) for API key and sandbox concepts.
 <!-- END MANUAL -->
 
 ### Inputs

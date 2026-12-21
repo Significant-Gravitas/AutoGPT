@@ -2,6 +2,8 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import AsyncIterable
+from dataclasses import replace
 
 from luxor_ai import AsyncClient, AsyncSandbox, CommandResult
 from pydantic import BaseModel
@@ -17,12 +19,14 @@ from backend.sdk import (
     CredentialsMetaInput,
     SchemaField,
 )
+from backend.util.sandbox_output import MAX_SANDBOX_OUTPUT_SIZE
 
 from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, create_client, luxor
 
 logger = logging.getLogger(__name__)
 SANDBOX_CLEANUP_MARGIN_SECONDS = 60
 CLEANUP_TIMEOUT_SECONDS = 30
+COMMAND_GRACE_SECONDS = 30
 SANDBOX_NAME_SUFFIX_LENGTH = 12
 TIMEOUT_OUTPUT_TAIL_CHARS = 1000
 
@@ -180,12 +184,7 @@ class LuxorRunCodeBlock(Block):
             )
             await sandbox.wait_ready(timeout=input_data.startup_timeout_seconds)
             startup_seconds = time.monotonic() - started_at
-            result = await sandbox.shell(
-                input_data.command,
-                cwd=input_data.working_directory or None,
-                env=input_data.environment,
-                timeout=input_data.timeout_seconds,
-            )
+            result = await self._run_command(sandbox, input_data)
             if result.timed_out:
                 raise CommandNotCompletedError(
                     _timeout_message(input_data.timeout_seconds, result)
@@ -204,6 +203,47 @@ class LuxorRunCodeBlock(Block):
             )
         finally:
             await self._cleanup(client, sandbox)
+
+    @staticmethod
+    async def _run_command(sandbox: AsyncSandbox, input_data: Input) -> CommandResult:
+        stdout, stderr = bytearray(), bytearray()
+
+        async def drain(stream: AsyncIterable[bytes], output: bytearray) -> None:
+            async for chunk in stream:
+                if len(stdout) + len(stderr) + len(chunk) > MAX_SANDBOX_OUTPUT_SIZE:
+                    raise CommandNotCompletedError(
+                        f"Sandbox output exceeds the limit of {MAX_SANDBOX_OUTPUT_SIZE // 2**20} MiB"
+                    )
+                output.extend(chunk)
+
+        process = await sandbox.start(
+            "bash",
+            "-lc",
+            input_data.command,
+            cwd=input_data.working_directory or None,
+            env=input_data.environment,
+            timeout=input_data.timeout_seconds,
+            stream_only=True,
+        )
+        deadline = asyncio.timeout(input_data.timeout_seconds + COMMAND_GRACE_SECONDS)
+        try:
+            async with deadline:
+                await process.close_stdin()
+                await asyncio.gather(
+                    drain(process.stdout, stdout), drain(process.stderr, stderr)
+                )
+                result = await process.wait()
+        except BaseException:
+            # Unblock the SDK pump even when an output queue is full.
+            await process.stdout.cancel()
+            await process.stderr.cancel()
+            await process.kill()
+            if deadline.expired():
+                raise CommandNotCompletedError(
+                    "Timed out waiting for Luxor command output"
+                ) from None
+            raise
+        return replace(result, stdout=bytes(stdout), stderr=bytes(stderr))
 
     @staticmethod
     async def _cleanup(client: AsyncClient, sandbox: AsyncSandbox | None) -> None:
