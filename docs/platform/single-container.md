@@ -1139,9 +1139,13 @@ Before an upgrade:
 1. Record the running image reference and image ID.
 2. Pull or build the new image while the old appliance remains available.
 3. If the new image adds the database migration
-   `20261222120300_tenancy_keys_validate` and your volume doesn't have it yet,
-   run the new image's read-only data check against the appliance that is
-   still running. It changes nothing, so when you aren't sure, run it. Replace
+   `20261222120300_tenancy_keys_validate` and your volume, on the
+   organizations release or later, doesn't have it yet, run the new image's
+   read-only data check against the appliance that is still running. It
+   changes nothing. A volume from before the organizations release can't hold
+   what the check looks for, so skip it there; if you aren't sure, run it: on
+   such a volume it stops at its first query with
+   `ERROR: column ... does not exist`, which means the same. Replace
    `NEW_IMAGE` with the new image reference:
 
    ```bash

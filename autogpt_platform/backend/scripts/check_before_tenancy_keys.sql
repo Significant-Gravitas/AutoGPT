@@ -7,18 +7,23 @@
 -- says "must be 0" must be 0 before the migrations run: one in section D
 -- that isn't stops the deploy at 20261222120300_tenancy_keys_validate.
 --
+-- It reads the organizations release's tables, so it runs on a database on
+-- that release or later. An older one stops it at its first query (column
+-- "scopeResolved" does not exist), and can't hold what it looks for.
+--
 -- With psql and the database's URL (without Prisma's ?schema= parameter):
 --   psql "$URL" -v ON_ERROR_STOP=1 -f check_before_tenancy_keys.sql
 -- Docker Compose, from autogpt_platform/, with the stack stopped and the new
--- version checked out:
---   docker compose up -d db
+-- version checked out (--wait: until the database accepts connections):
+--   docker compose up -d --wait db
 --   docker compose exec -T db psql -U postgres -d postgres \
 --     -v ON_ERROR_STOP=1 < backend/scripts/check_before_tenancy_keys.sql
 -- The single container, while the version you have still runs (before you
--- stop it to upgrade), with this file from the new version's source:
---   docker exec -i -u postgres autogpt /usr/lib/postgresql/15/bin/psql \
---     --host=/run/postgresql --dbname=postgres --set=ON_ERROR_STOP=1 \
---     < check_before_tenancy_keys.sql
+-- stop it to upgrade), with this file from the new image:
+--   docker run --rm --entrypoint cat NEW_IMAGE \
+--     /app/autogpt_platform/backend/scripts/check_before_tenancy_keys.sql \
+--     | docker exec -i -u postgres autogpt /usr/lib/postgresql/15/bin/psql \
+--       --host=/run/postgresql --dbname=postgres --set=ON_ERROR_STOP=1
 --
 -- The largest scans are of AgentGraphExecution, in A2, D and F, by its
 -- organizationId and teamId indexes where it can.
@@ -277,8 +282,24 @@ UNION ALL SELECT 'C general team', 'active company members missing from the defa
     JOIN company_defaults d ON d."orgId" = om."orgId"
     WHERE om."status" = 'ACTIVE'
       AND NOT EXISTS (SELECT 1 FROM "TeamMember" m WHERE m."teamId" = d."id" AND m."userId" = om."userId")
-UNION ALL SELECT 'C general team', 'companies touched (org locks the migration takes)', count(DISTINCT d."orgId")
-    FROM company_defaults d;
+UNION ALL SELECT 'C general team', 'companies the migration changes (renamed, a role fixed or a member put back: the org locks it takes)', count(DISTINCT changed."orgId")
+    FROM (
+        SELECT d."orgId" FROM company_defaults d
+        WHERE d."name" = 'Default'
+          AND NOT EXISTS (SELECT 1 FROM names x WHERE x."orgId" = d."orgId" AND x.normalized = 'general')
+        UNION
+        SELECT d."orgId" FROM "TeamMember" m
+        JOIN company_defaults d ON d."id" = m."teamId"
+        JOIN "OrgMember" om ON om."orgId" = d."orgId" AND om."userId" = m."userId"
+        WHERE om."status" = 'ACTIVE'
+          AND (m."isAdmin" <> (om."isOwner" OR om."isAdmin")
+               OR m."isBillingManager" <> om."isBillingManager")
+        UNION
+        SELECT d."orgId" FROM "OrgMember" om
+        JOIN company_defaults d ON d."orgId" = om."orgId"
+        WHERE om."status" = 'ACTIVE'
+          AND NOT EXISTS (SELECT 1 FROM "TeamMember" m WHERE m."teamId" = d."id" AND m."userId" = om."userId")
+    ) changed;
 
 -- D. Checks validated by 20261222120300_tenancy_keys_validate, and rows
 -- whose team is another organization's. Each "must be 0" line about a check

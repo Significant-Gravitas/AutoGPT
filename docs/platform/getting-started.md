@@ -569,15 +569,23 @@ The version that adds the database migration
 account erasure left behind, then makes the database refuse data that breaks
 the organization rules. A few rare leftovers can't be cleaned up on their own,
 and they stop that upgrade at `20261222120300_tenancy_keys_validate`. So before
-you upgrade an install that doesn't have that migration yet, run the read-only
-check that comes with the new version, `backend/scripts/check_before_tenancy_keys.sql`.
-It changes nothing, so when you aren't sure whether you need it, run it.
+you upgrade an install that is on the organizations release or later and
+doesn't have that migration yet, run the read-only check that comes with the
+new version, `backend/scripts/check_before_tenancy_keys.sql`. It changes
+nothing.
+
+An install from before the organizations release can't hold what the check
+looks for, so skip the check there and upgrade. If you aren't sure which you
+have, run it: on an older install it stops at its first query with
+`ERROR: column ... does not exist`, which means the same.
 
 With Docker Compose, run it from `autogpt_platform/` after `git pull` and
-before `docker compose up -d --build`, with the rest of the stack stopped:
+before `docker compose up -d --build`, with the rest of the stack stopped.
+`--wait` holds the next command until the database accepts connections (the
+database's service starts RabbitMQ first if it's stopped):
 
 ```bash
-docker compose up -d db
+docker compose up -d --wait db
 docker compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 < backend/scripts/check_before_tenancy_keys.sql
 ```
 
