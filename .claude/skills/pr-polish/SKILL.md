@@ -63,7 +63,10 @@ while round < _MAX_ROUNDS:
     if findings.total == 0:
         break  # no new findings → go to polish polling
     invoke_skill("pr-address", PR)  # resolves every unresolved thread + CI failure
-# Post-loop: polish polling (see below).
+else:
+    report("NOT merge-ready: round cap reached; last address changes need review")
+    stop  # do not treat cap exhaustion as a clean review
+# Only the clean-review break above reaches polish polling.
 polish_polling(PR)
 ```
 
@@ -337,12 +340,13 @@ PR #{N} polish complete ({rounds_completed} rounds):
 Final state: CI green, {total} threads all resolved, mergeable.
 ```
 
-If exiting via `_MAX_ROUNDS`, flag explicitly:
+If exiting via `_MAX_ROUNDS`, flag explicitly and note that the round 10 address changes were not re-reviewed:
 
 ```
 PR #{N} polish stopped at {_MAX_ROUNDS} rounds — NOT merge-ready:
 - {N} threads still unresolved: {titles}
 - CI status: {summary}
+- Round 10 address changes have not been re-reviewed.
 Needs human review.
 ```
 
