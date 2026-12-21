@@ -13,6 +13,7 @@ from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks import utils as webhooks_utils
 from backend.integrations.webhooks.github import GithubWebhooksManager
 from backend.util.test import SpinTestServer
+from backend.util.testing import join_test_org
 
 
 def test_webhook_ingress_url_matches_route(monkeypatch) -> None:
@@ -293,6 +294,7 @@ async def test_concurrent_backfills_convert_a_preset_once(server: SpinTestServer
     await get_or_create_user(
         {"sub": user_id, "email": f"backfill-{user_id}@example.com"}
     )
+    await join_test_org(user_id)
     graph = await AgentGraph.prisma().create(
         data={
             "organizationId": "org-test",

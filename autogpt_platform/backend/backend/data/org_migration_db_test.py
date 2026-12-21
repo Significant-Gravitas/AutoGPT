@@ -176,7 +176,10 @@ async def _placement(tx: Prisma, rows: Listing, later_steps_ran: bool) -> Placem
 
 async def _listing(company: Company, workflow_team: str | None) -> Listing:
     """A workflow of the company's in *workflow_team* (None: at its home), its
-    listing, and a version of it at the company's home."""
+    listing, and a version of it at the company's home, as rows from before
+    organizations were placed. The version's guard
+    (20261222120202_tenancy_guards) refuses one whose team isn't its
+    workflow's, so it is off for the version's insert, in its transaction."""
     graph = await prisma.agentgraph.create(
         data={
             "id": str(uuid.uuid4()),
@@ -195,19 +198,28 @@ async def _listing(company: Company, workflow_team: str | None) -> Listing:
             "owningOrgId": company.org,
         }
     )
-    version = await prisma.storelistingversion.create(
-        data={
-            "storeListingId": listing.id,
-            "version": 1,
-            "agentGraphId": graph.id,
-            "agentGraphVersion": 1,
-            "name": "Briefing",
-            "subHeading": "",
-            "description": "",
-            "imageUrls": [],
-            "categories": [],
-            "submissionStatus": SubmissionStatus.PENDING,
-            "organizationId": company.org,
-        }
-    )
+    async with prisma.tx() as tx:
+        await tx.execute_raw(
+            'ALTER TABLE "StoreListingVersion" '
+            "DISABLE TRIGGER enforce_listing_version_tenancy"
+        )
+        version = await tx.storelistingversion.create(
+            data={
+                "storeListingId": listing.id,
+                "version": 1,
+                "agentGraphId": graph.id,
+                "agentGraphVersion": 1,
+                "name": "Briefing",
+                "subHeading": "",
+                "description": "",
+                "imageUrls": [],
+                "categories": [],
+                "submissionStatus": SubmissionStatus.PENDING,
+                "organizationId": company.org,
+            }
+        )
+        await tx.execute_raw(
+            'ALTER TABLE "StoreListingVersion" '
+            "ENABLE TRIGGER enforce_listing_version_tenancy"
+        )
     return Listing(graph=graph.id, listing=listing.id, version=version.id)

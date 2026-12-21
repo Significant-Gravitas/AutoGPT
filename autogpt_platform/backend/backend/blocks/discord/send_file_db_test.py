@@ -250,6 +250,8 @@ async def chat(workspace: UserWorkspace, local_files: AsyncMock) -> ExecutionCon
         graph_exec_id=f"{COPILOT_SESSION_PREFIX}{session.id}",
         workspace_id=workspace.id,
         session_id=session.id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -330,7 +332,11 @@ async def _write_file(
     when it has a chat, as AutoPilot would, and returns its file id."""
     assert context.user_id and context.workspace_id
     manager = WorkspaceManager(
-        context.user_id, context.workspace_id, context.session_id
+        context.user_id,
+        context.workspace_id,
+        context.session_id,
+        organization_id=context.organization_id,
+        team_id=context.team_id,
     )
     file = await manager.write_file(
         content=content, filename=posixpath.basename(path), path=path

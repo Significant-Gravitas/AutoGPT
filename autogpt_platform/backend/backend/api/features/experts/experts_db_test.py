@@ -84,6 +84,7 @@ from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
 from backend.util.test import SpinTestServer
+from backend.util.testing import join_test_org
 
 # Everything below that names a catalog expert or reads its content checks a
 # rule the catalog must always meet, never the catalog's current copy: pinning
@@ -3998,6 +3999,7 @@ async def test_archive_pauses_detaches_and_revive_reattaches(
             where={"id": wf.library_agent_id}
         )
         assert library_agent is not None
+        await join_test_org(test_user.id)
         preset = await prisma.models.AgentPreset.prisma().create(
             data={
                 "organizationId": "org-test",
