@@ -737,3 +737,49 @@ async def test_a_switch_off_does_not_save_an_old_filter_over_a_newer_switch_on()
         await _switch(disable_routine, stored, scheduler)
 
     assert CopilotPermissions.model_validate(stored["permissions"]) == _OWN
+
+
+async def test_a_switch_off_still_switches_off_when_the_jobs_cannot_be_listed():
+    """Saving the jobs' filter never keeps a routine on: a scheduler that
+    can't be listed leaves it switched off, its jobs deleted."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    with patch(
+        f"{_ROUTINES}.jobs_permissions",
+        AsyncMock(side_effect=RuntimeError("scheduler unavailable")),
+    ):
+        await _switch(disable_routine, stored, scheduler)
+
+    assert stored["enabledAt"] is None
+    assert stored["scheduleIds"] == []
+    assert scheduler.jobs == {}
+
+
+async def test_a_job_dropping_itself_mid_switch_off_does_not_lose_the_filter():
+    """A job that drops itself from the row while the switch-off lists the
+    jobs changes the row's list; the filter is still saved from the jobs
+    left."""
+    stored = _stored_row(crons=["0 9 * * *", "0 18 * * *"])
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+    assert len(stored["scheduleIds"]) == 2
+
+    calls = 0
+
+    async def one_job_drops_itself(*_):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            stored["scheduleIds"] = stored["scheduleIds"][1:]
+        return _LIMITS
+
+    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=one_job_drops_itself):
+        await _switch(disable_routine, stored, scheduler)
+
+    assert calls == 2
+    assert CopilotPermissions.model_validate(stored["permissions"]) == _LIMITS
+    assert stored["scheduleIds"] == []

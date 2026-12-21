@@ -448,20 +448,7 @@ async def disable_routine(
         "enabledAt": None,
         "pausedByExpertArchive": False,
     }
-    if row.permissions is None and row.scheduleIds:
-        # A routine switched on before the row kept its filter: the jobs about
-        # to be deleted hold the only copy, and switching it back on from the
-        # app passes none. A scheduler that can't be read fails the switch
-        # rather than losing the filter. It goes on the row before the jobs go,
-        # so a switch that fails after deleting them can be retried without it,
-        # and only while the row still names those jobs: a switch-on landing in
-        # between stored its own, newer filter.
-        kept = await jobs_permissions(user_id, list(row.scheduleIds))
-        if kept is not None:
-            await prisma.models.ExpertRoutine.prisma().update_many(
-                where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}},
-                data={"permissions": prisma.Json(kept.model_dump(mode="json"))},
-            )
+    row = await _keep_job_filter(user_id, expert_id, routine_id, row)
     await delete_routine_schedules(user_id, row)
     updated = await prisma.models.ExpertRoutine.prisma().update(
         where={"id": row.id}, data=data
@@ -480,6 +467,53 @@ async def disable_routine(
             exc_info=True,
         )
     return to_model(updated)
+
+
+async def _keep_job_filter(
+    user_id: str,
+    expert_id: str | None,
+    routine_id: str,
+    row: prisma.models.ExpertRoutine,
+) -> prisma.models.ExpertRoutine:
+    """Copy the filter of a routine switched on before the row kept one from
+    its jobs onto the row, before switching it off deletes them; returns the
+    row as last read.
+
+    The jobs hold the only copy, and switching back on from the app passes
+    none. The copy is saved only while the row still names the jobs it came
+    from: a switch-on landing in between stored its own, newer filter, and a
+    job dropping itself changes the list, so the row is read again. Switching
+    off never waits on this: a scheduler that can't be listed, or a row that
+    keeps changing, leaves the routine switched off without the copy.
+    """
+    for _ in range(_DELETE_ATTEMPTS):
+        if row.permissions is not None or not row.scheduleIds:
+            return row
+        try:
+            kept = await jobs_permissions(user_id, list(row.scheduleIds))
+        except Exception:
+            logger.warning(
+                "Could not list the jobs of routine %s for their tool filter; "
+                "switching it off without saving one",
+                row.id,
+                exc_info=True,
+            )
+            return row
+        if kept is None:
+            return row
+        saved = await prisma.models.ExpertRoutine.prisma().update_many(
+            where={"id": row.id, "scheduleIds": {"equals": list(row.scheduleIds)}},
+            data={"permissions": prisma.Json(kept.model_dump(mode="json"))},
+        )
+        if saved:
+            return row
+        row = await _owned_routine(user_id, expert_id, routine_id)
+    logger.warning(
+        "Routine %s kept changing while its tool filter was saved; "
+        "switching it off without saving one",
+        row.id,
+    )
+    return row
 
 
 async def get_owned_routine(
