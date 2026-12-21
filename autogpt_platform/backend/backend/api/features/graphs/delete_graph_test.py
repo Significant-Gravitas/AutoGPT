@@ -22,8 +22,7 @@ from backend.blocks.basic import StoreValueBlock
 from backend.data.graph import Graph, Node
 from backend.data.user import DEFAULT_USER_ID
 from backend.usecases.sample import create_test_user
-from backend.util.test import SpinTestServer
-from backend.util.testing import join_test_org
+from backend.util.test import SpinTestServer, join_test_org
 
 
 async def _create_graph(server: SpinTestServer):

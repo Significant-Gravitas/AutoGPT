@@ -340,3 +340,31 @@ async def retry_once_on_closed_loop(call: Callable[[], Awaitable[_T]]) -> _T:
         if "Event loop is closed" not in str(e):
             raise
         return await call()
+
+
+# The organization tests name by a fixed ID where the organization itself
+# doesn't matter.
+TEST_ORG_ID = "org-test"
+
+
+async def join_test_org(user_id: str, org_id: str = TEST_ORG_ID) -> str:
+    """Make *user_id* an active member of the organization *org_id*, made
+    first if it isn't there, and return its ID. The database refuses a
+    workflow, library entry, preset, folder, expert, API key, listing or
+    webhook whose owner isn't an active member of its organization
+    (migration 20261222120202_tenancy_guards)."""
+    await db.prisma.organization.upsert(
+        where={"id": org_id},
+        data={
+            "create": {"id": org_id, "name": "Test organization", "slug": org_id},
+            "update": {},
+        },
+    )
+    await db.prisma.orgmember.upsert(
+        where={"orgId_userId": {"orgId": org_id, "userId": user_id}},
+        data={
+            "create": {"orgId": org_id, "userId": user_id, "status": "ACTIVE"},
+            "update": {"status": "ACTIVE"},
+        },
+    )
+    return org_id

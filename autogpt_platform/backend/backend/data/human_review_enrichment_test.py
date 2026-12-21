@@ -29,8 +29,7 @@ from backend.copilot.constants import COPILOT_NODE_PREFIX
 from backend.copilot.db import create_chat_session
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
-from backend.util.testing import join_test_org
+from backend.util.test import SpinTestServer, join_test_org
 
 logger = logging.getLogger(__name__)
 

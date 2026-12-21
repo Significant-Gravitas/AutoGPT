@@ -38,7 +38,7 @@ from backend.data.llm_registry.retire import (
     retire_model,
     revert_model_migration,
 )
-from backend.util.testing import join_test_org
+from backend.util.test import join_test_org
 
 # Prisma's client is bound to the session-scoped server fixture's loop.
 pytestmark = pytest.mark.asyncio(loop_scope="session")

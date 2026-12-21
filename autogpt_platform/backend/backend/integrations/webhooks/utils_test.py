@@ -12,8 +12,7 @@ from backend.api.features.integrations.router import router as integrations_rout
 from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks import utils as webhooks_utils
 from backend.integrations.webhooks.github import GithubWebhooksManager
-from backend.util.test import SpinTestServer
-from backend.util.testing import join_test_org
+from backend.util.test import SpinTestServer, join_test_org
 
 
 def test_webhook_ingress_url_matches_route(monkeypatch) -> None:

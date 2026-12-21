@@ -83,8 +83,7 @@ from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoun
 from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
-from backend.util.test import SpinTestServer
-from backend.util.testing import join_test_org
+from backend.util.test import SpinTestServer, join_test_org
 
 # Everything below that names a catalog expert or reads its content checks a
 # rule the catalog must always meet, never the catalog's current copy: pinning

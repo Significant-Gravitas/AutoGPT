@@ -9,7 +9,7 @@ from backend.data.execution import (
     ExecutionStatus,
     get_unfinished_child_graph_execution_ids,
 )
-from backend.util.testing import join_test_org
+from backend.util.test import join_test_org
 
 
 @pytest.mark.asyncio(loop_scope="session")

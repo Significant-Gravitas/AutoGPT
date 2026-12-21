@@ -22,7 +22,7 @@ from backend.api.external import middleware
 from backend.data.auth import api_key
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.redis_client import get_redis_async
-from backend.util.testing import join_test_org
+from backend.util.test import join_test_org
 
 
 @pytest_asyncio.fixture

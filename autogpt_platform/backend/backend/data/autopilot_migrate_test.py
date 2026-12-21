@@ -8,7 +8,7 @@ from backend.data.autopilot_migrate import (
     AUTOPILOT_BLOCK_ID,
     migrate_autopilot_transport,
 )
-from backend.util.testing import join_test_org
+from backend.util.test import join_test_org
 
 
 @pytest.mark.asyncio

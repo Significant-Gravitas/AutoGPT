@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 
 from backend.data.execution import ExecutionStatus, get_graph_execution_ids
-from backend.util.testing import join_test_org
+from backend.util.test import join_test_org
 
 UNFINISHED = [ExecutionStatus.QUEUED, ExecutionStatus.RUNNING]
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)

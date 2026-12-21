@@ -18,7 +18,7 @@ from prisma.types import AgentGraphExecutionCreateInput
 
 from backend.data import db
 from backend.data import diagnostics as diag
-from backend.util.testing import join_test_org
+from backend.util.test import join_test_org
 
 
 @pytest_asyncio.fixture(loop_scope="session")

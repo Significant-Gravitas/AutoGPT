@@ -18,7 +18,7 @@ from backend.data.execution import (
     update_graph_execution_status,
 )
 from backend.notifications.scoring import compute_score, score_completed_run
-from backend.util.testing import join_test_org
+from backend.util.test import join_test_org
 
 
 @pytest.mark.asyncio(loop_scope="session")
