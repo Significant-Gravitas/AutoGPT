@@ -45,6 +45,13 @@ CHAT_IN_ANOTHER_ORGS_TEAM = (
     "must be 0: ChatSession rows whose team is in another organization (they "
     "would block that organization's erasure)"
 )
+USED_OUTSIDE = (
+    "AgentGraph ids there someone outside uses (kept; the sub-workflows they "
+    "run move too, not counted)"
+)
+APP_TO_MOVE = (
+    "OAuthApplication there in use (moved to the owner's personal organization)"
+)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -71,38 +78,38 @@ async def test_an_erased_organizations_leftovers_show_where_the_migrations_act(
     )
     other_team = await prisma.team.create(data={"name": "Other", "orgId": other.id})
     try:
-        rows = await asyncio.to_thread(
-            _run_check, _leftovers(outsider, home, home_team, other_team.id)
+        # What the database held before the seed, whatever other tests left:
+        # only what the seed adds is compared.
+        before = _counts(await asyncio.to_thread(_run_check))
+        after = _counts(
+            await asyncio.to_thread(
+                _run_check, _leftovers(outsider, home, home_team, other_team.id)
+            )
         )
     finally:
         await prisma.user.delete_many(where={"id": outsider})
         await prisma.organization.delete_many(where={"id": {"in": [home, other.id]}})
 
-    counts = {item: n for _, item, n in rows}
-    assert {item: n for item, n in counts.items() if "must be 0" in item and n} == {
-        "must be 0: AgentGraph_owner_matches_placement violators": 1,
-        CANT_MOVE: 1,
-        CHAT_IN_ANOTHER_ORGS_TEAM: 1,
+    added = {
+        line: after.get(line, 0) - before.get(line, 0)
+        for line in after.keys() | before.keys()
     }
-    gone = {item: n for section, item, n in rows if section == "A2 gone orgs"}
-    assert gone["organizations gone, still named"] >= 1
-    assert gone["AgentGraph"] >= 1
-    assert (
-        gone[
-            "AgentGraph ids there someone outside uses (kept; the sub-workflows "
-            "they run move too, not counted)"
-        ]
-        >= 1
-    )
-    assert (
-        gone[
-            "OAuthApplication there in use (moved to the owner's personal "
-            "organization)"
-        ]
-        >= 1
-    )
+    assert {line: n for line, n in added.items() if n} == {
+        ("D validate", "must be 0: AgentGraph_owner_matches_placement violators"): 1,
+        ("D validate", CANT_MOVE): 1,
+        ("D validate", CHAT_IN_ANOTHER_ORGS_TEAM): 1,
+        ("A2 gone orgs", "organizations gone, still named"): 1,
+        ("A2 gone orgs", "AgentGraph"): 1,
+        ("A2 gone orgs", USED_OUTSIDE): 1,
+        ("A2 gone orgs", "OAuthApplication"): 1,
+        ("A2 gone orgs", APP_TO_MOVE): 1,
+    }
     # Never committed: the check's ROLLBACK took the seed with it.
     assert not await prisma.oauthapplication.count(where={"ownerId": outsider})
+
+
+def _counts(rows: list[tuple[str, str, int]]) -> dict[tuple[str, str], int]:
+    return {(section, item): n for section, item, n in rows}
 
 
 def _leftovers(
