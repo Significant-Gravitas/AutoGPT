@@ -181,9 +181,9 @@ while clean_polls < required_clean:
     # 2. Comment / thread gate
     threads = fetch_unresolved_threads(PR)
     new_issue_comments = diff_against_baseline(issue_comments)
-    actionable_issue_comments = [comment for comment in new_issue_comments if issue_comment_has_actionable_finding(comment)]
+    actionable_issue_comments = [comment for comment in new_issue_comments if issue_comment_has_actionable_finding(comment.body)]
     new_reviews = diff_against_baseline(reviews)
-    actionable_reviews = [review for review in new_reviews if review_has_actionable_finding(review)]
+    actionable_reviews = [review for review in new_reviews if review_has_actionable_finding(review.state, review.body)]
     if new_issue_comments and not actionable_issue_comments:
         baseline.issue_comments = issue_comments  # consume non-actionable updates
     if new_reviews and not actionable_reviews:
@@ -340,7 +340,6 @@ def valid_address_result(result, limit):
         and type(actionable) is bool
         and type(exhausted) is bool
         and exhausted == (actionable and used >= limit)
-        and (not actionable or used >= limit)
     )
 ```
 
