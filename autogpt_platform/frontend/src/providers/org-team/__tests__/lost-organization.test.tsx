@@ -404,7 +404,9 @@ describe("a team the server stops letting the member use", () => {
     // They open Squad, and the chat list is read there.
     act(() => useOrgTeamStore.getState().setActiveTeam(SQUAD_ID));
     await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);
-    expect(sent.some((request) => request.teamID === SQUAD_ID)).toBe(true);
+    await waitFor(() =>
+      expect(sent.some((request) => request.teamID === SQUAD_ID)).toBe(true),
+    );
 
     refusedTeam = SQUAD_ID;
     await passTime(SESSION_LIST_REFETCH_INTERVAL_MS);

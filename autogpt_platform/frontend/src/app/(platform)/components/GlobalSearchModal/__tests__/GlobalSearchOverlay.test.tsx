@@ -8,7 +8,6 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GlobalSearchOverlay } from "../GlobalSearchOverlay";
 import { useGlobalSearchStore } from "../useGlobalSearchStore";
@@ -171,7 +170,7 @@ describe("GlobalSearchOverlay", () => {
     const user = userEvent.setup();
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     const createObjectURL = vi.spyOn(URL, "createObjectURL");
-    const downloads: string[] = [];
+    const requests = vi.spyOn(globalThis, "fetch");
     server.use(
       getGetSearchGlobalSearchMockHandler200(
         makeSearchResponse({
@@ -190,17 +189,13 @@ describe("GlobalSearchOverlay", () => {
           ],
         }),
       ),
-      http.get("*/files/:fileId/download", ({ request }) => {
-        downloads.push(request.url);
-        return new HttpResponse("file bytes");
-      }),
     );
     render(<GlobalSearchOverlay />);
 
     fireEvent.keyDown(document, { key: "k", metaKey: true, shiftKey: true });
     const dialog = await screen.findByRole("dialog");
     await user.click(
-      await within(dialog).findByRole("option", { name: /notes\.md/i }),
+      await within(dialog).findByRole("option", { name: /^notes\.md/i }),
     );
 
     expect(openSpy).toHaveBeenCalledWith(
@@ -209,7 +204,13 @@ describe("GlobalSearchOverlay", () => {
       "noopener,noreferrer",
     );
     // The tab loads the route itself: the app reads no copy of the file.
-    expect(downloads).toEqual([]);
+    expect(
+      requests.mock.calls
+        .map(([input]) =>
+          input instanceof Request ? input.url : String(input),
+        )
+        .filter((url) => url.includes("/download")),
+    ).toEqual([]);
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 
