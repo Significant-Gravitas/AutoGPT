@@ -853,3 +853,26 @@ async def test_a_job_dropping_itself_while_the_listing_fails_still_marks_the_fil
     with pytest.raises(RoutineUnreadableLimitsError):
         await _switch(enable_routine, stored, scheduler)
     assert scheduler.jobs == {}
+
+
+async def test_a_last_job_dropping_itself_mid_copy_marks_the_filter_lost():
+    """The copy misses because the only job dropped itself while the jobs
+    were listed, and the row read again names none. The filter was on that
+    job, so it is lost, and switching back on from the app is refused."""
+    stored = _stored_row()
+    scheduler = _FakeScheduler()
+    await _switch(enable_routine, stored, scheduler, permissions=_LIMITS)
+    stored["permissions"] = None
+
+    async def only_job_drops_itself(*_):
+        stored["scheduleIds"] = []
+        return _LIMITS
+
+    with patch(f"{_ROUTINES}.jobs_permissions", side_effect=only_job_drops_itself):
+        await _switch(disable_routine, stored, scheduler)
+
+    assert stored["permissions"] == LOST_FILTER
+    scheduler.jobs.clear()
+    with pytest.raises(RoutineUnreadableLimitsError):
+        await _switch(enable_routine, stored, scheduler)
+    assert scheduler.jobs == {}

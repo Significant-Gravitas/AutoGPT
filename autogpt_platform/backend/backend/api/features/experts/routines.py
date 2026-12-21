@@ -498,9 +498,14 @@ async def _keep_job_filter(
     switch-on that brings no filter of its own is refused rather than run with
     none. One that brings a filter replaces the marker.
     """
+    # Set once a copy misses: the filter was on the jobs read, so a row read
+    # again with no jobs left (they dropped themselves) has lost it.
+    missed = False
     for _ in range(_DELETE_ATTEMPTS):
-        if row.permissions is not None or not row.scheduleIds:
+        if row.permissions is not None:
             return row, False
+        if not row.scheduleIds:
+            return row, missed
         try:
             kept = await jobs_permissions(user_id, list(row.scheduleIds))
         except Exception:
@@ -517,8 +522,9 @@ async def _keep_job_filter(
             row, prisma.Json(kept.model_dump(mode="json"))
         ):
             return row, False
+        missed = True
         row = await _owned_routine(user_id, expert_id, routine_id)
-    if row.permissions is not None or not row.scheduleIds:
+    if row.permissions is not None:
         return row, False
     logger.warning(
         "Routine %s kept changing while its tool filter was saved; "
