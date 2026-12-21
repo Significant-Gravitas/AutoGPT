@@ -297,7 +297,7 @@ After pushing, poll for **both** CI status and new comments in a single loop. Do
 ```bash
 gh pr checks {N} --repo Significant-Gravitas/AutoGPT --json bucket,name,link
 ```
-   Parse the results: pass/skipping are green. fail/cancel are terminal failures. Pending is still running; neutral is non-blocking only if repository branch protection treats it as satisfied.
+   Parse the results: pass/skipping are green; fail/cancel are terminal blockers; pending is still running.
 
 2. Check for merge conflicts:
 ```bash
@@ -334,7 +334,7 @@ gh api repos/Significant-Gravitas/AutoGPT/pulls/{N}/reviews --paginate --jq '[.[
 | Merge conflict detected | See "Resolving merge conflicts" below. |
 | Mergeability is `UNKNOWN` | GitHub is still computing mergeability. Sleep 30 seconds, then restart polling from the top. |
 | Actionable comments detected | Start an address pass only for unresolved/new inline findings or actionable top-level/issue comments. If actionable work remains and `address_passes_used >= max_address_passes`, stop and return `budget_exhausted=true`. Otherwise address the actionable batch and re-fetch all sources. Non-actionable summaries, acknowledgements, and status updates are consumed in the baseline without a pass. |
-| CI failed or cancelled (bucket == fail or cancel) | Both fail and cancel are terminal actionable blockers. If address_passes_used >= max_address_passes, stop and return budget_exhausted=true with the affected checks. Otherwise inspect logs, fix or rerun the check as appropriate, and restart polling. |
+| CI failed or cancelled (bucket == fail or cancel) | Both fail and cancel are terminal actionable blockers. If address_passes_used >= max_address_passes, stop and return budget_exhausted=true with affected checks. Otherwise inspect logs, fix or rerun as appropriate, and restart polling. |
 | CI green + no actionable comments, but a requested `/review` is unanswered | The bot is still working — quiet polls are exactly what that looks like. Keep polling; do **not** count these as the quiet polls below. See "Waiting on a requested review". |
 | CI green + no actionable comments | Continue two post-CI clean polls. |
 | CI pending + no actionable comments | Sleep 30 seconds, then poll again. |
