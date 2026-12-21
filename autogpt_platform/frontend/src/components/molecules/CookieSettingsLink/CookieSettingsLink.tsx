@@ -46,7 +46,7 @@ export function CookieSettingsLink({ className, beforeOpen }: Props) {
         data-slot="cookie-settings-link-label"
         className="underline-offset-2 group-hover:text-foreground-strong group-hover:underline group-disabled:no-underline"
       >
-        Your privacy choices
+        Privacy settings
       </Text>
     </button>
   );

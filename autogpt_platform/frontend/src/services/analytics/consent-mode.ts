@@ -5,6 +5,7 @@ import {
   subscribeToConsent,
   type ConsentState,
 } from "@/services/consent/consent";
+import { isGlobalPrivacyControlOn } from "@/services/consent/global-privacy-control";
 import { DATA_LAYER_NAME } from "./gtag";
 
 // How long the tag holds its first hit for the banner's stored answer, so a
@@ -70,6 +71,9 @@ export function buildConsentUpdate(consent: ConsentState) {
  * personalization); this keeps a denial reaching the tag even if that
  * integration is switched off in the Cookiebot admin. Until there is an answer the denied
  * defaults stand; an answer Cookiebot later withdraws is sent as a denial.
+ * With Global Privacy Control on, that integration still pushes Cookiebot's
+ * own answer (marketing granted for an implied "-1" or an accept) before each
+ * consent event, so the update is sent again on every event to land after it.
  * Returns the unsubscribe.
  */
 export function followConsentForGoogleTag(): () => void {
@@ -83,7 +87,7 @@ export function followConsentForGoogleTag(): () => void {
     if (!answer) return;
     const update = buildConsentUpdate(answer);
     const key = JSON.stringify(update);
-    if (key === sent) return;
+    if (key === sent && !isGlobalPrivacyControlOn()) return;
     sent = key;
     queueGtagCommand("consent", "update", update);
   }
