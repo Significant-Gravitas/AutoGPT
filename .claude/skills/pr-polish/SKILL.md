@@ -130,10 +130,10 @@ After `/pr-review` runs, any of these counting as "new findings" means another a
 
 - New inline thread `id` not in the baseline.
 - An existing thread whose latest comment `databaseId` is higher than the baseline's (new reply on an old thread).
-- A new top-level review `id` with a non-empty body.
+- A new top-level review with `CHANGES_REQUESTED` or a concrete request for a change, test, or evidence. Ignore generic bot summaries and completion notices; actionable inline findings are counted through their review threads.
 - A new issue comment `id` from a non-bot, non-author user.
 
-If any of the four buckets is non-empty → not done; invoke `/pr-address` and loop.
+If any actionable bucket is non-empty → not done; invoke `/pr-address` and loop.
 
 ## Polish polling
 
@@ -172,8 +172,15 @@ while clean_polls < required_clean:
     # 2. Comment / thread gate
     threads = fetch_unresolved_threads(PR)
     new_issue_comments = diff_against_baseline(issue_comments)
+    # review_has_actionable_finding(review) is true for CHANGES_REQUESTED or a concrete
+    # change/test/evidence request. Generic bot summaries and completion notices return false.
     new_reviews = diff_against_baseline(reviews)
-    if threads or new_issue_comments or new_reviews:
+    # CHANGES_REQUESTED or a concrete requested change/test/evidence is actionable.
+    # Generic bot summaries and completion notices are not. Inline findings are counted via threads.
+    actionable_reviews = [review for review in new_reviews if review_has_actionable_finding(review)]
+    if new_reviews and not actionable_reviews:
+        baseline.reviews = reviews  # consume summary-only reviews so they do not recur as findings
+    if threads or new_issue_comments or actionable_reviews:
         if polling_address_passes >= _MAX_ROUNDS:
             report("NOT merge-ready: polish polling address-pass cap reached; findings remain")
             stop
