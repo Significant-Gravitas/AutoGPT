@@ -211,7 +211,7 @@ while clean_polls < required_clean:
     sleep 60
 ```
 
-Only after `clean_polls == 2` do you report `ORCHESTRATOR:DONE`. If polling reaches `_MAX_ROUNDS` address passes first, stop and report
+Only after `clean_polls == 2` do you report `ORCHESTRATOR:DONE`. If all `_MAX_ROUNDS` address passes are used and a later snapshot still shows an actionable finding or terminal CI failure, stop before another address pass and report `NOT merge-ready`. A final allowed pass that clears the last issue can still proceed through the two clean polls. This budget is separate from the outer review-round cap.
 `NOT merge-ready` with the remaining CI failures or findings. These polling address passes have their own cap,
 separate from the outer review-round cap.
 
