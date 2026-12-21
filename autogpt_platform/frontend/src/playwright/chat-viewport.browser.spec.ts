@@ -165,6 +165,17 @@ test.describe("on a phone", () => {
   });
 });
 
+test("a page that reports no visible height keeps the chat at 100svh", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  await reportInnerHeight(page, 0);
+  await page.goto(FIXTURE);
+  await expect(messageBox(page)).toBeVisible();
+
+  await expect.poll(() => heightOf(chat(page))).toBeCloseTo(PHONE.height, 0);
+});
+
 test("on a desktop the chat still fills the window", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(FIXTURE);
