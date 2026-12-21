@@ -291,6 +291,10 @@ def render_invocation(found: InvocableSkill, invocation: SkillInvocation) -> str
             # Claude Code's name for the skill's directory: here, the copy
             # in the shell's working directory that read_skill also makes.
             body = body.replace("${CLAUDE_SKILL_DIR}", package.package_dir)
+            # A body at the cap can hold thousands of the placeholder, each
+            # growing by the directory's length, so the cap is read again.
+            if len(body) > MAX_RENDERED_BODY_CHARS:
+                raise SkillRenderTooLargeError(len(body))
             lines.append(
                 f"If they are gone on a later turn, read_skill('{skill.name}') "
                 "copies them there again."

@@ -382,6 +382,54 @@ def test_the_rendered_skill_points_the_model_at_its_copied_files():
     assert rendered.endswith(f"Fix issue 42; see {package_dir}/notes.md.")
 
 
+@pytest.mark.parametrize(
+    ("package_dir", "fits"),
+    [("/w/skills/fix-issue", True), ("/" + "d" * 39, False)],
+)
+def test_the_copied_files_path_is_charged_to_the_render_cap(
+    package_dir: str, fits: bool
+):
+    """``${CLAUDE_SKILL_DIR}`` is substituted after the arguments are filled
+    in, so a body at the cap grows by the directory's length per placeholder."""
+    found = InvocableSkill(
+        skill=_skill(body="${CLAUDE_SKILL_DIR}" * 10_000),
+        is_default=False,
+        package=LoadedSkillPackage(files=[], package_dir=package_dir, notes=[]),
+    )
+    invocation = SkillInvocation(name="fix-issue", arguments="")
+    if fits:
+        assert len(render_invocation(found, invocation)) <= MAX_RENDERED_BODY_CHARS
+        return
+    with pytest.raises(SkillRenderTooLargeError) as raised:
+        render_invocation(found, invocation)
+    assert raised.value.chars > MAX_RENDERED_BODY_CHARS
+
+
+async def test_a_skill_whose_copied_files_path_passes_the_cap_is_refused(
+    owned: dict[str, ParsedSkill], mocker: pytest_mock.MockFixture
+):
+    """The block that reaches the model and is persisted stays within the cap."""
+    owned["notes"] = _skill(name="notes", body="${CLAUDE_SKILL_DIR}" * 10_000)
+    mocker.patch.object(
+        si.skill_registry,
+        "materialise_skill_package",
+        AsyncMock(
+            return_value=LoadedSkillPackage(
+                files=[], package_dir="/" + "d" * 39, notes=[]
+            )
+        ),
+    )
+
+    message = await inject_skill_invocation(
+        "/notes", "session-9", [], user_id="user-7", expert_id=None
+    )
+
+    assert message is not None
+    assert len(message) < MAX_RENDERED_BODY_CHARS
+    assert "was not loaded" in message
+    assert "${CLAUDE_SKILL_DIR}" not in message
+
+
 def test_a_package_that_was_not_copied_leaves_the_skill_dir_alone():
     warning = "Could not copy 1 package file(s) into the working directory."
     found = InvocableSkill(
