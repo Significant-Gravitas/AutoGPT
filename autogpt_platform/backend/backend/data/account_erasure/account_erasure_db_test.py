@@ -36,6 +36,9 @@ goes to the team's longest-standing member, a billing manager like any other.
 
 An account that registered an OAuth app another account still has a live
 grant to is not erased until the operator moves or disables the app.
+
+An account alone in a team organization goes with everything in its teams,
+whose keys refuse a team's delete while the team holds a row.
 """
 
 import asyncio
@@ -1317,3 +1320,140 @@ async def test_an_account_closed_without_the_email_is_erased_without_one(
         (True, None),
         (True, None),
     ]
+
+
+async def _team_work(
+    user_id: str, org_id: str, team_id: str
+) -> dict[str, tuple[str, str]]:
+    """A workflow of *user_id*'s own in *team_id* with its library entry, a
+    preset, a run, a folder, an expert, a chat and a webhook there, and a
+    workflow the team owns with the team's entry: each row's table and ID."""
+    tenancy = {"organizationId": org_id, "teamId": team_id}
+    own = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": user_id, "name": "Own in the team", **tenancy}
+    )
+    teams = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "createdByUserId": user_id,
+            "name": "The team's",
+            **tenancy,
+        }
+    )
+    own_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": own.id,
+            "agentGraphVersion": own.version,
+            "isCreatedByUser": True,
+            **tenancy,
+        }
+    )
+    team_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "agentGraphId": teams.id,
+            "agentGraphVersion": teams.version,
+            "isCreatedByUser": True,
+            **tenancy,
+        }
+    )
+    preset = await prisma.models.AgentPreset.prisma().create(
+        data={
+            "name": "Team preset",
+            "description": "",
+            "userId": user_id,
+            "agentGraphId": own.id,
+            "agentGraphVersion": own.version,
+            **tenancy,
+        }
+    )
+    run = await prisma.models.AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": own.id,
+            "agentGraphVersion": own.version,
+            "userId": user_id,
+            **tenancy,
+        }
+    )
+    folder = await prisma.models.LibraryFolder.prisma().create(
+        data={"userId": user_id, "name": "Team folder", **tenancy}
+    )
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "ownerUserId": user_id,
+            "name": "Helper",
+            "role": "Helper",
+            "identity": "Private",
+            **tenancy,
+        }
+    )
+    chat = await prisma.models.ChatSession.prisma().create(
+        data={"userId": user_id, "title": "Team chat", **tenancy}
+    )
+    webhook = await prisma.models.IntegrationWebhook.prisma().create(
+        data={
+            "userId": user_id,
+            "provider": "github",
+            "credentialsId": str(uuid.uuid4()),
+            "webhookType": "repo",
+            "resource": "owner/repo",
+            "events": ["created"],
+            "config": SafeJson({}),
+            "secret": uuid.uuid4().hex,
+            "providerWebhookId": uuid.uuid4().hex,
+            **tenancy,
+        }
+    )
+    return {
+        "own workflow": ("AgentGraph", own.id),
+        "team's workflow": ("AgentGraph", teams.id),
+        "own library entry": ("LibraryAgent", own_entry.id),
+        "team's library entry": ("LibraryAgent", team_entry.id),
+        "preset": ("AgentPreset", preset.id),
+        "run": ("AgentGraphExecution", run.id),
+        "folder": ("LibraryFolder", folder.id),
+        "expert": ("Expert", expert.id),
+        "chat": ("ChatSession", chat.id),
+        "webhook": ("IntegrationWebhook", webhook.id),
+    }
+
+
+async def _still_there(work: dict[str, tuple[str, str]]) -> set[str]:
+    there = set()
+    for label, (table, row_id) in work.items():
+        if await query_raw_with_schema(
+            f'SELECT 1 FROM {{schema_prefix}}"{table}" WHERE "id" = $1', row_id
+        ):
+            there.add(label)
+    return there
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_account_alone_in_a_team_org_goes_with_everything_in_its_teams(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """An account the only member of a team organization, whose two teams hold
+    its own workflow, library entry, preset, run, folder, expert, chat and
+    webhook and a workflow a team owns: closed and erased, everything in the
+    teams goes, then the teams and the organization, though every team key
+    refuses a team's delete while the team holds a row (ON DELETE RESTRICT)."""
+    user_id = await _account()
+    org = await _org(user_id)
+    teams = [await _team(org, user_id), await _team(org, user_id)]
+    work = {
+        f"{label} in team {n}": row
+        for n, team in enumerate(teams)
+        for label, row in (await _team_work(user_id, org, team)).items()
+    }
+    assert await _still_there(work) == set(work)
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    assert await _still_there(work) == set()
+    assert not await prisma.models.Team.prisma().count(where={"id": {"in": teams}})
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    assert set((await _left_of(user_id)).values()) == {0}
