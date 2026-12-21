@@ -27,7 +27,7 @@ from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.scoped_writes import checked_writes
-from backend.data.skill_capacity import SkillLimitError, SkillNameTakenError
+from backend.data.skill_capacity import SkillLimitError
 from backend.data.workspace import (
     WorkspaceFile,
     count_workspace_files,
@@ -432,7 +432,7 @@ async def rename_workspace_file_route(
         raise fastapi.HTTPException(
             status_code=409, detail="A file with this name already exists here"
         )
-    except (SkillLimitError, SkillNameTakenError) as exc:
+    except SkillLimitError as exc:
         raise fastapi.HTTPException(status_code=409, detail=str(exc))
     finally:
         # A rename stays in its folder, including after a lost acknowledgement.

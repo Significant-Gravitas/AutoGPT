@@ -340,14 +340,6 @@ async def test_teammates_keep_their_own_builder_chats(server: SpinTestServer):
     assert parse_settings(entry.settings).builder_chat_session_id is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="Release D removes this: The database checks a row's owner against its place once data step 4 "
-    "adds AgentGraph_owner_matches_placement "
-    "(data_steps/20261219160000_data_step_4); until then the graph module, "
-    "the one writer, keeps them together.",
-)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_the_database_keeps_a_rows_owner_and_place_together(
     server: SpinTestServer,

@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from prisma.errors import UniqueViolationError
 
 from backend.api.features.experts import experts_db
 from backend.api.features.orgs.db import create_org
@@ -20,7 +19,6 @@ from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.tools import skills
 from backend.data import skill_versions
 from backend.data.db import prisma
-from backend.data.skill_capacity import SkillNameTakenError
 from backend.data.skill_learning import owner_key_for, upsert_source_revision
 from backend.data.workspace import get_or_create_workspace
 from backend.util.exceptions import (
@@ -75,12 +73,6 @@ async def organizations(mocker, tmp_path):
             await prisma.disconnect()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UniqueViolationError,
-    reason="Release D removes this: An old key, one per person from before organizations, stays until "
-    "data step 3 drops it (data_steps/20261219150000_data_step_3).",
-)
 async def test_same_template_hires_and_rehires_are_independent(organizations, mocker):
     user, (personal, denton, _) = organizations
     template = await prisma.expert.create(
@@ -157,13 +149,6 @@ async def test_same_template_hires_and_rehires_are_independent(organizations, mo
         await prisma.expert.delete(where={"id": template.id})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=SkillNameTakenError,
-    reason="Release D removes this: A skill name in two teams of one workspace is refused until data "
-    "step 3 drops the key one per workspace path "
-    "(data_steps/20261219150000_data_step_3).",
-)
 async def test_skills_package_cache_history_and_delete_are_org_scoped(organizations):
     user, (personal, denton, reviewer) = organizations
     for org, label in ((personal, "AutoGPT"), (denton, "Denton")):
@@ -307,14 +292,14 @@ async def test_legacy_packages_and_history_stay_in_original_personal_org(organiz
 
 # The backfill of the retired 20261016173000, which the later steps now hold:
 # the fills in data step 1, the skill files' move in data step 2 and the owner
-# keys in data step 3.
+# keys' merge in data step 3 (the rest of the keys, rewritten in batches that
+# commit, change nothing this test reads).
 _BACKFILL = sql_statements(
     moved_migration_sql(
         "20261016173000_private_experts_skills_org",
         "20261219130000_data_step_1",
         "20261219140000_data_step_2",
-        "20261219150000_data_step_3_owner_keys",
-        "20261219150000_data_step_3",
+        "20261222120100_skill_owner_keys_merge",
     )
 )
 # The guard comes with data step 4: toggled only where it is.
@@ -368,13 +353,6 @@ def _top_level(sql: str) -> str:
     return sql
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=SkillNameTakenError,
-    reason="Release D removes this: A skill name in two teams of one workspace is refused until data "
-    "step 3 drops the key one per workspace path "
-    "(data_steps/20261219150000_data_step_3).",
-)
 async def test_learning_selection_and_owner_actions_stay_in_saved_org(organizations):
     user, (personal, denton, _) = organizations
     for org in (personal, denton):

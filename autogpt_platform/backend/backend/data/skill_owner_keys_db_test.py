@@ -1,10 +1,10 @@
 """Learned skills an older server wrote keep their owner key's short form
-("personal" or an expert's id) until a later release rewrites it
-(data_steps/20261219150000_data_step_3_owner_keys). This release reads them
-under the full key (backend/data/skill_owner_keys.py): they stay visible and
-usable, the chat's next turn keeps its source learnable and adds no second
-head, and the rewrite then leaves one row of each kind in the full form, even
-where both forms stood."""
+("personal" or an expert's id) until release D rewrites it (migrations
+20261222120100_skill_owner_keys_merge and 20261222120101_skill_owner_keys_rewrite).
+The code reads them under the full key (backend/data/skill_owner_keys.py):
+they stay visible and usable, the chat's next turn keeps its source learnable
+and adds no second head, and the rewrite then leaves one row of each kind in
+the full form, even where both forms stood, with nothing learned lost."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from prisma import Prisma
 from prisma.models import SkillHead, SkillSuppression, SkillUseEvent, SkillVersion
 
 from backend.api.features.orgs.db import get_user_default_team
@@ -22,11 +23,12 @@ from backend.data import skill_versions as versions
 from backend.data.db import prisma
 from backend.data.skill_learning import canonical_revision, owner_key_for
 from backend.util.test import SpinTestServer
-from backend.util.testing import migration_sql, sql_statements
+from backend.util.testing import migration_sql, sql_statements, without_commits
 
 NAME = "weekly-report"
 CONTENT = "---\nname: weekly-report\n---\nCollect the numbers, then write it up.\n"
-REWRITE = "20261219150000_data_step_3_owner_keys"
+MERGE = "20261222120100_skill_owner_keys_merge"
+REWRITE = "20261222120101_skill_owner_keys_rewrite"
 
 
 class _Rollback(Exception):
@@ -257,13 +259,51 @@ async def test_the_rewrite_leaves_one_skill_in_the_full_form(server: SpinTestSer
                             "ownerKey": key,
                             "skillName": NAME,
                             "behaviorFingerprint": "removed-step",
+                            "behaviorTokens": [f"token-{evidence}"],
                             "evidenceFingerprints": [evidence],
                         }
                     )
+                for key, chat in ((owner_key, "chat-full"), ("personal", "chat-short")):
+                    source = await tx.skilllearningsource.create(
+                        data={
+                            "userId": user_id,
+                            "ownerKey": key,
+                            "sourceKind": "chat_session",
+                            "sourceId": f"{chat}-{user_id}",
+                            "revision": canonical_revision("1"),
+                        }
+                    )
+                    await tx.skilllearningreview.create(
+                        data={
+                            "userId": user_id,
+                            "ownerKey": key,
+                            "sourceId": source.id,
+                            "sourceRevision": canonical_revision("1"),
+                            "policyVersion": 1,
+                            "runId": str(uuid4()),
+                            "disposition": "applied",
+                            "skillName": NAME,
+                            "appliedVersionId": made[3],
+                        }
+                    )
+                learned_before = await _learned(tx, user_id)
 
                 for _ in range(2):
-                    for statement in sql_statements(migration_sql(REWRITE)):
+                    for statement in sql_statements(migration_sql(MERGE)):
                         await tx.execute_raw(statement)
+                    await tx.execute_raw(without_commits(migration_sql(REWRITE)))
+
+                # Nothing learned is lost: every version, source, review and
+                # use event stays, the twin head and suppression become one.
+                assert await _learned(tx, user_id) == {
+                    **learned_before,
+                    "SkillHead": 1,
+                    "SkillSuppression": 1,
+                }
+                assert {
+                    (row["table"], row["key"])
+                    for row in await tx.query_raw(_KEYS, user_id)
+                } == {(table, owner_key) for table in learned_before}
 
                 heads = await tx.skillhead.find_many(where={"userId": user_id})
                 assert [(h.id, h.ownerKey) for h in heads] == [(full.id, owner_key)]
@@ -284,8 +324,41 @@ async def test_the_rewrite_leaves_one_skill_in_the_full_form(server: SpinTestSer
                     where={"userId": user_id}
                 )
                 assert [
-                    (s.ownerKey, sorted(s.evidenceFingerprints)) for s in suppressions
-                ] == [(owner_key, ["a", "b"])]
+                    (
+                        s.ownerKey,
+                        sorted(s.evidenceFingerprints),
+                        sorted(s.behaviorTokens),
+                    )
+                    for s in suppressions
+                ] == [(owner_key, ["a", "b"], ["token-a", "token-b"])]
                 raise _Rollback
     finally:
         await prisma.user.delete_many(where={"id": user_id})
+
+
+_TABLES = (
+    "SkillHead",
+    "SkillVersion",
+    "SkillLearningSource",
+    "SkillLearningReview",
+    "SkillSuppression",
+    "SkillUseEvent",
+)
+_KEYS = " UNION ".join(
+    f'SELECT \'{table}\' AS "table", "ownerKey" AS "key" FROM "{table}" '
+    'WHERE "userId" = $1'
+    for table in _TABLES
+)
+
+
+async def _learned(tx: Prisma, user_id: str) -> dict[str, int]:
+    """How many rows of each learned-skill table *user_id* has."""
+    rows = await tx.query_raw(
+        " UNION ALL ".join(
+            f'SELECT \'{table}\' AS "table", COUNT(*)::int AS n FROM "{table}" '
+            'WHERE "userId" = $1'
+            for table in _TABLES
+        ),
+        user_id,
+    )
+    return {row["table"]: row["n"] for row in rows}
