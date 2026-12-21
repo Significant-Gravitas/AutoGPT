@@ -98,7 +98,11 @@ async def test_an_agent_alert_counts_its_waiting_reviews_without_loading_them(
     assert kwargs["data"]["since_label"] == "24 Sep 2026, 08:05 UTC"
     assert review_alerts.push_review_waiting.call_args.args[4] == "review-a"
     # The alert reads the queue's ends through a model that leaves `payload` out.
-    assert set(review_alerts._QueueEnd.model_fields) == {"createdAt", "nodeExecId"}
+    assert set(review_alerts._QueueEnd.model_fields) == {
+        "createdAt",
+        "nodeExecId",
+        "graphExecId",
+    }
 
 
 @pytest.mark.asyncio

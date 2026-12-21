@@ -17,7 +17,8 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.utils.rate_limit import RateLimiter
-from backend.copilot.rate_limit import is_user_paywalled as _REAL_IS_USER_PAYWALLED
+from backend.data import entitlement
+from backend.data.org_plan import OrgPlanSnapshot
 from backend.data.pro_activation import UsageActivationState
 from backend.data.user import is_user_account_closed as _REAL_IS_USER_ACCOUNT_CLOSED
 from backend.data.user import is_user_banned as _REAL_IS_USER_BANNED
@@ -25,14 +26,16 @@ from backend.data.user import is_user_refused as _REAL_IS_USER_REFUSED
 from backend.executor import direct_block_execution, direct_block_run_parent
 from backend.util import posthog_client
 
-# Every module that imports the check by name.
-_PAYWALL_CHECK_SITES = (
-    "backend.copilot.rate_limit.is_user_paywalled",
-    "backend.api.features.chat.routes.is_user_paywalled",
-    "backend.executor.utils.is_user_paywalled",
-    "backend.api.features.integrations.router.is_user_paywalled",
-    "backend.api.external.v2.mcp_calls.is_user_paywalled",
-)
+# The one check every paywall asks. Every caller reaches it through
+# ``backend.data.entitlement``, so patching it there covers them all.
+_PAYWALL_CHECK_SITES = ("backend.data.entitlement.paywall_reason",)
+
+_REAL_PAYWALL_REASON = entitlement.paywall_reason
+# Whether a team organization's plan has ended, which work that needs no plan
+# of its own (a chat on the person's own connection) asks instead.
+_ORG_PLAN_ENDED_SITES = ("backend.data.entitlement.org_plan_has_ended",)
+_REAL_ORG_PLAN_HAS_ENDED = entitlement.org_plan_has_ended
+_REAL_ORG_PLAN_DB = entitlement.org_plan_db
 _BAN_CHECK_SITES = (
     "backend.data.user.is_user_banned",
     "backend.api.external.middleware.is_user_banned",
@@ -180,28 +183,56 @@ def mock_jwt_admin(admin_user_id):
 
 @pytest.fixture(autouse=True)
 def _bypass_paywall(mocker):
-    """Make every API test treat the user as paid by default.
+    """Make every API test treat the user as entitled by default.
 
-    Tests have no real Supabase row backing the JWT, so without this
-    bypass every paywalled route would 503 on the tier-lookup failure
-    inside ``enforce_payment_paywall`` and every graph execution would
-    raise ``UserPaywalledError`` from ``add_graph_execution`` once the
-    paywall is wired up. Tests that specifically exercise the paywall
-    (e.g. ``TestEnforcePaymentPaywall``, ``TestIsUserPaywalled``) live
-    in ``rate_limit_test.py`` and patch ``_fetch_user_tier`` directly,
-    bypassing this helper.
+    Tests have no real rows backing the JWT or its organization, so without
+    this bypass every paywalled route would 503 on the lookup failure inside
+    ``enforce_payment_paywall``. Tests of the check itself live beside
+    ``backend/data/entitlement.py``; ``paywalled_user`` runs it for real.
+    Whoever an ended plan refuses is a member who can't renew it, of an
+    organization whose owner isn't named (``_NobodyRenews``).
     """
-    paywall_off = mocker.AsyncMock(return_value=False)
+    paywall_off = mocker.AsyncMock(return_value=None)
     for site in _PAYWALL_CHECK_SITES:
         mocker.patch(site, new=paywall_off)
+    for site in _ORG_PLAN_ENDED_SITES:
+        mocker.patch(site, new=mocker.AsyncMock(return_value=False))
+    mocker.patch.object(entitlement, "org_plan_db", return_value=_NobodyRenews())
+
+
+class _NobodyRenews:
+    """``org_plan_db()`` in API tests: the real accessor, except the two reads
+    that word an ended plan's refusal, which would otherwise wait on a
+    database most of these tests don't run. Nobody can renew the plan, and no
+    owner is named."""
+
+    def __getattr__(self, name: str):
+        return getattr(_REAL_ORG_PLAN_DB(), name)
+
+    async def query_renewal_role(self, org_id: str, user_id: str) -> str:
+        return "member"
+
+    async def query_owner_display_name(self, org_id: str) -> str | None:
+        return None
+
+
+@pytest.fixture
+def real_entitlement(mocker):
+    """Undoes ``_bypass_paywall``: the entitlement check reads the database."""
+    for site in _PAYWALL_CHECK_SITES:
+        mocker.patch(site, new=_REAL_PAYWALL_REASON)
+    for site in _ORG_PLAN_ENDED_SITES:
+        mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
+    mocker.patch.object(entitlement, "org_plan_db", new=_REAL_ORG_PLAN_DB)
 
 
 @pytest.fixture
 def paywalled_user(mocker, set_platform_payment, test_user_id):
     """Make the signed-in test user one without a plan, judged by the real check.
 
-    Undoes ``_bypass_paywall``, stubs the stored tier and turns payment on, so a
-    402 comes from the same ``is_user_paywalled`` production runs.
+    Undoes ``_bypass_paywall``, stubs the stored tier and the organization (the
+    user's personal one) and turns payment on, so a 402 comes from the same
+    entitlement check production runs.
     """
 
     async def no_plan(user_id: str) -> UsageActivationState:
@@ -209,8 +240,14 @@ def paywalled_user(mocker, set_platform_payment, test_user_id):
             user_id=user_id, tier=SubscriptionTier.NO_TIER, ready=True
         )
 
+    async def personal_org(org_id: str) -> OrgPlanSnapshot:
+        return OrgPlanSnapshot(org_id=org_id, exists=True, is_personal=True)
+
     for site in _PAYWALL_CHECK_SITES:
-        mocker.patch(site, new=_REAL_IS_USER_PAYWALLED)
+        mocker.patch(site, new=_REAL_PAYWALL_REASON)
+    for site in _ORG_PLAN_ENDED_SITES:
+        mocker.patch(site, new=_REAL_ORG_PLAN_HAS_ENDED)
+    mocker.patch.object(entitlement, "get_org_plan_snapshot", new=personal_org)
     mocker.patch(
         "backend.copilot.usage_activation.pro_activation_db",
         return_value=SimpleNamespace(get_usage_activation_state=no_plan),

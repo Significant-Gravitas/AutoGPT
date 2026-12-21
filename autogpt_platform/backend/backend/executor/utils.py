@@ -28,7 +28,7 @@ from backend.blocks._platform_credentials import (
     is_platform_credential,
     platform_credentials_refused_message,
 )
-from backend.copilot.rate_limit import UserPaywalledError, is_user_paywalled
+from backend.copilot.rate_limit import UserPaywalledError
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data import human_review as human_review_db
@@ -46,6 +46,7 @@ from backend.data.db_accessors import credit_db
 from backend.data.db_accessors import experts_db as get_experts_db
 from backend.data.db_accessors import spend_approval_db
 from backend.data.dynamic_fields import apply_input_defaults, merge_execution_input
+from backend.data.entitlement import is_user_paywalled
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
@@ -125,6 +126,10 @@ MAX_CREDENTIALS_TITLE_LENGTH = 256
 # on a running child; that child's own parent stops it again once it is cancelled.
 CHILD_STOP_CONCURRENCY = 4
 CHILD_STOP_WAIT_SECONDS = 1.0
+# How long a batch of cancels may take to send; a stop sends its run's cancel again.
+CANCELS_TIMEOUT_SECONDS = 5.0
+# How often a wait for a run to end reads its status.
+STATUS_POLL_SECONDS = 0.1
 
 # ============ Resource Helpers ============ #
 
@@ -1502,10 +1507,13 @@ async def stop_graph_execution(
     Stop a graph execution and optionally all its child executions.
 
     Mechanism:
-    1. Set the cancel event for this execution
-    2. If cascade=True, recursively stop all child executions
+    1. Send this execution's cancel. It needs nothing but the execution's ID,
+       so nothing about its children can hold it up or keep it from going out.
+    2. If cascade=True, recursively stop the child executions that haven't
+       finished (`_stop_unfinished_children`).
     3. Graph executor's cancel handler thread detects the event, terminates workers,
-       reinitializes worker pool, and returns.
+       reinitializes worker pool, and returns. A node it stops that runs a child
+       execution stops that child too (`AgentExecutorBlock._stop`).
     4. Update execution statuses in DB and set `error` outputs to `"TERMINATED"`.
 
     A run that no executor has started (QUEUED, INCOMPLETE or REVIEW) is
@@ -1520,52 +1528,34 @@ async def stop_graph_execution(
     queue_client = await get_async_execution_queue()
     db = execution_db if prisma.is_connected() else get_database_manager_async_client()
 
-    # First, stop the child runs that haven't finished if cascading
-    if cascade:
-        child_ids = await _get_unfinished_child_execution_ids(graph_exec_id)
-        logger.info(
-            f"Stopping {len(child_ids)} unfinished child executions of execution "
-            f"{graph_exec_id}"
-        )
-        await gather_bounded(
-            (
-                stop_graph_execution(
-                    user_id=user_id,
-                    graph_exec_id=child_id,
-                    wait_timeout=min(wait_timeout, CHILD_STOP_WAIT_SECONDS),
-                    cascade=True,  # Recursively cascade to grandchildren
-                )
-                for child_id in child_ids
-            ),
-            CHILD_STOP_CONCURRENCY,
-            return_exceptions=True,  # Don't fail parent stop if child stop fails
-        )
-
-    # Now stop this execution
     await _publish_cancel(queue_client, graph_exec_id)
+
+    if cascade:
+        await _stop_unfinished_children(user_id, graph_exec_id, wait_timeout)
 
     if not wait_timeout:
         return
 
     start_time = time.time()
     while time.time() - start_time < wait_timeout:
-        graph_exec = await db.get_graph_execution_meta(
-            execution_id=graph_exec_id, user_id=user_id
+        # The status alone; the row is read whole only for the closing event.
+        status = await db.get_graph_execution_status(
+            user_id=user_id, execution_id=graph_exec_id
         )
 
-        if not graph_exec:
+        if status is None:
             raise NotFoundError(f"Workflow run #{graph_exec_id} not found.")
 
-        if graph_exec.status in [
+        if status in [
             ExecutionStatus.TERMINATED,
             ExecutionStatus.COMPLETED,
             ExecutionStatus.FAILED,
         ]:
             # If graph execution is terminated/completed/failed, cancellation is complete
-            await get_async_execution_event_bus().publish(graph_exec)
+            await _publish_run_update(user_id, graph_exec_id, status)
             return
 
-        if graph_exec.status in [
+        if status in [
             ExecutionStatus.QUEUED,
             ExecutionStatus.INCOMPLETE,
             ExecutionStatus.REVIEW,
@@ -1574,7 +1564,7 @@ async def stop_graph_execution(
             # No need to wait for executor since it's not actively running
 
             # If graph is in REVIEW status, clean up pending reviews before terminating
-            if graph_exec.status == ExecutionStatus.REVIEW:
+            if status == ExecutionStatus.REVIEW:
                 # Use human_review_db if Prisma connected, else database manager
                 review_db = (
                     human_review_db
@@ -1589,13 +1579,11 @@ async def stop_graph_execution(
                     f"Cancelled {cancelled_count} pending review(s) for stopped execution {graph_exec_id}"
                 )
 
-            graph_exec.status = ExecutionStatus.TERMINATED
-
-            # Update graph execution status
-            await db.update_graph_execution_stats(
-                graph_exec_id=graph_exec.id,
-                status=ExecutionStatus.TERMINATED,
-            )
+            if not await db.update_graph_execution_status(
+                graph_exec_id=graph_exec_id, status=ExecutionStatus.TERMINATED
+            ):
+                # Refused once the run has ended; the next read says how it ended.
+                continue
             # An executor that started the run between the read above and this
             # write may have taken the first cancel before it registered the
             # run, and dropped it. It registers a run before handing it to a
@@ -1613,17 +1601,83 @@ async def stop_graph_execution(
                     f"Could not send the second cancel for run #{graph_exec_id}",
                     exc_info=True,
                 )
-            # Publish graph execution event
-            await get_async_execution_event_bus().publish(graph_exec)
+            await _publish_run_update(
+                user_id, graph_exec_id, ExecutionStatus.TERMINATED
+            )
             return
 
-        if graph_exec.status == ExecutionStatus.RUNNING:
-            await asyncio.sleep(0.1)
+        if status == ExecutionStatus.RUNNING:
+            await asyncio.sleep(STATUS_POLL_SECONDS)
 
     raise TimeoutError(
         f"Workflow run #{graph_exec_id} will need to take longer than {wait_timeout} seconds to stop. "
         f"You can check the status of the execution in the UI or try again later."
     )
+
+
+async def _stop_unfinished_children(
+    user_id: str, graph_exec_id: str, wait_timeout: float
+) -> None:
+    """Stop the run's child runs that haven't finished, running ones first, a
+    few at a time; a child that fails to stop doesn't fail the run's stop.
+    The run's own cancel has gone out by now, so a failure to find its
+    children is reported rather than raised: once the run's executor has the
+    cancel, it stops the children its running nodes started
+    (`AgentExecutorBlock._stop`)."""
+    try:
+        child_ids = await _get_unfinished_child_execution_ids(graph_exec_id)
+    except Exception:
+        logger.warning(
+            f"Could not look up the unfinished child runs of run #{graph_exec_id} "
+            "to stop them; its own cancel has gone out",
+            exc_info=True,
+        )
+        return
+    logger.info(
+        f"Stopping {len(child_ids)} unfinished child executions of execution "
+        f"{graph_exec_id}"
+    )
+    await gather_bounded(
+        (
+            stop_graph_execution(
+                user_id=user_id,
+                graph_exec_id=child_id,
+                wait_timeout=min(wait_timeout, CHILD_STOP_WAIT_SECONDS),
+                cascade=True,  # Recursively cascade to grandchildren
+            )
+            for child_id in child_ids
+        ),
+        CHILD_STOP_CONCURRENCY,
+        return_exceptions=True,  # Don't fail parent stop if child stop fails
+    )
+
+
+async def send_graph_execution_cancels(graph_exec_ids: list[str]) -> None:
+    """Tell the executors running these runs to stop them, all at once and without
+    waiting for them to end. Never raises: a cancel that fails, or is still unsent
+    after `CANCELS_TIMEOUT_SECONDS`, is logged. The caller passes only runs it has
+    checked belong to the user it acts for."""
+    if not graph_exec_ids:
+        return
+    try:
+        async with asyncio.timeout(CANCELS_TIMEOUT_SECONDS):
+            queue_client = await get_async_execution_queue()
+            await asyncio.gather(
+                *(_send_cancel(queue_client, run_id) for run_id in graph_exec_ids)
+            )
+    except Exception:
+        logger.warning(
+            f"Could not send all {len(graph_exec_ids)} cancels; "
+            "each run's stop sends its own again",
+            exc_info=True,
+        )
+
+
+async def _send_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> None:
+    try:
+        await _publish_cancel(queue_client, graph_exec_id)
+    except Exception:
+        logger.warning(f"Could not send run #{graph_exec_id} its cancel", exc_info=True)
 
 
 async def _publish_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> None:
@@ -1634,13 +1688,37 @@ async def _publish_cancel(queue_client: AsyncRabbitMQ, graph_exec_id: str) -> No
     )
 
 
-async def _enforce_expert_run_budget(user_id: str, expert_id: str) -> None:
-    if prisma.is_connected():
-        await experts_scheduling.enforce_expert_run_budget(user_id, expert_id)
-    else:
-        await get_database_manager_async_client().enforce_expert_run_budget(
-            user_id, expert_id
+async def _publish_run_update(
+    user_id: str, graph_exec_id: str, status: ExecutionStatus
+) -> None:
+    # The one full read of a stop, for the event the UI and waiting blocks act on.
+    # Deleted runs included: the owner can delete one while the stop waits.
+    db = execution_db if prisma.is_connected() else get_database_manager_async_client()
+    try:
+        graph_exec = await db.get_graph_execution_meta(
+            execution_id=graph_exec_id, user_id=user_id, include_deleted=True
         )
+    except Exception:
+        # The run has ended either way, so a failed read loses only its event.
+        logger.warning(
+            f"Could not read run #{graph_exec_id} for its closing event", exc_info=True
+        )
+        return
+    if graph_exec:
+        # The status the stop confirmed: a resume can queue the run again before this.
+        graph_exec.status = status
+        await get_async_execution_event_bus().publish(graph_exec)
+
+
+async def _enforce_expert_run_budget(
+    user_id: str, expert_id: str, *, short_windows: bool = True
+) -> None:
+    gate = (
+        experts_scheduling.enforce_expert_run_budget
+        if prisma.is_connected()
+        else get_database_manager_async_client().enforce_expert_run_budget
+    )
+    await gate(user_id, expert_id, short_windows=short_windows)
 
 
 async def _resolve_expert_execution_tenancy(
@@ -1921,8 +1999,10 @@ async def _add_graph_execution(
             )
         expert_id = graph_exec.expert_id
 
-        # A resumed expert execution respects the pause/budget gate too;
-        # bypass_paywall marks admin recovery, which stays exempt.
+        # A resumed expert execution respects the pause and the weekly budget
+        # too; bypass_paywall marks admin recovery, which stays exempt. A spent
+        # daily or 5-hour limit stops only new runs, so it doesn't hold up this
+        # one: an answered review must still start or end the run it waits on.
         if expert_id:
             try:
                 organization_id, team_id = await _resolve_expert_execution_tenancy(
@@ -1942,7 +2022,9 @@ async def _add_graph_execution(
                 organization_id = graph_exec.organization_id
                 team_id = graph_exec.team_id
             if not bypass_paywall:
-                await _enforce_expert_run_budget(user_id, expert_id)
+                await _enforce_expert_run_budget(
+                    user_id, expert_id, short_windows=False
+                )
             if graph_exec.status == ExecutionStatus.REVIEW:
                 decision = await _parked_spend_decision(
                     user_id, expert_id, graph_exec.id

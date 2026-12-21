@@ -104,7 +104,13 @@ async def sync_awaiting_review(
         )
         task = asyncio.create_task(
             push_review_waiting(
-                user_id, cause_key, cause, previous_count, newest.nodeExecId
+                user_id,
+                cause_key,
+                cause,
+                previous_count,
+                newest.nodeExecId,
+                chat_session_id=chat_session_id,
+                graph_exec_id=None if chat_session_id else newest.graphExecId,
             )
         )
         _push_tasks.add(task)
@@ -141,3 +147,4 @@ class _QueueEnd(BasePendingHumanReview):
 
     createdAt: datetime
     nodeExecId: str
+    graphExecId: str | None = None
