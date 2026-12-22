@@ -25,6 +25,7 @@ from prisma.enums import ContentType
 from backend.api.features.search import hybrid_search
 from backend.api.features.search.model import (
     GlobalSearchResponse,
+    SearchBucket,
     SearchItemType,
     SearchResultItem,
 )
@@ -520,6 +521,7 @@ async def global_search(
     organization_id: str,
     team_id: str | None,
     per_type_limit: int = 4,
+    buckets: frozenset[SearchBucket] | None = None,
 ) -> GlobalSearchResponse:
     """Bucketed search across agents (library + store), files, chat sessions.
 
@@ -532,26 +534,52 @@ async def global_search(
           name/title anyway, so we lose nothing in quality.
     - Empty/whitespace ``query``: most-recently-updated items per bucket,
       cached per validated org/team context for 60s.
+
+    ``buckets`` limits the answer to those buckets (all when None); a
+    bucket left out is never searched, so a files-only search makes no
+    embedding call. Each bucket searched stays in the organization and team
+    the request names.
     """
     query = (query or "").strip()
     limit = max(1, min(per_type_limit, 10))
+    wanted = buckets or frozenset[SearchBucket](("agents", "files", "chats"))
 
     if not query:
-        return await _cached_recent_buckets(user_id, organization_id, team_id, limit)
+        recent = await _cached_recent_buckets(user_id, organization_id, team_id, limit)
+        return GlobalSearchResponse(
+            agents=recent.agents if "agents" in wanted else [],
+            files=recent.files if "files" in wanted else [],
+            chats=recent.chats if "chats" in wanted else [],
+        )
 
     library_agents, store_agents, files, chats = await asyncio.gather(
-        _library_agents_bucket(query, user_id, organization_id, team_id, limit),
-        _search_bucket(
-            query,
-            user_id,
-            [ContentType.STORE_AGENT],
-            limit,
+        (
+            _library_agents_bucket(query, user_id, organization_id, team_id, limit)
+            if "agents" in wanted
+            else _nothing()
+        ),
+        (
+            _search_bucket(query, user_id, [ContentType.STORE_AGENT], limit)
+            if "agents" in wanted
+            else _nothing()
         ),
         # Files & chats bypass the embedding index — see _files_bucket /
         # _chats_bucket docstrings. Direct ILIKE keeps freshly-created
         # rows findable without waiting on async embedding generation.
-        _files_bucket(user_id, organization_id, team_id, limit, query=query),
-        _chats_bucket(user_id, organization_id, team_id, limit, query=query),
+        (
+            _files_bucket(user_id, organization_id, team_id, limit, query=query)
+            if "files" in wanted
+            else _nothing()
+        ),
+        (
+            _chats_bucket(user_id, organization_id, team_id, limit, query=query)
+            if "chats" in wanted
+            else _nothing()
+        ),
     )
     agents = (library_agents + store_agents)[:limit]
     return GlobalSearchResponse(agents=agents, files=files, chats=chats)
+
+
+async def _nothing() -> list[SearchResultItem]:
+    return []
