@@ -14,7 +14,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
 import { useRecheckWhileSchedulesUnknown } from "@/services/schedules/useRecheckWhileSchedulesUnknown";
 
@@ -37,7 +37,7 @@ export function useFavoriteAgents({
   const recheckWhileSchedulesUnknown = useRecheckWhileSchedulesUnknown();
   // Waits for the workspace, as the Library list does: asked before it
   // opens, the favorites would be asked again once it did, under its key.
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const {
     data: agentsQueryData,
     fetchNextPage,

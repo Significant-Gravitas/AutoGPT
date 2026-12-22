@@ -7,7 +7,7 @@ import {
   getGetV2GetPendingReviewsForExecutionQueryKey,
 } from "@/app/api/__generated__/endpoints/executions/executions";
 import { okData } from "@/app/api/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -16,7 +16,7 @@ import {
 export function usePendingReviews() {
   const organizationId = useOrgTeamStore((state) => state.activeOrgID);
   const teamId = useOrgTeamStore((state) => state.activeTeamID);
-  const isReady = useOrgTeamStore((state) => state.isLoaded);
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   const query = useGetV2GetPendingReviews(undefined, {
     query: {
       enabled: isReady,

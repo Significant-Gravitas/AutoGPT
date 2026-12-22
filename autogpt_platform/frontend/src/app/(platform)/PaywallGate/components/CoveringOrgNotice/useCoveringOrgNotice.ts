@@ -39,7 +39,7 @@ export function useCoveringOrgNotice() {
   const { openOrganization } = useOrganizationNavigation();
 
   function openCoveringOrg() {
-    if (coveringOrg) openOrganization(coveringOrg.id);
+    if (coveringOrg) void openOrganization(coveringOrg.id);
   }
 
   return { coveringOrg, openCoveringOrg };
