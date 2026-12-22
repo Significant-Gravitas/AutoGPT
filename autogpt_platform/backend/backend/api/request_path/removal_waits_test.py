@@ -25,6 +25,11 @@ class _Request:
     async def _write(self) -> None:
         self.finished = True
 
+    async def removal(self) -> None:
+        """Goes through once the request has been let go."""
+        while not self.finished:
+            await asyncio.sleep(0.01)
+
 
 async def _never() -> None:
     await asyncio.Event().wait()
@@ -42,11 +47,11 @@ async def test_neither_a_wait_nor_a_finished_removal_in_time_fails(
         return ""
 
     monkeypatch.setattr(removal_waits, "waiting_on", sees_nothing)
-    monkeypatch.setattr(removal_waits, "WAIT", 0.2)
+    monkeypatch.setattr(removal_waits, "REMOVAL_WAIT", 0.2)
     request = _Request()
 
     with pytest.raises(TimeoutError, match="neither finished nor waited"):
-        await removal_during(request.send(), request.hold, _never, "a-lock")
+        await removal_during(request.send(), request.hold, request.removal, "a-lock")
 
     assert request.finished
 
@@ -59,16 +64,10 @@ async def test_a_failed_lock_lookup_is_raised_not_read_as_a_wait(
     async def fails(_keys: list[str]) -> str:
         raise RuntimeError("pg_locks can't be read")
 
-    async def goes_through_once_let_go() -> None:
-        while not request.finished:
-            await asyncio.sleep(0.01)
-
     monkeypatch.setattr(removal_waits, "waiting_on", fails)
 
     with pytest.raises(RuntimeError, match="pg_locks can't be read"):
-        await removal_during(
-            request.send(), request.hold, goes_through_once_let_go, "a-lock"
-        )
+        await removal_during(request.send(), request.hold, request.removal, "a-lock")
 
     assert request.finished
 

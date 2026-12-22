@@ -205,7 +205,7 @@ async def _create_invitation_locked(
                 if membership is not None and membership.status == "ACTIVE":
                     raise HTTPException(409, detail="This user is already a member")
 
-            pending = await tx.orginvitation.find_first(
+            pending = await tx.orginvitation.find_many(
                 where={
                     "orgId": org_id,
                     "email": {"equals": email, "mode": "insensitive"},
@@ -213,7 +213,7 @@ async def _create_invitation_locked(
                     "revokedAt": None,
                 }
             )
-            if pending is not None:
+            if pending:
                 await _replace_role_invitation(tx, actor, pending, request, email)
             await assert_free_seat(tx, org_id, user_id, accepting=False)
 
@@ -261,32 +261,33 @@ async def _create_invitation_locked(
 async def _replace_role_invitation(
     client: Prisma,
     actor: RequestContext,
-    pending: OrgInvitation,
+    pending: list[OrgInvitation],
     request: CreateInvitationRequest,
     email: str,
 ) -> None:
-    """Revoke *pending* so that *request*, a plain member's invitation to
-    *email*, takes its place: the way round for someone who can't prove the
-    address, which an admin's or billing manager's invitation needs
+    """Revoke the one of *pending* to *email* so that *request*, a plain
+    member's invitation, takes its place: the way round for someone who can't
+    prove the address, which an admin's or billing manager's invitation needs
     (`ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL`). Revoking one is the owner's.
 
-    Any other invitation still pending refuses the new one, and so does one to
-    another address, which the query's case-insensitive match lets through when
-    *email* has a pattern's `_` in it."""
+    Any other invitation to *email* still pending refuses the new one, and so
+    do ones only to other addresses, which the query's case-insensitive match
+    lets through when *email* has a pattern's `_` in it."""
+    replaced = next((row for row in pending if row.email.lower() == email), None)
     if (
-        request.is_admin
+        replaced is None
+        or request.is_admin
         or request.is_billing_manager
-        or not (pending.isAdmin or pending.isBillingManager)
-        or pending.email.lower() != email
+        or not (replaced.isAdmin or replaced.isBillingManager)
     ):
         raise HTTPException(409, detail="A pending invitation already exists")
     require_owner_for_role_holder(
         actor,
-        is_admin=pending.isAdmin,
-        is_billing_manager=pending.isBillingManager,
+        is_admin=replaced.isAdmin,
+        is_billing_manager=replaced.isBillingManager,
     )
     revoked = await client.orginvitation.update_many(
-        where={"id": pending.id, "acceptedAt": None, "revokedAt": None},
+        where={"id": replaced.id, "acceptedAt": None, "revokedAt": None},
         data={"revokedAt": datetime.now(timezone.utc)},
     )
     if revoked != 1:

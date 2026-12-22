@@ -218,18 +218,58 @@ async def test_a_lookalike_address_role_invitation_is_not_replaced(
     organizations_on: None,
     no_emails: None,
 ) -> None:
-    """`_` matches any character in the pending lookup's pattern."""
+    """`_` matches any character in the pending lookup's pattern, so the
+    lookalike alone still refuses the invitation, and is left as it was."""
     owner = await accounts.personal()
     org_id, team_id = await accounts.team_org(owner)
     await _pending(org_id, owner, "annXlee@example.com", isAdmin=True)
 
-    await api.post(
+    response = await api.post(
         f"/api/orgs/{org_id}/invitations",
         headers=owner.headers(org_id, team_id),
         json={"email": "ann_lee@example.com"},
     )
 
-    assert "annXlee@example.com" in await _still_pending(org_id)
+    assert (response.status_code, await _still_pending(org_id)) == (
+        409,
+        ["annXlee@example.com"],
+    ), response.text
+
+
+@pytest.mark.parametrize(
+    "created",
+    [
+        ["annXlee@example.com", "ann_lee@example.com"],
+        ["ann_lee@example.com", "annXlee@example.com"],
+    ],
+    ids=["lookalike first", "lookalike last"],
+)
+async def test_a_role_invitation_is_replaced_beside_a_lookalike_address(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    organizations_on: None,
+    no_emails: None,
+    created: list[str],
+) -> None:
+    owner = await accounts.personal()
+    org_id, team_id = await accounts.team_org(owner)
+    for email in created:
+        await _pending(org_id, owner, email, isAdmin=True)
+
+    response = await api.post(
+        f"/api/orgs/{org_id}/invitations",
+        headers=owner.headers(org_id, team_id),
+        json={"email": "ann_lee@example.com"},
+    )
+
+    rows = await prisma.orginvitation.find_many(
+        where={"orgId": org_id, "acceptedAt": None, "revokedAt": None}
+    )
+    assert response.status_code == 200, response.text
+    assert {row.email: row.isAdmin for row in rows} == {
+        "annXlee@example.com": True,
+        "ann_lee@example.com": False,
+    }
 
 
 def _email(account: Account) -> str:

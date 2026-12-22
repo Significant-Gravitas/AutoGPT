@@ -14,6 +14,9 @@ from backend.util.testing import cancel_left_running
 
 # Far above anything here takes, so a wrong answer fails rather than hangs.
 WAIT = 20
+# How long the removal has to finish or to ask for the lock. Apart from `WAIT`
+# so a test of that timeout shortens nothing else.
+REMOVAL_WAIT = 20
 
 
 class Hold:
@@ -55,8 +58,10 @@ async def removal_during(
         waited = await _waits_for(removing, lock)
     finally:
         hold.release()
-        await asyncio.wait(tasks, timeout=WAIT)
-        await cancel_left_running(*tasks)
+        try:
+            await asyncio.wait(tasks, timeout=WAIT)
+        finally:
+            await cancel_left_running(*tasks)
     # Raises what the removal did; a task cancelled above fails here too.
     removing.result()
     return waited, requesting.result()
@@ -79,18 +84,20 @@ async def _until_held(request: asyncio.Task[httpx.Response], hold: Hold) -> None
 
 async def _waits_for(removal: asyncio.Task[None], lock: str) -> bool:
     """Whether *removal* waits for *lock*: Postgres shows it asked for and not
-    granted. Had it gone through, it is done first. Neither within `WAIT`
-    says nothing about it, so that fails."""
+    granted. Had it gone through, it is done first. Neither within
+    `REMOVAL_WAIT` says nothing about it, so that fails."""
     blocked = asyncio.create_task(waiting_on([lock]))
     try:
         done, _ = await asyncio.wait(
-            {removal, blocked}, timeout=WAIT, return_when=asyncio.FIRST_COMPLETED
+            {removal, blocked},
+            timeout=REMOVAL_WAIT,
+            return_when=asyncio.FIRST_COMPLETED,
         )
     finally:
         await cancel_left_running(blocked)
     if not done:
         raise TimeoutError(
-            f"The removal neither finished nor waited for {lock} in {WAIT} s"
+            f"The removal neither finished nor waited for {lock} in {REMOVAL_WAIT} s"
         )
     if removal in done:
         return False
