@@ -214,7 +214,7 @@ async def _create_invitation_locked(
                 }
             )
             if pending is not None:
-                raise HTTPException(409, detail="A pending invitation already exists")
+                await _replace_role_invitation(tx, actor, pending, request, email)
             await assert_free_seat(tx, org_id, user_id, accepting=False)
 
             if team_ids:
@@ -256,6 +256,41 @@ async def _create_invitation_locked(
         # about to get.
         await forget_org_access_best_effort(target_user.id)
     return await _email_invitation(invitation)
+
+
+async def _replace_role_invitation(
+    client: Prisma,
+    actor: RequestContext,
+    pending: OrgInvitation,
+    request: CreateInvitationRequest,
+    email: str,
+) -> None:
+    """Revoke *pending* so that *request*, a plain member's invitation to
+    *email*, takes its place: the way round for someone who can't prove the
+    address, which an admin's or billing manager's invitation needs
+    (`ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL`). Revoking one is the owner's.
+
+    Any other invitation still pending refuses the new one, and so does one to
+    another address, which the query's case-insensitive match lets through when
+    *email* has a pattern's `_` in it."""
+    if (
+        request.is_admin
+        or request.is_billing_manager
+        or not (pending.isAdmin or pending.isBillingManager)
+        or pending.email.lower() != email
+    ):
+        raise HTTPException(409, detail="A pending invitation already exists")
+    require_owner_for_role_holder(
+        actor,
+        is_admin=pending.isAdmin,
+        is_billing_manager=pending.isBillingManager,
+    )
+    revoked = await client.orginvitation.update_many(
+        where={"id": pending.id, "acceptedAt": None, "revokedAt": None},
+        data={"revokedAt": datetime.now(timezone.utc)},
+    )
+    if revoked != 1:
+        raise HTTPException(409, detail="Invitation changed concurrently; retry")
 
 
 async def _email_invitation(invitation: OrgInvitation) -> InvitationCreateResponse:
