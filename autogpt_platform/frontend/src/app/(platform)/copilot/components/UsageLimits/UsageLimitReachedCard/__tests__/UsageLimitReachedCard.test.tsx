@@ -16,6 +16,7 @@ import {
   trialOffer,
   trialResponse,
 } from "@/tests/integrations/trial-fixtures";
+const payments = vi.hoisted(() => ({ enabled: true }));
 const provider = vi.hoisted(() => ({ use: vi.fn(), continueHere: vi.fn() }));
 vi.mock("../../../ProviderLimitDialog/useProviderLimitDialog", () => ({
   useProviderLimitDialog: provider.use,
@@ -38,11 +39,15 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/usePlatformPayment", () => ({
-  usePlatformPayment: () => ({ isPaymentEnabled: true, isResolved: true }),
+  usePlatformPayment: () => ({
+    isPaymentEnabled: payments.enabled,
+    isResolved: true,
+  }),
 }));
 afterEach(() => {
   cleanup();
   setTrialUser(null);
+  payments.enabled = true;
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
 function openAcme() {
@@ -95,6 +100,16 @@ describe("Usage notice", () => {
       await screen.findByText("Your organization needs an active plan"),
     ).toBeDefined();
     expect(screen.queryByText(/choose a plan|start pro/i)).toBeNull();
+  });
+
+  it("with payments off, says when usage refreshes, not that a plan is needed", async () => {
+    payments.enabled = false;
+    openAcme();
+    setup("NO_TIER");
+    render(<UsageLimitReachedCard />);
+
+    expect(await screen.findByText(/^You can continue /)).toBeDefined();
+    expect(screen.queryByText(/active plan|organization's plan/i)).toBeNull();
   });
 
   it("shows the accepted trial price and its automatic Pro start date", async () => {

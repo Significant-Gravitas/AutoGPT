@@ -312,8 +312,9 @@ describe("OrgInvitePage", () => {
       await screen.findByRole("button", { name: "Verify email address" }),
     );
 
-    expect((await screen.findByRole("status")).textContent).toContain(
-      "We sent an email to sam@example.com.",
+    // An account already in use is mailed a link that sets a password instead.
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "We sent an email to sam@example.com. Open the link in it to verify your address. If it asks for a new password, set one and log in with it. Then come back to this invitation and accept it.",
     );
     expect(asked).toHaveBeenCalledWith({
       email: "sam@example.com",

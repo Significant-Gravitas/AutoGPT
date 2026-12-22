@@ -56,6 +56,6 @@ test.each([
     );
 
     expect((await screen.findByTestId("switcher")).dataset.side).toBe(side);
-    expect(await screen.findByRole("button", { name: /Acme/ })).toBeDefined();
+    expect(await screen.findByRole("button", { name: /Acme$/ })).toBeDefined();
   },
 );

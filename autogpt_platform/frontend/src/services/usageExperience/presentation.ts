@@ -14,7 +14,7 @@ export function usagePresentation(
   experience: UsageExperience,
   usageMultiplier?: number,
 ) {
-  const { tier, window, isTopTier, isActiveTrial } = experience;
+  const { tier, window, offersUpgrade, isActiveTrial } = experience;
   if (experience.inactiveTrialStatus) {
     const canceled = experience.inactiveTrialStatus === "canceled";
     const payment = experience.inactiveTrialStatus === "payment_failed";
@@ -43,7 +43,7 @@ export function usagePresentation(
       teamNote: null,
     };
   }
-  if (experience.isTeamPlan && (!tier || tier === "NO_TIER")) {
+  if (experience.needsTeamPlan) {
     const title = "Your organization needs an active plan";
     return {
       eyebrow: "No active plan",
@@ -66,7 +66,7 @@ export function usagePresentation(
     : "You can continue when your allowance refreshes";
   const title = trialSpent
     ? "You’ve used your trial allowance"
-    : isTopTier
+    : !offersUpgrade
       ? resume
       : window === "weekly"
         ? "You’ve hit this week’s limit"
@@ -79,7 +79,7 @@ export function usagePresentation(
       ? experience.freshProUsage
         ? formatTrialStartDescription(experience.trialEndsAt)
         : "Choose your next plan to continue. Your chats, workflows and results are saved."
-      : isTopTier
+      : !offersUpgrade
         ? "Your chats, workflows and results are saved."
         : !experience.resetsAt
           ? "Choose a plan to continue. Your chats, workflows and results are saved."
@@ -101,6 +101,7 @@ export function usagePresentation(
         : "Back to my work",
     trialSpent,
     // In place of the upgrade a person would be offered.
-    teamNote: experience.isTeamPlan ? TEAM_USAGE_NOTE : null,
+    teamNote:
+      experience.isTeamPlan && tier !== "NO_TIER" ? TEAM_USAGE_NOTE : null,
   };
 }

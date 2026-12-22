@@ -38005,7 +38005,14 @@
           "org_id": { "type": "string", "title": "Org Id" },
           "state": {
             "type": "string",
-            "enum": ["none", "active", "grace", "ended", "canceled"],
+            "enum": [
+              "not_required",
+              "none",
+              "active",
+              "grace",
+              "ended",
+              "canceled"
+            ],
             "title": "State"
           },
           "tier": {

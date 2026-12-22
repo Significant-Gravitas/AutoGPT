@@ -27,9 +27,11 @@ export function TeamPlanCard({ plan, orgName }: Props) {
           <Text variant="large" weight="semibold" as="h2">
             {view.title}
           </Text>
-          <Badge variant={view.badge.variant} size="small">
-            {view.badge.label}
-          </Badge>
+          {view.badge ? (
+            <Badge variant={view.badge.variant} size="small">
+              {view.badge.label}
+            </Badge>
+          ) : null}
         </div>
         <Text variant="body" tone="body">
           {view.message}
@@ -43,21 +45,23 @@ export function TeamPlanCard({ plan, orgName }: Props) {
         </dl>
       ) : null}
 
-      <div className="border-t border-separator pt-4">
-        <Text variant="body" tone="secondary">
-          {plan.can_renew ? (
-            <>
-              AutoGPT sets up your organization&apos;s plan.{" "}
-              <Link href={RENEW_PLAN_URL} variant="secondary">
-                Contact us
-              </Link>{" "}
-              {view.contactFor}
-            </>
-          ) : (
-            `${plan.owner_name ?? "The organization's owner"} manages your organization's plan. Ask them ${view.askFor}.`
-          )}
-        </Text>
-      </div>
+      {view.manage ? (
+        <div className="border-t border-separator pt-4">
+          <Text variant="body" tone="secondary">
+            {plan.can_renew ? (
+              <>
+                AutoGPT sets up your organization&apos;s plan.{" "}
+                <Link href={RENEW_PLAN_URL} variant="secondary">
+                  Contact us
+                </Link>{" "}
+                {view.manage.contactFor}
+              </>
+            ) : (
+              `${plan.owner_name ?? "The organization's owner"} manages your organization's plan. Ask them ${view.manage.askFor}.`
+            )}
+          </Text>
+        </div>
+      ) : null}
     </section>
   );
 }

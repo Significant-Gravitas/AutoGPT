@@ -49,8 +49,9 @@ def _ctx(org_id: str = "org-1", **roles: bool) -> RequestContext:
 
 
 @asynccontextmanager
-async def _live_access_held(*_args, **_kwargs):
-    yield True
+async def _live_roles_held(*_args, **_kwargs):
+    """The live check reads the same roles as the faked context."""
+    yield app.dependency_overrides[get_request_context]()
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +60,7 @@ def org(mocker, mock_jwt_user):
     The role check on the faked context still runs; only its live re-check
     against the database is held open."""
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
-    mocker.patch("backend.api.live_auth.live_org_permission_barrier", _live_access_held)
+    mocker.patch("backend.api.live_auth.live_org_context_barrier", _live_roles_held)
     mocker.patch.object(plan_status_routes, "require_org_collaboration", AsyncMock())
     mocker.patch.object(
         org_plan_status, "is_platform_payment_enabled", return_value=True

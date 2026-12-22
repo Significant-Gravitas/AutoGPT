@@ -90,10 +90,15 @@ def test_the_grace_days_come_between_the_end_date_and_ended(mocker):
     assert plan_state(org, NOW + timedelta(days=7)) == "ended"
 
 
-def test_with_payments_off_there_is_no_plan_to_show(payments):
+@pytest.mark.parametrize(
+    "plan",
+    [None, _plan(), _plan(ends_at=NOW), _plan(status="canceled")],
+    ids=["no-plan", "active", "ended", "canceled"],
+)
+def test_with_payments_off_no_plan_is_required(payments, plan):
     payments.return_value = False
 
-    assert plan_state(_org(_plan()), NOW) == "none"
+    assert plan_state(_org(plan), NOW) == "not_required"
 
 
 @pytest.mark.asyncio
@@ -121,6 +126,21 @@ async def test_everyone_is_told_when_the_plan_ended(mocker, can_renew):
         "state": "ended",
         "tier": SubscriptionTier.BUSINESS,
         "seats": None,
+        "ends_at": PAST,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("can_renew, seats", [(True, 6), (False, None)])
+async def test_in_the_grace_days_everyone_sees_the_dates_and_renewers_the_seats(
+    mocker, can_renew, seats
+):
+    mocker.patch.object(org_plan.settings.config, "org_plan_grace_days", 7)
+
+    assert await _details(mocker, _plan(ends_at=PAST), can_renew=can_renew) == {
+        "state": "grace",
+        "tier": SubscriptionTier.BUSINESS,
+        "seats": seats,
         "ends_at": PAST,
     }
 

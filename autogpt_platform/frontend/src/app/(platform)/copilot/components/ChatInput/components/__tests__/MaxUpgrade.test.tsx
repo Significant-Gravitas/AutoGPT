@@ -2,7 +2,7 @@ import { server } from "@/mocks/mock-server";
 import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCopilotUIStore } from "../../../../store";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
@@ -20,6 +20,10 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => {
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+});
+
 describe("contextual Max upsell", () => {
   it("offers no upgrade in a team organization, only why Advanced is locked", async () => {
     useOrgTeamStore.setState({
@@ -27,21 +31,13 @@ describe("contextual Max upsell", () => {
       orgs: [PERSONAL, ACME],
       isLoaded: true,
     });
-    try {
-      mockMaxUpgrade();
-      render(<ConnectionPicker />);
-      await openPicker();
+    mockMaxUpgrade();
+    render(<ConnectionPicker />);
+    await openPicker();
 
-      const advanced = await screen.findByRole("radio", { name: /Advanced/ });
-      expect(advanced.getAttribute("aria-disabled")).toBe("true");
-      expect(screen.queryByText(/Upgrade to Max|See plans/)).toBeNull();
-    } finally {
-      useOrgTeamStore.setState({
-        activeOrgID: null,
-        orgs: [],
-        isLoaded: false,
-      });
-    }
+    const advanced = await screen.findByRole("radio", { name: /^Advanced/ });
+    expect(advanced.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByText(/^(Upgrade to Max|See plans)$/)).toBeNull();
   });
 
   it("links the locked server model to existing billing without fetching or showing prices", async () => {

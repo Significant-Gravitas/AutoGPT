@@ -21,7 +21,9 @@ from backend.data.org_plan import (
 )
 from backend.util.platform_payment import is_platform_payment_enabled
 
-OrgPlanState = Literal["none", "active", "grace", "ended", "canceled"]
+# ``not_required``: payments are off, as on most self-hosted installs, so the
+# server refuses nobody for want of a plan, whatever the organization's row says.
+OrgPlanState = Literal["not_required", "none", "active", "grace", "ended", "canceled"]
 
 
 class OrgPlanDetails(BaseModel):
@@ -49,7 +51,7 @@ async def org_plan_details(org_id: str, *, can_renew: bool) -> OrgPlanDetails:
         can_renew=can_renew,
     )
     plan = snapshot.team_plan()
-    if plan is None or state == "none":
+    if plan is None or state in ("not_required", "none"):
         return details
     return details.model_copy(update=_shown(plan, state, can_renew))
 
@@ -57,9 +59,11 @@ async def org_plan_details(org_id: str, *, can_renew: bool) -> OrgPlanDetails:
 def plan_state(snapshot: OrgPlanSnapshot, now: datetime | None = None) -> OrgPlanState:
     """``ended`` exactly when the gates refuse for it, and ``active`` or
     ``grace`` exactly when the plan counts."""
+    if not is_platform_payment_enabled():
+        return "not_required"
     now = now or datetime.now(timezone.utc)
     plan = snapshot.team_plan()
-    if plan is None or not is_platform_payment_enabled():
+    if plan is None:
         return "none"
     if snapshot.ended_plan(now) is not None:
         return "ended"

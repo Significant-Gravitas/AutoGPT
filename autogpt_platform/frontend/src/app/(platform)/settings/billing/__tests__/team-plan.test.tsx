@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -8,7 +8,14 @@ import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 
 import SettingsBillingPage from "../page";
 
@@ -24,6 +31,9 @@ vi.mock("next/navigation", async (importOriginal) => ({
   usePathname: () => "/settings/billing",
   useParams: () => ({}),
 }));
+
+const personalPlanAsked = vi.fn();
+const { initialize } = useAuthStore.getState();
 
 const LAST_DAY_ENDS = new Date("2099-04-01T00:00:00Z");
 const ENDED_AT = new Date("2020-12-16T00:00:00Z");
@@ -64,10 +74,16 @@ function openBilling(
     ownTier = "NO_TIER",
     isLoaded = true,
     planFails = false,
+    isUserLoading = false,
   } = {},
 ) {
   useAuthStore.setState({
-    user: { id: "user-1", email: "me@acme.test" } as User,
+    user: isUserLoading
+      ? null
+      : ({ id: "user-1", email: "me@acme.test" } as User),
+    isUserLoading,
+    // Start-up would look for a session, find none and sign the person out.
+    initialize: async () => {},
   });
   useOrgTeamStore.setState({
     activeOrgID: isLoaded ? active.id : null,
@@ -96,7 +112,11 @@ function openBilling(
       }),
     ),
     http.get("*/api/credits/manage", () => HttpResponse.json({ url: null })),
-    http.get("*/api/credits/invoices", () => HttpResponse.json([])),
+    // Only the personal plan's tab lists invoices.
+    http.get("*/api/credits/invoices", () => {
+      personalPlanAsked();
+      return HttpResponse.json([]);
+    }),
   );
   if (planFails)
     server.use(
@@ -112,7 +132,11 @@ function teamPlan() {
 }
 
 afterEach(() => {
-  useAuthStore.setState({ user: null });
+  // First, or resetting the stores shows the open page a personal plan.
+  cleanup();
+  personalPlanAsked.mockClear();
+  vi.useRealTimers();
+  useAuthStore.setState({ user: null, isUserLoading: false, initialize });
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
 
@@ -164,7 +188,7 @@ describe("Billing in a team organization", () => {
     [
       "no plan",
       { state: "none", tier: null },
-      /can't run in Acme until it has a plan/,
+      /^Running workflows and chatting on AutoGPT's models need a plan for Acme\..*Chats on your own AI connection don't\.$/,
       "to set one up",
     ],
     [
@@ -176,7 +200,7 @@ describe("Billing in a team organization", () => {
     [
       "a canceled plan",
       { state: "canceled" },
-      /Acme's plan was canceled/,
+      /^Acme's plan was canceled\. Running workflows and chatting on AutoGPT's models need a new one\. Chats on your own AI connection don't\.$/,
       "to start a new one",
     ],
   ];
@@ -227,15 +251,48 @@ describe("Billing in a team organization", () => {
     expect(await screen.findByText("12% used")).toBeDefined();
   });
 
+  it("where the server asks for no plan, says none is needed and blocks nothing", async () => {
+    openBilling(planOf({ state: "not_required", tier: null }));
+
+    const plan = within(await teamPlan());
+    expect(plan.getByRole("heading", { name: "No plan needed" })).toBeDefined();
+    expect(
+      plan.getByText(
+        "Everyone in Acme can run workflows and chat without a plan on this server.",
+      ),
+    ).toBeDefined();
+    expect(plan.queryByText(/Ask them|Contact us/)).toBeNull();
+    expect(await screen.findByText("12% used")).toBeDefined();
+    expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
+  });
+
+  it("reads the plan again once full access stops, on a page left open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2027-01-05T12:00:00Z"));
+    const grace = planOf({
+      state: "grace",
+      ends_at: new Date("2027-01-01T00:00:00Z"),
+      full_access_until: new Date("2027-01-05T12:02:00Z"),
+    });
+    openBilling(grace);
+    expect(await screen.findByText(/Full access until/)).toBeDefined();
+    server.use(
+      getGetV2GetOrganizationPlanMockHandler({ ...grace, state: "ended" }),
+    );
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 2_000);
+
+    expect(
+      await screen.findByText(/Workflows and chats are read-only/),
+    ).toBeDefined();
+    expect(screen.queryByText(/Full access until/)).toBeNull();
+  });
+
   it("offers a retry when the plan can't be read, not a personal plan", async () => {
     openBilling(FOR_MEMBERS, { planFails: true });
 
     expect(
-      await screen.findByRole(
-        "button",
-        { name: /try again/i },
-        { timeout: 12_000 },
-      ),
+      await screen.findByRole("button", { name: "Try Again" }),
     ).toBeDefined();
     expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
   });
@@ -246,6 +303,7 @@ describe("Billing outside a team organization", () => {
     openBilling(FOR_RENEWERS, { active: PERSONAL, ownTier: "PRO" });
 
     expect(await screen.findByText(/\$50\.00 \/ month/)).toBeDefined();
+    await waitFor(() => expect(personalPlanAsked).toHaveBeenCalled());
     expect(
       await screen.findByRole("button", { name: "Upgrade to Max" }),
     ).toBeDefined();
@@ -254,17 +312,34 @@ describe("Billing outside a team organization", () => {
     ).toBeNull();
   });
 
-  it("waits for the organizations before showing anyone's plan", async () => {
-    openBilling(FOR_MEMBERS, { isLoaded: false });
-    expect(screen.queryByText("Your plan")).toBeNull();
+  it.each([
+    ["sign-in is", { isUserLoading: true }],
+    ["the organizations are", {}],
+  ])(
+    "asks for and shows no personal plan while %s still loading",
+    async (_what, loading) => {
+      openBilling(FOR_MEMBERS, { ...loading, isLoaded: false });
+      // A personal plan is asked for as soon as it is on the page.
+      await delay(200);
 
-    useOrgTeamStore.setState({
-      activeOrgID: ACME.id,
-      orgs: [PERSONAL, ACME],
-      isLoaded: true,
-    });
+      expect(personalPlanAsked).not.toHaveBeenCalled();
+      expect(screen.queryByText("Your plan")).toBeNull();
 
-    expect(await teamPlan()).toBeDefined();
-    expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
-  });
+      act(() => {
+        useAuthStore.setState({
+          user: { id: "user-1", email: "me@acme.test" } as User,
+          isUserLoading: false,
+        });
+        useOrgTeamStore.setState({
+          activeOrgID: ACME.id,
+          orgs: [PERSONAL, ACME],
+          isLoaded: true,
+        });
+      });
+
+      expect(await teamPlan()).toBeDefined();
+      expect(await screen.findByText("12% used")).toBeDefined();
+      expect(personalPlanAsked).not.toHaveBeenCalled();
+    },
+  );
 });

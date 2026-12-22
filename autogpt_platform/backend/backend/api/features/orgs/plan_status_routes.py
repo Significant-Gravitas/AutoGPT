@@ -8,7 +8,7 @@ from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction
 from fastapi import APIRouter, HTTPException
 
-from backend.api.live_auth import requires_live_org_permission
+from backend.api.live_auth import requires_live_org_context
 from backend.data.db import prisma
 from backend.data.org_plan_details import OrgPlanDetails, org_plan_details
 from backend.data.org_plan_status import OrgPlanStatus, org_plan_status
@@ -33,7 +33,7 @@ async def get_org_plan_status(
     org_id: str,
     ctx: Annotated[
         RequestContext,
-        requires_live_org_permission(OrgAction.VIEW_ORG),
+        requires_live_org_context(OrgAction.VIEW_ORG),
     ],
 ) -> OrgPlanStatus:
     """Whether the organization's plan ends within two weeks, is in its grace
@@ -55,7 +55,7 @@ async def get_org_plan(
     org_id: str,
     ctx: Annotated[
         RequestContext,
-        requires_live_org_permission(OrgAction.VIEW_ORG),
+        requires_live_org_context(OrgAction.VIEW_ORG),
     ],
 ) -> OrgPlanResponse:
     """The organization's plan, for its Billing page. Every member may read its

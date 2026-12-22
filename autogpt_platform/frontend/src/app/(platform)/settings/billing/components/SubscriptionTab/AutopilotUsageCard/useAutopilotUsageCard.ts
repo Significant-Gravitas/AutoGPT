@@ -63,7 +63,7 @@ export function useAutopilotUsageCard() {
     isTrial: experience.isActiveTrial,
     lifetime: experience.isLifetimeTrial,
     blocked: experience.blocked,
-    inactive: experience.tier === "NO_TIER",
+    inactive: experience.tier === "NO_TIER" && !experience.isTeamPlan,
     hasUsage: Boolean(featured || secondary),
     unlimited: Boolean(
       usage &&

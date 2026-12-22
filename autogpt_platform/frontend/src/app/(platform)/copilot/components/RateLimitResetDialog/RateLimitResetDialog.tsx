@@ -80,10 +80,10 @@ export function RateLimitResetDialog({
       },
     });
   const copy = usagePresentation(model, offer?.usageMultiplier);
-  // A top-tier plan has no upgrade to lead with, so waiting for the reset
+  // Without an upgrade to lead with, so waiting for the reset
   // leads instead.
   const waitTitle =
-    wait && model.isTopTier ? budgetOutTitle(wait.window) : null;
+    wait && !model.offersUpgrade ? budgetOutTitle(wait.window) : null;
   // Relative to the clock, so read on every render rather than cached.
   const resetSentence = useReadEveryRender(() =>
     wait ? budgetResetSentence(wait) : null,

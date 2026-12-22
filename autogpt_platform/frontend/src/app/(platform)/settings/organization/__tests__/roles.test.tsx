@@ -196,7 +196,10 @@ describe("Organization settings by role", () => {
       }),
       getGetV2ListOrganizationMembersMockHandler(async () => {
         await listed;
-        return [OWNER_MEMBER, { ...PLAIN_MEMBER, is_billing_manager: true }];
+        return [
+          OWNER_MEMBER,
+          { ...PLAIN_MEMBER, name: "Robert", is_billing_manager: true },
+        ];
       }),
     );
 
@@ -216,9 +219,11 @@ describe("Organization settings by role", () => {
     );
     expect(roleOfBob().textContent).toContain("Billing manager");
     sendList();
-    await waitFor(() =>
-      expect(roleOfBob().textContent).toContain("Billing manager"),
-    );
+    // Bob's new name comes only with the list read again.
+    expect(
+      (await screen.findByRole("combobox", { name: "Role for Robert" }))
+        .textContent,
+    ).toContain("Billing manager");
   });
 
   it("goes back to the old role when the change is refused", async () => {

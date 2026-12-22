@@ -46,13 +46,15 @@ async def may_use_entry(
 
 
 async def deletable_entry_ids(entries: list[LibraryAgent], user_id: str) -> set[str]:
-    """Which of *entries* *user_id* may delete, by the rule deleting one asks
-    (`may_use_entry`), read once per team or organization home."""
+    """Which of *entries* *user_id* may delete, by the rules deleting one asks,
+    read once per team or organization home: the entry is theirs, or shared
+    where their role deletes it (`may_use_entry`), and in a team, whoever owns
+    the entry, they are the team's admin (`live_resource_access_barrier`)."""
     places = list(
         {
             (entry.organizationId, entry.teamId)
             for entry in entries
-            if ownership.is_shared(entry.ownerType)
+            if entry.teamId is not None or ownership.is_shared(entry.ownerType)
         }
     )
     refusals = await asyncio.gather(
@@ -67,10 +69,10 @@ async def deletable_entry_ids(entries: list[LibraryAgent], user_id: str) -> set[
     return {
         entry.id
         for entry in entries
-        if (
+        if (ownership.is_shared(entry.ownerType) or entry.userId == user_id)
+        and (
             (entry.organizationId, entry.teamId) in allowed
-            if ownership.is_shared(entry.ownerType)
-            else entry.userId == user_id
+            or (entry.teamId is None and not ownership.is_shared(entry.ownerType))
         )
     }
 

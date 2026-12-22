@@ -33,7 +33,7 @@ export function useUsageExperience() {
     usage.data,
     trialData,
     subscriptionData?.tier,
-    { isTeamPlan: isTeamOrg },
+    { isTeamPlan: isTeamOrg, isPlanRequired: isBillingEnabled },
   );
   const trialUnavailable =
     experience.tier === "TRIAL" && (trial.isError || !trialData);

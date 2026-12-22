@@ -94,9 +94,11 @@ test("the All tab has no count until the workflows arrive", async () => {
   });
   render(<LibraryPage />);
 
-  expect(await screen.findByRole("tab", { name: "All" })).toBeDefined();
-  expect(screen.queryByText("All 0")).toBeNull();
-
-  answer();
+  try {
+    expect(await screen.findByRole("tab", { name: "All" })).toBeDefined();
+    expect(screen.queryByText("All 0")).toBeNull();
+  } finally {
+    answer();
+  }
   expect(await screen.findByRole("tab", { name: "All 1" })).toBeDefined();
 });

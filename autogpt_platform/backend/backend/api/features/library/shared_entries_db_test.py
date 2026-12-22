@@ -11,6 +11,7 @@ from prisma.enums import OwnerType, TeamJoinPolicy
 
 from backend.api.features.graphs import routes as graphs_routes
 from backend.api.features.library import db as library_db
+from backend.api.features.library._get_many import get_library_agents_by_ids
 from backend.api.features.library.exceptions import FolderValidationError
 from backend.api.features.library.model import parse_settings
 from backend.api.features.orgs import db as orgs_db
@@ -139,8 +140,25 @@ async def test_giving_a_workflow_to_its_team_takes_what_it_runs_and_its_entry(
         }
     )
 
-    # Still the maker's own, so theirs to delete with no role in the team.
+    # Still the maker's own, but a team's admins alone delete anything in it.
+    assert (await library_db.get_library_agent(entry.id, maker)).can_delete is False
+    [listed] = (
+        await library_db.list_library_agents(
+            maker, organization_id=org.id, team_id_restriction=team
+        )
+    ).agents
+    [read] = await get_library_agents_by_ids([entry.id], maker)
+    assert (listed.id, listed.can_delete) == (entry.id, False)
+    assert (read.id, read.can_delete) == (entry.id, False)
+    with pytest.raises(NotAuthorizedError):
+        await library_db.delete_library_agent(entry.id, maker)
+    await prisma.models.TeamMember.prisma().update_many(
+        where={"teamId": team, "userId": maker}, data={"isAdmin": True}
+    )
     assert (await library_db.get_library_agent(entry.id, maker)).can_delete is True
+    await prisma.models.TeamMember.prisma().update_many(
+        where={"teamId": team, "userId": maker}, data={"isAdmin": False}
+    )
     with pytest.raises(NotFoundError):
         await graph_db.give_graph_to_team(
             parent.id, user_id=teammate, organization_id=org.id

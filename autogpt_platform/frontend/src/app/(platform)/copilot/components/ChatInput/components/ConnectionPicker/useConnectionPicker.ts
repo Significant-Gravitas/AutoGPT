@@ -2,7 +2,7 @@
 
 import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
 import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
 
 import { useGetV2ListChatConnections } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
@@ -20,11 +20,7 @@ import { useLockedTierFallback } from "./useLockedTierFallback";
 
 export function useConnectionPicker() {
   const tenantScope = useCopilotTenantScope();
-  const isTeamOrg = useOrgTeamStore((state) =>
-    state.orgs.some(
-      (org) => org.id === tenantScope.organizationId && !org.isPersonal,
-    ),
-  );
+  const planScope = usePlanScope(tenantScope.organizationId);
   const connectionsScope = useOrgConnectionScope(
     "connections",
     tenantScope.organizationId,
@@ -84,7 +80,7 @@ export function useConnectionPicker() {
     offers,
     active,
     // A person picks a plan only for themselves, in their own organization.
-    offersPlans: !isTeamOrg,
+    offersPlans: planScope === "personal",
     chooseConnection,
     tier: copilotLlmModel,
     setTier: setCopilotLlmModel,

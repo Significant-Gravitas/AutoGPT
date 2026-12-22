@@ -7,7 +7,9 @@ import { useSendVerificationEmail } from "../useSendVerificationEmail";
 
 interface Props {
   email: string;
-  // Where the link in the email brings them back to.
+  // Where a verification link brings them back to. With verification required,
+  // an account already in use is mailed a link that sets its password instead
+  // (lib/auth/verification-link.ts), which ends at the login page.
   next: string;
 }
 
@@ -27,8 +29,9 @@ export function VerifyEmailAction({ email, next }: Props) {
     <div className="flex flex-col items-center gap-2">
       {isSent ? (
         <Text variant="small" tone="secondary" align="center" role="status">
-          We sent an email to {email}. Open the link in it, then accept the
-          invitation again.
+          We sent an email to {email}. Open the link in it to verify your
+          address. If it asks for a new password, set one and log in with it.
+          Then come back to this invitation and accept it.
         </Text>
       ) : null}
       <Button

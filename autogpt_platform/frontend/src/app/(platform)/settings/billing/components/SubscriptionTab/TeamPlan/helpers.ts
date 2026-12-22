@@ -6,16 +6,20 @@ type BadgeVariant = "success" | "warning" | "error" | "info";
 
 interface PlanView {
   title: string;
-  badge: { label: string; variant: BadgeVariant };
+  badge: { label: string; variant: BadgeVariant } | null;
   message: string;
   // What someone who can renew the plan reads after "Contact us", and what a
-  // member asks the owner for.
-  contactFor: string;
-  askFor: string;
+  // member asks the owner for. None where there is no plan to manage.
+  manage: { contactFor: string; askFor: string } | null;
 }
 
+const OWN_CONNECTION = "Chats on your own AI connection don't.";
+
 // A team organization's plan in words. `orgName` pays for it, so nobody
-// there needs a plan of their own.
+// there needs a plan of their own. It says only what the server refuses
+// (backend/data/entitlement.py): with payments off, nothing; without a plan,
+// what runs on AutoGPT's models or runs a workflow, but not a chat on the
+// person's own AI connection; once the plan has ended, everything.
 export function describePlan(plan: OrgPlanResponse, orgName: string): PlanView {
   const tier = formatTierLabel(plan.tier);
   const title = tier ? `${tier} plan` : "Your organization's plan";
@@ -27,8 +31,10 @@ export function describePlan(plan: OrgPlanResponse, orgName: string): PlanView {
         title,
         badge: { label: "Active", variant: "success" },
         message: `${orgName} pays for everyone in it, so you don't need a plan of your own here.`,
-        contactFor: "to change the plan, its seats or its last day.",
-        askFor: "about changes to it",
+        manage: {
+          contactFor: "to change the plan, its seats or its last day.",
+          askFor: "about changes to it",
+        },
       };
     case "grace":
       return {
@@ -39,39 +45,45 @@ export function describePlan(plan: OrgPlanResponse, orgName: string): PlanView {
             ? ` Full access until ${formatPlanDay(plan.full_access_until)}.`
             : ""
         }`,
-        contactFor: "to renew it.",
-        askFor: "to renew it",
+        manage: { contactFor: "to renew it.", askFor: "to renew it" },
       };
     case "ended":
       return {
         title,
         badge: { label: "Ended", variant: "error" },
         message: `The plan ended${endedOn}. Workflows and chats are read-only until it's renewed.`,
-        contactFor: "to renew it.",
-        askFor: "to renew it",
+        manage: { contactFor: "to renew it.", askFor: "to renew it" },
       };
     case "canceled":
       return {
         title,
         badge: { label: "Canceled", variant: "error" },
-        message: `${orgName}'s plan was canceled. Workflows and chats can't run until it has a new one.`,
-        contactFor: "to start a new one.",
-        askFor: "to start a new one",
+        message: `${orgName}'s plan was canceled. Running workflows and chatting on AutoGPT's models need a new one. ${OWN_CONNECTION}`,
+        manage: {
+          contactFor: "to start a new one.",
+          askFor: "to start a new one",
+        },
       };
     case "none":
       return {
         title: "No plan yet",
         badge: { label: "Inactive", variant: "info" },
-        message: `Workflows and chats can't run in ${orgName} until it has a plan. A plan of your own doesn't count here.`,
-        contactFor: "to set one up.",
-        askFor: "to set one up",
+        message: `Running workflows and chatting on AutoGPT's models need a plan for ${orgName}. A plan of your own doesn't count here. ${OWN_CONNECTION}`,
+        manage: { contactFor: "to set one up.", askFor: "to set one up" },
+      };
+    case "not_required":
+      return {
+        title: "No plan needed",
+        badge: null,
+        message: `Everyone in ${orgName} can run workflows and chat without a plan on this server.`,
+        manage: null,
       };
   }
 }
 
-// The plan covers its members' usage while it is in effect.
-export function isInEffect(plan: OrgPlanResponse) {
-  return plan.state === "active" || plan.state === "grace";
+// Where there is usage to show: a plan in effect, or none needed.
+export function hasUsage(plan: OrgPlanResponse) {
+  return ["active", "grace", "not_required"].includes(plan.state);
 }
 
 export function seatsText(plan: OrgPlanResponse) {
