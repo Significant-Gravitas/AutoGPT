@@ -77,16 +77,10 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
             ]
             for passage in passages
         ]
+        responses: list[Any] = [None] * len(openai_messages_list)
         try:
-            responses = await self._request_responses(
-                model, options, openai_messages_list
-            )
-            await report_rerank(
-                self.usage_sink,
-                model=model,
-                base_url=self.config.base_url,
-                responses=responses,
-                provider=self.usage_provider,
+            await self._request_responses(
+                model, options, openai_messages_list, responses
             )
 
             responses_top_logprobs = [
@@ -136,14 +130,22 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
         except Exception as e:
             logger.error(f"Error in generating LLM response: {e}")
             raise
+        finally:
+            await report_rerank(
+                self.usage_sink,
+                model=model,
+                base_url=self.config.base_url,
+                responses=[response for response in responses if response is not None],
+                provider=self.usage_provider,
+            )
 
     async def _request_responses(
         self,
         model: str,
         options: dict[str, Any],
         openai_messages_list: list[list[ChatCompletionMessageParam]],
-    ) -> list[Any]:
-        responses: list[Any] = [None] * len(openai_messages_list)
+        responses: list[Any],
+    ) -> None:
         requests = iter(enumerate(openai_messages_list))
         stopped = asyncio.Event()
 
@@ -178,7 +180,6 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        return responses
 
 
 __all__ = ["MIN_COMPLETION_TOKENS", "CompatOpenAIRerankerClient", "LLMConfig"]

@@ -152,16 +152,12 @@ class AnthropicRerankerClient(CrossEncoderClient):
         ]
         used = [0, 0]
         try:
-            batch_scores = await asyncio.gather(
-                *(self._score_batch(query, batch, used) for batch in batches)
+            batch_results = await asyncio.gather(
+                *(self._score_batch(query, batch, used) for batch in batches),
+                return_exceptions=True,
             )
-        except anthropic.RateLimitError as e:
-            raise RateLimitError from e
-        except Exception as e:
-            logger.error(f"Error in generating LLM response: {e}")
-            raise
         finally:
-            # Batches that finished before another failed were paid for too.
+            # Every batch has finished or failed; report what was paid for.
             await report_rerank_tokens(
                 self.usage_sink,
                 model=self.config.model or "claude-haiku-4-5",
@@ -169,6 +165,27 @@ class AnthropicRerankerClient(CrossEncoderClient):
                 input_tokens=used[0],
                 output_tokens=used[1],
             )
+        batch_scores: list[list[float]] = []
+        succeeded = 0
+        rate_limit: anthropic.RateLimitError | None = None
+        first_error: BaseException | None = None
+        for batch, result in zip(batches, batch_results, strict=True):
+            if isinstance(result, anthropic.RateLimitError):
+                rate_limit = result
+                batch_scores.append([0.0] * len(batch))
+            elif isinstance(result, BaseException):
+                if first_error is None:
+                    first_error = result
+                logger.error(f"Error in generating LLM response: {result}")
+                batch_scores.append([0.0] * len(batch))
+            else:
+                succeeded += 1
+                batch_scores.append(result)
+        if succeeded == 0:
+            if rate_limit is not None:
+                raise RateLimitError from rate_limit
+            if first_error is not None:
+                raise first_error
         scores = [score for batch in batch_scores for score in batch]
         results = list(zip(passages, scores, strict=True))
         results.sort(reverse=True, key=lambda x: x[1])

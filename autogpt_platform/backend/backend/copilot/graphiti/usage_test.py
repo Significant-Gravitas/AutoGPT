@@ -56,6 +56,9 @@ class TestProviderAndCost:
             (OPENROUTER_BASE_URL, "open_router"),
             (OPENROUTER_BASE_URL + "/", "open_router"),
             ("http://localhost:11434/v1", "custom"),
+            ("https://evil.example/api.openai.com/v1", "custom"),
+            ("https://api.openai.com.evil.example/v1", "custom"),
+            ("https://proxy.example/?next=api.openai.com", "custom"),
         ],
     )
     def test_provider_for(self, base_url, expected):
@@ -116,6 +119,24 @@ class TestProviderAndCost:
             )
             is None
         )
+
+    def test_openrouter_nitro_variant_uses_the_bare_catalog_price(self):
+        bare = cost_usd_for(
+            "rerank",
+            provider="open_router",
+            model="gpt-6-luna",
+            input_tokens=1_000_000,
+            output_tokens=0,
+        )
+        nitro = cost_usd_for(
+            "rerank",
+            provider="open_router",
+            model="gpt-6-luna:nitro",
+            input_tokens=1_000_000,
+            output_tokens=0,
+        )
+        assert bare is not None
+        assert nitro == bare
 
 
 class TestSink:
@@ -222,6 +243,32 @@ class TestTokenTracker:
 
         assert tracker.get_usage()["p"].call_count == 1
 
+    async def test_anthropic_retry_totals_are_charged_once_per_attempt(self, persist):
+        from backend.copilot.graphiti.usage import meter_anthropic_generation
+
+        tracker = MeteredTokenTracker(
+            _sink(), model="claude-haiku-4-5", base_url=None, provider="anthropic"
+        )
+
+        class _Client:
+            token_tracker = tracker
+
+            async def generate_response(self, *_args, **_kwargs):
+                # graphiti-core records cumulative totals before validation.
+                self.token_tracker.record("extract", 100, 10)
+                self.token_tracker.record("extract", 200, 20)
+                return {"ok": True}
+
+        client = _Client()
+        meter_anthropic_generation(client)
+        await client.generate_response()
+        for _ in range(5):
+            await asyncio.sleep(0)
+
+        charged = [call.kwargs["prompt_tokens"] for call in persist.await_args_list]
+        assert charged == [100, 100]
+        assert sum(charged) == 200
+
 
 class TestEmbedder:
     @staticmethod
@@ -267,6 +314,19 @@ class TestEmbedder:
 
     async def test_response_without_usage_still_embeds(self, persist):
         embedder = self._embedder(tokens=None)
+        embedder.usage_sink = _sink()
+
+        assert await embedder.create("hello") == [1.0, 2.0]
+        persist.assert_not_awaited()
+
+    async def test_nonnumeric_prompt_tokens_still_embed(self, persist):
+        embedder = self._embedder()
+        embedder.client.embeddings.create = AsyncMock(
+            return_value=SimpleNamespace(
+                data=[SimpleNamespace(embedding=[1.0, 2.0, 3.0])],
+                usage=SimpleNamespace(prompt_tokens="n/a", total_tokens=None),
+            )
+        )
         embedder.usage_sink = _sink()
 
         assert await embedder.create("hello") == [1.0, 2.0]

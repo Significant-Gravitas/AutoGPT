@@ -285,3 +285,33 @@ async def test_build_graphiti_uses_compat_reranker(mocker, base_url, expected_mo
 
     assert requests[0]["model"] == expected_model
     assert requests[0]["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_completed_classifiers_are_reported_when_another_fails():
+    calls = 0
+
+    async def fake_create(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("provider failed")
+        response = _logprob_response("True", -0.1)
+        response.usage = SimpleNamespace(prompt_tokens=40, completion_tokens=2)
+        return response
+
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=fake_create)
+    reranker = CompatOpenAIRerankerClient(
+        config=LLMConfig(api_key="k", model="gpt-4.1-nano"), client=client
+    )
+    sink = MagicMock()
+    sink.report_async = AsyncMock()
+    reranker.usage_sink = sink
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        await reranker.rank("query", ["keep", "fail"])
+
+    sink.report_async.assert_awaited()
+    assert sink.report_async.await_args.kwargs["input_tokens"] == 40
+    assert sink.report_async.await_args.kwargs["output_tokens"] == 2

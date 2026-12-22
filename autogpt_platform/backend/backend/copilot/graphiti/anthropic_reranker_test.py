@@ -139,6 +139,24 @@ class TestRank:
         with pytest.raises(RuntimeError, match="boom"):
             await _client(AsyncMock(side_effect=RuntimeError("boom"))).rank("q", ["a"])
 
+    @pytest.mark.asyncio
+    async def test_a_failed_batch_scores_zero_and_keeps_the_rest(self) -> None:
+        passages = [f"p{i}" for i in range(BATCH_SIZE + 1)]
+        calls = 0
+
+        async def create(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("boom")
+            count = kwargs["messages"][0]["content"].count("<PASSAGE index=")
+            return _tool_answer([{"index": i, "score": 0.9} for i in range(count)])
+
+        got = await _client(AsyncMock(side_effect=create)).rank("q", passages)
+        by_passage = dict(got)
+        assert all(by_passage[p] == 0.9 for p in passages[:BATCH_SIZE])
+        assert by_passage[passages[-1]] == 0.0
+
 
 class TestUsageMetering:
     """The rerank pass's tokens reach the memory usage sink (issue #18395)."""
@@ -196,8 +214,7 @@ class TestUsageMetering:
 
         client, report = self._metered(AsyncMock(side_effect=create))
 
-        with pytest.raises(RuntimeError, match="boom"):
-            await client.rank("q", passages)
+        await client.rank("q", passages)
 
         assert report.await_args.kwargs["input_tokens"] == 70
 

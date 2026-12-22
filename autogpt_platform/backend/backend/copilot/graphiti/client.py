@@ -273,7 +273,12 @@ def _build_graphiti(
     from .anthropic_reranker import AnthropicRerankerClient
     from .recall_ingest import ForgetAwareLLMClient
     from .reranker import CompatOpenAIRerankerClient
-    from .usage import MemoryUsageSink, MeteredOpenAIEmbedder, MeteredTokenTracker
+    from .usage import (
+        MemoryUsageSink,
+        MeteredOpenAIEmbedder,
+        MeteredTokenTracker,
+        meter_anthropic_generation,
+    )
 
     sink = MemoryUsageSink(group_id)
     if scope is not None:
@@ -286,6 +291,8 @@ def _build_graphiti(
         base_url=getattr(llm_config, "base_url", None),
         provider=_usage_provider(),
     )
+    if graphiti_config.llm_provider == "anthropic":
+        meter_anthropic_generation(llm_client)
 
     if embedder is None:
         embedder_config = OpenAIEmbedderConfig(

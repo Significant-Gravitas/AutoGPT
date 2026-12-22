@@ -20,7 +20,9 @@ Metering never fails a memory call: every error here is logged and dropped.
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlparse
 
 from graphiti_core.embedder import OpenAIEmbedder
 from graphiti_core.llm_client.token_tracker import TokenUsageTracker
@@ -29,6 +31,8 @@ from backend.copilot.price_card import compute_cost_usd, price_for
 from backend.copilot.token_tracking import persist_and_record_usage
 from backend.util.background import spawn_background_task
 from backend.util.clients import OPENROUTER_BASE_URL
+
+from .models import bare_model
 
 if TYPE_CHECKING:
     from .scope import MemoryScope
@@ -53,6 +57,28 @@ _EMBEDDING_USD_PER_MTOK: dict[str, float] = {
     "text-embedding-ada-002": 0.10,
 }
 
+# Per Anthropic ``generate_response`` call: last cumulative totals that call
+# recorded. Concurrent calls share the client tracker, so this cannot live on
+# the tracker itself.
+_anthropic_call_totals: ContextVar[tuple[int, int] | None] = ContextVar(
+    "graphiti_anthropic_call_totals", default=None
+)
+
+
+def _token_count(value: Any) -> int:
+    """A usage field as a non-negative int. Non-numeric values count as 0 so
+    metering never fails the model call."""
+    try:
+        count = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return count if count > 0 else 0
+
+
+def _hostname(base_url: str) -> str:
+    parsed = urlparse(base_url if "://" in base_url else f"https://{base_url}")
+    return (parsed.hostname or "").lower()
+
 
 def provider_for(base_url: str | None) -> str:
     """The cost row's provider label for an endpoint: OpenAI itself (no base
@@ -62,7 +88,7 @@ def provider_for(base_url: str | None) -> str:
         return "openai"
     if base_url.rstrip("/") == OPENROUTER_BASE_URL.rstrip("/"):
         return "open_router"
-    if "api.openai.com" in base_url:
+    if _hostname(base_url) == "api.openai.com":
         return "openai"
     return "custom"
 
@@ -85,7 +111,8 @@ def cost_usd_for(
         if rate is None:
             return None
         return input_tokens * rate / 1_000_000
-    card = price_for(model)
+    # OpenRouter variants (``gpt-6-luna:nitro``) share the catalog slug.
+    card = price_for(bare_model(model))
     if card is None:
         return None
     return compute_cost_usd(
@@ -230,14 +257,41 @@ class MeteredTokenTracker(TokenUsageTracker):
         self, prompt_name: str | None, input_tokens: int, output_tokens: int
     ) -> None:
         super().record(prompt_name, input_tokens, output_tokens)
+        report_in, report_out = input_tokens, output_tokens
+        totals = _anthropic_call_totals.get()
+        if totals is not None:
+            prev_in, prev_out = totals
+            report_in = max(0, input_tokens - prev_in)
+            report_out = max(0, output_tokens - prev_out)
+            _anthropic_call_totals.set((input_tokens, output_tokens))
         self._sink.report(
             "extraction",
             model=self._model,
             base_url=self._base_url,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
+            input_tokens=report_in,
+            output_tokens=report_out,
             provider=self._provider,
         )
+
+
+def meter_anthropic_generation(client: Any) -> None:
+    """Normalize Anthropic retry totals within one ``generate_response``.
+
+    graphiti-core's Anthropic client records cumulative tokens before it
+    validates the answer, so a retry reports 100 then 200. Charging those
+    figures as new usage would bill 300. The context is per call, so two
+    concurrent generations on the same tracker stay independent.
+    """
+    original = client.generate_response
+
+    async def generate_response(*args: Any, **kwargs: Any) -> Any:
+        token = _anthropic_call_totals.set((0, 0))
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            _anthropic_call_totals.reset(token)
+
+    client.generate_response = generate_response
 
 
 class MeteredOpenAIEmbedder(OpenAIEmbedder):
@@ -259,7 +313,7 @@ class MeteredOpenAIEmbedder(OpenAIEmbedder):
                 "embedding",
                 model=str(self.config.embedding_model),
                 base_url=self.config.base_url,
-                input_tokens=int(tokens or 0),
+                input_tokens=_token_count(tokens),
             )
         return result
 
@@ -290,8 +344,8 @@ async def report_rerank(
         usage = getattr(response, "usage", None)
         if usage is None:
             continue
-        input_tokens += int(getattr(usage, "prompt_tokens", 0) or 0)
-        output_tokens += int(getattr(usage, "completion_tokens", 0) or 0)
+        input_tokens += _token_count(getattr(usage, "prompt_tokens", 0))
+        output_tokens += _token_count(getattr(usage, "completion_tokens", 0))
     await sink.report_async(
         "rerank",
         model=model,
@@ -329,6 +383,7 @@ __all__ = [
     "MeteredOpenAIEmbedder",
     "MeteredTokenTracker",
     "cost_usd_for",
+    "meter_anthropic_generation",
     "provider_for",
     "report_rerank",
     "report_rerank_tokens",
