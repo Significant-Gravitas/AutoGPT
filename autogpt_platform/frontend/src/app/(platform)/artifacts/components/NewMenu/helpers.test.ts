@@ -19,6 +19,8 @@ function makeFile(name: string) {
   return new File(["x"], name, { type: "text/plain" });
 }
 
+const TEAM_SCOPE = { organizationId: "org-1", teamId: null };
+
 describe("uploadFiles", () => {
   beforeEach(() => {
     uploadFileDirectMock.mockReset();
@@ -37,26 +39,32 @@ describe("uploadFiles", () => {
     const outcome = await uploadFiles(
       [makeFile("a.txt"), makeFile("b.txt")],
       null,
+      TEAM_SCOPE,
     );
 
     expect(outcome).toEqual({ uploaded: 2, leftAtRoot: [], failed: [] });
     expect(bulkMoveMock).not.toHaveBeenCalled();
   });
 
-  test("moves each upload into the selected folder", async () => {
-    const outcome = await uploadFiles([makeFile("a.txt")], "fld-1");
+  test("uploads and moves each file in the workspace it was given", async () => {
+    const outcome = await uploadFiles([makeFile("a.txt")], "fld-1", TEAM_SCOPE);
 
     expect(outcome.uploaded).toBe(1);
-    expect(bulkMoveMock).toHaveBeenCalledWith({
-      file_ids: ["id-a.txt"],
-      folder_id: "fld-1",
-    });
+    expect(uploadFileDirectMock).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "a.txt" }),
+      undefined,
+      TEAM_SCOPE,
+    );
+    expect(bulkMoveMock).toHaveBeenCalledWith(
+      { file_ids: ["id-a.txt"], folder_id: "fld-1" },
+      { headers: { "X-Org-Id": "org-1", "X-Team-Id": "" } },
+    );
   });
 
   test("keeps a file counted as uploaded when the move fails", async () => {
     bulkMoveMock.mockResolvedValueOnce({ status: 422, data: {} });
 
-    const outcome = await uploadFiles([makeFile("a.txt")], "fld-1");
+    const outcome = await uploadFiles([makeFile("a.txt")], "fld-1", TEAM_SCOPE);
 
     expect(outcome).toEqual({ uploaded: 1, leftAtRoot: ["a.txt"], failed: [] });
   });
@@ -64,7 +72,7 @@ describe("uploadFiles", () => {
   test("treats a thrown move as left at root", async () => {
     bulkMoveMock.mockRejectedValueOnce(new Error("network"));
 
-    const outcome = await uploadFiles([makeFile("a.txt")], "fld-1");
+    const outcome = await uploadFiles([makeFile("a.txt")], "fld-1", TEAM_SCOPE);
 
     expect(outcome.leftAtRoot).toEqual(["a.txt"]);
     expect(outcome.failed).toEqual([]);
@@ -76,6 +84,7 @@ describe("uploadFiles", () => {
     const outcome = await uploadFiles(
       [makeFile("big.bin"), makeFile("ok.txt")],
       null,
+      TEAM_SCOPE,
     );
 
     expect(outcome.uploaded).toBe(1);
