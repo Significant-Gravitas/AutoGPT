@@ -6,6 +6,7 @@ billing managers) also see its seats and its last day: members are told a date
 only once it has passed, as the banner tells them (``org_plan_status.py``).
 """
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -42,12 +43,14 @@ class OrgPlanDetails(BaseModel):
 
 async def org_plan_details(org_id: str, *, can_renew: bool) -> OrgPlanDetails:
     """The plan of *org_id*, with what someone who can or can't renew it sees."""
-    snapshot = await get_org_plan_snapshot(org_id)
+    snapshot, owner_name = await asyncio.gather(
+        get_org_plan_snapshot(org_id), query_owner_name(org_id)
+    )
     state = plan_state(snapshot)
     details = OrgPlanDetails(
         org_id=org_id,
         state=state,
-        owner_name=await query_owner_name(org_id),
+        owner_name=owner_name,
         can_renew=can_renew,
     )
     plan = snapshot.team_plan()

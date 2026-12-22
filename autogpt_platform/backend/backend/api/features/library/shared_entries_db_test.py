@@ -238,6 +238,44 @@ async def test_a_workflow_in_a_personal_organization_stays_its_persons(
         where={"id": graph.id}
     )
     assert (kept.userId, kept.ownerType) == (user_id, OwnerType.USER)
+    entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "organizationId": personal_org,
+            "teamId": personal_team,
+        }
+    )
+    assert (await library_db.get_library_agent(entry.id, user_id)).can_delete is True
+    await library_db.delete_library_agent(entry.id, user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_organizations_own_entry_is_its_admins_to_delete(
+    server: SpinTestServer,
+):
+    owner, admin, maker = await _user(), await _user(), await _user()
+    org = await orgs_db.create_org("Home org", f"home-{_hex()}", owner)
+    for user_id in (admin, maker):
+        await orgs_db.add_org_member(org.id, user_id)
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org.id, "userId": admin}, data={"isAdmin": True}
+    )
+    graph = await graphs_routes.create_new_graph(
+        CreateGraph(graph=create_test_graph()), maker, _ctx(maker, org.id, None)
+    )
+    entry = await prisma.models.LibraryAgent.prisma().find_first_or_raise(
+        where={"agentGraphId": graph.id}
+    )
+    assert (entry.ownerType, entry.teamId) == (OwnerType.ORG, None)
+
+    for reader, may in ((owner, True), (admin, True), (maker, False)):
+        assert (await library_db.get_library_agent(entry.id, reader)).can_delete is may
+    with pytest.raises(NotAuthorizedError, match=re.escape(ownership.ROLE_REFUSES)):
+        await library_db.delete_library_agent(entry.id, maker)
+    await library_db.delete_library_agent(entry.id, admin)
 
 
 async def _persons_graph(
@@ -270,7 +308,7 @@ async def _persons_graph(
     return graph
 
 
-def _ctx(user_id: str, organization_id: str, team_id: str) -> RequestContext:
+def _ctx(user_id: str, organization_id: str, team_id: str | None) -> RequestContext:
     return RequestContext(
         user_id=user_id,
         org_id=organization_id,

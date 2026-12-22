@@ -22,9 +22,11 @@ interface Props {
 
 export function SubscriptionTab({ isPlanCheckoutReturn = false }: Props) {
   const planScope = usePlanScope();
-  if (planScope === "pending") return <Skeleton className="h-40 rounded-2xl" />;
   if (planScope === "team") return <TeamPlan />;
-  return <PersonalPlan isPlanCheckoutReturn={isPlanCheckoutReturn} />;
+  if (planScope === "personal")
+    return <PersonalPlan isPlanCheckoutReturn={isPlanCheckoutReturn} />;
+  // Whose plan counts isn't known yet; the page itself says when it can't be.
+  return <Skeleton className="h-40 rounded-2xl" />;
 }
 
 function PersonalPlan({ isPlanCheckoutReturn = false }: Props) {

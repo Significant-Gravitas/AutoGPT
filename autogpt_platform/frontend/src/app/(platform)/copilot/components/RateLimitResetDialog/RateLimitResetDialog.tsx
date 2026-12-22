@@ -80,8 +80,8 @@ export function RateLimitResetDialog({
       },
     });
   const copy = usagePresentation(model, offer?.usageMultiplier);
-  // Without an upgrade to lead with, so waiting for the reset
-  // leads instead.
+  // Where no upgrade is offered (a top tier, or a team's plan), waiting for the
+  // reset leads.
   const waitTitle =
     wait && !model.offersUpgrade ? budgetOutTitle(wait.window) : null;
   // Relative to the clock, so read on every render rather than cached.

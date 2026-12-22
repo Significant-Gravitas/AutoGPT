@@ -13,8 +13,10 @@ export function usePlanScope(organizationOverride?: string | null) {
       (org) => org.id === (organizationOverride ?? state.activeOrgID),
     );
     if (active) return active.isPersonal ? "personal" : "team";
-    return isUserLoading || (isLoggedIn && !state.isLoaded)
-      ? "pending"
-      : "personal";
+    if (isUserLoading) return "pending";
+    if (!isLoggedIn) return "personal";
+    // Everyone signed in works in some organization, so none open once the
+    // load ends means it failed, not that the plan is their own.
+    return state.isLoaded && !state.awaitingPersonalOrg ? "unknown" : "pending";
   });
 }

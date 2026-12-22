@@ -54,7 +54,8 @@ async def deletable_entry_ids(entries: list[LibraryAgent], user_id: str) -> set[
         {
             (entry.organizationId, entry.teamId)
             for entry in entries
-            if entry.teamId is not None or ownership.is_shared(entry.ownerType)
+            if ownership.is_shared(entry.ownerType)
+            or (entry.userId == user_id and entry.teamId is not None)
         }
     )
     refusals = await asyncio.gather(

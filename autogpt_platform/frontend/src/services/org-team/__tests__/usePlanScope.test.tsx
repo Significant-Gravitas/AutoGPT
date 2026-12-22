@@ -11,11 +11,17 @@ const SIGNED_IN = { user: { id: "user-1" } as User, isUserLoading: false };
 const SIGNING_IN = { user: null, isUserLoading: true };
 const SIGNED_OUT = { user: null, isUserLoading: false };
 const LOADED = { orgs: [PERSONAL, ACME], isLoaded: true };
+const FAILED = { orgs: [], isLoaded: true };
 const LOADING = { orgs: [], isLoaded: false };
 
 afterEach(() => {
   useAuthStore.setState(SIGNED_OUT);
-  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+  useOrgTeamStore.setState({
+    activeOrgID: null,
+    orgs: [],
+    isLoaded: false,
+    awaitingPersonalOrg: false,
+  });
 });
 
 describe("usePlanScope", () => {
@@ -47,6 +53,22 @@ describe("usePlanScope", () => {
       "pending",
     ],
     ["sign-in loading", SIGNING_IN, LOADING, null, undefined, "pending"],
+    [
+      "organizations that failed to load",
+      SIGNED_IN,
+      FAILED,
+      null,
+      undefined,
+      "unknown",
+    ],
+    [
+      "the personal one still being named",
+      SIGNED_IN,
+      { ...FAILED, awaitingPersonalOrg: true },
+      null,
+      undefined,
+      "pending",
+    ],
     ["signed out", SIGNED_OUT, LOADING, null, undefined, "personal"],
   ])("%s", (_name, signIn, orgs, activeOrgID, organization, expected) => {
     useAuthStore.setState(signIn);

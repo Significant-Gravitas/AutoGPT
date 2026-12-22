@@ -4,7 +4,7 @@ import { useGetSubscriptionStatus } from "@/app/api/__generated__/endpoints/cred
 import { useCopilotUsage } from "@/app/(platform)/copilot/components/UsageLimits/useCopilotUsage";
 import { useTrialStatus } from "@/services/trials/useTrialStatus";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
-import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { getUsageBudget } from "./budget";
 import { getUsageExperience } from "./helpers";
 
@@ -16,7 +16,8 @@ export type UsageSnapshot = Pick<
 export function useUsageExperience() {
   // In a team organization the usage answers for its plan; the person's own
   // plan and trial say nothing about it.
-  const { isTeamOrg } = useActiveOrgWallet();
+  const planScope = usePlanScope();
+  const isTeamOrg = planScope === "team";
   const usage = useCopilotUsage();
   const trial = useTrialStatus();
   const trialData = isTeamOrg ? undefined : trial.data;
@@ -28,13 +29,21 @@ export function useUsageExperience() {
     },
   });
   const subscriptionData = isTeamOrg ? undefined : subscription.data;
-  const { isPaymentEnabled: isBillingEnabled } = usePlatformPayment();
+  const payment = usePlatformPayment();
+  const isBillingEnabled = payment.isPaymentEnabled;
   const experience = getUsageExperience(
     usage.data,
     trialData,
     subscriptionData?.tier,
-    { isTeamPlan: isTeamOrg, isPlanRequired: isBillingEnabled },
+    {
+      isTeamPlan: isTeamOrg,
+      isPlanRequired: isBillingEnabled,
+      offersPlans: planScope === "personal",
+    },
   );
+  // Whether a team with no plan needs one or only waits for its usage to
+  // refresh turns on this setting, so not knowing it is not "payments off".
+  const asksPayment = isTeamOrg && experience.tier === "NO_TIER";
   const trialUnavailable =
     experience.tier === "TRIAL" && (trial.isError || !trialData);
   return {
@@ -45,12 +54,18 @@ export function useUsageExperience() {
     subscription: subscriptionData,
     isBillingEnabled,
     isLoading:
-      usage.isLoading || (experience.tier === "TRIAL" && trial.isLoading),
+      usage.isLoading ||
+      (experience.tier === "TRIAL" && trial.isLoading) ||
+      (asksPayment && !payment.isResolved),
     isError:
-      usage.isError || (!usage.isLoading && !usage.data) || trialUnavailable,
+      usage.isError ||
+      (!usage.isLoading && !usage.data) ||
+      trialUnavailable ||
+      (asksPayment && payment.isError),
     retry: (throwOnError = false) =>
       Promise.all([
         usage.refetch({ throwOnError }),
+        ...(payment.isError ? [payment.retry({ throwOnError })] : []),
         ...(isTeamOrg
           ? []
           : [

@@ -51,6 +51,8 @@ interface OrgTeamState {
   // never as the first one opens: what rebuilds the parts of the app that
   // belong to one organization.
   switchCount: number;
+  // Goes up each time someone asks to load the organizations again.
+  lookupRetries: number;
   // The caller's own personal organization, as the server names it (`GET
   // /api/orgs/default`), once it has answered. Never picked from the list,
   // which can hold someone else's personal organization too.
@@ -77,6 +79,8 @@ interface OrgTeamState {
   // sent again.
   forgetTeamUseSent(teamID: string): void;
   setLoaded(loaded: boolean): void;
+  // Loads the organizations again after they failed to.
+  retryLookup(): void;
   // `orgID` is open: ignored if another organization is active by now.
   setOrgOpen(orgID: string): void;
   // The caller's own personal organization and its default team, as the server
@@ -150,6 +154,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   isOrgOpen: false,
   leavingPath: null,
   switchCount: 0,
+  lookupRetries: 0,
   personalOrgID: null,
   awaitingPersonalOrg: false,
 
@@ -212,6 +217,13 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
 
   setLoaded(loaded: boolean) {
     set({ isLoaded: loaded });
+  },
+
+  retryLookup() {
+    set((state) => ({
+      lookupRetries: state.lookupRetries + 1,
+      isLoaded: state.activeOrgID !== null && state.isLoaded,
+    }));
   },
 
   setOrgOpen(orgID: string) {

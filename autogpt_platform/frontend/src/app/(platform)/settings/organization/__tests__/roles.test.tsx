@@ -203,27 +203,32 @@ describe("Organization settings by role", () => {
       }),
     );
 
-    await userEvent.click(roleOfBob());
-    await userEvent.click(
-      await screen.findByRole("option", { name: "Billing manager" }),
-    );
-    await waitFor(() =>
-      expect(roleOfBob().textContent).toContain("Billing manager"),
-    );
+    try {
+      await userEvent.click(roleOfBob());
+      await userEvent.click(
+        await screen.findByRole("option", { name: "Billing manager" }),
+      );
+      await waitFor(() =>
+        expect(roleOfBob().textContent).toContain("Billing manager"),
+      );
 
-    saveRole();
-    await waitFor(() =>
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Bob is now Billing manager" }),
-      ),
-    );
-    expect(roleOfBob().textContent).toContain("Billing manager");
-    sendList();
-    // Bob's new name comes only with the list read again.
-    expect(
-      (await screen.findByRole("combobox", { name: "Role for Robert" }))
-        .textContent,
-    ).toContain("Billing manager");
+      saveRole();
+      await waitFor(() =>
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ title: "Bob is now Billing manager" }),
+        ),
+      );
+      expect(roleOfBob().textContent).toContain("Billing manager");
+      sendList();
+      // Bob's new name comes only with the list read again.
+      expect(
+        (await screen.findByRole("combobox", { name: "Role for Robert" }))
+          .textContent,
+      ).toContain("Billing manager");
+    } finally {
+      saveRole();
+      sendList();
+    }
   });
 
   it("goes back to the old role when the change is refused", async () => {

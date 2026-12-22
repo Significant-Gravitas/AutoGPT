@@ -24,7 +24,10 @@ import {
   trackTrialCheckoutAbandoned,
 } from "@/services/analytics/monetization-analytics";
 
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
 import { AutomationCreditsTab } from "./components/AutomationCreditsTab/AutomationCreditsTab";
 import { CheckoutAbandonedPrompt } from "./components/CheckoutAbandonedPrompt/CheckoutAbandonedPrompt";
@@ -58,6 +61,8 @@ function SettingsBillingPage() {
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const { isTeamOrg } = useActiveOrgWallet();
+  const planScope = usePlanScope();
+  const retryLookup = useOrgTeamStore((state) => state.retryLookup);
   const topupStatus = searchParams.get("topup");
   const subscriptionStatus = searchParams.get("subscription");
   const trialStatus = searchParams.get("trial");
@@ -147,22 +152,30 @@ function SettingsBillingPage() {
         </Text>
       </header>
 
-      <TabsLine value={activeTab} onValueChange={handleTabChange}>
-        <TabsLineList flush className="overflow-x-auto">
-          <TabsLineTrigger value="subscription">Subscription</TabsLineTrigger>
-          <TabsLineTrigger value="automation-credits">
-            Automation Credits
-          </TabsLineTrigger>
-        </TabsLineList>
+      {planScope === "unknown" ? (
+        <ErrorCard
+          responseError={{ message: "We couldn't load your organizations." }}
+          context="your organizations"
+          onRetry={retryLookup}
+        />
+      ) : (
+        <TabsLine value={activeTab} onValueChange={handleTabChange}>
+          <TabsLineList flush className="overflow-x-auto">
+            <TabsLineTrigger value="subscription">Subscription</TabsLineTrigger>
+            <TabsLineTrigger value="automation-credits">
+              Automation Credits
+            </TabsLineTrigger>
+          </TabsLineList>
 
-        <TabsLineContent value="subscription">
-          <SubscriptionTab isPlanCheckoutReturn={isPlanCheckoutReturn} />
-        </TabsLineContent>
+          <TabsLineContent value="subscription">
+            <SubscriptionTab isPlanCheckoutReturn={isPlanCheckoutReturn} />
+          </TabsLineContent>
 
-        <TabsLineContent value="automation-credits">
-          <AutomationCreditsTab />
-        </TabsLineContent>
-      </TabsLine>
+          <TabsLineContent value="automation-credits">
+            <AutomationCreditsTab />
+          </TabsLineContent>
+        </TabsLine>
+      )}
 
       <UsageCreditsDialog
         isOpen={isExplainerOpen}

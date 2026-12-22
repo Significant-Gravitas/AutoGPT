@@ -1,4 +1,4 @@
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getGetV2GetOrganizationPlanMockHandler } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
@@ -11,6 +11,7 @@ import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -312,6 +313,24 @@ describe("Billing outside a team organization", () => {
     ).toBeNull();
   });
 
+  it("shows no personal plan when the organizations can't load, and loads them again on retry", async () => {
+    openBilling(FOR_MEMBERS, { isLoaded: false });
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    const retry = await screen.findByRole("button", { name: "Try Again" });
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(personalPlanAsked).not.toHaveBeenCalled();
+
+    const { lookupRetries } = useOrgTeamStore.getState();
+    fireEvent.click(retry);
+
+    expect(useOrgTeamStore.getState().lookupRetries).toBe(lookupRetries + 1);
+    expect(
+      await screen.findByRole("tab", { name: "Subscription" }),
+    ).toBeDefined();
+    expect(document.body.textContent).not.toMatch(PERSONAL_OFFER);
+  });
+
   it.each([
     ["sign-in is", { isUserLoading: true }],
     ["the organizations are", {}],
@@ -319,8 +338,10 @@ describe("Billing outside a team organization", () => {
     "asks for and shows no personal plan while %s still loading",
     async (_what, loading) => {
       openBilling(FOR_MEMBERS, { ...loading, isLoaded: false });
-      // A personal plan is asked for as soon as it is on the page.
-      await delay(200);
+      // In the plan's place, until whose plan counts is known.
+      await waitFor(() =>
+        expect(document.querySelector('[data-slot="skeleton"]')).not.toBeNull(),
+      );
 
       expect(personalPlanAsked).not.toHaveBeenCalled();
       expect(screen.queryByText("Your plan")).toBeNull();

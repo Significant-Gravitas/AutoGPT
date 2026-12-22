@@ -16,7 +16,12 @@ import {
   trialOffer,
   trialResponse,
 } from "@/tests/integrations/trial-fixtures";
-const payments = vi.hoisted(() => ({ enabled: true }));
+const payments = vi.hoisted(() => ({
+  enabled: true,
+  isResolved: true,
+  isError: false,
+  retry: vi.fn(),
+}));
 const provider = vi.hoisted(() => ({ use: vi.fn(), continueHere: vi.fn() }));
 vi.mock("../../../ProviderLimitDialog/useProviderLimitDialog", () => ({
   useProviderLimitDialog: provider.use,
@@ -41,13 +46,16 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({
     isPaymentEnabled: payments.enabled,
-    isResolved: true,
+    isResolved: payments.isResolved,
+    isError: payments.isError,
+    retry: payments.retry,
   }),
 }));
 afterEach(() => {
   cleanup();
   setTrialUser(null);
-  payments.enabled = true;
+  Object.assign(payments, { enabled: true, isResolved: true, isError: false });
+  payments.retry.mockClear();
   useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
 function openAcme() {
@@ -100,6 +108,18 @@ describe("Usage notice", () => {
       await screen.findByText("Your organization needs an active plan"),
     ).toBeDefined();
     expect(screen.queryByText(/choose a plan|start pro/i)).toBeNull();
+  });
+
+  it("promises no refresh when it can't tell whether a plan is needed, and asks again", async () => {
+    Object.assign(payments, { enabled: false, isError: true });
+    openAcme();
+    setup("NO_TIER");
+    render(<UsageLimitReachedCard />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    expect(screen.queryByText(/You can continue/)).toBeNull();
+    expect(payments.retry).toHaveBeenCalled();
   });
 
   it("with payments off, says when usage refreshes, not that a plan is needed", async () => {

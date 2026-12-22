@@ -66,7 +66,8 @@ export function useOrgTeamProvider() {
     (state) => state.awaitingPersonalOrg,
   );
   const otherOrgOpen = useOrgTeamStore(isOtherOrgActive);
-  const [retry, setRetry] = useState(0);
+  const retry = useOrgTeamStore((state) => state.lookupRetries);
+  const retryLookup = useOrgTeamStore((state) => state.retryLookup);
   const lookupKey = `${userID}:${retry}`;
   // The lookup that failed, by user and retry: a later attempt starts clear.
   const [failedLookup, setFailedLookup] = useState<string | null>(null);
@@ -278,7 +279,7 @@ export function useOrgTeamProvider() {
   return {
     showWorkspaceError:
       failedLookup === lookupKey && isLoggedIn && !collaborationEnabled,
-    retry: () => setRetry((value) => value + 1),
+    retry: retryLookup,
   };
 }
 
