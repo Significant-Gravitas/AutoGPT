@@ -11,6 +11,7 @@ import json
 import time
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import fastapi
 import pytest
@@ -33,6 +34,17 @@ webhook_app.include_router(billing_router)
 
 # Test user ID for refund tests
 REFUND_TEST_USER_ID = "refund-test-user"
+
+
+@pytest.fixture(autouse=True)
+def _disputes_as_stripe_has_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dispute handling reads each dispute from Stripe first; here Stripe
+    has each one as the test hands it in."""
+
+    async def as_handed_in(dispute: stripe.Dispute) -> stripe.Dispute:
+        return dispute
+
+    monkeypatch.setattr(credit_module, "current_dispute", as_handed_in)
 
 
 async def setup_test_user_with_topup(charged_cents: int | None = None):
@@ -1085,7 +1097,8 @@ async def test_a_refund_reported_succeeded_by_an_update_is_settled_once(
     )
     refund = {
         "object": "refund",
-        "id": "re_test_settles_later",
+        # Its own id each run: the processed notice is sent once per refund.
+        "id": f"re_test_settles_later_{uuid4().hex[:12]}",
         "payment_intent": topup_tx.transactionKey,
         "amount": 1000,
         "status": "pending",

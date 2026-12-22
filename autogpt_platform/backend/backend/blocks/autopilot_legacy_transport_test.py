@@ -47,10 +47,14 @@ async def _execute_stored_node(input_default: dict) -> tuple[str, AsyncMock]:
         )
     )
     scope = MagicMock(_user=None, _tags={})
+    # The run checks live access to the node's workspace, which the database
+    # manager answers; none runs here.
+    workspace = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
     with (
         patch.object(AutoPilotBlock, "create_session", create_session),
         patch.object(AutoPilotBlock, "execute_copilot", execute_copilot),
         patch("backend.executor.manager._sentry_get_current_scope", return_value=scope),
+        patch("backend.blocks.autopilot.credit_db", return_value=workspace),
     ):
         try:
             async for _ in execute_node(

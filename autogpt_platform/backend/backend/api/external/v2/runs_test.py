@@ -124,9 +124,9 @@ async def test_deleting_a_run_revokes_its_file_downloads(run_db) -> None:
 async def test_writes_refuse_a_teammates_run(
     run_db, mocker: pytest_mock.MockFixture, write
 ) -> None:
-    """A teammate's run in the same organization is visible to reads, but the
-    writes beneath these routes are its owner's: none happens, and the caller
-    gets 403."""
+    """A teammate's run shared with the team or the organization is visible to
+    reads, but the writes beneath these routes are its owner's: none happens,
+    and the caller gets 403. (A run nobody shared isn't found at all.)"""
     run_db.get_graph_execution.return_value = _run().model_copy(
         update={"user_id": "teammate"}
     )

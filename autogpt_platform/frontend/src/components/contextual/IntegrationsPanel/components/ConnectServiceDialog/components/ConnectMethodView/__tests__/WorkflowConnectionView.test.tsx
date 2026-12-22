@@ -107,8 +107,12 @@ describe("WorkflowConnectionView for a provider with one server per account", ()
     await user.type(screen.getByLabelText("Zendesk address"), "acme");
     await user.click(signInButton());
 
-    expect(getV1InitiateOauthFlow).toHaveBeenCalledWith("zendesk", {
-      server: "acme.zendesk.com",
-    });
+    // The sign-in carries the organization it started in: here, the
+    // person's own, which the request names by leaving both headers empty.
+    expect(getV1InitiateOauthFlow).toHaveBeenCalledWith(
+      "zendesk",
+      { server: "acme.zendesk.com" },
+      { headers: { "X-Org-Id": "", "X-Team-Id": "" } },
+    );
   });
 });

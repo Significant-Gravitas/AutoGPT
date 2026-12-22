@@ -13,6 +13,7 @@ import { ReactNode } from "react";
 import { PlatformChrome } from "./PlatformChrome/PlatformChrome";
 import { ProActivationProvider } from "@/services/pro-activation/ProActivationProvider";
 import { TrialStatusSync } from "@/services/trials/TrialStatusSync";
+import { WebPresenceReporter } from "@/services/web-presence/WebPresenceReporter";
 
 export default async function PlatformLayout({
   children,
@@ -28,6 +29,7 @@ export default async function PlatformLayout({
       <ServerUserSeed user={user} />
       <NetworkStatusMonitor />
       <PushNotificationProvider />
+      <WebPresenceReporter />
       <TrialStatusSync />
       <ProActivationProvider>
         <PlatformChrome

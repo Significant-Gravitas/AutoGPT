@@ -70,6 +70,7 @@ from backend.copilot.graphiti.context import fetch_warm_context
 from backend.copilot.graphiti.context_marker import append_injected_memory_block
 from backend.copilot.graphiti.context_refresh import join_refresh, start_refresh
 from backend.copilot.graphiti.ingest import enqueue_conversation_turn
+from backend.copilot.graphiti.rollout import shared_memory_enabled
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.host_fs import save_new_file
 from backend.copilot.learning.capture import capture_chat_turn, find_initiating_user_row
@@ -102,6 +103,7 @@ from backend.copilot.model_router import (
     resolve_onboarding_interview_model,
 )
 from backend.copilot.moonshot import is_moonshot_model
+from backend.copilot.multiplayer_prompt import multiplayer_supplement
 from backend.copilot.onboarding_interview import (
     INTERVIEW_LAST_ROUND_HINT,
     INTERVIEW_LOST_PLACE_REPLY,
@@ -144,7 +146,6 @@ from backend.copilot.prompting import (
     get_team_building_supplement,
 )
 from backend.copilot.provider_failure import classify as classify_provider_failure
-from backend.copilot.rate_limit import build_budget_ctx
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -233,6 +234,8 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.data.db_accessors import detached_context
+from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
@@ -686,6 +689,8 @@ async def _refresh_follow_up_warm_context(
     is_user_message: bool,
     pre_drain_msg_count: int,
     message: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> str | None:
     """Fill in warm context on a follow-up user turn (SECRT-2378).
 
@@ -693,7 +698,8 @@ async def _refresh_follow_up_warm_context(
     refresh yields nothing — fall back, never overwrite. Called after the
     pending fold, so the query is the combined message (a queued substantive
     request paired with a short "ok" must still drive recall), and scoped by
-    ``expert_id`` to the same graph the first turn read.
+    ``expert_id``, ``organization_id`` and ``team_id`` to the same graphs the
+    first turn read.
 
     Diverges from the SDK's ``_append_follow_up_warm_context`` in two
     respects. The baseline compactor doesn't surface ``was_compacted``, so
@@ -709,7 +715,13 @@ async def _refresh_follow_up_warm_context(
         return warm_ctx
     if pre_drain_msg_count <= 1:
         return warm_ctx
-    pending = start_refresh(user_id, message, expert_id=expert_id)
+    pending = start_refresh(
+        user_id,
+        message,
+        expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
     if pending is None:
         return warm_ctx
     refreshed = await join_refresh(pending)
@@ -2084,6 +2096,8 @@ async def _fetch_graphiti_context(
         user_id,
         message or "",
         expert_id=session.expert_id,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
     )
 
 
@@ -2098,6 +2112,7 @@ async def _enqueue_graphiti_turn(
         session_id,
         message,
         expert_id=session.expert_id,
+        organization_id=session.organization_id,
         bridge_origin=session.metadata.source_platform is not None,
     )
 
@@ -2128,7 +2143,7 @@ async def stream_chat_completion_baseline(
     Flow: stream response -> if tool_calls, execute them -> feed results back -> repeat.
     """
     if session is None:
-        session = await get_chat_session(session_id, user_id)
+        session = await get_chat_session(session_id, user_id, participants=True)
 
     if not session:
         raise NotFoundError(
@@ -2172,12 +2187,6 @@ async def stream_chat_completion_baseline(
         organization_id=session.organization_id,
         team_id=session.team_id,
     )
-
-    # The session row is the tenancy anchor; the turn entry's org/team only
-    # backfills sessions created before org tagging (pre-migration rows).
-    if session.organization_id is None and organization_id:
-        session.organization_id = organization_id
-        session.team_id = team_id
 
     # Drop orphan tool_use + trailing stop-marker rows left by a previous
     # Stop mid-tool-call so the new turn starts from a well-formed message list.
@@ -2459,19 +2468,24 @@ async def stream_chat_completion_baseline(
                             first_message,
                             user_id,
                             bridge_origin=session.metadata.source_platform is not None,
-                        )
+                        ),
+                        context=detached_context(),
                     )
                     _background_tasks.add(task)
                     task.add_done_callback(_background_tasks.discard)
 
         message_id = str(uuid.uuid4())
 
-        # Append tool documentation, technical notes, and Graphiti memory instructions.
-        # An onboarding interview neither reads nor writes memory: its words
-        # reach the memory graph once, when the take is handed off.
-        graphiti_enabled = bool(user_id) and not interview
+        graphiti_enabled = (
+            bool(user_id) and not session.is_multiplayer and not interview
+        )
 
-        graphiti_supplement = get_graphiti_supplement() if graphiti_enabled else ""
+        shared_memory = graphiti_enabled and await shared_memory_enabled(user_id)
+        graphiti_supplement = (
+            get_graphiti_supplement(shared_memory=shared_memory)
+            if graphiti_enabled
+            else ""
+        )
         auto_mode_supplement = approval_mode_supplement(
             await active_mode(user_id, session),
             interactive=not is_unattended_turn(),
@@ -2508,6 +2522,7 @@ async def stream_chat_completion_baseline(
             + auto_mode_supplement
             + builder_session_suffix
             + expert_session_suffix
+            + await multiplayer_supplement(session, user_id)
         )
 
         # Warm context: pre-load relevant facts from Graphiti on first turn.
@@ -2588,6 +2603,7 @@ async def stream_chat_completion_baseline(
                 if interview
                 else await build_budget_ctx(
                     user_id=user_id,
+                    org_id=session.organization_id,
                     default_daily_cost_limit=config.daily_cost_limit_microdollars,
                     default_weekly_cost_limit=config.weekly_cost_limit_microdollars,
                 )
@@ -2601,14 +2617,20 @@ async def stream_chat_completion_baseline(
             session_ctx_content = ""
             if user_id:
                 session_ctx_content = await build_session_context(
-                    session_id=session_id, user_id=user_id
+                    session_id=session_id,
+                    user_id=user_id,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
+                    expert_id=session.expert_id,
                 )
             # Skill index — same content/contract as the SDK path.  Failures
             # here MUST NOT block the turn; log and proceed with empty index.
             skills_ctx = ""
             try:
                 skills_ctx = await build_skills_context(
-                    user_id, expert_id=session.expert_id
+                    user_id,
+                    expert_id=session.expert_id,
+                    organization_id=session.organization_id,
                 )
             except Exception:
                 logger.exception(
@@ -2624,6 +2646,8 @@ async def stream_chat_completion_baseline(
                 skills_ctx=skills_ctx,
                 user_id=user_id,
                 expert_id=session.expert_id,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
             )
             if prefixed is not None:
                 # Reverse scan so we update the current turn's user message, not
@@ -2658,6 +2682,7 @@ async def stream_chat_completion_baseline(
                         session.messages,
                         user_id=user_id,
                         expert_id=session.expert_id,
+                        organization_id=session.organization_id,
                     )
                 if invoked is not None:
                     current_user["content"] = invoked
@@ -2731,7 +2756,9 @@ async def stream_chat_completion_baseline(
     # per turn, the same trap the warm-context injection below names. Not on
     # an onboarding interview, which spends no plan's budget.
     budget_status = (
-        "" if interview else await build_turn_budget_block(envelope, user_id)
+        ""
+        if interview
+        else await build_turn_budget_block(envelope, user_id, session.organization_id)
     )
     if e2b_sandbox is not None:
         budget_status += await build_sandbox_replaced_notice(session_id)
@@ -2749,6 +2776,8 @@ async def stream_chat_completion_baseline(
         is_user_message=is_user_message,
         pre_drain_msg_count=_pre_drain_msg_count,
         message=message,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
     )
 
     # Inject Graphiti warm context into the current turn's user message (not
@@ -2816,6 +2845,7 @@ async def stream_chat_completion_baseline(
                 prior_contents=[
                     m.content or "" for m in session.messages if m.role == "user"
                 ],
+                organization_id=organization_id,
             )
         except Exception:
             logger.exception("[skills] failed to build skills update notice")
@@ -2946,7 +2976,9 @@ async def stream_chat_completion_baseline(
         | render_ui_disabled_tools(session)
     ) | interview_disabled_tools(session.metadata.kind)
     tools = get_available_tools(
-        disabled_groups=disabled_tool_groups, disabled_tools=disabled_tools
+        disabled_groups=disabled_tool_groups,
+        disabled_tools=disabled_tools,
+        shared_memory=shared_memory,
     )
 
     # --- Permission filtering ---
@@ -3689,7 +3721,8 @@ async def stream_chat_completion_baseline(
                     session,
                     session_id,
                     message,
-                )
+                ),
+                context=detached_context(),
             )
             _background_tasks.add(_ingest_task)
             _ingest_task.add_done_callback(_background_tasks.discard)

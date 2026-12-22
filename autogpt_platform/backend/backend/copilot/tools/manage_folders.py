@@ -1,5 +1,6 @@
 """Folder management tools for the copilot."""
 
+import uuid
 from typing import Any
 
 from prisma.enums import APIKeyPermission
@@ -9,10 +10,11 @@ from backend.api.features.library.db import collect_tree_ids
 from backend.api.features.library.exceptions import FolderValidationError
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import library_db
+from backend.data.tenancy import ResourceAccess
 from backend.util.exceptions import NotFoundError
 
 from .base import BaseTool
-from .external_scope import error_detail, external_tenancy, external_tenant
+from .external_scope import error_detail
 from .models import (
     AgentsMovedToFolderResponse,
     ErrorResponse,
@@ -136,6 +138,10 @@ class CreateFolderTool(BaseTool):
         return True
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
@@ -186,15 +192,17 @@ class CreateFolderTool(BaseTool):
             )
 
         try:
-            organization_id, team_id = external_tenancy(session)
             folder = await library_db().create_folder(
                 user_id=user_id,
                 name=name,
                 parent_id=parent_id,
                 icon=icon,
                 color=color,
-                organization_id=organization_id,
-                team_id=team_id,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                # Minted once, so a resend after a lost answer finds the
+                # folder this call made.
+                folder_id=str(uuid.uuid4()),
             )
         except FolderValidationError as e:
             # Written for the user: the cap, the depth limit or a name clash.
@@ -243,6 +251,10 @@ class ListFoldersTool(BaseTool):
         return True
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
+
+    @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
@@ -270,7 +282,6 @@ class ListFoldersTool(BaseTool):
         """List folders as a flat list (by parent) or full tree."""
         assert user_id is not None  # guaranteed by requires_auth
         session_id = session.session_id if session else None
-        tenant = external_tenant(session)
 
         try:
             if parent_id is not None:
@@ -279,11 +290,17 @@ class ListFoldersTool(BaseTool):
                 # none either; only leaving it out lists the whole tree.
                 await library_db().get_folder(parent_id, user_id)
                 folders = await library_db().list_folders(
-                    user_id=user_id, parent_id=parent_id, organization_id=tenant
+                    user_id=user_id,
+                    parent_id=parent_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
                 )
                 raw_map = (
                     await library_db().get_folder_agents_map(
-                        user_id, [f.id for f in folders], tenant
+                        user_id,
+                        [f.id for f in folders],
+                        session.organization_id,
+                        session.team_id,
                     )
                     if include_agents
                     else None
@@ -300,18 +317,25 @@ class ListFoldersTool(BaseTool):
                 )
             else:
                 tree = await library_db().get_folder_tree(
-                    user_id=user_id, organization_id=tenant
+                    user_id=user_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
                 )
                 all_ids = collect_tree_ids(tree)
                 agents_map = None
                 root_agents = None
                 if include_agents:
                     raw_map = await library_db().get_folder_agents_map(
-                        user_id, all_ids, tenant
+                        user_id,
+                        all_ids,
+                        session.organization_id,
+                        session.team_id,
                     )
                     agents_map = _to_agent_summaries_map(raw_map)
                     root_agents = _to_agent_summaries(
-                        await library_db().get_root_agent_summaries(user_id, tenant)
+                        await library_db().get_root_agent_summaries(
+                            user_id, session.organization_id, session.team_id
+                        )
                     )
                 tree_info = [_tree_to_info(t, agents_map) for t in tree]
                 return FolderListResponse(
@@ -352,6 +376,10 @@ class UpdateFolderTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -409,6 +437,8 @@ class UpdateFolderTool(BaseTool):
                 name=name,
                 icon=icon,
                 color=color,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
         except FolderValidationError as e:
             return ErrorResponse(
@@ -452,6 +482,10 @@ class MoveFolderTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -498,6 +532,8 @@ class MoveFolderTool(BaseTool):
                 folder_id=folder_id,
                 user_id=user_id,
                 target_parent_id=target_parent_id,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
         except FolderValidationError as e:
             return ErrorResponse(
@@ -545,6 +581,10 @@ class DeleteFolderTool(BaseTool):
         return True
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "delete"
+
+    @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
@@ -582,6 +622,8 @@ class DeleteFolderTool(BaseTool):
                 folder_id=folder_id,
                 user_id=user_id,
                 soft_delete=True,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
         except NotFoundError as e:
             return _folder_not_found(e, session_id)
@@ -619,6 +661,10 @@ class MoveAgentsToFolderTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -666,7 +712,8 @@ class MoveAgentsToFolderTool(BaseTool):
                 agent_ids=agent_ids,
                 folder_id=folder_id,
                 user_id=user_id,
-                organization_id=external_tenant(session),
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
         except NotFoundError as e:
             # The move refuses a missing folder and missing workflows alike, so

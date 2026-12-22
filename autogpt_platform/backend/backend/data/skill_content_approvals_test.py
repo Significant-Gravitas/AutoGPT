@@ -7,7 +7,7 @@ from backend.copilot.learning.owner_actions import apply_owner_edit, restore_ver
 from backend.copilot.learning.publish import PublishRequest, publish_learned_version
 from backend.copilot.tools.skills import read_user_skill_markdown, store_user_skill
 from backend.data import skill_versions as versions
-from backend.data.skill_learning_test import _cleanup, _create_user
+from backend.data.skill_learning_test import _cleanup, _create_user, _owner_key
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -18,11 +18,12 @@ async def test_owner_approved_occurrence_survives_restore_and_safe_improvement(s
     body = f"## Steps\n1. Use the public example {token}\n## Verification\nChecked example\n"
     await _create_user(user)
     try:
+        owner = await _owner_key(user)
         with patch("backend.util.workspace.scan_content_safe", AsyncMock()):
             await store_user_skill(
                 user, name=name, description="Example", body="Original"
             )
-            head = await versions.get_head(user, "personal", name)
+            head = await versions.get_head(user, owner, name)
             edited = await apply_owner_edit(
                 user_id=user,
                 expert_id=None,
@@ -48,7 +49,7 @@ async def test_owner_approved_occurrence_survives_restore_and_safe_improvement(s
             )
             assert restored.status == "applied", restored.reason
             assert token in await read_user_skill_markdown(user, name)
-            await versions.update_head_policy(user, "personal", name, auto_improve=True)
+            await versions.update_head_policy(user, owner, name, auto_improve=True)
             request = PublishRequest(
                 user_id=user,
                 expert_id=None,
@@ -60,16 +61,14 @@ async def test_owner_approved_occurrence_survives_restore_and_safe_improvement(s
             )
             improved = await publish_learned_version(request)
             assert improved.status == "applied", improved.reason
-            current = (
-                await versions.get_head(user, "personal", name)
-            ).current_version_id
+            current = (await versions.get_head(user, owner, name)).current_version_id
             for changed in (body.replace("x" * 30, "y" * 30), body + "\n" + token):
                 rejected = await publish_learned_version(
                     request.model_copy(update={"body": changed})
                 )
                 assert rejected.status == "blocked_content"
                 assert (
-                    await versions.get_head(user, "personal", name)
+                    await versions.get_head(user, owner, name)
                 ).current_version_id == current
     finally:
         await _cleanup(user)

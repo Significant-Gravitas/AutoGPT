@@ -37,6 +37,7 @@ export function BuilderChatPanel({ className }: Props) {
     bootstrapError,
     retryBind,
     retryBootstrap,
+    tenantScope,
     transportCheckError,
     retryTransportCheck,
   } = useBuilderChatPanel({ panelRef });
@@ -134,6 +135,8 @@ export function BuilderChatPanel({ className }: Props) {
                       isLoading={false}
                       sessionID={sessionId}
                       queuedMessages={queuedMessages}
+                      organizationId={tenantScope.organizationId}
+                      teamId={tenantScope.teamId}
                       isTurnSettling={isTurnSettling}
                     />
                   </div>

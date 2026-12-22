@@ -51,9 +51,7 @@ export function SelectedTriggerView({
     isSaving,
   } = useSelectedTriggerView({
     triggerId,
-    graphId: agent.graph_id,
-    inputSchema: agent.input_schema,
-    triggerConfigSchema: agent.trigger_setup_info?.config_schema,
+    agent,
   });
 
   const agentInputFields = getAgentInputFields(agent);
@@ -170,6 +168,8 @@ export function SelectedTriggerView({
                       value={inputs[key] ?? inputSubSchema.default}
                       placeholder={inputSubSchema.description}
                       onChange={(value) => setInputValue(key, value)}
+                      organizationId={agent.organization_id ?? null}
+                      teamId={agent.team_id ?? null}
                     />
                   ))}
                 </div>

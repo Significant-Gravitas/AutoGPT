@@ -5,6 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/executions/executions";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { ReviewStatus } from "@/app/api/__generated__/models/reviewStatus";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
 import type { HeldReceipt } from "@/app/(platform)/home/components/NeedsYou/useHeldReview";
@@ -44,8 +45,17 @@ export function useApprovalQueue({
 }: Args) {
   const outcomes = useContext(HeldOutcomesContext);
   const { processReviews } = useProcessReviews();
+  // Every card in the box is the same chat's, so its scope is the chat's.
+  const chatScope = items[0]?.scope;
   const { mutateAsync: continueChat, isPending: isContinuing } =
-    usePostV2ContinueChatWithAnsweredReviews();
+    usePostV2ContinueChatWithAnsweredReviews({
+      request: chatScope
+        ? getTenantRequestInit(
+            chatScope.organization_id ?? null,
+            chatScope.team_id ?? null,
+          )
+        : undefined,
+    });
   const recordAnswers = useHeldAnswersStore((state) => state.record);
   const [statuses, setStatuses] = useState<Record<string, CardStatus>>({});
   const [failed, setFailed] = useState<string[]>([]);
