@@ -1,24 +1,22 @@
 import { renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { useOrgTeamStore } from "../store";
 import { usePlanScope } from "../usePlanScope";
 
-const auth = vi.hoisted(() => ({
-  current: { isLoggedIn: true, isUserLoading: false },
-}));
-vi.mock("@/lib/auth/hooks/useAuth", () => ({ useAuth: () => auth.current }));
-
-const SIGNED_IN = { isLoggedIn: true, isUserLoading: false };
-const SIGNING_IN = { isLoggedIn: false, isUserLoading: true };
-const SIGNED_OUT = { isLoggedIn: false, isUserLoading: false };
+const SIGNED_IN = { user: { id: "user-1" } as User, isUserLoading: false };
+const SIGNING_IN = { user: null, isUserLoading: true };
+const SIGNED_OUT = { user: null, isUserLoading: false };
 const LOADED = { orgs: [PERSONAL, ACME], isLoaded: true };
 const LOADING = { orgs: [], isLoaded: false };
 
-afterEach(() =>
-  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false }),
-);
+afterEach(() => {
+  useAuthStore.setState(SIGNED_OUT);
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+});
 
 describe("usePlanScope", () => {
   it.each([
@@ -51,7 +49,7 @@ describe("usePlanScope", () => {
     ["sign-in loading", SIGNING_IN, LOADING, null, undefined, "pending"],
     ["signed out", SIGNED_OUT, LOADING, null, undefined, "personal"],
   ])("%s", (_name, signIn, orgs, activeOrgID, organization, expected) => {
-    auth.current = signIn;
+    useAuthStore.setState(signIn);
     useOrgTeamStore.setState({ ...orgs, activeOrgID });
 
     const { result } = renderHook(() => usePlanScope(organization));

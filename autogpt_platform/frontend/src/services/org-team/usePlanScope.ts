@@ -1,4 +1,4 @@
-import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOrgTeamStore } from "./store";
 
 // Whose plan counts, in the active organization or `organizationOverride`,
@@ -6,7 +6,8 @@ import { useOrgTeamStore } from "./store";
 // organization's. Pending until sign-in and the organizations load, so a personal plan
 // doesn't flash inside a team.
 export function usePlanScope(organizationOverride?: string | null) {
-  const { isLoggedIn, isUserLoading } = useAuth();
+  const isLoggedIn = useAuthStore((state) => Boolean(state.user));
+  const isUserLoading = useAuthStore((state) => state.isUserLoading);
   return useOrgTeamStore((state) => {
     const active = state.orgs.find(
       (org) => org.id === (organizationOverride ?? state.activeOrgID),
