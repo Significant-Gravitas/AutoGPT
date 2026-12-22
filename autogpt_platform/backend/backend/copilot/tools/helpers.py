@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from time import perf_counter
@@ -34,6 +35,7 @@ from backend.copilot.sdk.env import config as chat_config
 from backend.copilot.sdk.file_ref import FileRefExpansionError, expand_file_refs_in_args
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tree import charge_credits
+from backend.data.acting_for import closing_out
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import (
     credit_db,
@@ -52,11 +54,18 @@ from backend.executor.auto_credentials import (
     MissingAutoCredentialsError,
     acquire_auto_credentials,
 )
-from backend.executor.billing import _block_has_paid_cost_entry, _with_stop_estimate
+from backend.executor.billing import (
+    _block_has_paid_cost_entry,
+    _with_stop_estimate,
+    billed_org_id,
+)
 from backend.executor.simulator import simulate_block
-from backend.executor.utils import block_usage_cost
+from backend.executor.utils import _bills_own_wallet, block_usage_cost
 from backend.integrations.codex.access import enforce_codex_access
-from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credential_lease import (
+    CredentialLease,
+    iterate_with_credential_lease_guard,
+)
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
@@ -278,18 +287,24 @@ async def _charge_block_credits(
     cost_filter: dict[str, Any],
     session_id: str,
     expert_id: str | None = None,
+    paying_org_id: str | None = None,
+    team_id: str | None = None,
 ) -> SpendReceipt | None:
-    """Debit a block run before it starts.
+    """Debit a block run before it starts, from the wallet that pays for it
+    (``_spend_on_run_wallet``).
 
-    ``spend_credits`` checks the balance and debits in one atomic step, so it
-    is the only balance check: it raises ``InsufficientBalanceError`` when the
+    The spend checks the balance and debits in one atomic step, so it is the
+    only balance check: it raises ``InsufficientBalanceError`` when the
     balance cannot cover ``cost``, and any other failure propagates too, so
     the caller never runs a block it could not charge for. ``expert_id`` also
     meters the charge on the expert's spend counters; the receipt names the
     counters that took it, for the run's settlement to give back from.
     """
-    await _credit_db.spend_credits(
+    await _spend_on_run_wallet(
+        _credit_db,
         user_id=user_id,
+        paying_org_id=paying_org_id,
+        team_id=team_id,
         cost=cost,
         metadata=UsageTransactionMetadata(
             chat_session_id=session_id,
@@ -299,6 +314,10 @@ async def _charge_block_credits(
             input=cost_filter,
             reason="copilot_block_execution",
         ),
+        # Minted once for the debit: the database manager's client sends it
+        # again with the same key when an answer is lost, and the key keeps
+        # the resend from debiting twice.
+        transaction_key=str(uuid.uuid4()),
     )
     try:
         # Before the expert metering, which can fail after the debit landed.
@@ -361,7 +380,7 @@ async def execute_block(
             coerce_inputs_to_schema(input_data, block.input_schema)
             outputs: dict[str, list[Any]] = defaultdict(list)
             async for output_name, output_data in simulate_block(
-                block, input_data, user_id=user_id
+                block, input_data, user_id=user_id, org_id=organization_id
             ):
                 outputs[output_name].append(output_data)
             # simulator signals internal failure via ("error", "[SIMULATOR ERROR …]")
@@ -423,8 +442,12 @@ async def execute_block(
             user_timezone=user_timezone,
             organization_id=organization_id,
             team_id=team_id,
+            # The wallet that pays, decided once as the executor decides a
+            # queued run's: the debit, the settlement and a refund all use it.
+            bills_own_wallet=await _bills_own_wallet(user_id, organization_id),
             expert_id=expert_id,
         )
+        paying_org_id = billed_org_id(execution_context)
 
         exec_kwargs: dict[str, Any] = {
             "user_id": user_id,
@@ -438,7 +461,7 @@ async def execute_block(
         }
 
         # Inject credentials
-        creds_manager = IntegrationCredentialsManager()
+        creds_manager = IntegrationCredentialsManager().scoped(organization_id)
         credential_leases: dict[str, CredentialLease] = {}
         credential_field_name = "credentials"
         try:
@@ -462,11 +485,9 @@ async def execute_block(
                     continue
 
                 try:
-                    credentials = await creds_manager.get(
-                        user_id,
-                        cred_meta.id,
-                        lock=False,
-                    )
+                    lease = await creds_manager.acquire_lease(user_id, cred_meta.id)
+                    credential_leases[field_name] = lease
+                    credentials = lease.credentials
                 except HTTPClientError as e:
                     # The provider refused the refresh (revoked grant, expired
                     # refresh token). The user can only fix that by
@@ -498,8 +519,7 @@ async def execute_block(
                         session_id=session_id,
                     ).from_outside()
                 if not (
-                    credentials is not None
-                    and provider_matches(credentials.provider, cred_meta.provider)
+                    provider_matches(credentials.provider, cred_meta.provider)
                     and credentials.type == cred_meta.type
                 ):
                     await _release_credential_leases(credential_leases)
@@ -540,9 +560,9 @@ async def execute_block(
         # If the picker hasn't been filled, surface the existing setup-card so
         # the user can pick inline via FormRenderer's google-drive-picker; the
         # LLM re-invokes this tool once input_data carries `_credentials_id`.
-        auto_locks: list[Any] = []
+        auto_leases: list[CredentialLease] = []
         try:
-            auto_extra_kwargs, auto_locks = await acquire_auto_credentials(
+            auto_extra_kwargs, auto_leases = await acquire_auto_credentials(
                 input_model=block.input_schema,
                 input_data=input_data,
                 creds_manager=creds_manager,
@@ -609,6 +629,8 @@ async def execute_block(
                 session_id=session_id,
                 node_exec_id=node_exec_id,
                 expert_id=expert_id,
+                paying_org_id=paying_org_id,
+                team_id=team_id,
             )
             if refused is not None:
                 return refused
@@ -622,12 +644,15 @@ async def execute_block(
             started = perf_counter()
             refunded = stopped = False
             try:
-                # Every call in the chat shares its execution id, and calls from
-                # one message run at once: each keeps its local media files in
-                # a folder of its own, removed when the call ends.
                 with separate_exec_files(synthetic_graph_id):
                     await asyncio.wait_for(
-                        _collect_block_outputs(block, input_data, exec_kwargs, outputs),
+                        _collect_block_outputs(
+                            block,
+                            input_data,
+                            exec_kwargs,
+                            outputs,
+                            [*credential_leases.values(), *auto_leases],
+                        ),
                         timeout=MAX_TOOL_WAIT_SECONDS,
                     )
                 # The judge locates the outside parts as placed, so declare these.
@@ -664,6 +689,8 @@ async def execute_block(
                             cost_filter=cost_filter,
                             expert_id=expert_id,
                             metered=metered,
+                            paying_org_id=paying_org_id,
+                            team_id=team_id,
                         )
                     )
                 raise
@@ -712,6 +739,8 @@ async def execute_block(
                             node_exec_id=node_exec_id,
                             expert_id=expert_id,
                             metered=metered,
+                            paying_org_id=paying_org_id,
+                            team_id=team_id,
                         )
                     )
                     try:
@@ -721,10 +750,9 @@ async def execute_block(
                         raise
         finally:
             await _release_credential_leases(credential_leases)
-            # Release auto-cred locks on every exit path so Redis doesn't hold them until TTL.
-            for lock in auto_locks:
+            for lease in auto_leases:
                 try:
-                    await lock.release()
+                    await lease.release()
                 except Exception as release_exc:
                     logger.warning(
                         "Failed to release auto-credential lock: %s",
@@ -797,12 +825,15 @@ async def _debit_block_run(
     session_id: str,
     node_exec_id: str,
     expert_id: str | None,
+    paying_org_id: str | None = None,
+    team_id: str | None = None,
 ) -> tuple[ErrorResponse | None, SpendReceipt | None]:
     """Charge a block run before it starts, or say why it may not run, and
     name the expert spend counters that took the charge.
 
-    The debit is the balance check: ``spend_credits`` checks the balance and
-    debits it in one atomic step, refusing to overdraw.
+    The debit is the balance check: the spend checks the balance of the
+    wallet that pays for the run (``_spend_on_run_wallet``) and debits it in
+    one atomic step, refusing to overdraw.
     Once the run ends, ``_settle_block_run`` charges or gives back the
     difference to what it cost, failed runs included, as the executor
     settles a node, since a run may already have called the provider. The
@@ -831,6 +862,8 @@ async def _debit_block_run(
             cost_filter=cost_filter,
             session_id=session_id,
             expert_id=await metered_expert_id(user_id, expert_id),
+            paying_org_id=paying_org_id,
+            team_id=team_id,
         )
     except InsufficientBalanceError:
         refusal = ErrorResponse(
@@ -871,16 +904,19 @@ async def _settle_block_run(
     node_exec_id: str,
     expert_id: str | None,
     metered: SpendReceipt | None,
+    paying_org_id: str | None = None,
+    team_id: str | None = None,
 ) -> None:
     """Charge, or give back, the difference between a run's debit and what
-    it cost, as the graph executor settles a node
-    (``billing.charge_reconciled_usage``): priced from the stats the block
-    recorded and the run's wall time, plus, for a run stopped during a model
-    call, that request's estimated input. A charge may take the balance
-    below zero, since the provider has already been paid. A failure is
-    logged, never raised, so the run's result still reaches the user.
-    ``metered`` names the expert spend counters that took the debit: a
-    refund comes off those only, as long as they still hold it."""
+    it cost, on the wallet its debit came from, as the graph executor
+    settles a node (``billing.charge_reconciled_usage``): priced from the
+    stats the block recorded and the run's wall time, plus, for a run
+    stopped during a model call, that request's estimated input. A charge
+    may take the balance below zero, since the provider has already been
+    paid. A failure is logged, never raised, so the run's result still
+    reaches the user. ``metered`` names the expert spend counters that took
+    the debit: a refund comes off those only, as long as they still hold
+    it."""
     try:
         stats = block.execution_stats.model_copy(update={"walltime": walltime})
         cost, cost_filter = block_usage_cost(block, input_data, stats=stats)
@@ -889,19 +925,25 @@ async def _settle_block_run(
         delta = cost - debited
         if delta == 0:
             return
-        await credit_db().spend_credits(
-            user_id=user_id,
-            cost=delta,
-            metadata=UsageTransactionMetadata(
-                chat_session_id=session_id,
-                node_exec_id=node_exec_id,
-                block_id=block.id,
-                block=block.name,
-                input={**cost_filter, "reconciled_delta": delta},
-                reason="copilot_block_execution_settlement",
-            ),
-            fail_insufficient_credits=False,
-        )
+        # A close-out, for a run already made: sent without the tool's
+        # scope, so it lands whatever the user's access is by now.
+        with closing_out():
+            await _spend_on_run_wallet(
+                credit_db(),
+                user_id=user_id,
+                paying_org_id=paying_org_id,
+                team_id=team_id,
+                cost=delta,
+                metadata=UsageTransactionMetadata(
+                    chat_session_id=session_id,
+                    node_exec_id=node_exec_id,
+                    block_id=block.id,
+                    block=block.name,
+                    input={**cost_filter, "reconciled_delta": delta},
+                    reason="copilot_block_execution_settlement",
+                ),
+                fail_insufficient_credits=False,
+            )
     except Exception as e:
         logger.error(
             "BILLING_LEAK: block run not settled — user_id=%s, block_id=%s, "
@@ -968,24 +1010,31 @@ async def _refund_block_run(
     cost_filter: dict[str, Any],
     expert_id: str | None,
     metered: SpendReceipt | None,
+    paying_org_id: str | None = None,
+    team_id: str | None = None,
 ) -> None:
-    """Give back a run's debit. The chat's spend ledger keeps the charge, so
-    it errs towards stopping a chat early, never late. The expert's spend
-    counters give it back only where ``metered``, the debit's receipt, says
-    they still hold it."""
+    """Give back a run's debit, to the wallet it came from. The chat's spend
+    ledger keeps the charge, so it errs towards stopping a chat early, never
+    late. The expert's spend counters give it back only where ``metered``,
+    the debit's receipt, says they still hold it."""
     try:
-        await credit_db().spend_credits(
-            user_id=user_id,
-            cost=-cost,
-            metadata=UsageTransactionMetadata(
-                chat_session_id=session_id,
-                node_exec_id=node_exec_id,
-                block_id=block.id,
-                block=block.name,
-                input=cost_filter,
-                reason="copilot_block_execution_refund",
-            ),
-        )
+        # A close-out, as the settlement is (`_settle_block_run`).
+        with closing_out():
+            await _spend_on_run_wallet(
+                credit_db(),
+                user_id=user_id,
+                paying_org_id=paying_org_id,
+                team_id=team_id,
+                cost=-cost,
+                metadata=UsageTransactionMetadata(
+                    chat_session_id=session_id,
+                    node_exec_id=node_exec_id,
+                    block_id=block.id,
+                    block=block.name,
+                    input=cost_filter,
+                    reason="copilot_block_execution_refund",
+                ),
+            )
     except Exception as e:
         logger.error(
             f"Could not refund {cost} credits to user {user_id} for block "
@@ -994,6 +1043,42 @@ async def _refund_block_run(
         return
     if metered_id := await metered_expert_id(user_id, expert_id):
         await add_weekly_spend(metered_id, -cost, refund_of=metered)
+
+
+async def _spend_on_run_wallet(
+    _credit_db: Any,
+    *,
+    user_id: str,
+    paying_org_id: str | None,
+    team_id: str | None,
+    cost: int,
+    metadata: UsageTransactionMetadata,
+    fail_insufficient_credits: bool = True,
+    transaction_key: str | None = None,
+) -> None:
+    """Spend ``cost`` (a refund when negative) for a block run on the wallet
+    that pays for it: ``paying_org_id``'s, the run's organization unless it
+    is the user's own personal one, decided once for the run by the rule the
+    graph executor bills a run's nodes by (``billing.billed_org_id``), or
+    the user's own wallet when that is None."""
+    if paying_org_id:
+        await _credit_db.spend_org_credits(
+            org_id=paying_org_id,
+            user_id=user_id,
+            cost=cost,
+            metadata=metadata,
+            team_id=team_id,
+            fail_insufficient_credits=fail_insufficient_credits,
+            transaction_key=transaction_key,
+        )
+        return
+    await _credit_db.spend_credits(
+        user_id=user_id,
+        cost=cost,
+        metadata=metadata,
+        fail_insufficient_credits=fail_insufficient_credits,
+        transaction_key=transaction_key,
+    )
 
 
 def _credential_rejected_response(
@@ -1161,6 +1246,7 @@ async def _collect_block_outputs(
     input_data: dict[str, Any],
     exec_kwargs: dict[str, Any],
     outputs: dict[str, list[Any]],
+    credential_leases: list[CredentialLease],
 ) -> None:
     """Drive ``block.execute`` and append each emitted pair to *outputs*.
 
@@ -1169,7 +1255,11 @@ async def _collect_block_outputs(
     the cancellation path) to decide whether the block produced enough
     side-effects to warrant billing.
     """
-    async for output_name, output_data in block.execute(input_data, **exec_kwargs):
+    iterator = block.execute(input_data, **exec_kwargs)
+    async for output_name, output_data in iterate_with_credential_lease_guard(
+        iterator,
+        credential_leases,
+    ):
         outputs[output_name].append(output_data)
 
 

@@ -23,6 +23,7 @@ from backend.data.execution import (
     update_graph_execution_share_status,
 )
 from backend.data.includes import MAX_NODE_EXECUTIONS_FETCH
+from backend.data.org_migration import personal_org_tenancy
 
 logger = logging.getLogger(__name__)
 OUTPUT_BLOCK_ID = AgentOutputBlock().id
@@ -39,14 +40,29 @@ async def _setup() -> tuple[str, str, dict[str, str]]:
             "name": "Share Outputs Test",
         }
     )
+    # Their own workflow, in their personal organization's default team.
+    organization_id, team_id = await personal_org_tenancy(user_id)
     await prisma.models.AgentGraph.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "id": graph_id,
             "version": 1,
             "name": "share-outputs-test",
             "description": "share-outputs-test",
             "userId": user_id,
             "isActive": True,
+        }
+    )
+    # A run is only created for a workflow in its user's library.
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "isCreatedByUser": True,
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     nodes = {}
@@ -66,6 +82,9 @@ async def _cleanup(user_id: str, graph_id: str) -> None:
     try:
         await prisma.models.AgentGraphExecution.prisma().delete_many(
             where={"userId": user_id}
+        )
+        await prisma.models.LibraryAgent.prisma().delete_many(
+            where={"agentGraphId": graph_id}
         )
         await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
         await prisma.models.User.prisma().delete_many(where={"id": user_id})

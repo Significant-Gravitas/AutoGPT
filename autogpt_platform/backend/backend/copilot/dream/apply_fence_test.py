@@ -99,7 +99,7 @@ def sync_pass(mocker) -> None:
     mocker.patch.object(
         orchestrator_mod,
         "record_phase_cost",
-        AsyncMock(side_effect=lambda ctx, usage: usage),
+        AsyncMock(side_effect=lambda ctx, usage, **_: usage),
     )
     mocker.patch.object(
         orchestrator_mod, "gather_dream_input", AsyncMock(return_value=_input())

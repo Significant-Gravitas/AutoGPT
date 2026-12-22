@@ -11,9 +11,10 @@ from datetime import datetime
 from typing import Annotated
 
 from autogpt_libs import auth
-from fastapi import APIRouter, Depends, HTTPException, Response, Security
+from fastapi import APIRouter, HTTPException, Response, Security
 from pydantic import BaseModel, Field, model_validator
 
+from backend.api.features.chat.admission import admit_chat_action
 from backend.api.features.chat.routes import (
     _validate_and_get_session,
     _validate_and_get_writable_session,
@@ -27,7 +28,7 @@ from backend.copilot.at_reset import (
 from backend.copilot.at_reset_lock import at_reset_job_lock
 from backend.copilot.continuation import RESUMED_AT_RESET_NOTE, as_model_prompt
 from backend.copilot.model import ChatSessionInfo
-from backend.copilot.rate_limit import RateLimitUnavailable, enforce_payment_paywall
+from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.executor.scheduler import CopilotTurnJobInfo, SchedulerClient
 from backend.util.clients import get_scheduler_client
 
@@ -80,8 +81,9 @@ class AtResetTurnsResponse(BaseModel):
 @router.post(
     "/sessions/{session_id}/at-reset",
     summary="Schedule turn at budget reset",
-    dependencies=[Security(auth.requires_user), Depends(enforce_payment_paywall)],
+    dependencies=[Security(auth.requires_user)],
     responses={
+        402: {"description": "The plan of the organization the turn runs in"},
         404: {"description": "Session not found, or not writable"},
         409: {
             "description": '"not_out_of_budget": nothing to wait for, so carry '
@@ -105,9 +107,16 @@ async def schedule_at_reset(
     It fires just after the exhausted window that refills last. A chat has
     at most one of each: a resume set again replaces the earlier one, and a
     send joins the message already waiting, so nothing written meanwhile is
-    lost. Sending a message in the chat cancels a pending resume.
+    lost. Sending a message in the chat cancels a pending resume. The plan of
+    the organization the turn runs in decides, whichever one the request
+    names.
     """
     session = await _validate_and_get_writable_session(session_id, user_id)
+    # Anchored on the session, as for a message sent now: one the session
+    # doesn't name runs in the request's.
+    org_id = session.organization_id or ctx.org_id
+    team_id = session.team_id if session.organization_id else ctx.team_id
+    await admit_chat_action(user_id, org_id, on_screen=ctx.org_id)
     run_at = await _run_at(user_id, session, request.kind)
     job_id = at_reset_schedule_id(request.kind, session_id)
     async with _holding(job_id):
@@ -123,9 +132,8 @@ async def schedule_at_reset(
             run_at=run_at,
             # The budget windows reset in UTC.
             user_timezone="UTC",
-            # Anchored on the session, as for a message sent now.
-            organization_id=session.organization_id or ctx.org_id,
-            team_id=session.team_id if session.organization_id else ctx.team_id,
+            organization_id=org_id,
+            team_id=team_id,
             expert_id=session.expert_id,
             purpose=request.kind,
             schedule_id=job_id,
@@ -180,7 +188,9 @@ async def _run_at(
         # waiting on it and can carry on now.
         raise HTTPException(status_code=409, detail="not_out_of_budget")
     try:
-        return await next_reset_run_at(user_id, session.session_id, kind)
+        return await next_reset_run_at(
+            user_id, session.session_id, kind, session.organization_id
+        )
     except NoResetAhead as e:
         raise HTTPException(status_code=409, detail=e.reason) from e
     except RateLimitUnavailable as e:

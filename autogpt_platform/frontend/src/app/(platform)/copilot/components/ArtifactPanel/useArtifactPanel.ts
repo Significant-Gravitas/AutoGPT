@@ -8,6 +8,7 @@ import {
   readArtifactText,
 } from "./components/useArtifactContent";
 import { downloadArtifact } from "./downloadArtifact";
+import { fetchArtifactResource } from "./artifactRequest";
 import { classifyArtifactRef } from "./helpers";
 
 export function useArtifactPanel() {
@@ -62,10 +63,10 @@ export function useArtifactPanel() {
     if (!activeArtifact || !canCopy) return;
     // Reuse content already fetched by the preview pane when available —
     // Copy should feel instant, not trigger a second network round-trip.
-    const cached = getCachedArtifactContent(activeArtifact.id);
+    const cached = getCachedArtifactContent(activeArtifact);
     const textPromise = cached
       ? Promise.resolve(cached)
-      : fetch(activeArtifact.sourceUrl).then((res) => {
+      : fetchArtifactResource(activeArtifact).then((res) => {
           if (!res.ok) throw new Error(`Copy failed: ${res.status}`);
           return readArtifactText(res);
         });

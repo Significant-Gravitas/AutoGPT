@@ -1,8 +1,8 @@
 import {
   getGetExpertQueryKey,
   getListExpertsQueryKey,
-  useUpdateExpertBudget,
 } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useUpdateExpertBudget } from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { ExpertBudgetUpdate } from "@/app/api/__generated__/models/expertBudgetUpdate";
 import { toast } from "@/components/molecules/Toast/use-toast";

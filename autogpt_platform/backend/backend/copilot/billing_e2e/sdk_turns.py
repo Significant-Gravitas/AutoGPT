@@ -148,12 +148,15 @@ class SdkTurns:
             # which these tests don't run.
             "first_message_expert_context": AsyncMock(return_value=""),
             "inject_user_context": AsyncMock(return_value=None),
-            "_graphiti_enabled": MagicMock(return_value=False),
             "capture_chat_turn": AsyncMock(),
             "create_copilot_mcp_server": MagicMock(),
             "create_security_hooks": MagicMock(),
             "get_copilot_tool_names": MagicMock(return_value=[]),
             "get_sdk_disallowed_tools": MagicMock(return_value=[]),
+            # Memory is not what this suite checks, and its recall and
+            # ingestion read and write the account's rows in the database;
+            # the baseline harness stubs it too.
+            "_graphiti_enabled": MagicMock(return_value=False),
             # Well above any turn here, so the governor never lands one.
             "resolve_turn_budget": AsyncMock(
                 return_value=TurnBudget(usd=100.0, limiting="task")
