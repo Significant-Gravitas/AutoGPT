@@ -1,6 +1,8 @@
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from prisma.enums import SubscriptionTier
 
 from backend.data import subscription_trial_stripe as fulfillment
 
@@ -49,6 +51,104 @@ async def test_auto_cancellation_records_rejection_reason(
     }
     saved = boundaries.subscriptiontrial.update.await_args.kwargs["data"]
     assert saved["rejectionReason"] == reason
+
+
+@pytest.fixture
+def refuses_prepaid(subscription):
+    subscription["metadata"]["trial_refuses_prepaid"] = "true"
+
+
+@pytest.fixture
+def cancel(subscription):
+    canceled = {**subscription, "status": "canceled"}
+    with patch.object(
+        fulfillment.stripe.Subscription,
+        "cancel_async",
+        AsyncMock(return_value=canceled),
+    ) as cancel:
+        yield cancel
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_running", [False, True])
+@pytest.mark.parametrize("on_customer", [False, True])
+async def test_a_prepaid_card_ends_the_trial(
+    trial,
+    subscription,
+    boundaries,
+    refuses_prepaid,
+    cancel,
+    already_running,
+    on_customer,
+):
+    """At the start, or swapped in later as the trial's or the customer's card."""
+    subscription["default_payment_method"]["card"]["funding"] = "prepaid"
+    customer = {
+        "id": "cus_1",
+        "invoice_settings": {
+            "default_payment_method": subscription["default_payment_method"]
+        },
+    }
+    if on_customer:
+        subscription["default_payment_method"] = None
+    if already_running:
+        now = datetime.now(UTC)
+        trial = trial.model_copy(
+            update={
+                "status": "trialing",
+                "subscription_id": "sub_1",
+                "consumed_at": now,
+                "card_verified_at": now,
+            }
+        )
+    with (
+        patch.object(
+            fulfillment.stripe.Customer,
+            "retrieve_async",
+            AsyncMock(return_value=customer),
+        ),
+        patch.object(fulfillment, "claim_trial_identities", AsyncMock()) as claim,
+    ):
+        result = await fulfillment._reconcile_locked(trial, "sub_1", boundaries)
+    assert result is not None and result[1] == SubscriptionTier.NO_TIER
+    assert cancel.await_args.kwargs["cancellation_details"] == {
+        "comment": "autogpt_trial:prepaid_card"
+    }
+    saved = boundaries.subscriptiontrial.update.await_args.kwargs["data"]
+    assert saved["rejectionReason"] == "prepaid_card"
+    claim.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("funding", ["credit", "debit", "unknown", None])
+async def test_other_cards_keep_the_trial(
+    trial, subscription, boundaries, refuses_prepaid, cancel, funding
+):
+    subscription["default_payment_method"]["card"]["funding"] = funding
+    result = await fulfillment._reconcile_locked(trial, "sub_1", boundaries)
+    assert result is not None and result[1] == SubscriptionTier.TRIAL
+    cancel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_trial_from_before_the_rule_keeps_its_prepaid_card(
+    trial, subscription, boundaries, cancel
+):
+    subscription["default_payment_method"]["card"]["funding"] = "prepaid"
+    result = await fulfillment._reconcile_locked(trial, "sub_1", boundaries)
+    assert result is not None and result[1] == SubscriptionTier.TRIAL
+    cancel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_pending_trial_keeps_access_on_a_prepaid_card(
+    trial, subscription, boundaries, refuses_prepaid, cancel
+):
+    subscription["default_payment_method"]["card"]["funding"] = "prepaid"
+    subscription["cancel_at_period_end"] = True
+    result = await fulfillment._reconcile_locked(trial, "sub_1", boundaries)
+    assert result is not None and result[1] == SubscriptionTier.TRIAL
+    cancel.assert_not_awaited()
 
 
 @pytest.mark.asyncio

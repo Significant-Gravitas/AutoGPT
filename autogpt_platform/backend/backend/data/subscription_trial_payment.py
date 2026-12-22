@@ -13,6 +13,9 @@ from backend.data.subscription_trial_config import AcceptedTrialOffer
 # plan's price with these beside it; the reconcile grants no other price.
 CONVERSION_PRICE_KEY = "trial_conversion_price_id"
 CONVERSION_TIER_KEY = "trial_conversion_tier"
+# On a trial whose Checkout refused prepaid cards. Trials started before that
+# rule carry no mark, so they keep the card they started with.
+REFUSES_PREPAID_KEY = "trial_refuses_prepaid"
 _CHOSEN_TIERS = frozenset(
     {
         SubscriptionTier.BASIC,
@@ -27,6 +30,7 @@ class Card(BaseModel):
     exp_month: int
     exp_year: int
     fingerprint: str | None = None
+    funding: str | None = None
 
 
 class PaymentMethod(BaseModel):
@@ -172,6 +176,19 @@ class SubscriptionSnapshot(SubscriptionPlanTerms):
             and method.card
             and (method.card.exp_year, method.card.exp_month) >= (now.year, now.month)
             and not self.pending_setup_intent
+        )
+
+    def has_refused_prepaid_card(self) -> bool:
+        """Whether the trial is on a prepaid card its Checkout would have refused,
+        such as one swapped in later in the billing portal. A cancel-pending trial
+        is never charged, so its card no longer matters."""
+        method = self.effective_payment_method()
+        return bool(
+            self.metadata.get(REFUSES_PREPAID_KEY) == "true"
+            and not self.cancel_at_period_end
+            and method
+            and method.card
+            and method.card.funding == "prepaid"
         )
 
     def effective_payment_method(self) -> PaymentMethod | None:
