@@ -3,6 +3,7 @@ import { QueryCache, QueryClient } from "@tanstack/react-query";
 import { clearAllDrafts } from "@/features/chat/drafts";
 import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
 import { clearShortcutExperts } from "@/features/shortcuts/shortcutExperts";
+import { endTaskActivities } from "@/features/taskActivity/taskActivity";
 import { resetAnalytics } from "@/lib/analytics/client";
 import { billingKeys } from "@/lib/api/billing";
 import { chatKeys } from "@/lib/api/chat";
@@ -88,6 +89,7 @@ async function clearSession() {
   clearAllDrafts();
   releaseHeldPrompt();
   clearDeliveredNotifications();
+  endTaskActivities();
   resetAnalytics();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), SIGN_OUT_TIMEOUT_MS);

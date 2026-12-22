@@ -44,9 +44,24 @@ interface Args {
   isCached: boolean;
   /** Once the chat's first message has gone out, from Home or from this screen. */
   onFirstSend?: () => void;
+  /** Each time a message goes out from this phone. */
+  onSent?: () => void;
+  /** A reply streamed to its end on this screen. */
+  onReplySeen?: () => void;
+  /** A send started no turn: the server refused it on purpose (a usage limit,
+   * no plan), or it failed and the server never took it. */
+  onNoTurn?: () => void;
 }
 
-export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args) {
+export function useChatThread({
+  sessionID,
+  detail,
+  isCached,
+  onFirstSend,
+  onSent,
+  onReplySeen,
+  onNoTurn,
+}: Args) {
   const [chat] = useState(
     () =>
       new Chat<UIMessage>({
@@ -55,8 +70,9 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
           activeTurnStartedAt: detail.active_stream?.started_at,
         }),
         transport: createChatTransport(sessionID),
-        onFinish: ({ isError }) => {
+        onFinish: ({ isError, isAbort, isDisconnect }) => {
           if (!isError) recoveries.current = 0;
+          if (!isError && !isAbort && !isDisconnect) onReplySeen?.();
           void queryClient.invalidateQueries({ queryKey: chatKeys.sessions });
           // A finished turn can settle something Home lists as waiting.
           void queryClient.invalidateQueries({ queryKey: homeKeys.dashboard });
@@ -72,6 +88,7 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
           if (chatError instanceof SignedOutError) void signOut();
           else if (isRecoverableChatError(chatError))
             void recover().catch(() => undefined);
+          else onNoTurn?.();
         },
       }),
   );
@@ -178,12 +195,16 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
       fresh = await getSession(sessionID); // throws offline: the error line stays
       if (!isMounted.current || isChatBusy()) return;
       // Not taken, or taken but unanswered: keep the message and the error.
+      // No turn runs, so nothing on the server will end what it started.
       const local = messagesInWindow(
         sessionID,
         chat.messages,
         fresh.oldest_sequence,
       );
-      if (!turnLanded(fresh.messages, local, fresh.active_stream)) return;
+      if (!turnLanded(fresh.messages, local, fresh.active_stream)) {
+        onNoTurn?.();
+        return;
+      }
       earlier.showServerMessages(fresh);
       chat.clearError();
     } finally {
@@ -297,6 +318,7 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
     const isFirst =
       !earlier.hasEarlier && !chat.messages.some((message) => message.role === "user");
     void chat.sendMessage({ text, metadata });
+    onSent?.();
     if (isFirst) onFirstSend?.();
     return true;
   }

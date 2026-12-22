@@ -250,6 +250,14 @@ Up to 10 phones can be signed up for push notifications on one account. Signing 
 - **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached".
 - Not configurable.
 
+### Tasks on the iPhone lock screen
+
+Up to 20 tasks at once can follow their chat on an account's iPhone lock screens. A task's step changes reach the lock screen at most once every 5 seconds; its last state always arrives.
+
+- **Counted per:** account. A task leaves the count when it ends, when its chat is deleted, when the phone that started it signs out, or 12 hours after the phone last checked in for it. A task waiting on you keeps its place until one of those happens.
+- **What you see:** a task past the limit stays in the app only, and the phone's request is refused with `400` and "Live activity limit of 20 per user reached".
+- Not configurable.
+
 ## Signing in and account emails
 
 ### Account emails

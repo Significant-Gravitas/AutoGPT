@@ -103,6 +103,7 @@ from backend.integrations.oauth.microsoft_recovery import MicrosoftAuthError
 from backend.integrations.oauth.microsoft_services import (
     is_microsoft_365_copilot_credential,
 )
+from backend.notifications.push.live_activity_feed import LiveActivityFeed
 from backend.util.decorator import error_logged
 from backend.util.exceptions import (
     ExpertNotFoundError,
@@ -1212,9 +1213,15 @@ class CoPilotProcessor:
             # stream_chat_completion_sdk, leaving its stream lock held
             # until GC eventually runs.
             paused_on: set[str] = set()
+            # The iPhone lock screen follows a turn the person started there.
+            activity_feed = LiveActivityFeed.for_turn(
+                entry.user_id, entry.session_id, origin
+            )
             try:
                 async for chunk in published_stream:
                     turn.observe(chunk)
+                    if activity_feed is not None:
+                        activity_feed.observe(chunk)
                     if isinstance(chunk, StreamTurnPaused):
                         _track_paused_part(entry.user_id, chunk, surface, paused_on)
                     if cancel.is_set():
@@ -1239,6 +1246,8 @@ class CoPilotProcessor:
                         last_refresh = current_time
             finally:
                 await published_stream.aclose()
+                if activity_feed is not None:
+                    await activity_feed.aclose()
 
             # Stream loop completed
             if cancel.is_set():

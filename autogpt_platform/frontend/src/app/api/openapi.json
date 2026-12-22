@@ -17829,6 +17829,66 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/push/live-activities": {
+      "delete": {
+        "tags": ["push"],
+        "summary": "Remove a Live Activity",
+        "operationId": "deletePushRemove a live activity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveActivityRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["push"],
+        "summary": "Register a Live Activity",
+        "operationId": "postPushRegister a live activity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LiveActivityRequest" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/push/subscribe": {
       "post": {
         "tags": ["push"],
@@ -33990,6 +34050,57 @@
         "title": "ListSessionsResponse",
         "description": "Response model for listing chat sessions."
       },
+      "LiveActivityRemoveRequest": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[0-9A-Fa-f-]{32,64}$",
+            "title": "Activity Id"
+          }
+        },
+        "type": "object",
+        "required": ["activity_id"],
+        "title": "LiveActivityRemoveRequest"
+      },
+      "LiveActivityRequest": {
+        "properties": {
+          "activity_id": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[0-9A-Fa-f-]{32,64}$",
+            "title": "Activity Id"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "push_token": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 32,
+            "pattern": "^[0-9a-fA-F]+$",
+            "title": "Push Token"
+          },
+          "show_previews": {
+            "type": "boolean",
+            "title": "Show Previews",
+            "default": true
+          },
+          "started_seconds_ago": {
+            "anyOf": [
+              { "type": "number", "maximum": 86400.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Started Seconds Ago"
+          }
+        },
+        "type": "object",
+        "required": ["activity_id", "session_id", "push_token"],
+        "title": "LiveActivityRequest"
+      },
       "LiveStoreSubmission": {
         "properties": {
           "listing_id": { "type": "string", "title": "Listing Id" },
@@ -36796,6 +36907,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Mobile Min Version",
             "description": "Oldest mobile app version still allowed in; an older app asks to be updated (`MOBILE_MIN_APP_VERSION`). Null means no minimum."
+          },
+          "live_activities_enabled": {
+            "type": "boolean",
+            "title": "Live Activities Enabled",
+            "description": "Whether the iPhone app may show running tasks on the lock screen: true once the APNs settings (`APNS_AUTH_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`) are all set.",
+            "default": false
           }
         },
         "type": "object",

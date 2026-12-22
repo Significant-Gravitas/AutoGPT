@@ -1,2 +1,6 @@
 patchedDependencies:
   react-native-drawer-layout@4.2.12: patches/react-native-drawer-layout@4.2.12.patch
+overrides:
+  # @bacons/apple-targets reaches it through an old @expo/plist; 0.8.15 has
+  # the fixes for its advisories.
+  '@xmldom/xmldom@<0.8.15': 0.8.15
