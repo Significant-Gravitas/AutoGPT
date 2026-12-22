@@ -155,6 +155,14 @@ class RoutineUnansweredAsksError(ValueError):
     """
 
 
+class RoutineUnreadableLimitsError(ValueError):
+    """The tool limits saved on the routine no longer parse.
+
+    Running it with no limits is what saving them prevents, and switching it on
+    again only reads the same value, so the way out is a new routine.
+    """
+
+
 class GraphNotFoundError(NotFoundError):
     """The requested Agent Graph was not found, resulting in an error condition"""
 

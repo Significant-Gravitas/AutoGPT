@@ -25,6 +25,7 @@ from backend.util.exceptions import (
     RoutineChangingError,
     RoutineNotFoundError,
     RoutineUnansweredAsksError,
+    RoutineUnreadableLimitsError,
 )
 
 app = fastapi.FastAPI()
@@ -112,8 +113,13 @@ def test_enable_and_disable_return_the_routine_as_it_now_stands(
             400,
             "This routine can't run as it is. Change it in chat.",
         ),
+        (
+            RoutineUnreadableLimitsError("Delete it and set it up again in chat."),
+            400,
+            "Delete it and set it up again in chat.",
+        ),
     ],
-    ids=["someone-elses", "unanswered", "cant-run"],
+    ids=["someone-elses", "unanswered", "cant-run", "unreadable-limits"],
 )
 def test_enable_says_why_it_could_not(
     mocker: pytest_mock.MockerFixture, error: Exception, status: int, detail: str
