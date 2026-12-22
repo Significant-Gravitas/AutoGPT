@@ -44,7 +44,7 @@ async def test_poll_prefers_the_in_flight_record():
 
 
 @pytest.mark.asyncio
-async def test_poll_hides_a_completed_record_after_a_later_user_turn():
+async def test_poll_hides_a_completed_record_after_a_later_delegation():
     done = _task(task_id="old", outcome="completed", result_sequence=4)
     queries = AsyncMock(side_effect=[[done], [object()]])
     with patch(
@@ -53,6 +53,24 @@ async def test_poll_hides_a_completed_record_after_a_later_user_turn():
     ):
         chosen = await _task_for_poll("child-1", "alice")
     assert chosen is None
+    later_sql = queries.await_args_list[1].args[0]
+    assert "from_session_id" in later_sql
+    assert "delegate:%" in later_sql
+
+
+@pytest.mark.asyncio
+async def test_poll_keeps_a_completed_record_after_a_plain_later_message():
+    done = _task(task_id="old", outcome="completed", result_sequence=4)
+    queries = AsyncMock(side_effect=[[done], []])
+    with patch(
+        "backend.copilot.background_child_lookup.db.query_raw_with_schema",
+        queries,
+    ):
+        chosen = await _task_for_poll("child-1", "alice")
+    assert chosen is done
+    later_sql = queries.await_args_list[1].args[0]
+    assert "sequence>$2" in later_sql
+    assert "from_session_id" in later_sql
 
 
 @pytest.mark.asyncio

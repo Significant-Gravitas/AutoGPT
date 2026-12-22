@@ -38,12 +38,23 @@ def _tool_calls_of(raw: Any) -> list[dict[str, Any]]:
     return [call for call in (calls or []) if isinstance(call, dict)]
 
 
-async def _later_turn_after(task: BackgroundTask, session_id: str) -> bool:
-    """True when a user row after this completed task belongs to a later turn."""
+async def _later_delegation_after(task: BackgroundTask, session_id: str) -> bool:
+    """True when a later user row is a new spawn on this reused thread.
+
+    A plain later message, or a clarification drained during the recorded
+    turn, stays out of this check so polling still returns the background
+    answer. A foreground ``delegate_to_expert`` resume stamps
+    ``from_session_id`` and ``tool_call_id`` ``delegate:<parent>``.
+    """
     if task.result_sequence is not None:
         later = await db.query_raw_with_schema(
             """SELECT id FROM {schema_prefix}"ChatMessage"
             WHERE "sessionId"=$1 AND role='user' AND sequence>$2
+              AND (
+                metadata->>'from_session_id' IS NOT NULL
+                OR metadata->>'tool_call_id' LIKE 'delegate:%'
+                OR metadata->>'tool_call_id' LIKE 'sub:%'
+              )
             LIMIT 1""",
             session_id,
             task.result_sequence,
@@ -55,7 +66,13 @@ async def _later_turn_after(task: BackgroundTask, session_id: str) -> bool:
             JOIN {schema_prefix}"ChatMessage" next
               ON next."sessionId"=launch."sessionId"
              AND next.role='user' AND next.sequence>launch.sequence
-            WHERE launch.id=$1 LIMIT 1""",
+            WHERE launch.id=$1
+              AND (
+                next.metadata->>'from_session_id' IS NOT NULL
+                OR next.metadata->>'tool_call_id' LIKE 'delegate:%'
+                OR next.metadata->>'tool_call_id' LIKE 'sub:%'
+              )
+            LIMIT 1""",
             task.child_turn_id,
             model=_MessageId,
         )
@@ -77,9 +94,9 @@ async def _task_for_poll(session_id: str, user_id: str) -> BackgroundTask | None
     if not tasks:
         return None
     latest = tasks[0]
-    # A clarification drained during the background turn sits before the
-    # recorded answer, so it does not hide that result.
-    if await _later_turn_after(latest, session_id):
+    # A later foreground delegation owns the thread; polling then reads that
+    # turn. Other later rows leave the recorded background answer in place.
+    if await _later_delegation_after(latest, session_id):
         return None
     return latest
 
