@@ -41,19 +41,21 @@ def _tool_calls_of(raw: Any) -> list[dict[str, Any]]:
 async def _later_delegation_after(task: BackgroundTask, session_id: str) -> bool:
     """True when a later user row is a new spawn on this reused thread.
 
-    A plain later message, or a clarification drained during the recorded
-    turn, stays out of this check so polling still returns the background
-    answer. A foreground ``delegate_to_expert`` resume stamps
-    ``from_session_id`` and ``tool_call_id`` ``delegate:<parent>``.
+    A plain later message, a session-to-session note, or a clarification
+    drained during the recorded turn stays out of this check so polling
+    still returns the background answer. A later spawn stamps
+    ``tool_call_id`` ``delegate:<parent>``, ``sub:<parent>``, or
+    ``handoff:<parent>``. ``from_session_id`` alone is not a spawn: every
+    session message carries it.
     """
     if task.result_sequence is not None:
         later = await db.query_raw_with_schema(
             """SELECT id FROM {schema_prefix}"ChatMessage"
             WHERE "sessionId"=$1 AND role='user' AND sequence>$2
               AND (
-                metadata->>'from_session_id' IS NOT NULL
-                OR metadata->>'tool_call_id' LIKE 'delegate:%'
+                metadata->>'tool_call_id' LIKE 'delegate:%'
                 OR metadata->>'tool_call_id' LIKE 'sub:%'
+                OR metadata->>'tool_call_id' LIKE 'handoff:%'
               )
             LIMIT 1""",
             session_id,
@@ -68,9 +70,9 @@ async def _later_delegation_after(task: BackgroundTask, session_id: str) -> bool
              AND next.role='user' AND next.sequence>launch.sequence
             WHERE launch.id=$1
               AND (
-                next.metadata->>'from_session_id' IS NOT NULL
-                OR next.metadata->>'tool_call_id' LIKE 'delegate:%'
+                next.metadata->>'tool_call_id' LIKE 'delegate:%'
                 OR next.metadata->>'tool_call_id' LIKE 'sub:%'
+                OR next.metadata->>'tool_call_id' LIKE 'handoff:%'
               )
             LIMIT 1""",
             task.child_turn_id,

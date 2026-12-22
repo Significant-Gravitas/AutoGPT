@@ -54,8 +54,9 @@ async def test_poll_hides_a_completed_record_after_a_later_delegation():
         chosen = await _task_for_poll("child-1", "alice")
     assert chosen is None
     later_sql = queries.await_args_list[1].args[0]
-    assert "from_session_id" in later_sql
+    assert "from_session_id" not in later_sql
     assert "delegate:%" in later_sql
+    assert "handoff:%" in later_sql
 
 
 @pytest.mark.asyncio
@@ -70,7 +71,8 @@ async def test_poll_keeps_a_completed_record_after_a_plain_later_message():
     assert chosen is done
     later_sql = queries.await_args_list[1].args[0]
     assert "sequence>$2" in later_sql
-    assert "from_session_id" in later_sql
+    assert "from_session_id" not in later_sql
+    assert "delegate:%" in later_sql
 
 
 @pytest.mark.asyncio

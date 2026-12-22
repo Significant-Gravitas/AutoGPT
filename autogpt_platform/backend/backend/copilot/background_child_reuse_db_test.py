@@ -125,3 +125,57 @@ async def test_background_delegation_wakes_only_the_launching_chat(world: World)
     )
     assert result.status == "completed"
     assert "The answer is 42." in (result.response or result.message or "")
+
+
+async def test_a_plain_later_message_keeps_the_background_answer(world: World):
+    from backend.copilot.model import ChatMessage, append_and_save_message
+
+    task = await world.launch()
+    await world.finish_parent()
+    await world.finish_child(task)
+    await append_and_save_message(
+        task.child_session_id,
+        ChatMessage(
+            role="user",
+            content="Thanks, one more question.",
+            metadata={"from_session_id": world.parent.session_id},
+        ),
+    )
+    kept = await background_task_db.background_child_result(
+        task.child_session_id, world.user_id
+    )
+    assert kept is not None and kept.outcome == "completed"
+    assert kept.response_text == "The answer is 42."
+
+    await append_and_save_message(
+        task.child_session_id,
+        ChatMessage(
+            role="user",
+            content="Do the next task.",
+            metadata={
+                "from_session_id": world.parent.session_id,
+                "tool_call_id": f"delegate:{world.parent.session_id}",
+            },
+        ),
+    )
+    hidden = await background_task_db.background_child_result(
+        task.child_session_id, world.user_id
+    )
+    assert hidden is None
+
+    second = await world.launch(call_id="second")
+    await world.finish_child(second)
+    await append_and_save_message(
+        second.child_session_id,
+        ChatMessage(
+            role="user",
+            content="Continue the subtask.",
+            metadata={"tool_call_id": f"sub:{world.parent.session_id}"},
+        ),
+    )
+    assert (
+        await background_task_db.background_child_result(
+            second.child_session_id, world.user_id
+        )
+        is None
+    )
