@@ -257,24 +257,51 @@ def _cached(cache: ProbeResult | None, now: float) -> ProbeResult | None:
     return None
 
 
+def _reusable_probe(
+    cache: ProbeResult | None, *, arrived: float, force: bool
+) -> ProbeResult | None:
+    """A cached probe this caller can use.
+
+    Refresh skips a result written before the caller arrived, and reuses one
+    written by a probe that was already running when the caller arrived.
+    """
+    if cache is None:
+        return None
+    if force:
+        return cache if cache.checked_at >= arrived else None
+    return _cached(cache, monotonic())
+
+
+def _probe_timed_out(message: str) -> ProbeResult:
+    return ProbeResult("unreachable", message, monotonic())
+
+
 async def probe_embedder(*, force: bool = False) -> ProbeResult:
     """Embed a few words with the configured embedder, to see that it works.
 
     Costs one tiny embedding request; the result is reused for a minute.
-    Concurrent callers share one in-flight request. ``force`` skips the
-    cached result so an explicit refresh rechecks. Never raises.
+    Concurrent callers share one in-flight request. ``force`` skips a cached
+    result written before this call, and reuses a probe already running.
+    The eight-second budget includes time spent waiting for that probe.
+    Never raises.
     """
     global _probe_cache
-    if not force:
-        cached = _cached(_probe_cache, monotonic())
+    arrived = monotonic()
+    deadline = arrived + _PROBE_TIMEOUT_SECONDS
+    cached = _reusable_probe(_probe_cache, arrived=arrived, force=force)
+    if cached is not None:
+        return cached
+    async with _embedder_lock():
+        cached = _reusable_probe(_probe_cache, arrived=arrived, force=force)
         if cached is not None:
             return cached
-    async with _embedder_lock():
-        if not force:
-            cached = _cached(_probe_cache, monotonic())
-            if cached is not None:
-                return cached
-        result = await _run_embedder_probe(monotonic())
+        if _remaining(deadline) <= 0:
+            return _probe_timed_out(
+                "The embeddings service did not answer a test request "
+                "(TimeoutError)."
+            )
+        result = await _run_embedder_probe(monotonic(), deadline)
+        result.checked_at = monotonic()
         _probe_cache = result
         return result
 
@@ -283,30 +310,37 @@ async def probe_llm(*, force: bool = False) -> ProbeResult:
     """Ask the extraction model for one token, to see that the key works.
 
     Costs one tiny completion; the result is reused for a minute.
-    Concurrent callers share one in-flight request. ``force`` skips the
-    cached result so an explicit refresh rechecks. Never raises.
+    Concurrent callers share one in-flight request. ``force`` skips a cached
+    result written before this call, and reuses a probe already running.
+    The eight-second budget includes time spent waiting for that probe.
+    Never raises.
     """
     global _llm_probe_cache
-    if not force:
-        cached = _cached(_llm_probe_cache, monotonic())
+    arrived = monotonic()
+    deadline = arrived + _PROBE_TIMEOUT_SECONDS
+    cached = _reusable_probe(_llm_probe_cache, arrived=arrived, force=force)
+    if cached is not None:
+        return cached
+    async with _llm_lock():
+        cached = _reusable_probe(_llm_probe_cache, arrived=arrived, force=force)
         if cached is not None:
             return cached
-    async with _llm_lock():
-        if not force:
-            cached = _cached(_llm_probe_cache, monotonic())
-            if cached is not None:
-                return cached
-        result = await _run_llm_probe(monotonic())
+        if _remaining(deadline) <= 0:
+            return _probe_timed_out(
+                "The extraction service did not answer a test request "
+                "(TimeoutError)."
+            )
+        result = await _run_llm_probe(monotonic(), deadline)
+        result.checked_at = monotonic()
         _llm_probe_cache = result
         return result
 
 
-async def _run_embedder_probe(now: float) -> ProbeResult:
+async def _run_embedder_probe(now: float, deadline: float) -> ProbeResult:
     problem = embedder_setup_problem()
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
     client: openai.AsyncOpenAI | None = None
-    deadline = monotonic() + _PROBE_TIMEOUT_SECONDS
     try:
         # Built inside the handler: a malformed base URL raises here.
         client = openai.AsyncOpenAI(
@@ -337,12 +371,11 @@ async def _run_embedder_probe(now: float) -> ProbeResult:
             await _close_before(client.close, deadline)
 
 
-async def _run_llm_probe(now: float) -> ProbeResult:
+async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
     problem = llm_setup_problem()
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
     client: openai.AsyncOpenAI | None = None
-    deadline = monotonic() + _PROBE_TIMEOUT_SECONDS
     try:
         client = openai.AsyncOpenAI(
             api_key=graphiti_config.resolve_llm_api_key() or "not-needed",

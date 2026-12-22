@@ -305,6 +305,34 @@ class TestProbeEmbedder:
         assert results[0] is results[1]
         create.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_overlapping_refreshes_share_one_request(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_create(**_kwargs):
+            started.set()
+            await release.wait()
+            return object()
+
+        create = AsyncMock(return_value=object())
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            await health.probe_embedder()
+            create.side_effect = slow_create
+            first = asyncio.create_task(health.probe_embedder(force=True))
+            await started.wait()
+            second = asyncio.create_task(health.probe_embedder(force=True))
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.gather(first, second)
+        assert results[0] is results[1]
+        assert create.await_count == 2
+
 
 class TestProbeLlm:
     @pytest.mark.asyncio
@@ -375,6 +403,34 @@ class TestProbeLlm:
         assert results[0] is results[1]
         create.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_overlapping_extraction_refreshes_share_one_request(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_create(**_kwargs):
+            started.set()
+            await release.wait()
+            return object()
+
+        create = AsyncMock(return_value=object())
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            await health.probe_llm()
+            create.side_effect = slow_create
+            first = asyncio.create_task(health.probe_llm(force=True))
+            await started.wait()
+            second = asyncio.create_task(health.probe_llm(force=True))
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.gather(first, second)
+        assert results[0] is results[1]
+        assert create.await_count == 2
+
 
 class TestUserFailureMessage:
     def test_setup_problem_hides_setting_names(self):
@@ -428,9 +484,21 @@ class TestProbeDatabase:
             await asyncio.Event().wait()
 
         client.list_graphs = hang_list
+        seen: list[float] = []
+        real_wait_for = asyncio.wait_for
+
+        async def record_wait_for(awaitable, timeout=None):
+            seen.append(timeout)
+            if timeout is not None and timeout <= 0.02:
+                if asyncio.iscoroutine(awaitable):
+                    awaitable.close()
+                raise TimeoutError
+            return await real_wait_for(awaitable, timeout=timeout)
+
         with (
             patch.object(health, "_PROBE_TIMEOUT_SECONDS", 0.1),
             patch.object(health, "monotonic", side_effect=lambda: clock["now"]),
+            patch.object(health.asyncio, "wait_for", record_wait_for),
             patch(
                 "backend.copilot.graphiti.falkordb_connect.build_off_loop",
                 finished_build,
@@ -439,6 +507,9 @@ class TestProbeDatabase:
             message = await health.probe_database()
         assert message is not None
         assert "TimeoutError" in message
+        assert any(
+            timeout is not None and abs(timeout - 0.02) < 1e-9 for timeout in seen
+        )
         client.aclose.assert_awaited()
 
     @pytest.mark.asyncio

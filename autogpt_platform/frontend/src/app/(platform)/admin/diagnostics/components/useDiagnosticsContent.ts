@@ -1,9 +1,11 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   useGetV2GetExecutionDiagnostics,
   useGetV2GetAgentDiagnostics,
   useGetV2GetScheduleDiagnostics,
   useGetV2GetMemoryHealth,
+  getGetV2GetMemoryHealthQueryKey,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ExecutionDiagnosticsResponse } from "@/app/api/__generated__/models/executionDiagnosticsResponse";
 import type { AgentDiagnosticsResponse } from "@/app/api/__generated__/models/agentDiagnosticsResponse";
@@ -11,6 +13,7 @@ import type { MemoryHealthResponse } from "@/app/api/__generated__/models/memory
 import type { ScheduleHealthMetrics } from "@/app/api/__generated__/models/scheduleHealthMetrics";
 
 export function useDiagnosticsContent() {
+  const queryClient = useQueryClient();
   const [memoryRefresh, setMemoryRefresh] = useState(false);
   const {
     data: executionResponse,
@@ -67,6 +70,9 @@ export function useDiagnosticsContent() {
     if (memoryRefresh) {
       refetchMemory();
     } else {
+      void queryClient.invalidateQueries({
+        queryKey: getGetV2GetMemoryHealthQueryKey({ refresh: true }),
+      });
       setMemoryRefresh(true);
     }
     refetchExecutions();
