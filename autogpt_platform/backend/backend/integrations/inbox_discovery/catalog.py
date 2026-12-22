@@ -179,6 +179,13 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
         mcp_name="mcp_apollo_io",
     ),
     SupportedToolEntry(
+        slug="asana",
+        display_name="Asana",
+        domains=("asana.com",),
+        category="project_management",
+        native_provider="asana",
+    ),
+    SupportedToolEntry(
         slug="todoist",
         display_name="Todoist",
         domains=("todoist.com",),
@@ -681,7 +688,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("vanta", "Vanta", ("vanta.com",), "security"),
     UnsupportedToolEntry("drata", "Drata", ("drata.com",), "security"),
     # Project Management & Docs
-    UnsupportedToolEntry("asana", "Asana", ("asana.com",), "project_management"),
     UnsupportedToolEntry("clickup", "ClickUp", ("clickup.com",), "project_management"),
     UnsupportedToolEntry(
         "basecamp", "Basecamp", ("basecamp.com",), "project_management"

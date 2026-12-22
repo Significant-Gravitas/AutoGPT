@@ -21,7 +21,13 @@ async def test_only_a_runs_unfinished_live_children_are_listed(server):
                 data={"id": user, "email": f"child-ids-{user}@example.com"}
             )
             await prisma.models.AgentGraph.prisma().create(
-                data={"id": graph, "version": 1, "name": "child-ids", "userId": user}
+                data={
+                    "organizationId": "org-test",
+                    "id": graph,
+                    "version": 1,
+                    "name": "child-ids",
+                    "userId": user,
+                }
             )
         parent = await _run(user_id, graph_id, ExecutionStatus.RUNNING)
         other_parent = await _run(user_id, graph_id, ExecutionStatus.RUNNING)
@@ -73,6 +79,7 @@ async def _run(
 ) -> str:
     run = await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
             "userId": user_id,

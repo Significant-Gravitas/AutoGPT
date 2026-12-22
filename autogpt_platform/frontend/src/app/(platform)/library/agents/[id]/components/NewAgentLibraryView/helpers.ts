@@ -1,3 +1,4 @@
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import {
   getGetV2ListPresetsQueryKey,
   type getV2ListPresetsResponse,
@@ -78,8 +79,14 @@ export function isWebhookPreset(preset: LibraryAgentPreset): boolean {
 export async function refetchPresets(args: {
   queryClient: QueryClient;
   graphID: string;
+  organizationId: string | null;
+  teamId: string | null;
 }) {
-  const queryKey = getGetV2ListPresetsQueryKey({ graph_id: args.graphID });
+  const queryKey = getTeamScopedQueryKey(
+    getGetV2ListPresetsQueryKey({ graph_id: args.graphID }),
+    args.organizationId,
+    args.teamId,
+  );
   await args.queryClient.refetchQueries({ queryKey });
   return args.queryClient
     .getQueriesData<InfiniteData<getV2ListPresetsResponse>>({ queryKey })
@@ -95,10 +102,14 @@ export async function refetchPresets(args: {
 export async function refetchSchedulesAfterDelete(args: {
   queryClient: QueryClient;
   graphID: string;
+  organizationId: string | null;
+  teamId: string | null;
   deletedScheduleID: string;
 }) {
-  const queryKey = getGetV1ListExecutionSchedulesForAGraphQueryKey(
-    args.graphID,
+  const queryKey = getTeamScopedQueryKey(
+    getGetV1ListExecutionSchedulesForAGraphQueryKey(args.graphID),
+    args.organizationId,
+    args.teamId,
   );
   await args.queryClient.refetchQueries({ queryKey });
   const list =

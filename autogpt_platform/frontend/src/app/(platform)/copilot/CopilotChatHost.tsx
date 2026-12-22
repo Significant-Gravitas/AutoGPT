@@ -8,6 +8,9 @@ import { ProviderLimitDialog } from "./components/ProviderLimitDialog/ProviderLi
 import { RateLimitGate } from "./components/RateLimitResetDialog/RateLimitGate";
 import { RecordWorkflow } from "./components/RecordWorkflow/RecordWorkflow";
 import { useCopilotPage, useCopilotRuntimePage } from "./useCopilotPage";
+import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
+import { ConversationOrganization } from "./components/ConversationOrganization/ConversationOrganization";
+import { CopilotTenantScopeProvider } from "./CopilotTenantScopeContext";
 import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
@@ -82,6 +85,8 @@ function ChatHostView({
   const isRecordingEnabled = useGetFlag(Flag.WORKFLOW_RECORDING);
   const {
     sessionId,
+    sessionOrganizationId,
+    sessionTeamId,
     messages,
     status,
     error,
@@ -125,6 +130,10 @@ function ChatHostView({
     isResolvingExpertIdentity,
     isAdoptingExpertSession,
     isKickoffStarting,
+    createTeamId,
+    setCreateTeamId,
+    isTeamContextReady,
+    canSelectCreateTeam,
     followBackendTurn,
   } = page;
   const isLocalSession =
@@ -135,7 +144,18 @@ function ChatHostView({
   }
 
   return (
-    <>
+    <CopilotTenantScopeProvider
+      organizationId={sessionOrganizationId}
+      teamId={sessionTeamId}
+    >
+      {/* The chat's own organization's plan, as its composer reads it. Under
+          the page's other notices, or in their place, clearing the floating
+          controls, while there are none. */}
+      <OrgPlanBanner
+        organizationId={sessionOrganizationId}
+        className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
+      />
+      <ConversationOrganization organizationId={sessionOrganizationId} />
       {isLocalSession ? (
         <>
           <div className="flex flex-wrap items-center gap-2 px-4 pt-1.5">
@@ -176,6 +196,8 @@ function ChatHostView({
             status={status}
             error={error}
             sessionId={sessionId}
+            sessionOrganizationId={sessionOrganizationId}
+            sessionTeamId={sessionTeamId}
             sessionChatStatus={sessionChatStatus}
             sessionSentFrom={sessionSentFrom}
             sessionAutopilotMode={sessionAutopilotMode}
@@ -209,6 +231,10 @@ function ChatHostView({
             isResolvingExpertIdentity={isResolvingExpertIdentity}
             isAdoptingExpertSession={isAdoptingExpertSession}
             isKickoffStarting={isKickoffStarting}
+            createTeamId={createTeamId}
+            onCreateTeamChange={setCreateTeamId}
+            isTeamContextReady={isTeamContextReady}
+            canSelectCreateTeam={canSelectCreateTeam}
             onBackendTurn={followBackendTurn}
             floatingControls={floatingControls}
             isLocalSession={isLocalSession}
@@ -228,6 +254,6 @@ function ChatHostView({
         sessionId={sessionId}
         onDismiss={dismissProviderLimit}
       />
-    </>
+    </CopilotTenantScopeProvider>
   );
 }

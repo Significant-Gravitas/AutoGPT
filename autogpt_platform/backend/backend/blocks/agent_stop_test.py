@@ -5,17 +5,19 @@ executor runs a block: the test's own database connection belongs to the
 test's thread (`backend.data.db._ThreadBoundPrisma`), so there every read
 goes to the database manager.
 
-A stop sends the run's own cancel first: nothing about the run's children, not
-even a failure to look them up, holds it up. It is tried again only when the
-broker refused that cancel, which is safe to publish again. The database
-manager's client sends each of its calls again as far as that is any use
-(`backend.util.service`); a retry around the stop for any error would send
+A stop reads the run as its user sees it, then sends the run's own cancel:
+nothing about the run's children, not even a failure to look them up, holds
+it up. A run the user can't see gets no cancel. The stop is tried again only
+when the broker refused that cancel, which is safe to publish again. The
+database manager's client sends each of its calls again as far as that is any
+use (`backend.util.service`); a retry around the stop for any error would send
 every one of them, and the run's cancel, that many times more. A stop that
 fails raises its failure to the block's caller."""
 
 import asyncio
 import logging
 import re
+import threading
 from datetime import timedelta
 from typing import Any
 from uuid import uuid4
@@ -32,6 +34,7 @@ from backend.blocks.test.agent_stop_e2e_test_support import (
 from backend.data import db
 from backend.data.execution import ExecutionStatus, get_graph_execution_meta
 from backend.data.rabbitmq import SyncRabbitMQ, declare_broadcast_queue
+from backend.executor import utils as execution_utils
 from backend.executor.utils import (
     GRAPH_EXECUTION_CANCEL_EXCHANGE,
     create_execution_queue_config,
@@ -47,10 +50,10 @@ _CHILD_LOOKUP = '%"parentGraphExecutionId" = $1%'
 
 
 async def test_a_stop_that_fails_is_tried_once_and_raises_its_failure(server):
-    """The stop of a run the database doesn't have: the run's cancel goes
-    out once, the stop makes each of its reads once, and each is answered,
-    and the stop raises `NotFoundError` to the block's caller. A read whose
-    answer was lost is sent again by the client, as any call is: the
+    """The stop of a run the database doesn't have: reading the run as its
+    user sees it finds none, so no cancel goes out; the stop makes its read
+    once, answered, and raises `NotFoundError` to the block's caller. A read
+    whose answer was lost is sent again by the client, as any call is: the
     database manager may still be starting, its connections refused. Tried
     again around its calls, a stop made every one of them five times."""
     run_id = f"gone-{uuid4()}"
@@ -81,7 +84,7 @@ async def test_a_stop_that_fails_is_tried_once_and_raises_its_failure(server):
         "each call": calls,
     } == {
         "the stop raised": "NotFoundError",
-        "its cancel went out": 1,
+        "its cancel went out": 0,
         "it reached the database manager": True,
         "each call": {
             method: {"made": 1, "answered": 1, "ended otherwise": 0} for method in calls
@@ -146,15 +149,23 @@ async def test_a_stop_whose_cancel_the_broker_refuses_is_tried_again_once_it_tak
 
 
 async def test_a_stop_cancels_its_run_before_it_looks_up_the_runs_children(
-    server: SpinTestServer, caplog: pytest.LogCaptureFixture
+    server: SpinTestServer,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     """The stop of a run no executor has started, whose child runs can't be
     looked up: the lookup waits on a lock of the runs' table the test holds,
     and the test then cancels it in the database, which fails it as a
     statement timeout does (SQLSTATE 57014). The run's own cancel went out
     while the lookup still waited, the lookup's failure is reported, not
-    raised, and the run is stopped."""
+    raised, and the run is stopped.
+
+    The stop first reads the run as its user sees it, from the same table, so
+    the test takes the table only once the stop's cancel has gone out, before
+    the stop goes on (`_held_after_its_publish`). A stop that looked up the
+    children first would have looked them up before the table was taken."""
     user_id, run_id = await a_run_no_executor_started(server)
+    published, held = _held_after_its_publish(monkeypatch)
     listener = SyncRabbitMQ(create_execution_queue_config())
     listener.connect()
     stop: asyncio.Task[Any] | None = None
@@ -163,15 +174,19 @@ async def test_a_stop_cancels_its_run_before_it_looks_up_the_runs_children(
             listener.get_channel(), GRAPH_EXECUTION_CANCEL_EXCHANGE, "stop-test-lookup"
         )
         with caplog.at_level(logging.WARNING, logger=_EXECUTION_UTILS_LOGGER):
+            stop = asyncio.create_task(
+                on_a_worker_thread(lambda: stopped(run_id, user_id))
+            )
+            assert await asyncio.to_thread(
+                published.wait, HANG_SECONDS
+            ), "the stop's cancel never went out"
             async with db.transaction(timeout=timedelta(seconds=HANG_SECONDS)) as tx:
                 await db.execute_raw_with_schema(
                     'LOCK TABLE {schema_prefix}"AgentGraphExecution" '
                     "IN ACCESS EXCLUSIVE MODE",
                     client=tx,
                 )
-                stop = asyncio.create_task(
-                    on_a_worker_thread(lambda: stopped(run_id, user_id))
-                )
+                held.set()
                 await until(_child_lookup_waiting, "the child lookup on the lock")
                 cancelled_while_looking = await cancels_for(listener, cancels, run_id)
                 await db.query_raw_with_schema(
@@ -183,6 +198,7 @@ async def test_a_stop_cancels_its_run_before_it_looks_up_the_runs_children(
             failure = await stop
         run = await get_graph_execution_meta(user_id, run_id)
     finally:
+        held.set()
         if stop is not None:
             stop.cancel()
             await asyncio.gather(stop, return_exceptions=True)
@@ -216,6 +232,26 @@ async def _child_lookup_waiting() -> bool:
         _CHILD_LOOKUP,
     )
     return rows[0]["waiting"] == 1
+
+
+def _held_after_its_publish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[threading.Event, threading.Event]:
+    """Each run's cancel the stop publishes, published as ever, then held
+    until the test lets it go: *published* is set once a cancel has gone
+    out, and the stop goes on once *held* is set. The stop runs on a thread
+    of its own (`on_a_worker_thread`), hence threading's events."""
+    published = threading.Event()
+    held = threading.Event()
+    publish = execution_utils._publish_cancel
+
+    async def published_then_held(queue_client: Any, graph_exec_id: str) -> None:
+        await publish(queue_client, graph_exec_id)
+        published.set()
+        await asyncio.to_thread(held.wait, HANG_SECONDS)
+
+    monkeypatch.setattr(execution_utils, "_publish_cancel", published_then_held)
+    return published, held
 
 
 def _stop_retries(records: list[logging.LogRecord]) -> list[str]:

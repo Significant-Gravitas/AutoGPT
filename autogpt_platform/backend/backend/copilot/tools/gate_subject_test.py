@@ -8,7 +8,7 @@ import json
 import os
 import shlex
 import subprocess
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -34,6 +34,7 @@ from backend.blocks.http import SendWebRequestBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.search import GetWikipediaSummaryBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
+from backend.blocks.zendesk.tickets import ZendeskUpdateTicketBlock
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import RUN_FILES_KEY, RUNS_KEY, chat_rules, held
 from backend.copilot.gate.chat_rules import RuleHit
@@ -79,6 +80,12 @@ _EMAIL = {
     "body": "hi",
     "config": {"smtp_server": "smtp.example.com", "smtp_port": 587},
 }
+
+
+@asynccontextmanager
+async def _no_integration_env(*_args, **_kwargs):
+    """No connected account's token is leased into the command."""
+    yield {}
 
 
 def _session(mode: AutopilotMode = "auto") -> ChatSession:
@@ -750,8 +757,36 @@ def test_the_outward_node_names_an_external_workflow(send_first):
         (SQLQueryBlock(), {}, (), BlockEffect.READ),
         (SQLQueryBlock(), {"read_only": False}, (), BlockEffect.EXTERNAL),
         (SQLQueryBlock(), {"read_only": True}, ("read_only",), None),
+        (ZendeskUpdateTicketBlock(), {}, (), BlockEffect.EXTERNAL_JUDGED),
+        (
+            ZendeskUpdateTicketBlock(),
+            {"status": "pending", "priority": "high"},
+            (),
+            BlockEffect.EXTERNAL_JUDGED,
+        ),
+        (ZendeskUpdateTicketBlock(), {"status": "solved"}, (), BlockEffect.EXTERNAL),
+        (
+            ZendeskUpdateTicketBlock(),
+            {"status": "pending"},
+            ("status",),
+            BlockEffect.EXTERNAL,
+        ),
+        # Not text, so it can't be read as harmless: it asks.
+        (ZendeskUpdateTicketBlock(), {"status": ["solved"]}, (), BlockEffect.EXTERNAL),
     ],
-    ids=["no method", "POST", "HEAD", "SQL default", "SQL write", "SQL linked"],
+    ids=[
+        "no method",
+        "POST",
+        "HEAD",
+        "SQL default",
+        "SQL write",
+        "SQL linked",
+        "Zendesk triage",
+        "Zendesk pending",
+        "Zendesk solve",
+        "Zendesk linked status",
+        "Zendesk status not text",
+    ],
 )
 def test_input_decided_blocks_follow_their_input(block, inputs, linked, effect):
     assert block_effect(block, inputs, linked) is effect
@@ -1181,7 +1216,7 @@ async def test_a_heredoc_write_is_judged_by_neither_gate_as_the_models_words(
         patch(f"{_GATE}.reads.judge_content", judge),
         patch(f"{_GATE}.supervise", asks),
         patch(f"{_BASH}.selected_credentials", AsyncMock(return_value={})),
-        patch(f"{_BASH}.get_integration_env_vars", AsyncMock(return_value={})),
+        patch(f"{_BASH}.leased_integration_env_vars", _no_integration_env),
         patch(f"{_BASH}.get_github_user_git_identity", AsyncMock(return_value=None)),
     ):
         result = await BashExecTool().execute(

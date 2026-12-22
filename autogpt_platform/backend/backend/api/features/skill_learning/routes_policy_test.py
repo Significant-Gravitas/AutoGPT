@@ -14,10 +14,18 @@ def test_policy_requires_a_head_owned_by_the_requested_scope(
     store, test_user_id, scope, collision
 ):
     if collision == "foreign-account":
-        routes_test.run(store.ensure_head("another-user", scope, "checks"))
+        routes_test.run(
+            store.ensure_head(
+                "another-user", scope, "checks", organization_id=routes_test.ORG
+            )
+        )
     elif collision == "other-scope":
         other_scope = None if scope else routes_test.EXPERT
-        routes_test.run(store.ensure_head(test_user_id, other_scope, "checks"))
+        routes_test.run(
+            store.ensure_head(
+                test_user_id, other_scope, "checks", organization_id=routes_test.ORG
+            )
+        )
     before = dict(store.heads)
     response = routes_test.client.post(
         "/skill-learning/skills/checks/policy",
@@ -35,7 +43,11 @@ def test_policy_can_update_an_owned_head_before_its_first_publication(
 ):
     invalidate = AsyncMock()
     monkeypatch.setattr(routes, "invalidate_skills_index_cache", invalidate)
-    head = routes_test.run(store.ensure_head(test_user_id, scope, "checks"))
+    head = routes_test.run(
+        store.ensure_head(
+            test_user_id, scope, "checks", organization_id=routes_test.ORG
+        )
+    )
     assert head.current_version_id is None
     response = routes_test.client.post(
         "/skill-learning/skills/CHECKS/policy",
@@ -51,7 +63,9 @@ def test_policy_can_update_an_owned_head_before_its_first_publication(
     assert len(store.heads) == 1
     updated = routes_test.run(store.get_head(test_user_id, head.owner_key, "checks"))
     assert updated.id == head.id and updated.current_version_id is None
-    invalidate.assert_awaited_once_with(test_user_id, scope)
+    invalidate.assert_awaited_once_with(
+        test_user_id, scope, organization_id=routes_test.ORG
+    )
 
 
 def test_policy_refuses_an_expert_outside_the_callers_scope(store, monkeypatch):
