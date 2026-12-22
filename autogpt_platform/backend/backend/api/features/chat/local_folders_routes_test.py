@@ -373,6 +373,45 @@ async def test_the_first_folder_cannot_be_removed(world: _World):
 
 
 @pytest.mark.asyncio
+async def test_a_delayed_delete_does_not_remove_a_replacement_folder(world: _World):
+    session = await world.create("dir-2")
+    row = world.rows[session.session_id]
+    original = row.metadata.local_folders[0]
+    reads = {"n": 0}
+
+    async def owned(session_id, user_id):
+        if session_id != row.session_id or user_id != row.user_id:
+            raise HTTPException(status_code=404, detail="Session not found")
+        reads["n"] += 1
+        if reads["n"] == 1:
+            return row
+        replacement = row.model_copy(deep=True)
+        replacement.metadata.local_folders = [
+            original.model_copy(
+                update={
+                    "allowed_root": "/work/three",
+                    "root_grant": "grant-for-replacement",
+                }
+            )
+        ]
+        return replacement
+
+    previous = chat_routes._validate_and_get_writable_session
+    chat_routes._validate_and_get_writable_session = owned
+    detached_before = list(world.detached)
+    try:
+        with pytest.raises(HTTPException) as refused:
+            await chat_routes.remove_local_folder(session.session_id, "f1", "user-1")
+    finally:
+        chat_routes._validate_and_get_writable_session = previous
+
+    assert refused.value.status_code == 404
+    stored = world.rows[session.session_id].metadata.local_folders
+    assert stored[0].allowed_root == "/work/two"
+    assert world.detached == detached_before
+
+
+@pytest.mark.asyncio
 async def test_removing_a_folder_that_is_not_there_is_a_404(world: _World):
     session = await world.create()
 

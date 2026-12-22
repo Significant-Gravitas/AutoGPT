@@ -34,6 +34,13 @@ def test_a_removed_folder_drops_out_of_the_notice():
     assert "(no additional folders)" in notice
 
 
+def test_returning_to_the_first_message_list_sends_a_restoring_notice():
+    first = _first_message("/work/f2")
+    assert build_folder_update_notice(first, ["/work/f2"], ["/work/f2"]) == ""
+    notice = build_folder_update_notice(first, ["/work/f2"], [])
+    assert "additional_folder: /work/f2" in notice
+
+
 def test_a_folder_name_with_markup_is_escaped_and_compared_unescaped():
     root = "/work/<a&b>"
     assert build_folder_update_notice(_first_message(root), [root]) == ""

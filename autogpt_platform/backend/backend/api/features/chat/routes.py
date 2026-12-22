@@ -1350,7 +1350,7 @@ async def list_sessions(
     pinned: bool | None = Query(
         default=None,
         description=(
-            "Only pinned (true) or only unpinned (false) chats; both when " "left out."
+            "Only pinned (true) or only unpinned (false) chats; both when left out."
         ),
     ),
 ) -> ListSessionsResponse:
@@ -2173,12 +2173,35 @@ async def remove_local_folder(
             status_code=409, detail="The first folder of a conversation stays"
         )
 
+    expected = next(
+        (f for f in session.metadata.local_folders if f.folder_id == folder_id),
+        None,
+    )
+    if expected is None:
+        raise HTTPException(status_code=404, detail="Folder not found")
+
+    def same_grant(folder: LocalFolderGrant) -> bool:
+        return (
+            folder.folder_id == expected.folder_id
+            and folder.allowed_root == expected.allowed_root
+            and folder.root_fingerprint == expected.root_fingerprint
+            and folder.root_grant == expected.root_grant
+        )
+
     def remove(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
-        if not any(f.folder_id == folder_id for f in current):
+        held = next((f for f in current if f.folder_id == folder_id), None)
+        if held is None or not same_grant(held):
             raise _FolderChangeRefused("Folder not found")
         return [f for f in current if f.folder_id != folder_id]
 
-    if not any(f.folder_id == folder_id for f in session.metadata.local_folders):
+    # Re-read before cleanup: a delayed DELETE must not detach a replacement
+    # that reused this id after the original grant was removed.
+    latest = await _validate_and_get_writable_session(session_id, user_id)
+    held = next(
+        (f for f in latest.metadata.local_folders if f.folder_id == folder_id),
+        None,
+    )
+    if held is None or not same_grant(held):
         raise HTTPException(status_code=404, detail="Folder not found")
 
     # The computer's session and the relay channel are released first, while
@@ -2291,7 +2314,7 @@ async def delete_session(
                 session_id[:12],
                 exc_info=True,
             )
-        for folder in local_folders(session_id, session_metadata.metadata):
+        for folder in local_folders(session_id, session.metadata):
             if presence is not None:
                 await _best_effort_detach_local_session(presence, folder.session_id)
             await _best_effort_close_folder_channel(folder.session_id)

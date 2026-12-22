@@ -231,6 +231,9 @@ class ChatSessionMetadata(BaseModel):
     # written on its own key and never round-tripped from a turn's copy. An
     # empty list is a chat with one folder, as every chat before this field.
     local_folders: list[LocalFolderGrant] = Field(default_factory=list)
+    # Extra-folder roots last named in a ``<folder_update>`` notice. None means
+    # no notice has been sent, so the first-message list is the comparison.
+    folder_notice_roots: list[str] | None = None
 
     # Builder-panel binding: when set, the session is locked to the given
     # graph.  ``edit_agent`` / ``run_agent`` default their ``agent_id`` to
@@ -1289,8 +1292,7 @@ async def may_read_chat(
         ):
             return True
     logger.warning(
-        f"Session {session.session_id} user id mismatch: "
-        f"{session.user_id} != {user_id}"
+        f"Session {session.session_id} user id mismatch: {session.user_id} != {user_id}"
     )
     return False
 
@@ -2710,6 +2712,23 @@ async def update_session_local_folders(
         return folders
 
 
+async def record_folder_notice_roots(
+    session_id: str, user_id: str, roots: list[str]
+) -> None:
+    """Store the extra-folder roots a folder-update notice just named."""
+    await chat_db().update_chat_session_folder_notice_roots(session_id, user_id, roots)
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.folder_notice_roots = list(roots)
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache folder-notice update failed for session {session_id}: {e}"
+        )
+        await invalidate_session_cache(session_id)
+
+
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
     """``session`` with the database's approval mode and interview stage,
     ending and first task, the metadata written outside a turn's own copy, or
@@ -2726,6 +2745,7 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
         "local_folders": stored.metadata.local_folders,
+        "folder_notice_roots": stored.metadata.folder_notice_roots,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,
         "onboarding_interview_first_task": (

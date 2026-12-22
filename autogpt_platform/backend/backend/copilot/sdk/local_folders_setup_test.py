@@ -209,6 +209,40 @@ async def test_the_end_of_a_turn_detaches_the_first_folder_and_each_attached_one
 
 
 @pytest.mark.asyncio
+async def test_a_failed_folder_detach_still_attempts_the_rest():
+    session = _session("f1", "f2")
+    shim = _shim("/work/one")
+    shim.add_folder_shim("f1", _shim("/work/f1"))
+    shim.add_folder_shim("f2", _shim("/work/f2"))
+    config = MagicMock(local_pc_executor_oauth_client_id="autogpt-local-executor")
+
+    async def detach(_presence, session_id):
+        if session_id == CHAT:
+            raise TimeoutError("primary detach timed out")
+
+    with (
+        patch(
+            "backend.copilot.sdk.service.get_machine_presence",
+            new_callable=AsyncMock,
+            return_value=object(),
+        ),
+        patch(
+            "backend.copilot.sdk.service.detach_machine_session",
+            new_callable=AsyncMock,
+            side_effect=detach,
+        ) as detached,
+    ):
+        await _detach_turn_local_executor_unshielded(shim, session, "user-1", config)
+
+    assert [call.args[1] for call in detached.await_args_list] == [
+        CHAT,
+        f"{CHAT}-f1",
+        f"{CHAT}-f2",
+    ]
+    shim.kill.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_a_setup_cancelled_midway_releases_what_it_had_connected(restored):
     """The caller has no shim yet, so the sessions already connected are
     released here, and the shim is stopped."""
@@ -272,7 +306,8 @@ async def test_a_failed_folder_read_keeps_the_folders_the_session_has():
     assert [grant.folder_id for grant in session.metadata.local_folders] == ["f1"]
 
 
-def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
+@pytest.mark.asyncio
+async def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
     from backend.copilot.local_executor import build_local_pc_env_context
     from backend.copilot.model import ChatMessage
 
@@ -287,10 +322,31 @@ def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
     extra = _shim("/work/f1")
     shim.add_folder_shim("f1", extra)
 
-    query = service._maybe_prepend_folder_update(session, True, shim, "next")
+    with patch(
+        "backend.copilot.sdk.service.record_folder_notice_roots",
+        new_callable=AsyncMock,
+    ):
+        query = await service._maybe_prepend_folder_update(session, True, shim, "next")
 
     assert query.startswith("<folder_update>")
     assert "additional_folder: /work/f1" in query
     assert query.endswith("next")
-    assert service._maybe_prepend_folder_update(session, False, shim, "next") == "next"
-    assert service._maybe_prepend_folder_update(session, True, None, "next") == "next"
+    assert (
+        await service._maybe_prepend_folder_update(session, False, shim, "next")
+        == "next"
+    )
+    assert (
+        await service._maybe_prepend_folder_update(session, True, None, "next")
+        == "next"
+    )
+
+    shim.folder_shims.clear()
+    with patch(
+        "backend.copilot.sdk.service.record_folder_notice_roots",
+        new_callable=AsyncMock,
+    ):
+        restored = await service._maybe_prepend_folder_update(
+            session, True, shim, "again"
+        )
+    assert restored.startswith("<folder_update>")
+    assert "(no additional folders)" in restored

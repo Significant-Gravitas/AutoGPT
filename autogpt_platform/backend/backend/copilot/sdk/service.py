@@ -166,6 +166,7 @@ from ..model import (
     get_chat_session,
     get_chat_session_metadata,
     maybe_append_user_message,
+    record_folder_notice_roots,
     upsert_chat_session,
 )
 from ..onboarding_interview import (
@@ -5249,6 +5250,7 @@ async def _refresh_local_folders(session: ChatSession, user_id: str | None) -> N
         return
     if stored is not None:
         session.metadata.local_folders = stored.metadata.local_folders
+        session.metadata.folder_notice_roots = stored.metadata.folder_notice_roots
 
 
 async def _detach_turn_local_executor_unshielded(
@@ -5269,7 +5271,14 @@ async def _detach_turn_local_executor_unshielded(
         )
         for folder in local_folders(session.session_id, session.metadata):
             if folder.is_primary or folder.folder_id in shim.folder_shims:
-                await detach_machine_session(presence, folder.session_id)
+                try:
+                    await detach_machine_session(presence, folder.session_id)
+                except Exception:
+                    logger.warning(
+                        "[LocalPC] [%s] Failed to detach idle folder session",
+                        folder.session_id[:12],
+                        exc_info=True,
+                    )
     except Exception:
         logger.warning(
             "[LocalPC] [%s] Failed to detach idle session",
@@ -5503,11 +5512,12 @@ def _maybe_prepend_seen_capabilities(
     return notice + query_message if notice else query_message
 
 
-def _maybe_prepend_folder_update(
+async def _maybe_prepend_folder_update(
     session: ChatSession,
     is_user_message: bool,
     sandbox: Any | None,
     query_message: str,
+    user_id: str | None = None,
 ) -> str:
     """Prepend the per-turn ``<folder_update>`` notice, if any.
 
@@ -5518,20 +5528,35 @@ def _maybe_prepend_folder_update(
     """
     if not is_user_message or not isinstance(sandbox, LocalPCShim):
         return query_message
+    if query_message.startswith("<folder_update>"):
+        return query_message
     first_user = next((m for m in session.messages if m.role == "user"), None)
     if first_user is None:
         return query_message
-    return (
-        build_folder_update_notice(
-            first_user.content,
-            [
-                folder.allowed_root
-                for folder in sandbox.folder_shims.values()
-                if folder.allowed_root
-            ],
-        )
-        + query_message
+    current = [
+        folder.allowed_root
+        for folder in sandbox.folder_shims.values()
+        if folder.allowed_root
+    ]
+    notice = build_folder_update_notice(
+        first_user.content,
+        current,
+        session.metadata.folder_notice_roots,
     )
+    if notice:
+        session.metadata.folder_notice_roots = list(current)
+        if user_id:
+            try:
+                await record_folder_notice_roots(
+                    session.session_id, user_id, list(current)
+                )
+            except Exception:
+                logger.warning(
+                    "[LocalPC] [%s] Could not record the folder-update notice",
+                    session.session_id[:12],
+                    exc_info=True,
+                )
+    return notice + query_message
 
 
 async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues]
@@ -5882,6 +5907,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # here, but that narrowing does not carry into nested functions.
         owner_expert_id = session.expert_id
         execution_target = session.metadata.execution_target
+        turn_session = session
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
 
@@ -5890,7 +5916,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
             nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
             if execution_target.kind == "local":
-                await _refresh_local_folders(session, user_id)
+                await _refresh_local_folders(turn_session, user_id)
                 try:
                     e2b_sandbox = await _setup_local_pc_executor(
                         session_id,
@@ -5899,7 +5925,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                         execution_target,
                         [
                             folder
-                            for folder in local_folders(session_id, session.metadata)
+                            for folder in local_folders(
+                                session_id, turn_session.metadata
+                            )
                             if not folder.is_primary
                         ],
                     )
@@ -6879,8 +6907,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             session, is_user_message, query_message
         )
         # Folder changes since the first message — same query-only contract.
-        query_message = _maybe_prepend_folder_update(
-            session, is_user_message, e2b_sandbox, query_message
+        query_message = await _maybe_prepend_folder_update(
+            session, is_user_message, e2b_sandbox, query_message, user_id
         )
 
         # SECRT-2378: warm context goes into the query only, marked, on every
@@ -7117,8 +7145,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 state.query_message = _maybe_prepend_seen_capabilities(
                     session, is_user_message, state.query_message
                 )
-                state.query_message = _maybe_prepend_folder_update(
-                    session, is_user_message, e2b_sandbox, state.query_message
+                state.query_message = await _maybe_prepend_folder_update(
+                    session, is_user_message, e2b_sandbox, state.query_message, user_id
                 )
                 state.warm_context_base = state.query_message
                 await _resend_with_fresh_warm_context(state, append_warm_context)
