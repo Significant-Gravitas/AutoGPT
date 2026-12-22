@@ -37,7 +37,12 @@ interface OrgTeamState {
   // organization (`team-use.ts`): a use of it again sends nothing. Null until
   // one is sent, and again when another organization opens.
   lastSentTeamUse: string | null;
+  // The organization's teams have loaded too (or failed to).
   isLoaded: boolean;
+  // The active organization is the server's own answer and nothing cached
+  // before it opened is left, so requests may name it, though its teams are
+  // still loading. Read it through `isWorkspaceOpen`.
+  isOrgOpen: boolean;
   // Goes up each time an organization gives way to another (or is closed),
   // never as the first one opens: what rebuilds the parts of the app that
   // belong to one organization.
@@ -64,6 +69,8 @@ interface OrgTeamState {
   // sent again.
   forgetTeamUseSent(teamID: string): void;
   setLoaded(loaded: boolean): void;
+  // `orgID` is open: ignored if another organization is active by now.
+  setOrgOpen(orgID: string): void;
   // The caller's own personal organization and its default team, as the server
   // gave them, in one update. Saves nothing: without organizations there is no
   // choice to remember.
@@ -108,6 +115,7 @@ function openScope(
     listedTeamIDs: listTeams(null, teams),
     lastSentTeamUse: null,
     isLoaded: false,
+    isOrgOpen: false,
     switchCount: countSwitch(state, orgID),
     awaitingPersonalOrg: false,
   };
@@ -124,6 +132,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   listedTeamIDs: null,
   lastSentTeamUse: null,
   isLoaded: false,
+  isOrgOpen: false,
   switchCount: 0,
   personalOrgID: null,
   awaitingPersonalOrg: false,
@@ -182,6 +191,10 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     set({ isLoaded: loaded });
   },
 
+  setOrgOpen(orgID: string) {
+    if (get().activeOrgID === orgID) set({ isOrgOpen: true });
+  },
+
   setPersonalScope(org: Org, team: Team) {
     set((state) => ({
       ...openScope(state, org.id, team),
@@ -236,6 +249,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       listedTeamIDs: null,
       lastSentTeamUse: null,
       isLoaded: false,
+      isOrgOpen: false,
       personalOrgID: null,
       awaitingPersonalOrg: false,
     });
@@ -253,4 +267,19 @@ export function isTeamOrgActive(state: ActiveOrgScope): boolean {
   return state.orgs.some(
     (org) => org.id === state.activeOrgID && !org.isPersonal,
   );
+}
+
+interface OpenWorkspace {
+  activeTeamID: string | null;
+  isLoaded: boolean;
+  isOrgOpen: boolean;
+}
+
+/**
+ * Whether requests for the active organization may go out: as soon as it is
+ * open, without waiting for its teams. A remembered team waits for them, since
+ * the person may have left it. What lists or picks teams waits for `isLoaded`.
+ */
+export function isWorkspaceOpen(state: OpenWorkspace): boolean {
+  return state.isLoaded || (state.isOrgOpen && state.activeTeamID === null);
 }

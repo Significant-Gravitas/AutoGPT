@@ -19,7 +19,7 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { getTenantEntityKey } from "@/services/org-team/identity";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import type { SitrepItemData, SitrepPriority } from "../../types";
 import {
   isActive,
@@ -38,7 +38,7 @@ export function useSitrepItems(
 ): SitrepItemData[] {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const { data: executions } = useGetV1ListAllExecutions({
     query: {
       enabled: isTenantReady,

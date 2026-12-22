@@ -7,7 +7,7 @@ import { isHiddenWorkspaceFile } from "@/lib/workspace-files";
 import { type InfiniteData, useInfiniteQuery } from "@tanstack/react-query";
 import { ancestorsOf } from "./components/WorkspaceFolders/folderTree";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export type OriginFilter = "all" | "uploaded" | "generated";
 export type ArtifactsView = "list" | "grid";
@@ -41,7 +41,7 @@ export function useArtifactsPage({
 
   const organizationId = useOrgTeamStore((state) => state.activeOrgID);
   const teamId = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
 
   // The open folder lives in the URL so a reload, a shared link and the back
   // button land in it. Only a settled folders query can prove an id is gone,

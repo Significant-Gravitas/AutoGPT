@@ -1,9 +1,9 @@
 "use client";
 
-import { setMemberTeams } from "@/services/org-team/member-teams";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect } from "react";
-import { fetchMemberTeams } from "./workspace-lookup";
+import { fetchTeams, shareTeamList } from "./workspace-lookup";
 
 interface Args {
   // Organizations are on and the user is known: only then is the active
@@ -28,9 +28,12 @@ export function useMemberTeams({ enabled }: Args) {
     store.setTeams([]);
     store.setLoaded(false);
 
-    void fetchMemberTeams(activeOrgID).then((teams) => {
+    void fetchTeams(activeOrgID).then((teams) => {
       if (cancelled) return;
-      if (teams.ok) setMemberTeams(activeOrgID, teams.value);
+      if (teams.ok) {
+        shareTeamList(activeOrgID, teams.value);
+        syncMemberTeams(activeOrgID, teams.value);
+      }
       useOrgTeamStore.getState().setLoaded(true);
     });
 

@@ -38,7 +38,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { getTenantEntityKey } from "@/services/org-team/identity";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
@@ -74,7 +74,8 @@ export function useLibraryAgentList({
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
   const teams = useOrgTeamStore((s) => s.teams);
-  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const areTeamsLoaded = useOrgTeamStore((s) => s.isLoaded);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const [storedFolderScope, setSelectedFolderScope] = useState<{
     organizationId: string | null;
@@ -186,7 +187,12 @@ export function useLibraryAgentList({
     : {
         // The list waits for the workspace, and a query that waits reports
         // it isn't loading: the empty Library would show before it was asked.
-        agentLoading: allAgentsLoading || !isTenantReady,
+        // With no workflows outside a folder, the folders decide whether it is
+        // empty, and they wait for the teams.
+        agentLoading:
+          allAgentsLoading ||
+          !isTenantReady ||
+          (!areTeamsLoaded && allAgentsList.length === 0),
         agentCount: allAgentsCount,
         allAgents: allAgentsList,
         hasNextPage: hasNextPage,
@@ -234,7 +240,8 @@ export function useLibraryAgentList({
         teamIds: organizationTeamIds,
       },
     ],
-    enabled: shouldAggregateOrganizationRootFolders,
+    // One request per team, so this one waits for the teams.
+    enabled: shouldAggregateOrganizationRootFolders && areTeamsLoaded,
     queryFn: async () => {
       const responses = await Promise.all(
         [null, ...organizationTeamIds].map((teamId) =>

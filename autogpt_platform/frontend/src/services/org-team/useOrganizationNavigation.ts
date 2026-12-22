@@ -1,18 +1,26 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
-import { getQueryClient } from "@/lib/react-query/queryClient";
 import { useRouter } from "next/navigation";
+import {
+  areOrganizationsOff,
+  refreshFlags,
+  resetScopedQueries,
+} from "./scoped-queries";
 import { useOrgTeamStore } from "./store";
 
 export function useOrganizationNavigation() {
   const router = useRouter();
 
-  function openOrganization(organizationId: string) {
+  async function openOrganization(organizationId: string) {
+    // Joining an organization is what turns organizations on for many people:
+    // on the answer from before they joined, it would close again at once.
+    if (areOrganizationsOff()) await refreshFlags();
+    else void refreshFlags();
     const chat = useCopilotUIStore.getState();
     chat.setInitialPrompt(null);
     chat.resetArtifactPanel();
     useCopilotUIStore.setState({ copilotLlmAuth: null });
     useOrgTeamStore.getState().setActiveOrg(organizationId);
-    void getQueryClient().resetQueries();
+    resetScopedQueries();
     router.replace("/home");
   }
 

@@ -388,16 +388,24 @@ describe("an organization the server stops letting the member use", () => {
     },
   );
 
-  it("when its team list is refused as it opens, the personal organization opens instead, and nothing else asks in it", async () => {
+  // The page's requests go out beside the team list, not after it, so several
+  // can be refused at once: each is asked once, and none is asked there again.
+  it("when it is refused as it opens, the personal organization opens instead, and nothing asks in it again", async () => {
     removedAfterListing = true;
 
     openTheApp();
 
     expect(await screen.findByText("My own notes")).toBeDefined();
     await passTime(RETRIES_MS + SESSION_LIST_REFETCH_INTERVAL_MS);
-    expect(namingTheTeamOrg(sent).map((request) => request.path)).toEqual([
+    const asked = namingTheTeamOrg(sent);
+    expect(asked.map((request) => request.path)).toContain(
       "/api/proxy/api/orgs/acme/workspaces",
-    ]);
+    );
+    expect(asked.every((request) => request.refused)).toBe(true);
+    expect(new Set(asked.map((request) => request.path)).size).toBe(
+      asked.length,
+    );
+    expect(screen.queryByText("Acme launch plan")).toBeNull();
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
   });
 
