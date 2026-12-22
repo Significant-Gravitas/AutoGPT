@@ -29,12 +29,14 @@ export function usagePresentation(
           : "Free trial · Ended",
       title,
       noticeTitle: title,
-      description: payment
-        ? (formatPaymentDue(experience.payment)?.description ??
-          "Review your billing details to continue. Your chats, workflows and results are saved.")
-        : canceled
-          ? "Your trial won’t turn into a paid subscription. Your chats, workflows and results are saved whenever you’re ready to choose a plan."
-          : "Your chats, workflows and results are saved. Choose a plan to keep going.",
+      description: !isBillingEnabled
+        ? "Your chats, workflows and results are saved."
+        : payment
+          ? (formatPaymentDue(experience.payment)?.description ??
+            "Review your billing details to continue. Your chats, workflows and results are saved.")
+          : canceled
+            ? "Your trial won’t turn into a paid subscription. Your chats, workflows and results are saved whenever you’re ready to choose a plan."
+            : "Your chats, workflows and results are saved. Choose a plan to keep going.",
       supportLabel: "Contact support",
       secondary: "Back to my work",
       trialSpent: false,

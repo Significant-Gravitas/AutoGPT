@@ -54,6 +54,7 @@ afterEach(() => {
   payment.refetch.mockReset();
   cleanup();
   setTrialUser(null);
+  vi.unstubAllEnvs();
 });
 function setup(tier = "PRO", daily = 100, weekly = 40) {
   server.use(
@@ -136,6 +137,7 @@ describe("Usage notice", () => {
     expect(link.getAttribute("href")).toBe("/settings/billing");
   });
   it("sends self-hosters to whoever runs the server instead of a missing billing page", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "LOCAL");
     payment.enabled = false;
     setup("PRO", 100, 100);
     render(<UsageLimitReachedCard />);
@@ -152,6 +154,7 @@ describe("Usage notice", () => {
     expect(screen.getByText("You can keep editing your draft.")).toBeDefined();
   });
   it("does not recommend an upgrade in the description when billing is off", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "LOCAL");
     payment.enabled = false;
     setup("PRO", 100, 100);
     render(<UsageLimitReachedCard />);
@@ -163,6 +166,7 @@ describe("Usage notice", () => {
     ).toBeDefined();
   });
   it("offers a retry, not operator guidance, when billing could not be checked", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "LOCAL");
     payment.enabled = false;
     payment.failed = true;
     setup("PRO", 100, 100);

@@ -11,6 +11,14 @@ import {
   openPicker,
 } from "./maxUpgradeFixtures";
 
+vi.mock("@/hooks/usePlatformPayment", () => ({
+  usePlatformPayment: () => ({
+    isPaymentEnabled: true,
+    isResolved: true,
+    isError: false,
+  }),
+}));
+
 beforeEach(() => {
   useCopilotUIStore.setState({
     copilotLlmAuth: null,

@@ -4,6 +4,7 @@ import { useGetSubscriptionStatus } from "@/app/api/__generated__/endpoints/cred
 import { useCopilotUsage } from "@/app/(platform)/copilot/components/UsageLimits/useCopilotUsage";
 import { useTrialStatus } from "@/services/trials/useTrialStatus";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
+import { environment } from "@/services/environment";
 import { getUsageBudget } from "./budget";
 import { getUsageExperience } from "./helpers";
 
@@ -22,11 +23,15 @@ export function useUsageExperience() {
     },
   });
   const {
-    isPaymentEnabled: isBillingEnabled,
+    isPaymentEnabled,
     isResolved: isBillingResolved,
-    isError: isBillingError,
+    isError: paymentError,
     refetch: refetchBilling,
   } = usePlatformPayment();
+  // The hosted platform always has billing. Self-hosted follows the server
+  // setting, and stays unknown while that setting is loading or failed.
+  const isBillingEnabled = environment.isCloud() || isPaymentEnabled;
+  const isBillingError = !isBillingEnabled && paymentError;
   const experience = getUsageExperience(
     usage.data,
     trial.data,
@@ -55,7 +60,11 @@ export function useUsageExperience() {
         usage.refetch({ throwOnError }),
         trial.refetch({ throwOnError }),
         subscription.refetch({ throwOnError }),
-        isBillingError ? refetchBilling({ throwOnError }) : undefined,
+        // A billing refetch failure must not reject the usage refresh: the
+        // composer unlocks from usage, trial and subscription, not from plans.
+        isBillingError
+          ? refetchBilling({ throwOnError: false }).catch(() => undefined)
+          : undefined,
       ]),
   };
 }

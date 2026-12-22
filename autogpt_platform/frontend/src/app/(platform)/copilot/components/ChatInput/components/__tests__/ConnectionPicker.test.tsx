@@ -30,6 +30,7 @@ vi.mock("@/hooks/usePlatformPayment", () => ({
 afterEach(() => {
   payment.enabled = true;
   payment.failed = false;
+  vi.unstubAllEnvs();
 });
 
 function tier(
@@ -549,6 +550,7 @@ describe("ConnectionPicker", () => {
   });
 
   it("keeps the reason but drops the plans link when billing is off", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "LOCAL");
     payment.enabled = false;
     mockOffers([locked()]);
 
@@ -566,6 +568,7 @@ describe("ConnectionPicker", () => {
   });
 
   it("hides the plans link while billing could not be checked", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BEHAVE_AS", "LOCAL");
     payment.enabled = false;
     payment.failed = true;
     mockOffers([locked()]);

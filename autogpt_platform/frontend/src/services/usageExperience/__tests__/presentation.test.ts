@@ -138,4 +138,24 @@ describe("usage messages", () => {
     expect(copy.description).not.toMatch(/upgrade|plan|Max|Pro/);
     expect(copy.description).toContain("You can continue");
   });
+  it("keeps billing-off copy free of payment or plan advice for an inactive trial", () => {
+    for (const status of ["past_due", "canceled", "expired"] as const) {
+      const experience = getUsageExperience(
+        { tier: "NO_TIER" },
+        {
+          active: false,
+          converted: false,
+          status,
+          offer: { tier: "PRO" },
+          ends_at: new Date(2026, 9, 12, 12),
+        },
+        "NO_TIER",
+      );
+      const copy = usagePresentation(experience, undefined, false);
+      expect(copy.description).toBe(
+        "Your chats, workflows and results are saved.",
+      );
+      expect(copy.description).not.toMatch(/Pay now|plan|billing/i);
+    }
+  });
 });
