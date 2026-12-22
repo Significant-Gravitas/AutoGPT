@@ -1661,3 +1661,48 @@ class TestGetUser:
 
     def test_empty_username_means_the_authenticated_user(self):
         assert self._call("") == "https://api.github.com/user"
+
+
+_LABELS = "https://api.github.com/repos/owner/repo/issues/7/labels"
+
+
+@pytest.mark.parametrize(
+    "issue_url",
+    [
+        "https://github.com/owner/repo/issues/7",
+        "https://github.com/owner/repo/pull/7",
+        "https://github.com/owner/repo/pull/7/files",
+        "https://github.com/owner/repo/issues/7/",
+        "https://github.com/owner/repo/issues/7#issuecomment-99",
+        "https://github.com/owner/repo/issues/7?foo=1",
+        "https://api.github.com/repos/owner/repo/pulls/7",
+    ],
+)
+@pytest.mark.parametrize(
+    "block, method, suffix",
+    [
+        (issues.GithubRemoveLabelBlock.remove_label, "DELETE", "/bug"),
+        (issues.GithubAddLabelBlock.add_label, "POST", ""),
+    ],
+)
+def test_label_requests_reach_the_issue_labels_endpoint(
+    issue_url, block, method, suffix
+):
+    async def call():
+        await block(TEST_CREDENTIALS, issue_url, "bug")
+
+    _, sent = _via_requests(call, [{}])
+    assert [(m, url) for m, url, _ in sent] == [(method, _LABELS + suffix)]
+
+
+@pytest.mark.parametrize(
+    "label, encoded", [("urgent#1", "urgent%231"), ("why?", "why%3F")]
+)
+def test_remove_label_encodes_the_label_name(label, encoded):
+    async def call():
+        await issues.GithubRemoveLabelBlock.remove_label(
+            TEST_CREDENTIALS, "https://github.com/owner/repo/issues/7", label
+        )
+
+    _, sent = _via_requests(call, [{}])
+    assert [url for _, url, _ in sent] == [f"{_LABELS}/{encoded}"]

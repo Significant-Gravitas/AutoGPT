@@ -1,5 +1,6 @@
+import re
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from typing_extensions import TypedDict
 
@@ -21,6 +22,17 @@ from ._auth import (
     GithubCredentialsField,
     GithubCredentialsInput,
 )
+
+
+def _issue_labels_url(issue_url: str) -> str:
+    """Labels endpoint of an issue or pull request URL.
+
+    GitHub serves labels only under `issues/{number}`, also for pull requests.
+    A query, fragment or anything after the number is dropped.
+    """
+    url = urlparse(issue_url.strip())
+    path = re.sub(r"/(?:pulls?|issues)/(\d+)(/.*)?$", r"/issues/\1", url.path)
+    return url._replace(path=path + "/labels", query="", fragment="").geturl()
 
 
 class GithubCommentBlock(Block):
@@ -717,8 +729,7 @@ class GithubAddLabelBlock(Block):
     ) -> str:
         api = get_api(credentials)
         data = {"labels": [label]}
-        labels_url = issue_url + "/labels"
-        await api.post(labels_url, json=data)
+        await api.post(_issue_labels_url(issue_url), json=data)
         return "Label added successfully"
 
     async def run(
@@ -779,7 +790,7 @@ class GithubRemoveLabelBlock(Block):
         credentials: GithubCredentials, issue_url: str, label: str
     ) -> str:
         api = get_api(credentials)
-        label_url = issue_url + f"/labels/{label}"
+        label_url = f"{_issue_labels_url(issue_url)}/{quote(label, safe='')}"
         await api.delete(label_url)
         return "Label removed successfully"
 
