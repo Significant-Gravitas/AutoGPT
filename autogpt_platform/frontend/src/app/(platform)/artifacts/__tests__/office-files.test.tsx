@@ -110,7 +110,7 @@ describe("ArtifactsPage - office files in the viewer", () => {
 
       const img = within(viewer).getByTestId("file-viewer-office-preview");
       expect(img.getAttribute("src")).toContain(
-        "/api/proxy/api/workspace/files/deck1/preview?w=800",
+        "/api/workspace/files/deck1/preview?w=800",
       );
       expect(img.getAttribute("alt")).toBe("deck.pptx");
       expectDownloadLink(viewer, "deck1");
@@ -169,7 +169,7 @@ describe("ArtifactsPage - office files in the viewer", () => {
 
     const img = within(viewer).getByTestId("file-viewer-office-preview");
     expect(img.getAttribute("src")).toContain(
-      "/api/proxy/api/workspace/files/doc1/preview?w=800",
+      "/api/workspace/files/doc1/preview?w=800",
     );
     expect(viewer.querySelector("pre")).toBeNull();
 

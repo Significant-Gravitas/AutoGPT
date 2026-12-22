@@ -119,6 +119,7 @@ export function useArtifactsPage({
           folder_id: folderId,
           root_only: rootOnly,
           expert_id: expertId,
+          include_team_files: true,
         },
         getTenantRequestInit(organizationId, teamId, isTenantReady),
       ),

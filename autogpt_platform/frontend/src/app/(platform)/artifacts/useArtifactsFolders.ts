@@ -119,9 +119,22 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
   const moveMutation = useBulkMoveWorkspaceFiles({
     request,
     mutation: {
-      onSuccess: (_, variables) => {
+      onSuccess: (response, variables) => {
         invalidate();
         const count = variables.data.file_ids.length;
+        // A folder holds only files of the team it's in; the rest stay put.
+        const moved = response.status === 200 ? response.data.length : count;
+        if (moved < count) {
+          toast({
+            title:
+              count === 1
+                ? "This file wasn't moved"
+                : `${count - moved} of ${count} files weren't moved`,
+            description: "A file can only go in a folder of its own team.",
+            variant: "destructive",
+          });
+          return;
+        }
         toast({ title: count === 1 ? "File moved" : `${count} files moved` });
       },
       onError: (_, variables) => {
