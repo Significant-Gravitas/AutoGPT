@@ -7,6 +7,7 @@ import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { cn } from "@/lib/utils";
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import Image from "next/image";
 import { useState } from "react";
 
@@ -113,6 +114,7 @@ function ReadOnlyToolBadge({ tool }: { tool: DetectedToolView }) {
 }
 
 function OwnerLine({ owner }: { owner: RecommendedExpert | null }) {
+  const expertsLabels = useExpertsLabels();
   if (!owner)
     return (
       // Text has no accent tone, so the role classes go on the span.
@@ -124,7 +126,9 @@ function OwnerLine({ owner }: { owner: RecommendedExpert | null }) {
     <Text variant="small" as="span" tone="secondary" className="mt-1.5">
       <span className="font-medium text-foreground-strong">{owner.name}</span>,{" "}
       {getExpertRoleLabel(owner.role)}{" "}
-      <span className="text-foreground-subtle">· joins your team</span>
+      <span className="text-foreground-subtle">
+        · {expertsLabels.joins.one}
+      </span>
     </Text>
   );
 }

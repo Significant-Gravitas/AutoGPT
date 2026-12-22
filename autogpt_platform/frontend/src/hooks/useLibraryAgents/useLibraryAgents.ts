@@ -1,5 +1,13 @@
-import { useGetV2ListLibraryAgentsInfinite } from "@/app/api/__generated__/endpoints/library/library";
+import {
+  getGetV2ListLibraryAgentsQueryKey,
+  useGetV2ListLibraryAgentsInfinite,
+} from "@/app/api/__generated__/endpoints/library/library";
 import { getPaginationNextPageNumber, unpaginate } from "@/app/api/helpers";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
 import { useSchedulerProbe } from "@/services/schedules/useSchedulerProbe";
 import { useEffect, useMemo } from "react";
@@ -12,6 +20,14 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 20;
 
 export function useLibraryAgents() {
+  const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
+  const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
+  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const params = {
+    page: 1,
+    page_size: PAGE_SIZE,
+    is_hidden: false,
+  };
   const {
     data: agentsQueryData,
     isLoading: isRefreshing,
@@ -20,22 +36,22 @@ export function useLibraryAgents() {
     isFetchNextPageError,
     fetchNextPage,
     refetch,
-  } = useGetV2ListLibraryAgentsInfinite(
-    {
-      page: 1,
-      page_size: PAGE_SIZE,
-      is_hidden: false,
+  } = useGetV2ListLibraryAgentsInfinite(params, {
+    query: {
+      enabled: isTenantReady,
+      getNextPageParam: getPaginationNextPageNumber,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2ListLibraryAgentsQueryKey(params),
+        activeOrgID,
+        activeTeamID,
+      ),
+      // Don't block rendering - fetch in background
+      refetchOnMount: false,
+      refetchOnWindowFocus: false,
+      staleTime: 5 * 60 * 1000, // 5 minutes
     },
-    {
-      query: {
-        getNextPageParam: getPaginationNextPageNumber,
-        // Don't block rendering - fetch in background
-        refetchOnMount: false,
-        refetchOnWindowFocus: false,
-        staleTime: 5 * 60 * 1000, // 5 minutes
-      },
-    },
-  );
+    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
+  });
 
   // The briefing's Scheduled and Idle counts stay unknown until the
   // scheduler answers. While they are, a cheap probe — one read of the

@@ -18,6 +18,7 @@ from backend.api.features.experts.models import Expert, ExpertSoulFieldsPatch
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import experts_db
 from backend.data.redis_client import get_redis_async
+from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .models import (
@@ -111,6 +112,10 @@ class UpdateExpertSoulTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
+
     async def _execute(
         self,
         user_id: str | None,
@@ -151,7 +156,10 @@ class UpdateExpertSoulTool(BaseTool):
         }
 
         expert = await experts_db().get_expert(
-            user_id, session.expert_id, include_workflows=False
+            user_id,
+            session.expert_id,
+            include_workflows=False,
+            organization_id=session.organization_id,
         )
         if expert is None:
             return ErrorResponse(
@@ -232,6 +240,10 @@ class ConfirmExpertSoulUpdateTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
 
     async def _execute(
         self,

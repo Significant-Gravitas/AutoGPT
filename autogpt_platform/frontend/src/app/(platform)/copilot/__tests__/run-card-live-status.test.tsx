@@ -131,6 +131,10 @@ function transcript(
 function renderMainChat(messages: Messages) {
   return render(
     <ChatContainer
+      createTeamId={null}
+      onCreateTeamChange={vi.fn()}
+      isTeamContextReady
+      canSelectCreateTeam={false}
       messages={messages}
       status="ready"
       error={undefined}
@@ -163,6 +167,7 @@ function renderBuilderChat(messages: Messages) {
     bootstrapError: null,
     retryBind: vi.fn(),
     retryBootstrap: vi.fn(),
+    tenantScope: { organizationId: null, teamId: null },
   } as unknown as ReturnType<typeof useBuilderChatPanel>);
   return render(<BuilderChatPanel />);
 }

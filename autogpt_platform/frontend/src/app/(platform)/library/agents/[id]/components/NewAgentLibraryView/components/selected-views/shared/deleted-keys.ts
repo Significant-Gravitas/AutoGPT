@@ -65,9 +65,9 @@ export function checkDeletedKeys(
 }
 
 /** The user's keys as the server has them now; none when the read fails. */
-export async function readSavedKeys() {
+export async function readSavedKeys(request?: RequestInit) {
   try {
-    return okData(await getV1ListCredentials()) ?? null;
+    return okData(await getV1ListCredentials(request)) ?? null;
   } catch {
     return null;
   }

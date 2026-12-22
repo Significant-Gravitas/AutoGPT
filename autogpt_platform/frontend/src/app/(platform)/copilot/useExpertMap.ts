@@ -1,4 +1,5 @@
-import { useListExpertIdentities } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useListExpertIdentities } from "@/services/experts/scoped-queries";
+import type { PrivateResourceScope } from "@/services/org-team/private-resource-scope";
 import { useMemo } from "react";
 import type { AutopilotMode } from "./autopilotModeStore";
 
@@ -83,14 +84,21 @@ function joinedAt(value: Date | string | null | undefined): Date | null {
  * refetch fails. Consumers that present experts as addressable receive the
  * separate `activeExperts` projection instead of iterating this map.
  */
-export function useExpertMap({ enabled = true }: { enabled?: boolean } = {}) {
-  const expertsQuery = useListExpertIdentities({
-    query: {
-      enabled,
-      select: (response) =>
-        response.status === 200 ? response.data : undefined,
+export function useExpertMap(
+  scope?: PrivateResourceScope,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
+  const expertsQuery = useListExpertIdentities(
+    {
+      query: {
+        enabled,
+        select: (response) =>
+          response.status === 200 ? response.data : undefined,
+      },
     },
-  });
+    undefined,
+    scope,
+  );
 
   // Memoized on purpose: the identities read out of this map are passed as
   // props (`expertIdentity`) down the whole chat tree, so rebuilding it every

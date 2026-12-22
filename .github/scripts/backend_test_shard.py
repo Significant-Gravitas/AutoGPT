@@ -81,12 +81,13 @@ GROUP_E2E_FLAGS = {
 GROUPS_WITHOUT_DATABASE_MANAGER = {"copilot-sdk"}
 DEADLINE_WITHOUT_DATABASE_MANAGER_SECONDS = "5"
 
-# Run in one job, these groups started the backend's server at or near their
-# first test, so nearly all their tests ran with it up, and some still rely on
-# that without asking for it. Every part of them starts it for its tests
-# (backend_test_split.request_the_server); util and copilot-sdk never run it,
-# and remainder ran without it.
-GROUPS_WITH_THE_SERVER = {"data", "copilot", "executor", "api"}
+# Run in one job, these groups started the backend's server before most of
+# their tests: data, copilot, executor and api at or near their first test,
+# remainder about a third of the way through, at blocks/sql_query_block_test.py.
+# A test can rely on that without asking for it, as some did, so every part of
+# them starts it for its tests (backend_test_split.request_the_server). util
+# and copilot-sdk never run it.
+GROUPS_WITH_THE_SERVER = {"data", "copilot", "executor", "api", REMAINDER}
 
 
 def _is_within(path: str, parent: str) -> bool:
