@@ -384,8 +384,19 @@ async def test_an_invitation_is_refused_to_any_account_it_was_not_sent_to(
 
     details = await _as(client, bob, "GET", f"/api/invitations/{token}/details")
     assert details.status_code == 200, details.text
-    assert details.json()["email_matches"] is False
-    assert details.json()["email"] == "i•••@example.com"
+    # Only the organization's name and, partly, the address the link went to.
+    assert details.json() == {
+        "org_id": None,
+        "org_name": "Acme Invitations",
+        "invited_by": None,
+        "email": "i•••@example.com",
+        "email_matches": False,
+        "status": None,
+        "is_member": False,
+        "is_admin": None,
+        "is_billing_manager": None,
+        "expires_at": None,
+    }
     for path in (
         f"/api/invitations/{token}/accept",
         f"/api/invitations/{token}/decline",

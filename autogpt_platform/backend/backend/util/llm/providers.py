@@ -214,6 +214,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "google/gemini-3.5-flash-lite": "minimal",
     "google/gemini-helium": "minimal",
     "meta/muse-ember": "minimal",
+    "meta/muse-ember-1.1": "minimal",
     "meta/muse-spark-1.3": "minimal",
     "meta/muse-spark-1.3-contributor": "minimal",
     "meta/muse-wonder": "minimal",

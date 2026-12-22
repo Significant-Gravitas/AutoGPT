@@ -3086,6 +3086,8 @@ async def test_a_subscription_remembers_no_more_runs_than_its_cap(
     """Runs all within their hold still fit the cap: the one read longest ago
     goes."""
     monkeypatch.setattr(conn_manager_module, "_RUNS_REMEMBERED", 2)
+    # One instant for every read, so none is out of its hold on a slow run.
+    monkeypatch.setattr(conn_manager_module, "monotonic", lambda: 1000.0)
     scope = _ExecutionSubscriptionScope(
         user_id="user-1",
         organization_id="org-1",
@@ -3125,10 +3127,12 @@ async def test_reading_a_run_again_never_pushes_out_another(
         execution_id=None,
         team_action=TeamAction.VIEW_AGENTS,
     )
+    now = 1000.0
+    monkeypatch.setattr(conn_manager_module, "monotonic", lambda: now)
     held_out = conn_manager_module.SCOPE_CHECK_HOLDS_S + 1
     runs = {
-        "run-2": (True, conn_manager_module.monotonic()),
-        "run-1": (True, conn_manager_module.monotonic() - held_out),
+        "run-2": (True, now),
+        "run-1": (True, now - held_out),
     }
     connection_manager._runs_in_scope[mock_websocket] = {"chan": runs}
     answer = [asyncio.Event(), asyncio.Event()]

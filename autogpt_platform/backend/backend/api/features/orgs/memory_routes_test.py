@@ -107,20 +107,20 @@ class TestHoldBufferModel:
     def test_defaults_true_when_settings_absent(self):
         from backend.api.features.orgs.model import OrgResponse
 
-        resp = OrgResponse.from_db(_make_org(settings={}))
+        resp = OrgResponse.from_db(_make_org(settings={}), member_count=1)
         assert resp.memory_hold_buffer is True
 
     def test_defaults_true_when_settings_is_empty_json_string(self):
         from backend.api.features.orgs.model import OrgResponse
 
-        resp = OrgResponse.from_db(_make_org(settings="{}"))
+        resp = OrgResponse.from_db(_make_org(settings="{}"), member_count=1)
         assert resp.memory_hold_buffer is True
 
     def test_reads_false_from_nested_key(self):
         from backend.api.features.orgs.model import OrgResponse
 
         resp = OrgResponse.from_db(
-            _make_org(settings={"memory": {"holdBuffer": False}})
+            _make_org(settings={"memory": {"holdBuffer": False}}), member_count=1
         )
         assert resp.memory_hold_buffer is False
 
@@ -128,7 +128,7 @@ class TestHoldBufferModel:
         from backend.api.features.orgs.model import OrgResponse
 
         resp = OrgResponse.from_db(
-            _make_org(settings='{"memory": {"holdBuffer": false}}')
+            _make_org(settings='{"memory": {"holdBuffer": false}}'), member_count=1
         )
         assert resp.memory_hold_buffer is False
 
@@ -137,6 +137,7 @@ class TestHoldBufferUpdateDb:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
         self.prisma.organizationprofile.update = AsyncMock()
 
         @asynccontextmanager
@@ -225,7 +226,8 @@ class TestHoldBufferPermissionGate:
         self.app.dependency_overrides[get_request_context] = lambda: _owner_ctx()
         self.mock_db.update_org = AsyncMock(
             return_value=OrgResponse.from_db(
-                _make_org(settings={"memory": {"holdBuffer": False}})
+                _make_org(settings={"memory": {"holdBuffer": False}}),
+                member_count=1,
             )
         )
         resp = self.client.patch(f"/orgs/{ORG_ID}", json={"memory_hold_buffer": False})
