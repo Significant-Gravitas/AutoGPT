@@ -72,56 +72,59 @@ async def apply_customer_setup(user_id: str) -> AppliedSetup | None:
     none waits, or it still does."""
     if organizations_forced_off():
         return None
-    waiting = await setup_to_take(user_id)
-    if waiting is None or await is_user_refused(user_id):
+    if await setup_to_take(user_id) is None or await is_user_refused(user_id):
         return None
-    applied = await _apply(user_id, waiting.organizationName)
-    await forget_org_access_best_effort(user_id)
+    claimed, applied = await _apply(user_id)
+    if claimed or applied is not None:
+        await forget_org_access_best_effort(user_id)
     if applied is not None:
         forget_org_plan(applied.org_id)
         await forget_members_best_effort([applied.org_id])
     return applied
 
 
-async def _apply(user_id: str, name: str | None) -> AppliedSetup | None:
+async def _apply(user_id: str) -> tuple[bool, AppliedSetup | None]:
     for _ in range(_SLUG_ATTEMPTS - 1):
         try:
-            return await _apply_once(user_id, await _free_slug(name))
+            return await _apply_once(user_id)
         except UniqueViolationError:
             logger.info(f"The slug picked for user {user_id}'s organization was taken")
-    return await _apply_once(user_id, await _free_slug(name))
+    return await _apply_once(user_id)
 
 
-async def _free_slug(name: str | None) -> str:
+async def _free_slug(name: str) -> str:
     # A name with no Latin letter or digit leaves nothing for a slug.
-    if name is None or re.search("[a-z0-9]", name.lower()) is None:
+    if re.search("[a-z0-9]", name.lower()) is None:
         name = "team"
     return await _resolve_unique_slug(_sanitize_slug(name))
 
 
-async def _apply_once(user_id: str, slug: str) -> AppliedSetup | None:
+async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
+    """Whether this gave them access, and where the setup went, if anywhere."""
     async with transaction() as tx:
         await lock_account_orgs(tx, user_id)
         setup = await lock_setup(tx, user_id)
         # Nobody is given an organization whose plan is already over; an admin
         # sets a later last day, or cancels it.
         if setup is None or has_ended(setup):
-            return None
-        await claim_setup(tx, setup, user_id)
-        theirs = org_to_fill(
-            await owned_team_orgs(user_id, client=tx), setup.organizationName
-        )
+            return False, None
+        orgs = await owned_team_orgs(user_id, client=tx)
+        if name_is_taken(orgs, setup.organizationName):
+            return False, None
+        claimed = await claim_setup(tx, setup, user_id)
+        theirs = org_to_fill(orgs, setup.organizationName)
         if theirs is not None:
             org_id = theirs.id
         elif setup.organizationName is not None:
             await check_membership_count(tx, user_id)
+            slug = await _free_slug(setup.organizationName)
             org = await write_team_org(tx, setup.organizationName, slug, user_id)
             org_id = org.id
         else:
-            return None
+            return claimed, None
         created = theirs is None
         await apply_setup(tx, setup, org_id, user_id, created=created)
-        return AppliedSetup(org_id=org_id, created=created)
+        return claimed, AppliedSetup(org_id=org_id, created=created)
 
 
 async def owned_team_orgs(user_id: str, client: Prisma | None = None) -> list[OwnedOrg]:
@@ -141,6 +144,16 @@ def org_to_fill(orgs: list[OwnedOrg], name: str | None) -> OwnedOrg | None:
         if org.takes_a_setup and (name is None or same_name(org.name, name))
     ]
     return fitting[0] if len(fitting) == 1 else None
+
+
+def name_is_taken(orgs: list[OwnedOrg], name: str | None) -> bool:
+    """Whether the account has an organization called *name* that a setup can't
+    go on. Another of that name would be a surprise, so an admin decides."""
+    return (
+        name is not None
+        and org_to_fill(orgs, name) is None
+        and any(same_name(org.name, name) for org in orgs)
+    )
 
 
 _OWNED_TEAM_ORGS = """

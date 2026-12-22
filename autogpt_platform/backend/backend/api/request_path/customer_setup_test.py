@@ -3,13 +3,13 @@ and Redis: the admin's form, the buyer's sign-up, their new organization and
 the first invitation, with payments on.
 
 Only the token is stubbed (``conftest.py``); an account named ``staff-…`` signs
-in as an admin. Races are forced: both sides reach the same point before
-either writes.
+in as an admin. Races are forced: the first side goes on only once the other
+has reached the same point, or Postgres shows it waiting for a lock.
 """
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -37,8 +37,6 @@ pytestmark = [
 
 SETUPS = "/api/admin/org-customer-setups"
 WAIT_S = 30
-# How long a taker waits for one the locks hold back.
-LOCKED_OUT_S = 2
 
 
 @pytest.fixture(autouse=True)
@@ -318,7 +316,7 @@ async def test_a_setup_applies_only_to_the_address_the_account_signs_in_with(
     saved = await shop.saved(buyer, organization_name=name)
     await shop.sign_in(other)
 
-    assert (saved["pending"] or {}).get("state") == "email_not_verified"
+    assert saved["pending"]["state"] == "no_account"
     assert await shop.can_create(other) is False
     assert await shop.orgs(other) == []
     assert await shop.waiting(buyer) is not None
@@ -345,13 +343,35 @@ async def test_creating_an_organization_asks_for_the_same_address_too(
     assert await shop.waiting(buyer) is not None
 
 
-def _race_for_the_setup(monkeypatch: pytest.MonkeyPatch, sign_ins: int) -> None:
-    """Two takers each find the setup before either takes it. All *sign_ins*
-    look for it outside their transactions first; inside, each taker then waits
-    for the other to have found it too. The locks keep the second from looking
-    until the first is done, so the first waits alone and goes on after
-    ``LOCKED_OUT_S``."""
-    looked, found = asyncio.Barrier(max(sign_ins, 1)), asyncio.Barrier(2)
+async def _until(reached: Callable[[], bool]) -> str | None:
+    """Wait for the other side of a race to reach its point, or to be held back
+    by a lock on the way there; the kind of lock, if so. A race that gets to
+    neither fails its test."""
+    async with asyncio.timeout(WAIT_S):
+        while not reached():
+            waiting = await prisma.query_raw(
+                "SELECT locktype FROM pg_locks WHERE NOT granted AND pid IN "
+                "(SELECT pid FROM pg_stat_activity WHERE datname = current_database())"
+            )
+            if waiting:
+                return waiting[0]["locktype"]
+            await asyncio.sleep(0.05)
+    return None
+
+
+# How Postgres names the account's lock (``lock_account_orgs``).
+ACCOUNT_LOCK = "advisory"
+
+
+def _race_for_the_setup(monkeypatch: pytest.MonkeyPatch, sign_ins: int) -> list[str]:
+    """Two takers of one account race for its setup: the first, holding it,
+    goes on only once the second has found it too, or a lock keeps it from
+    looking. The locks that did are returned, for a test to say it was the
+    account's: rows both would write part them as well, but only later. All
+    *sign_ins* first look outside their transactions, together."""
+    looked = asyncio.Barrier(max(sign_ins, 1))
+    found: list[str] = []
+    held_by: list[str] = []
     look, lock = customer_setup.setup_to_take, org_customer_setup.lock_setup
 
     async def look_together(user_id: str) -> Any:
@@ -361,15 +381,53 @@ def _race_for_the_setup(monkeypatch: pytest.MonkeyPatch, sign_ins: int) -> None:
 
     async def find_together(tx: Any, user_id: str) -> Any:
         setup = await lock(tx, user_id)
-        try:
-            await asyncio.wait_for(found.wait(), LOCKED_OUT_S)
-        except (TimeoutError, asyncio.BrokenBarrierError):
-            pass
+        found.append(user_id)
+        if held := await _until(lambda: len(found) > 1):
+            held_by.append(held)
         return setup
 
     monkeypatch.setattr(customer_setup, "setup_to_take", look_together)
     for module in (org_customer_setup, customer_setup):
         monkeypatch.setattr(module, "lock_setup", find_together)
+    return held_by
+
+
+async def test_a_change_waits_for_the_setup_being_applied(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the lock on the setup's row is for: an admin's change, which doesn't take the
+    account's lock, can't be accepted while the old terms are being applied."""
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    held = asyncio.Event()
+    changes: list[asyncio.Task[httpx.Response]] = []
+    lock = org_customer_setup.lock_setup
+
+    async def hold(tx: Any, user_id: str) -> Any:
+        found = await lock(tx, user_id)
+        if not held.is_set():
+            held.set()
+            await _until(lambda: bool(changes) and changes[0].done())
+        return found
+
+    monkeypatch.setattr(org_customer_setup, "lock_setup", hold)
+    creating = asyncio.create_task(shop.create_org(buyer))
+    await asyncio.wait_for(held.wait(), WAIT_S)
+    changes.append(
+        asyncio.create_task(
+            shop.send(
+                shop.staff,
+                "PUT",
+                f"{SETUPS}/{setup['id']}",
+                json={"tier": "MAX", "seats": 8},
+            )
+        )
+    )
+
+    assert (await creating).status_code == 200
+    assert (await changes[0]).status_code == 404
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
 async def test_two_tabs_creating_organizations_apply_it_once(
@@ -378,12 +436,13 @@ async def test_two_tabs_creating_organizations_apply_it_once(
     buyer = shop.buyer()
     await shop.saved(buyer)
     await shop.sign_in(buyer)
-    _race_for_the_setup(monkeypatch, sign_ins=0)
+    held_by = _race_for_the_setup(monkeypatch, sign_ins=0)
 
     tabs = await asyncio.gather(
         shop.create_org(buyer, "First"), shop.create_org(buyer, "Second")
     )
 
+    assert held_by == [ACCOUNT_LOCK]
     assert [tab.status_code for tab in tabs] == [200, 200]
     plans = [_plan(org) for org in await shop.orgs(buyer)]
     assert sorted(plans, key=str) == sorted([WHOLE, BARE], key=str)
@@ -396,10 +455,11 @@ async def test_two_sign_ins_at_once_make_one_named_organization(
     # The account exists, so the two only race for the setup.
     await shop.sign_in(buyer, proven=False)
     await shop.saved(buyer, organization_name="Acme")
-    _race_for_the_setup(monkeypatch, sign_ins=2)
+    held_by = _race_for_the_setup(monkeypatch, sign_ins=2)
 
     await asyncio.gather(shop.sign_in(buyer), shop.sign_in(buyer))
 
+    assert held_by == [ACCOUNT_LOCK]
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
@@ -413,12 +473,13 @@ async def test_creating_one_while_signing_in_applies_it_once(
     await shop.sign_in(buyer, proven=False)
     await shop.saved(buyer, organization_name=name)
     await prisma.authuser.update(where={"id": buyer}, data={"emailVerified": True})
-    _race_for_the_setup(monkeypatch, sign_ins=1)
+    held_by = _race_for_the_setup(monkeypatch, sign_ins=1)
 
     created, _ = await asyncio.gather(
         shop.create_org(buyer, "Their own"), shop.sign_in(buyer)
     )
 
+    assert held_by == [ACCOUNT_LOCK]
     assert created.status_code == 200, created.text
     plans = {org["name"]: _plan(org) for org in await shop.orgs(buyer)}
     if name is None:
@@ -481,6 +542,160 @@ async def test_converting_a_personal_organization_starts_the_plan_too(
     await org_db.convert_personal_org(personal.id, buyer)
 
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
+
+
+async def _link_google(user_id: str) -> None:
+    await prisma.authaccount.create(
+        data={
+            "id": str(uuid.uuid4()),
+            "accountId": f"google-{user_id}",
+            "providerId": "google",
+            "userId": user_id,
+        }
+    )
+
+
+@pytest.mark.parametrize("name", [None, "Acme"])
+async def test_a_linked_google_account_is_no_proof_of_the_sign_in_address(
+    shop: Shop, name: str | None
+) -> None:
+    """Only the sign-in's own verified mark is, which a Google sign-up sets."""
+    buyer = shop.buyer()
+    await shop.saved(buyer, organization_name=name)
+    await shop.sign_in(buyer, proven=False)
+    await _link_google(buyer)
+
+    await shop.sign_in(buyer, proven=False)
+
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["state"] == "email_not_verified"
+    assert await shop.can_create(buyer) is False
+    assert await shop.orgs(buyer) == []
+
+    google = shop.buyer()
+    await shop.saved(google, organization_name="Acme")
+    await prisma.authuser.create(
+        data={
+            "id": google,
+            "name": google,
+            "email": f"{google}@example.com",
+            "emailVerified": True,
+        }
+    )
+    await _link_google(google)
+    await shop.sign_in(google)
+    assert [_plan(org) for org in await shop.orgs(google)] == [WHOLE]
+
+
+async def test_a_name_taken_since_waits_for_an_admin(shop: Shop) -> None:
+    """Their organization of that name got a plan by hand after the save."""
+    buyer = await _team_owner(shop)
+    await shop.sign_in(buyer, proven=False)
+    setup = (await shop.saved(buyer, organization_name="Acme"))["pending"]
+    assert (await shop.create_org(buyer, "ACME")).status_code == 200
+    (org,) = await shop.orgs(buyer)
+    await shop.send(
+        shop.staff,
+        "PUT",
+        f"/api/admin/org-plans/orgs/{org['org_id']}",
+        json={"tier": "PRO", "seats": 2},
+    )
+
+    await shop.sign_in(buyer)
+
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [("PRO", 2, 0, True)]
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["state"] == "name_taken"
+    renamed = await shop.send(
+        shop.staff,
+        "PUT",
+        f"{SETUPS}/{setup['id']}",
+        json={"tier": "BUSINESS", "seats": 3, "organization_name": "Acme Labs"},
+    )
+    assert renamed.json()["organization_created"] is True
+
+
+@pytest.mark.parametrize("planned", [True, False])
+async def test_a_setup_waiting_for_their_organization_can_be_edited(
+    shop: Shop, planned: bool
+) -> None:
+    """Whatever else they came to own since: it waits for one they create."""
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    handed_over = await _handed_over_to(shop, buyer, "Globex")
+    if planned:
+        await shop.send(
+            shop.staff,
+            "PUT",
+            f"/api/admin/org-plans/orgs/{handed_over}",
+            json={"tier": "PRO", "seats": 2},
+        )
+
+    changed = await shop.send(
+        shop.staff,
+        "PUT",
+        f"{SETUPS}/{setup['id']}",
+        json={"tier": "MAX", "seats": 8},
+    )
+
+    assert changed.status_code == 200, changed.text
+    assert (changed.json()["pending"]["seats"], changed.json()["pending"]["state"]) == (
+        8,
+        "organization",
+    )
+
+
+async def test_the_buyer_is_told_the_name_the_plan_waits_for(shop: Shop) -> None:
+    """Named after they claimed it, and not applied yet: their next step has
+    to use that name, or the plan stays behind."""
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    unnamed = (await shop.send(buyer, "GET", "/api/orgs/default")).json()
+    await prisma.orgcustomersetup.update(
+        where={"id": setup["id"]}, data={"organizationName": "Acme"}
+    )
+
+    named = (await shop.send(buyer, "GET", "/api/orgs/default")).json()
+
+    assert unnamed["team_plan_waiting"] is named["team_plan_waiting"] is True
+    assert unnamed["team_plan_organization_name"] is None
+    assert named["team_plan_organization_name"] == "Acme"
+    await shop.create_org(buyer, named["team_plan_organization_name"])
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
+
+
+async def test_a_tier_this_server_does_not_know_leaves_the_list_readable(
+    shop: Shop,
+) -> None:
+    buyer, newer = shop.buyer(), shop.buyer()
+    await shop.saved(buyer)
+    setup = (await shop.saved(newer))["pending"]
+    await prisma.orgcustomersetup.update(
+        where={"id": setup["id"]}, data={"planTier": "PLATINUM"}
+    )
+
+    known, unknown = await shop.waiting(buyer), await shop.waiting(newer)
+
+    assert known and known["tier"] == "BUSINESS"
+    assert unknown and unknown["tier"] is None
+
+
+async def test_changing_a_setup_asks_for_the_same_choice(shop: Shop) -> None:
+    buyer = await _team_owner(shop, "Acme")
+    await shop.sign_in(buyer, proven=False)
+    setup = (await shop.saved(buyer))["pending"]
+
+    asked = await shop.send(
+        shop.staff,
+        "PUT",
+        f"{SETUPS}/{setup['id']}",
+        json={"tier": "MAX", "seats": 8, "organization_name": "Acme Inc"},
+    )
+
+    assert asked.json()["choice"] == {"without_plan": ["Acme"], "named": "Acme Inc"}
+    assert await shop.waiting(buyer) == setup
 
 
 async def _setup_past_its_last_day(shop: Shop, buyer: str, days: int = 1) -> None:

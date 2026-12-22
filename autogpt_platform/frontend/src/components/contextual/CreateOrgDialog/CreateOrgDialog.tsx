@@ -16,11 +16,16 @@ import { useCreateOrgDialog } from "./useCreateOrgDialog";
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The name it has to have, such as the one a team plan was set up for. */
+  requiredName?: string | null;
 }
 
-export function CreateOrgDialog({ open, onOpenChange }: Props) {
+export function CreateOrgDialog({ open, onOpenChange, requiredName }: Props) {
   const { form, isPending, handleNameChange, handleSubmit, handleClose } =
-    useCreateOrgDialog({ onClose: () => onOpenChange(false) });
+    useCreateOrgDialog({
+      onClose: () => onOpenChange(false),
+      requiredName: requiredName ?? "",
+    });
 
   return (
     <Dialog
@@ -55,6 +60,10 @@ export function CreateOrgDialog({ open, onOpenChange }: Props) {
                     id={field.name}
                     label="Name"
                     placeholder="Acme Inc."
+                    readOnly={!!requiredName}
+                    hint={
+                      requiredName ? "You can rename it afterwards" : undefined
+                    }
                     wrapperClassName="!mb-0"
                     onChange={(e) => handleNameChange(e.target.value)}
                   />

@@ -148,6 +148,13 @@ class DefaultOrgResponse(OrgResponse):
             "create their team organization. The paywall offers that first."
         ),
     )
+    team_plan_organization_name: str | None = Field(
+        default=None,
+        description=(
+            "The name that organization has to have, when the plan was set up "
+            "for one."
+        ),
+    )
 
 
 class OrgMemberResponse(BaseModel):

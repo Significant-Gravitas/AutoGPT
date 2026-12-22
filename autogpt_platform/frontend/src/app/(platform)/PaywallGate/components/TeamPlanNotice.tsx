@@ -6,13 +6,15 @@ import { useState } from "react";
 
 export function TeamPlanNotice() {
   const [isCreating, setIsCreating] = useState(false);
-  const { data: isWaiting } = useGetV2GetPersonalOrganizationContext({
+  const { data: plan } = useGetV2GetPersonalOrganizationContext({
     query: {
       select: (res) =>
-        res.status === 200 && res.data.team_plan_waiting === true,
+        res.status === 200 && res.data.team_plan_waiting
+          ? { organizationName: res.data.team_plan_organization_name }
+          : null,
     },
   });
-  if (!isWaiting) return null;
+  if (!plan) return null;
   return (
     <div className="flex w-full flex-col items-center gap-3 rounded-xl border border-border-base bg-surface-muted px-4 py-3 text-center md:flex-row md:justify-between md:text-left">
       <Text variant="body" tone="body">
@@ -26,7 +28,11 @@ export function TeamPlanNotice() {
       >
         Create organization
       </Button>
-      <CreateOrgDialog open={isCreating} onOpenChange={setIsCreating} />
+      <CreateOrgDialog
+        open={isCreating}
+        onOpenChange={setIsCreating}
+        requiredName={plan.organizationName}
+      />
     </div>
   );
 }

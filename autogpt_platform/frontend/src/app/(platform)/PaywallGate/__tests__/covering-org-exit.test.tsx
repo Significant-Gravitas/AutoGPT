@@ -73,10 +73,13 @@ vi.mock("@/app/api/__generated__/endpoints/credits/credits", async (orig) => {
 function MockDialog({
   title,
   children,
+  controlled,
 }: {
   title: string;
   children: ReactNode;
+  controlled?: { isOpen: boolean };
 }) {
+  if (controlled && !controlled.isOpen) return null;
   return (
     <div role="dialog" aria-label={title}>
       {children}
@@ -121,6 +124,7 @@ function covering(orgID: string | null, teamPlanWaiting = false) {
           is_personal: true,
           covering_org_id: orgID,
           team_plan_waiting: teamPlanWaiting,
+          team_plan_organization_name: teamPlanWaiting ? "Acme" : null,
         }),
       ),
     ),
@@ -196,7 +200,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
   });
 
-  it("offers a buyer whose team plan waits to create their organization", async () => {
+  it("opens the organization form, under the plan's name, for a buyer whose team plan waits", async () => {
     covering(null, true);
     render(<PaywallGate>protected</PaywallGate>);
 
@@ -204,10 +208,20 @@ describe("Choose your plan, in the personal organization of someone a company's 
       "Your team plan is ready. Create your organization to start using it.",
     );
     expect(
-      within(notice.parentElement!).getAllByRole("button", {
+      screen.queryByRole("dialog", { name: "Create organization" }),
+    ).toBeNull();
+    fireEvent.click(
+      within(notice.parentElement!).getByRole("button", {
         name: "Create organization",
-      }).length,
-    ).toBeGreaterThan(0);
+      }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Create organization" }),
+    );
+    const name = dialog.getByLabelText("Name");
+    expect(name).toHaveProperty("value", "Acme");
+    expect(name).toHaveProperty("readOnly", true);
+    expect(dialog.getByLabelText("URL slug")).toHaveProperty("value", "acme");
   });
 
   it("says nothing of a company to someone no company's plan covers", async () => {

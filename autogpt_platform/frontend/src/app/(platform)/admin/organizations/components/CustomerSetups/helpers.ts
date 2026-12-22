@@ -45,7 +45,7 @@ export const EMPTY_FORM: SetupForm = {
 
 export function getSetupForm(setup: PendingCustomerSetup): SetupForm {
   return {
-    tier: toTier(setup.tier),
+    tier: toTier(setup.tier ?? ""),
     seats: String(setup.seats),
     endDate: setup.ends_at ? getLastDay(setup.ends_at) : "",
     credits: setup.credits === null ? "" : String(setup.credits),
@@ -140,6 +140,12 @@ export function describeState(setup: PendingCustomerSetup): StateView {
         detail:
           "Nothing is given while it is. Erasing a closed account removes this setup too.",
       };
+    case PendingCustomerSetupState.name_taken:
+      return {
+        label: "Name already in use",
+        variant: "warning",
+        detail: `They already have an organization called ${setup.organization_name}, which this can't go on. Give another name, or cancel it and use Team plans.`,
+      };
     default:
       return {
         label: "Last day passed",
@@ -152,7 +158,7 @@ export function describeState(setup: PendingCustomerSetup): StateView {
 
 export function describeTerms(setup: PendingCustomerSetup) {
   return [
-    getPlanName(setup.tier),
+    setup.tier ? getPlanName(setup.tier) : "Unknown tier",
     pluralize(setup.seats, "seat"),
     setup.ends_at
       ? `through ${formatGrantDate(`${getLastDay(setup.ends_at)}T12:00:00Z`)}`
@@ -167,12 +173,16 @@ export function describeTerms(setup: PendingCustomerSetup) {
     .join(" · ");
 }
 
-export function describeResult(result: CustomerSetupResult, email: string) {
+export function describeResult(
+  result: CustomerSetupResult,
+  email: string,
+  hasCredits: boolean,
+) {
   const { organization, pending } = result;
   if (organization) {
     return {
       title: `${organization.name} is ready for ${email}`,
-      description: describeApplied(result),
+      description: describeApplied(result, hasCredits),
     };
   }
   return {
@@ -181,13 +191,14 @@ export function describeResult(result: CustomerSetupResult, email: string) {
   };
 }
 
-function describeApplied(result: CustomerSetupResult) {
+function describeApplied(result: CustomerSetupResult, hasCredits: boolean) {
   if (result.credits_skipped) {
     return "It has its plan and seats. No credits were added: this payment reference was already used there.";
   }
+  const given = hasCredits ? "plan, seats and credits" : "plan and seats";
   return result.organization_created
-    ? "It was created with its plan, seats and credits."
-    : "They had already created it without a plan, so the plan, seats and credits went there.";
+    ? `It was created with its ${given}.`
+    : `They had already created it without a plan, so the ${given} went there.`;
 }
 
 export function describeChoice({ without_plan, named }: SetupChoice) {

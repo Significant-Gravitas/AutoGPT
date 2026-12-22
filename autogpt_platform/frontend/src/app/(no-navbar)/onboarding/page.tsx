@@ -25,6 +25,7 @@ import { useOnboardingPage } from "./useOnboardingPage";
 export default function OnboardingPage() {
   const {
     teamPlanWaiting,
+    teamPlanOrganizationName,
     currentStep,
     isLoading,
     handlePreparingComplete,
@@ -47,7 +48,8 @@ export default function OnboardingPage() {
   const isStepBusy = useOnboardingWizardStore((s) => s.isStepBusy);
   const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
-  if (teamPlanWaiting) return <TeamPlanStart />;
+  if (teamPlanWaiting)
+    return <TeamPlanStart organizationName={teamPlanOrganizationName} />;
   if (isLoading && paidConfirmation.error)
     return (
       <ErrorCard

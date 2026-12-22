@@ -42,11 +42,13 @@ export function useCustomerSetups() {
   function changeEmail(value: string) {
     setEmail(value);
     setChoice(null);
+    setError(null);
   }
 
   function update(patch: Partial<SetupForm>) {
     setForm((current) => ({ ...current, ...patch }));
     setChoice(null);
+    setError(null);
   }
 
   async function save(chosen: Partial<ChangedCustomerSetup> = {}) {
@@ -61,7 +63,10 @@ export function useCustomerSetups() {
       setChoice(result?.choice ?? null);
       if (result?.choice) return;
       if (result) {
-        toast({ ...describeResult(result, address), variant: "success" });
+        toast({
+          ...describeResult(result, address, !!terms.credits),
+          variant: "success",
+        });
       }
     } catch (saveError) {
       setError(getErrorMessage(saveError));

@@ -25,6 +25,7 @@ export function useOnboardingPage() {
 
   const {
     teamPlanWaiting,
+    teamPlanOrganizationName,
     steps,
     preparingStep,
     totalSteps,
@@ -163,6 +164,7 @@ export function useOnboardingPage() {
     progressConflict: progress.conflict,
     retryProgress: progress.retry,
     teamPlanWaiting,
+    teamPlanOrganizationName,
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),

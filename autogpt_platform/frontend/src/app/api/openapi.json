@@ -28964,6 +28964,11 @@
             "title": "Team Plan Waiting",
             "description": "AutoGPT set up a team plan for the caller, which starts when they create their team organization. The paywall offers that first.",
             "default": false
+          },
+          "team_plan_organization_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Plan Organization Name",
+            "description": "The name that organization has to have, when the plan was set up for one."
           }
         },
         "type": "object",
@@ -38701,11 +38706,17 @@
               "next_sign_in",
               "organization",
               "account_unavailable",
+              "name_taken",
               "ended"
             ],
             "title": "State"
           },
-          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "tier": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SubscriptionTier" },
+              { "type": "null" }
+            ]
+          },
           "seats": { "type": "integer", "title": "Seats" },
           "ends_at": {
             "anyOf": [

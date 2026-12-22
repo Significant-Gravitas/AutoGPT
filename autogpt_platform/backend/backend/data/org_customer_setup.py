@@ -139,17 +139,19 @@ async def fill_new_org(tx: Prisma, org_id: str, user_id: str) -> bool:
     return True
 
 
-async def claim_setup(tx: Prisma, setup: OrgCustomerSetup, user_id: str) -> None:
+async def claim_setup(tx: Prisma, setup: OrgCustomerSetup, user_id: str) -> bool:
     """Give *user_id* organization access through *setup*, once: an admin who
-    takes that access back later isn't overruled by the next sign-in."""
+    takes that access back later isn't overruled by the next sign-in. False
+    when they claimed it before."""
     if setup.claimedByUserId is not None:
-        return
+        return False
     gave_access = await add_grant(tx, user_id, setup.setByUserId, setup.note)
     await OrgCustomerSetup.prisma(tx).update(
         where={"id": setup.id},
         data={"claimedByUserId": user_id, "gaveAccess": gave_access},
     )
     await audit(tx, setup.setByUserId, setup.id, "claim", {"user_id": user_id})
+    return True
 
 
 async def apply_setup(
@@ -184,7 +186,8 @@ async def apply_setup(
 
 
 async def applied_setup(setup_id: str) -> AppliedSetup | None:
-    """Where the setup went, once it was applied, by whichever request did."""
+    """Where the setup went, once it was applied, by whichever request did.
+    Read from the audit entry :func:`apply_setup` leaves, as the row is gone."""
     entry = await AuditLog.prisma().find_first(
         where={
             "entityType": AUDIT_ENTITY,
@@ -212,13 +215,13 @@ def same_name(one: str, other: str) -> bool:
     return one.strip().casefold() == other.strip().casefold()
 
 
-async def plan_waits_for_org(user_id: str) -> bool:
-    """Whether *user_id* has a team plan that starts once they create
-    their organization."""
+async def setup_waiting_for_org(user_id: str) -> OrgCustomerSetup | None:
+    """The setup whose team plan starts once *user_id* creates their
+    organization, under the name it gives, if any (:func:`fill_new_org`)."""
     setup = await OrgCustomerSetup.prisma().find_first(
         where={"claimedByUserId": user_id}
     )
-    return setup is not None and not has_ended(setup)
+    return None if setup is None or has_ended(setup) else setup
 
 
 async def audit(

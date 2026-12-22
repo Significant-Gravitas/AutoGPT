@@ -53,7 +53,8 @@ after the buyer signs up, and they never hold an organization without its plan:
   organization they create (or convert from their personal one) starts with its
   plan, seats and credits, in the same transaction. Until then onboarding and
   the paywall ask them to create it rather than to buy a personal plan
-  (`team_plan_waiting` in `GET /api/orgs/default`).
+  (`team_plan_waiting` in `GET /api/orgs/default`). With payments off neither
+  page shows, so they create it from the account menu.
 - **With a name,** the organization is made for them, ready the first time they
   sign in.
 - **An account that created one team organization without a plan** gets
@@ -76,7 +77,7 @@ address is kept after it. The applying code locks the account, then the row
 - **Proof of the address.** A setup applies only to the address an account
   signs in with and has proved is its own, the rule for an invitation that makes
   someone an admin or a billing manager (`backend/data/proven_email.py`): a
-  verified auth identity, or a Google sign-in. An installation that
+  verified auth identity, which a Google sign-up gets too. An installation that
   doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
   password sign-up as "Email not verified" and gives it nothing. Someone there
   signs in with Google, or an admin cancels the setup and uses the steps below
@@ -89,6 +90,9 @@ address is kept after it. The applying code locks the account, then the row
   organization they create or convert: the page says so, and an admin changes it
   or cancels. It passes when the plan itself would stop counting, so
   `ORG_PLAN_GRACE_DAYS` applies.
+- **A name they came to use meanwhile,** for an organization the setup can't go
+  on, leaves it waiting: the page says so, and an admin gives another name or
+  cancels.
 - **A closed or banned account** gets nothing, and the page says so. Erasing a
   closed account deletes a setup it claimed or whose address it proved.
 - **With organizations forced off** (`FORCE_FLAG_SHOW_ORG_SETTINGS=false`),

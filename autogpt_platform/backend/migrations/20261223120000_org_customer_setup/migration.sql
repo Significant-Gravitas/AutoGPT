@@ -31,3 +31,6 @@ CREATE TABLE "OrgCustomerSetup" (
 
 -- CreateIndex
 CREATE UNIQUE INDEX "OrgCustomerSetup_email_key" ON "OrgCustomerSetup"("email");
+
+-- CreateIndex
+CREATE INDEX "OrgCustomerSetup_claimedByUserId_idx" ON "OrgCustomerSetup"("claimedByUserId");

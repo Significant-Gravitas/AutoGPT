@@ -4,9 +4,13 @@ import { CreateOrgDialog } from "@/components/contextual/CreateOrgDialog/CreateO
 import { Logout03Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 
+interface Props {
+  organizationName: string | null;
+}
+
 // The buyer's first page when their team plan waits for an organization. Once
 // they create it, onboarding starts over there, covered by the plan.
-export function TeamPlanStart() {
+export function TeamPlanStart({ organizationName }: Props) {
   const [isCreating, setIsCreating] = useState(false);
 
   return (
@@ -16,14 +20,21 @@ export function TeamPlanStart() {
           Your team plan is ready
         </Text>
         <Text variant="lead" tone="secondary">
-          Name your organization to start. Its plan, seats and credits are
-          already set up, so you can invite your team right away.
+          {organizationName
+            ? `Create ${organizationName} to start.`
+            : "Name your organization to start."}{" "}
+          Its plan and seats are already set up, so you can invite your team
+          right away.
         </Text>
       </div>
       <Button size="large" onClick={() => setIsCreating(true)}>
         Create your organization
       </Button>
-      <CreateOrgDialog open={isCreating} onOpenChange={setIsCreating} />
+      <CreateOrgDialog
+        open={isCreating}
+        onOpenChange={setIsCreating}
+        requiredName={organizationName}
+      />
       <Button
         as="NextLink"
         href="/logout"

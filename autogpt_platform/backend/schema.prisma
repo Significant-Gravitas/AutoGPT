@@ -4439,6 +4439,8 @@ model OrgCustomerSetup {
   claimedByUserId String?
   // That access came from this setup, so canceling it takes it back.
   gaveAccess      Boolean @default(false)
+
+  @@index([claimedByUserId])
 }
 
 // The personal organization a person's private memory belongs to, recorded

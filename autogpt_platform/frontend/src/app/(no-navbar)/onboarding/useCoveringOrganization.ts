@@ -3,7 +3,11 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useState } from "react";
 import { useFrozenPerUser } from "./useFrozenPerUser";
 
-const NO_COVER = { coveringOrgID: null, teamPlanWaiting: false };
+const NO_COVER = {
+  coveringOrgID: null,
+  teamPlanWaiting: false,
+  teamPlanOrganizationName: null,
+};
 
 /**
  * The organization whose plan covers the person, opened before the wizard
@@ -20,7 +24,8 @@ const NO_COVER = { coveringOrgID: null, teamPlanWaiting: false };
  *
  * `teamPlanWaiting`: a team plan is ready for them and starts with the
  * organization they create, which comes before the wizard. It would otherwise
- * ask them to buy a plan of their own first.
+ * ask them to buy a plan of their own first. `teamPlanOrganizationName` is the
+ * name that organization has to have, when the plan was set up for one.
  */
 export function useCoveringOrganization(
   userID: string | null,
@@ -46,6 +51,8 @@ export function useCoveringOrganization(
           ? {
               coveringOrgID: res.data.covering_org_id ?? null,
               teamPlanWaiting: res.data.team_plan_waiting ?? false,
+              teamPlanOrganizationName:
+                res.data.team_plan_organization_name ?? null,
             }
           : null,
     },
@@ -71,5 +78,6 @@ export function useCoveringOrganization(
     isReady: answer !== null && (!coveringOrgID || !!hasOpened),
     coversOpenOrg: isOpen,
     teamPlanWaiting: answer?.teamPlanWaiting ?? false,
+    teamPlanOrganizationName: answer?.teamPlanOrganizationName ?? null,
   };
 }

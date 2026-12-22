@@ -199,6 +199,16 @@ async def test_a_role_invitation_takes_the_proven_address_it_was_sent_to(
     answers = {}
     await _signs_in_with(sign_ins, invitee, email, proven=False)
     answers["nobody proved it"] = await accept()
+    # Google vouched for the address of its own account, not for this one.
+    await prisma.models.AuthAccount.prisma().create(
+        data={
+            "id": f"linked-{invitee}",
+            "accountId": f"google-{invitee}",
+            "providerId": "google",
+            "userId": invitee,
+        }
+    )
+    answers["only Google is linked"] = await accept()
     await _signs_in_with(sign_ins, invitee, f"own-{email}", proven=True)
     answers["another was proved"] = await accept()
     listed = await invitation_routes.list_pending_for_user(invitee)
@@ -207,6 +217,7 @@ async def test_a_role_invitation_takes_the_proven_address_it_was_sent_to(
 
     assert answers == {
         "nobody proved it": 403,
+        "only Google is linked": 403,
         "another was proved": 403,
         "this one was proved": 200,
     }

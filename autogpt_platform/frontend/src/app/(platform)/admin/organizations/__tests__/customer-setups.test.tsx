@@ -175,7 +175,7 @@ describe("Set up a customer", () => {
       expect(mockToast).toHaveBeenCalledWith({
         title: `Acme is ready for ${EMAIL}`,
         description:
-          "They had already created it without a plan, so the plan, seats and credits went there.",
+          "They had already created it without a plan, so the plan and seats went there.",
         variant: "success",
       }),
     );
@@ -202,6 +202,49 @@ describe("Set up a customer", () => {
     ).toBeDefined();
     expect(form().getByLabelText("Seats")).toHaveProperty("value", "10");
     expect(mockToast).not.toHaveBeenCalled();
+    type(form(), "Organization name", "Acme Labs");
+    expect(
+      screen.queryByText("This account owns Acme, which already has a plan."),
+    ).toBeNull();
+  });
+
+  it("takes a setup off the list when changing it finds it was applied", async () => {
+    let applied = false;
+    waiting(() => (applied ? [] : [SETUP]));
+    server.use(
+      http.put(`${SETUPS}/setup-1`, () => {
+        applied = true;
+        return HttpResponse.json(
+          { detail: "This setup isn't waiting any more." },
+          { status: 404 },
+        );
+      }),
+    );
+    renderPage();
+    const row = await screen.findByTestId("customer-setup");
+    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
+
+    expect(await screen.findByText("Nothing is waiting.")).toBeDefined();
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "Couldn't change the setup",
+      description: "This setup isn't waiting any more.",
+      variant: "destructive",
+    });
+  });
+
+  it("says when they came to use the setup's name meanwhile", async () => {
+    waiting(() => [
+      { ...SETUP, state: "name_taken", organization_name: "Acme" },
+    ]);
+    renderPage();
+
+    const row = await screen.findByTestId("customer-setup");
+    expect(within(row).getByText("Name already in use")).toBeDefined();
+    expect(
+      within(row).getByText(/already have an organization called Acme/),
+    ).toBeDefined();
   });
 
   it("asks for the credits and their reference together, and clears the last day", async () => {

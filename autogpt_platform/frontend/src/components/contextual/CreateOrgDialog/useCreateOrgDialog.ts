@@ -14,15 +14,20 @@ import { createOrgSchema, slugify, type CreateOrgFormValues } from "./schema";
 
 interface Args {
   onClose: () => void;
+  requiredName: string;
 }
 
-export function useCreateOrgDialog({ onClose }: Args) {
+export function useCreateOrgDialog({ onClose, requiredName }: Args) {
   const { setOrgs } = useOrgTeamStore();
   const { openOrganization } = useOrganizationNavigation();
 
   const form = useForm<CreateOrgFormValues>({
     resolver: zodResolver(createOrgSchema),
-    defaultValues: { name: "", slug: "", description: "" },
+    defaultValues: {
+      name: requiredName,
+      slug: slugify(requiredName),
+      description: "",
+    },
     mode: "onChange",
   });
 
