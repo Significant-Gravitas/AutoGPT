@@ -2185,6 +2185,7 @@ def _public_folders(
                 folder_id=folder.folder_id, allowed_root=folder.allowed_root
             )
             for folder in local_folders(session_id, metadata)
+            if not folder.removing
         ]
     )
 
@@ -2308,6 +2309,7 @@ async def remove_local_folder(
     session_id: str,
     folder_id: Annotated[str, Path(pattern=r"^f[0-9]{1,3}$")],
     user_id: Annotated[str, Security(auth.get_user_id)],
+    expected_root: Annotated[str, Query(min_length=1, max_length=32_767)],
 ) -> LocalFoldersResponse:
     """Remove a folder added after the first. A command still running in it
     is stopped; the chat's other folders are untouched."""
@@ -2320,18 +2322,38 @@ async def remove_local_folder(
             status_code=409, detail="The first folder of a conversation stays"
         )
 
-    def remove(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
-        if not any(f.folder_id == folder_id for f in current):
+    def same_folder(folder: LocalFolderGrant) -> bool:
+        return folder.folder_id == folder_id and folder.allowed_root == expected_root
+
+    def mark_removing(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
+        held = next((f for f in current if f.folder_id == folder_id), None)
+        if held is None or not same_folder(held):
+            raise _FolderChangeRefused("Folder not found")
+        return [
+            f.model_copy(update={"removing": True}) if f.folder_id == folder_id else f
+            for f in current
+        ]
+
+    def drop(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
+        held = next((f for f in current if f.folder_id == folder_id), None)
+        if held is None:
+            return current
+        if not same_folder(held):
             raise _FolderChangeRefused("Folder not found")
         return [f for f in current if f.folder_id != folder_id]
 
-    if not any(f.folder_id == folder_id for f in session.metadata.local_folders):
+    if not any(same_folder(f) for f in session.metadata.local_folders):
         raise HTTPException(status_code=404, detail="Folder not found")
 
-    # The computer's session and the relay channel are released first, while
-    # the chat still holds the id: a folder added in the meantime is given
-    # another one, so this cleanup can never close its session. The id is
-    # freed only once the cleanup is over.
+    # Mark the grant before cleanup so a new turn cannot restore it, and keep
+    # the id reserved until the computer has let go.
+    try:
+        marked = await update_session_local_folders(session_id, user_id, mark_removing)
+    except _FolderChangeRefused as exc:
+        raise HTTPException(status_code=404, detail=exc.detail) from exc
+    if marked is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+
     extra_session_id = folder_session_id(session_id, folder_id)
     try:
         presence = await get_machine_presence(
@@ -2349,7 +2371,7 @@ async def remove_local_folder(
     await _best_effort_close_folder_channel(extra_session_id)
 
     try:
-        stored = await update_session_local_folders(session_id, user_id, remove)
+        stored = await update_session_local_folders(session_id, user_id, drop)
     except _FolderChangeRefused as exc:
         raise HTTPException(status_code=404, detail=exc.detail) from exc
     if stored is None:
@@ -2360,6 +2382,7 @@ async def remove_local_folder(
             *(
                 PublicLocalFolder(folder_id=f.folder_id, allowed_root=f.allowed_root)
                 for f in stored
+                if not f.removing
             ),
         ]
     )
@@ -2438,7 +2461,7 @@ async def delete_session(
                 session_id[:12],
                 exc_info=True,
             )
-        for folder in local_folders(session_id, session_metadata.metadata):
+        for folder in local_folders(session_id, session.metadata):
             if presence is not None:
                 await _best_effort_detach_local_session(presence, folder.session_id)
             await _best_effort_close_folder_channel(folder.session_id)

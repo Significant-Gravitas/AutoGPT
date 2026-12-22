@@ -1562,6 +1562,35 @@ def _under(path_key: str, root_key: str) -> bool:
     return path_key == root_key or path_key.startswith(root_key.rstrip("/") + "/")
 
 
+def _deepest_folder(
+    shim: "LocalPCShim", path_key: str, *, fold_case: bool
+) -> "LocalPCShim | None":
+    """The deepest folder whose root holds *path_key*, or None.
+
+    When *fold_case* is set, a match counts only if a single folder holds the
+    path at that depth.
+    """
+    best: LocalPCShim | None = None
+    best_len = -1
+    tied = False
+    for candidate in (shim, *shim.folder_shims.values()):
+        root = candidate.allowed_root
+        if not root:
+            continue
+        root_key = _path_key(root, candidate.platform)
+        if fold_case:
+            root_key = root_key.casefold()
+        if not _under(path_key, root_key):
+            continue
+        if len(root_key) > best_len:
+            best, best_len, tied = candidate, len(root_key), False
+        elif len(root_key) == best_len:
+            tied = True
+    if best is None or (fold_case and tied):
+        return None
+    return best
+
+
 class _RoutedFiles:
     """The file surface of a chat with more than one folder.
 
@@ -1756,16 +1785,17 @@ class LocalPCShim(LocalPCExecutorMarker):
         """The shim whose folder holds *path*: the deepest one when folders
         nest, and this chat's first folder for a path no folder holds."""
         key = _path_key(path, self.platform)
-        best: LocalPCShim = self
-        best_len = -1
-        for candidate in (self, *self.folder_shims.values()):
-            root = candidate.allowed_root
-            if not root:
-                continue
-            root_key = _path_key(root, candidate.platform)
-            if _under(key, root_key) and len(root_key) > best_len:
-                best, best_len = candidate, len(root_key)
-        return best
+        best = _deepest_folder(self, key, fold_case=False)
+        if best is not None:
+            return best
+        # A case-insensitive macOS volume can name the same folder with a
+        # different case. Use that alias only when exactly one root matches,
+        # so two POSIX folders that differ only by case stay distinct.
+        if self.platform in ("darwin", "macos"):
+            aliased = _deepest_folder(self, key.casefold(), fold_case=True)
+            if aliased is not None:
+                return aliased
+        return self
 
     def capture_connection_guard(self) -> ShimConnectionGuard:
         return ShimConnectionGuard(

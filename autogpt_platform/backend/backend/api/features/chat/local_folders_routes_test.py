@@ -43,7 +43,7 @@ class _World:
         self.rows: dict[str, ChatSession] = {}
         self.attached: dict[str, MachineSessionBinding] = {}
         self.detached: list[str] = []
-        self.held_at_detach: dict[str, list[str]] = {}
+        self.held_at_detach: dict[str, list[tuple[str, bool]]] = {}
         self.closed: list[str] = []
         self.presence = SimpleNamespace(connection_id="connection-1")
 
@@ -75,7 +75,7 @@ class _World:
             row = self.rows.get(chat_id)
             if row is not None:
                 self.held_at_detach[session_id] = [
-                    f.folder_id for f in row.metadata.local_folders
+                    (f.folder_id, f.removing) for f in row.metadata.local_folders
                 ]
 
         async def _activate(_presence, binding):
@@ -340,7 +340,9 @@ async def test_a_conversation_holds_at_most_the_cap(world: _World):
 async def test_remove_a_folder_detaches_it_and_leaves_the_others(world: _World):
     session = await world.create("dir-2", "dir-3")
 
-    response = await chat_routes.remove_local_folder(session.session_id, "f1", "user-1")
+    response = await chat_routes.remove_local_folder(
+        session.session_id, "f1", "user-1", "/work/two"
+    )
 
     assert _roots(response) == ["/work/one", "/work/three"]
     stored = world.rows[session.session_id].metadata.local_folders
@@ -355,9 +357,11 @@ async def test_a_removed_folders_id_is_held_until_its_cleanup_is_over(world: _Wo
     session = await world.create("dir-2", "dir-3")
     removed = folder_session_id(session.session_id, "f1")
 
-    await chat_routes.remove_local_folder(session.session_id, "f1", "user-1")
+    await chat_routes.remove_local_folder(
+        session.session_id, "f1", "user-1", "/work/two"
+    )
 
-    assert "f1" in world.held_at_detach[removed]
+    assert ("f1", True) in world.held_at_detach[removed]
     assert world.closed == [removed]
 
 
@@ -366,7 +370,9 @@ async def test_the_first_folder_cannot_be_removed(world: _World):
     session = await world.create("dir-2")
 
     with pytest.raises(HTTPException) as refused:
-        await chat_routes.remove_local_folder(session.session_id, "f0", "user-1")
+        await chat_routes.remove_local_folder(
+            session.session_id, "f0", "user-1", "/work/one"
+        )
 
     assert refused.value.status_code == 409
     assert len(world.rows[session.session_id].metadata.local_folders) == 1
@@ -377,7 +383,9 @@ async def test_removing_a_folder_that_is_not_there_is_a_404(world: _World):
     session = await world.create()
 
     with pytest.raises(HTTPException) as refused:
-        await chat_routes.remove_local_folder(session.session_id, "f3", "user-1")
+        await chat_routes.remove_local_folder(
+            session.session_id, "f3", "user-1", "/work/missing"
+        )
 
     assert refused.value.status_code == 404
 
@@ -392,7 +400,9 @@ async def test_another_user_cannot_add_or_remove_a_folder(world: _World):
         )
     assert refused.value.status_code == 404
     with pytest.raises(HTTPException) as refused:
-        await chat_routes.remove_local_folder(session.session_id, "f1", "user-2")
+        await chat_routes.remove_local_folder(
+            session.session_id, "f1", "user-2", "/work/two"
+        )
     assert refused.value.status_code == 404
 
     assert len(world.rows[session.session_id].metadata.local_folders) == 1
@@ -408,6 +418,25 @@ def test_folder_session_ids_round_trip_and_a_plain_chat_id_is_the_first_folder()
     assert split_folder_session_id(child) == (chat_id, "f2")
     assert looks_like_folder_session_id(child)
     assert not looks_like_folder_session_id(chat_id)
+
+
+@pytest.mark.asyncio
+async def test_a_stale_path_does_not_remove_the_folder_that_replaced_it(world: _World):
+    session = await world.create("dir-2")
+    stored = world.rows[session.session_id].metadata.local_folders
+    stored[0] = stored[0].model_copy(update={"allowed_root": "/work/new"})
+    detached_before = list(world.detached)
+
+    with pytest.raises(HTTPException) as refused:
+        await chat_routes.remove_local_folder(
+            session.session_id, "f1", "user-1", "/work/two"
+        )
+
+    assert refused.value.status_code == 404
+    assert world.rows[session.session_id].metadata.local_folders[0].allowed_root == (
+        "/work/new"
+    )
+    assert world.detached == detached_before
 
 
 def test_a_folder_grant_needs_a_real_fingerprint():

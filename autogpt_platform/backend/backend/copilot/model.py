@@ -160,6 +160,9 @@ class LocalFolderGrant(BaseModel):
     root_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     root_grant: str = Field(min_length=1, max_length=131_072)
     revision: int = Field(default=1, ge=1)
+    # Held while the folder is being removed, so a new turn does not restore
+    # it and its id is not reused until cleanup finishes.
+    removing: bool = False
 
 
 class PublicLocalFolder(BaseModel):
@@ -237,6 +240,11 @@ class ChatSessionMetadata(BaseModel):
     # written on its own key and never round-tripped from a turn's copy. An
     # empty list is a chat with one folder, as every chat before this field.
     local_folders: list[LocalFolderGrant] = Field(default_factory=list)
+    # Extra-folder roots and unavailable roots last named in a
+    # ``<folder_update>`` notice. None means no notice has been sent, so the
+    # first-message list is the comparison.
+    folder_notice_roots: list[str] | None = None
+    folder_notice_unavailable: list[str] | None = None
 
     # Builder-panel binding: when set, the session is locked to the given
     # graph.  ``edit_agent`` / ``run_agent`` default their ``agent_id`` to
@@ -383,6 +391,7 @@ class PublicChatSessionMetadata(BaseModel):
                             allowed_root=folder.allowed_root,
                         )
                         for folder in metadata.local_folders
+                        if not folder.removing
                     ),
                 ],
             )
@@ -2733,6 +2742,30 @@ async def update_session_local_folders(
         return folders
 
 
+async def record_folder_notice(
+    session_id: str,
+    user_id: str,
+    roots: list[str],
+    unavailable: list[str],
+) -> None:
+    """Store the folder state a follow-up notice just reported."""
+    await chat_db().update_chat_session_folder_notice(
+        session_id, user_id, roots, unavailable
+    )
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.folder_notice_roots = list(roots)
+            cached.metadata.folder_notice_unavailable = list(unavailable)
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache folder-notice update failed for session {session_id}; "
+            f"evicting so the next read takes the database's list: {e}"
+        )
+        await invalidate_session_cache(session_id)
+
+
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
     """``session`` with the database's approval mode and interview stage,
     ending and first task, the metadata written outside a turn's own copy, or
@@ -2749,6 +2782,8 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
         "local_folders": stored.metadata.local_folders,
+        "folder_notice_roots": stored.metadata.folder_notice_roots,
+        "folder_notice_unavailable": stored.metadata.folder_notice_unavailable,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,
         "onboarding_interview_first_task": (

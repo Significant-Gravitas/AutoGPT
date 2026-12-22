@@ -6162,6 +6162,17 @@
               "pattern": "^f[0-9]{1,3}$",
               "title": "Folder Id"
             }
+          },
+          {
+            "name": "expected_root",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32767,
+              "title": "Expected Root"
+            }
           }
         ],
         "responses": {

@@ -147,4 +147,27 @@ describe("ExecutionTargetPicker with saved projects", () => {
       await screen.findByRole("button", { name: "Choose folder" }),
     ).toBeDefined();
   });
+
+  it("lets the keyboard retry a failed project lookup", async () => {
+    const user = userEvent.setup();
+    let attempts = 0;
+    server.use(
+      http.get(PROJECTS_URL, () => {
+        attempts += 1;
+        if (attempts === 1) return HttpResponse.error();
+        return HttpResponse.json([project("p1", "Storefront")]);
+      }),
+    );
+    startOnMachine();
+    render(<ExecutionTargetPicker />);
+
+    await user.click(screen.getByRole("button", { name: "Use a project" }));
+    const retry = await screen.findByRole("menuitem", { name: "Retry" });
+    retry.focus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      await screen.findByRole("menuitemradio", { name: /Storefront/ }),
+    ).toBeDefined();
+  });
 });

@@ -133,7 +133,7 @@ export function useChatFolders({ sessionID, machineID }: Props) {
     setBusy(true);
     try {
       const current = await currentRoot(folderID);
-      if (current !== undefined && current !== shownRoot) {
+      if (current !== shownRoot) {
         toast({
           variant: "destructive",
           title: "The folders changed",
@@ -143,9 +143,17 @@ export function useChatFolders({ sessionID, machineID }: Props) {
         return;
       }
     } catch {
-      // The list could not be checked; the removal below still reports.
+      toast({
+        variant: "destructive",
+        title: "Could not check the folders",
+        description: "Nothing was removed. Try again in a moment.",
+      });
+      setBusy(false);
+      return;
     }
-    return deleteV2RemoveLocalFolder(sessionID, folderID)
+    return deleteV2RemoveLocalFolder(sessionID, folderID, {
+      expected_root: shownRoot,
+    })
       .then((response) => {
         if (response.status !== 200) {
           toast({

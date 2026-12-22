@@ -51,3 +51,16 @@ def test_a_folder_that_could_not_be_reached_is_named_even_with_the_list_unchange
     assert (
         build_folder_update_notice(_first_message("/work/f2"), ["/work/f2"], []) == ""
     )
+
+
+def test_a_folder_that_is_reachable_again_gets_a_correcting_notice():
+    notice = build_folder_update_notice(
+        _first_message("/work/f2"),
+        ["/work/f2"],
+        [],
+        last_reported_roots=[],
+        last_reported_unavailable=["/work/f2"],
+    )
+    assert notice.startswith("<folder_update>")
+    assert "additional_folder: /work/f2" in notice
+    assert "unavailable_folder" not in notice

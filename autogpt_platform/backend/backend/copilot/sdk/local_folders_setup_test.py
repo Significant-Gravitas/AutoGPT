@@ -261,7 +261,7 @@ async def test_a_continuation_takes_the_folders_stored_since_its_session_was_rea
 
 
 @pytest.mark.asyncio
-async def test_a_failed_folder_read_keeps_the_folders_the_session_has():
+async def test_a_failed_folder_read_does_not_reuse_the_in_memory_list():
     session = _session("f1")
     with patch.object(
         service,
@@ -269,12 +269,12 @@ async def test_a_failed_folder_read_keeps_the_folders_the_session_has():
         new_callable=AsyncMock,
         side_effect=RuntimeError("db down"),
     ):
-        await service._refresh_local_folders(session, "user-1")
+        with pytest.raises(RuntimeError, match="db down"):
+            await service._refresh_local_folders(session, "user-1")
 
-    assert [grant.folder_id for grant in session.metadata.local_folders] == ["f1"]
 
-
-def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
+@pytest.mark.asyncio
+async def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
     from backend.copilot.local_executor import build_local_pc_env_context
     from backend.copilot.model import ChatMessage
 
@@ -289,13 +289,42 @@ def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
     extra = _shim("/work/f1")
     shim.add_folder_shim("f1", extra)
 
-    query = service._maybe_prepend_folder_update(session, True, shim, "next")
+    with patch.object(
+        service, "record_folder_notice", new_callable=AsyncMock
+    ) as record:
+        query = await service._maybe_prepend_folder_update(
+            session, True, shim, "next", "user-1"
+        )
 
     assert query.startswith("<folder_update>")
     assert "additional_folder: /work/f1" in query
     assert query.endswith("next")
-    assert service._maybe_prepend_folder_update(session, False, shim, "next") == "next"
-    assert service._maybe_prepend_folder_update(session, True, None, "next") == "next"
+    record.assert_awaited_once()
+    assert (
+        await service._maybe_prepend_folder_update(session, False, shim, "next")
+        == "next"
+    )
+    assert (
+        await service._maybe_prepend_folder_update(session, True, None, "next")
+        == "next"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_folder_being_removed_is_not_restored(restored):
+    asked, _shims = restored
+    session = _session("f1")
+    session.metadata.local_folders[0] = session.metadata.local_folders[0].model_copy(
+        update={"removing": True}
+    )
+
+    shim = await _setup_local_pc_executor(
+        CHAT, "user-1", MagicMock(), _target(), _extras(session)
+    )
+
+    assert shim is not None
+    assert asked == [CHAT]
+    assert shim.folder_shims == {}
 
 
 @pytest.mark.asyncio

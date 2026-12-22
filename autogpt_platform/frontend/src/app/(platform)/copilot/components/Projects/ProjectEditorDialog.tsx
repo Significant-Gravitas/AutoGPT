@@ -132,6 +132,7 @@ function ProjectForm({
         size="small"
         value={draft.name}
         maxLength={120}
+        disabled={isSaving}
         onChange={(event) => setDraft({ ...draft, name: event.target.value })}
       />
       <Select
@@ -139,7 +140,7 @@ function ProjectForm({
         label="Computer"
         size="small"
         value={draft.machineID}
-        disabled={isMachineLocked}
+        disabled={isMachineLocked || isSaving}
         placeholder="Choose a connected computer"
         options={machineOptions}
         onValueChange={(machineID) => setDraft({ ...draft, machineID })}
@@ -150,6 +151,7 @@ function ProjectForm({
         type="textarea"
         rows={4}
         size="small"
+        disabled={isSaving}
         value={draft.foldersText}
         hint={`One full path per line, up to ${MAX_PROJECT_FOLDERS}. The first is where commands start (${folderCount} added).`}
         onChange={(event) =>
@@ -175,6 +177,7 @@ function ProjectForm({
               size="small"
               value={environment.label}
               maxLength={80}
+              disabled={isSaving}
               onChange={(event) =>
                 setEnvironment(index, { label: event.target.value })
               }
@@ -184,6 +187,7 @@ function ProjectForm({
               label="Kind"
               size="small"
               value={environment.kind ?? ProjectEnvironmentKind.note}
+              disabled={isSaving}
               options={KIND_OPTIONS}
               onValueChange={(kind) =>
                 setEnvironment(index, { kind: kind as ProjectEnvironmentKind })
@@ -199,6 +203,7 @@ function ProjectForm({
                     ? environment.folder
                     : WHOLE_PROJECT
                 }
+                disabled={isSaving}
                 options={folderOptions}
                 onValueChange={(folder) =>
                   setEnvironment(index, {
@@ -212,6 +217,7 @@ function ProjectForm({
               label="Path"
               size="small"
               value={environment.path ?? ""}
+              disabled={isSaving}
               onChange={(event) =>
                 setEnvironment(index, { path: event.target.value })
               }
@@ -221,6 +227,7 @@ function ProjectForm({
               label="Command"
               size="small"
               value={environment.command ?? ""}
+              disabled={isSaving}
               onChange={(event) =>
                 setEnvironment(index, { command: event.target.value })
               }
@@ -230,6 +237,7 @@ function ProjectForm({
               label="Note"
               size="small"
               value={environment.note ?? ""}
+              disabled={isSaving}
               onChange={(event) =>
                 setEnvironment(index, { note: event.target.value })
               }
@@ -241,6 +249,7 @@ function ProjectForm({
                 size="small"
                 tone="quiet"
                 aria-label={`Remove environment ${environment.label || index + 1}`}
+                disabled={isSaving}
                 onClick={() => removeEnvironment(index)}
               >
                 Remove
@@ -254,6 +263,7 @@ function ProjectForm({
               type="button"
               variant="secondary"
               size="small"
+              disabled={isSaving}
               onClick={addEnvironment}
             >
               Add an environment
@@ -285,6 +295,7 @@ function ProjectForm({
           variant="primary"
           size="small"
           loading={isSaving}
+          disabled={isSaving}
           onClick={handleSave}
         >
           Save project

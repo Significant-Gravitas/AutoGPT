@@ -166,6 +166,7 @@ from ..model import (
     get_chat_session,
     get_chat_session_metadata,
     maybe_append_user_message,
+    record_folder_notice,
     upsert_chat_session,
 )
 from ..onboarding_interview import (
@@ -5137,6 +5138,8 @@ async def _setup_local_pc_executor(
         return None
     try:
         for folder in extra_folders:
+            if folder.removing:
+                continue
             try:
                 folder_shim = await _setup_local_folder_executor(
                     folder.session_id,
@@ -5237,7 +5240,8 @@ async def _refresh_local_folders(session: ChatSession, user_id: str | None) -> N
     Folders are added and removed outside a running turn. A turn handed an
     existing ``session`` (an automatic continuation) would otherwise set up
     the executor with the list from before. Keeps the rest of the session
-    as it is; on a read failure the list it has is used.
+    as it is. A read failure raises so this turn does not restore a folder
+    that was removed after the session was loaded.
     """
     try:
         stored = await get_chat_session_metadata(session.session_id, user_id)
@@ -5247,9 +5251,14 @@ async def _refresh_local_folders(session: ChatSession, user_id: str | None) -> N
             session.session_id[:12],
             exc_info=True,
         )
-        return
-    if stored is not None:
-        session.metadata.local_folders = stored.metadata.local_folders
+        raise
+    if stored is None:
+        raise RuntimeError("Could not refresh the folder grants")
+    session.metadata.local_folders = stored.metadata.local_folders
+    session.metadata.folder_notice_roots = stored.metadata.folder_notice_roots
+    session.metadata.folder_notice_unavailable = (
+        stored.metadata.folder_notice_unavailable
+    )
 
 
 async def _detach_turn_local_executor_unshielded(
@@ -5518,36 +5527,55 @@ def _maybe_prepend_seen_capabilities(
     return notice + query_message if notice else query_message
 
 
-def _maybe_prepend_folder_update(
+async def _maybe_prepend_folder_update(
     session: ChatSession,
     is_user_message: bool,
     sandbox: Any | None,
     query_message: str,
+    user_id: str | None = None,
 ) -> str:
     """Prepend the per-turn ``<folder_update>`` notice, if any.
 
     Only a Local PC turn has folders. The first message's ``<env_context>``
     names the ones granted when the chat started; a follow-up after a folder
-    was added or removed is told the current list. Query-only: never
-    persisted, re-derived every turn.
+    was added, removed, or became reachable again is told the current list.
+    Query-only: never persisted, re-derived every turn.
     """
     if not is_user_message or not isinstance(sandbox, LocalPCShim):
+        return query_message
+    if query_message.startswith("<folder_update>"):
         return query_message
     first_user = next((m for m in session.messages if m.role == "user"), None)
     if first_user is None:
         return query_message
-    return (
-        build_folder_update_notice(
-            first_user.content,
-            [
-                folder.allowed_root
-                for folder in sandbox.folder_shims.values()
-                if folder.allowed_root
-            ],
-            sandbox.unavailable_folder_roots,
-        )
-        + query_message
+    current = [
+        folder.allowed_root
+        for folder in sandbox.folder_shims.values()
+        if folder.allowed_root
+    ]
+    unavailable = list(sandbox.unavailable_folder_roots)
+    notice = build_folder_update_notice(
+        first_user.content,
+        current,
+        unavailable,
+        session.metadata.folder_notice_roots,
+        session.metadata.folder_notice_unavailable,
     )
+    if notice:
+        session.metadata.folder_notice_roots = list(current)
+        session.metadata.folder_notice_unavailable = unavailable
+        if user_id:
+            try:
+                await record_folder_notice(
+                    session.session_id, user_id, list(current), unavailable
+                )
+            except Exception:
+                logger.warning(
+                    "[LocalPC] [%s] Could not record the folder-update notice",
+                    session.session_id[:12],
+                    exc_info=True,
+                )
+    return notice + query_message
 
 
 async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues]
@@ -5898,6 +5926,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # here, but that narrowing does not carry into nested functions.
         owner_expert_id = session.expert_id
         execution_target = session.metadata.execution_target
+        turn_session = session
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
 
@@ -5906,7 +5935,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
             nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
             if execution_target.kind == "local":
-                await _refresh_local_folders(session, user_id)
+                await _refresh_local_folders(turn_session, user_id)
                 try:
                     e2b_sandbox = await _setup_local_pc_executor(
                         session_id,
@@ -5915,8 +5944,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                         execution_target,
                         [
                             folder
-                            for folder in local_folders(session_id, session.metadata)
-                            if not folder.is_primary
+                            for folder in local_folders(
+                                session_id, turn_session.metadata
+                            )
+                            if not folder.is_primary and not folder.removing
                         ],
                     )
                 except MachineRootGrantRefusedError:
@@ -6900,8 +6931,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             session, is_user_message, query_message
         )
         # Folder changes since the first message — same query-only contract.
-        query_message = _maybe_prepend_folder_update(
-            session, is_user_message, e2b_sandbox, query_message
+        query_message = await _maybe_prepend_folder_update(
+            session, is_user_message, e2b_sandbox, query_message, user_id
         )
 
         # SECRT-2378: warm context goes into the query only, marked, on every
@@ -7138,8 +7169,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 state.query_message = _maybe_prepend_seen_capabilities(
                     session, is_user_message, state.query_message
                 )
-                state.query_message = _maybe_prepend_folder_update(
-                    session, is_user_message, e2b_sandbox, state.query_message
+                state.query_message = await _maybe_prepend_folder_update(
+                    session, is_user_message, e2b_sandbox, state.query_message, user_id
                 )
                 state.warm_context_base = state.query_message
                 await _resend_with_fresh_warm_context(state, append_warm_context)

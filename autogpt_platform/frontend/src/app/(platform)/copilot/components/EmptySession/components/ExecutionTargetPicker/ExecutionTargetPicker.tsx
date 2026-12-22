@@ -8,7 +8,7 @@ import {
   Folder01Icon,
   FolderAddIcon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ConnectComputerDialog } from "./components/ConnectComputerDialog/ConnectComputerDialog";
 import { LocalFolderPicker } from "./components/LocalFolderPicker/LocalFolderPicker";
 import { ProjectMenu } from "./components/ProjectMenu/ProjectMenu";
@@ -44,25 +44,23 @@ export function ExecutionTargetPicker() {
     target.kind === "local" ? (target.projectName ?? null) : null;
   const extraFolders =
     target.kind === "local" ? (target.extraFolders ?? []) : [];
-  const [isAddingFolder, setAddingFolder] = useState(false);
+  const connectionKey =
+    target.kind === "local"
+      ? `${target.machineID ?? ""}:${target.connectionID ?? ""}`
+      : "";
+  const addFolderKey = `${displayPath ?? ""}:${connectionKey}`;
+  const [addingFolderFor, setAddingFolderFor] = useState<string | null>(null);
+  // Add mode belongs to the primary folder it was opened for. A changed path
+  // or connection makes the stored key miss, so the next pick is a primary.
+  const isAddingFolder = addingFolderFor === addFolderKey && !!displayPath;
   const canAddFolder =
     isLocal && !!displayPath && extraFolders.length + 1 < MAX_CHAT_FOLDERS;
   const isFolderPickerOpen =
     isFolderDialogOpen || (isLocal && warningResolved && isAddingFolder);
 
-  // The add-folder mode belongs to the primary folder it was opened for: if
-  // that selection or its connection goes, the next pick is a primary again.
-  const connectionKey =
-    target.kind === "local"
-      ? `${target.machineID ?? ""}:${target.connectionID ?? ""}`
-      : "";
-  useEffect(() => {
-    setAddingFolder(false);
-  }, [displayPath, connectionKey]);
-
   function handleFolderPickerOpenChange(open: boolean) {
     picker.setOpen(open);
-    if (!open) setAddingFolder(false);
+    if (!open) setAddingFolderFor(null);
   }
 
   function handleUseComputer(machineID: string) {
@@ -158,7 +156,7 @@ export function ExecutionTargetPicker() {
                 leadingIcon={FolderAddIcon}
                 aria-label="Add another folder"
                 onClick={() => {
-                  setAddingFolder(true);
+                  setAddingFolderFor(addFolderKey);
                   picker.setOpen(true);
                 }}
               >
@@ -207,7 +205,7 @@ export function ExecutionTargetPicker() {
         onRefreshMachines={() => void picker.retryMachines()}
         onSelectDirectory={(machine, browseID, directory) => {
           if (isAddingFolder && displayPath) {
-            setAddingFolder(false);
+            setAddingFolderFor(null);
             picker.addExtraFolder(
               machine,
               browseID,

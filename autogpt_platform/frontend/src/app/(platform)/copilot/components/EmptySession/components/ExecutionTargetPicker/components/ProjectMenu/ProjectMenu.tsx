@@ -119,14 +119,14 @@ export function ProjectMenu({
             <Text role="alert" variant="small" tone="warning-strong">
               Could not load your projects.
             </Text>
-            <Button
-              type="button"
-              variant="secondary"
-              size="small"
-              onClick={onRetry}
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault();
+                onRetry();
+              }}
             >
               Retry
-            </Button>
+            </DropdownMenuItem>
           </div>
         ) : projects.length === 0 ? (
           <div className="py-1.5 pr-2 pl-8">

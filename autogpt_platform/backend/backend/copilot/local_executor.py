@@ -97,6 +97,8 @@ def build_folder_update_notice(
     first_user_message: str | None,
     current_extra_roots: Sequence[str],
     unavailable_roots: Sequence[str] = (),
+    last_reported_roots: Sequence[str] | None = None,
+    last_reported_unavailable: Sequence[str] | None = None,
 ) -> str:
     """The per-turn ``<folder_update>`` notice for a follow-up Local PC message.
 
@@ -105,9 +107,11 @@ def build_folder_update_notice(
     in it, so the model is told the current list with each follow-up message.
     ``unavailable_roots`` are folders of the chat that could not be reached
     this turn; they are named so the model tells the person instead of
-    working as if they were there. Empty when the list is unchanged and
-    nothing is unavailable, or when the first message carries no
-    ``<env_context>`` to compare against. Query-only: re-derived every turn.
+    working as if they were there. Empty when the list and the unavailable
+    set match what was last reported (the first-message list, with nothing
+    unavailable, until a notice has been sent), or when the first message
+    carries no ``<env_context>`` to compare against. Query-only: re-derived
+    every turn.
     """
     match = _ENV_CONTEXT_RE.search(first_user_message or "")
     if match is None:
@@ -115,7 +119,13 @@ def build_folder_update_notice(
     baseline = [
         unescape(root) for root in _ADDITIONAL_FOLDER_RE.findall(match.group(1))
     ]
-    if set(baseline) == set(current_extra_roots) and not unavailable_roots:
+    previous_roots = list(
+        baseline if last_reported_roots is None else last_reported_roots
+    )
+    previous_unavailable = list(last_reported_unavailable or ())
+    if set(previous_roots) == set(current_extra_roots) and set(
+        previous_unavailable
+    ) == set(unavailable_roots):
         return ""
     lines = [
         "The folders you can reach on this machine changed since the first "

@@ -32,6 +32,7 @@ class LocalFolder:
     root_fingerprint: str
     root_grant: str
     revision: int
+    removing: bool = False
 
     @property
     def is_primary(self) -> bool:
@@ -72,6 +73,7 @@ def local_folders(chat_id: str, metadata: ChatSessionMetadata) -> list[LocalFold
             root_fingerprint=target.root_fingerprint,
             root_grant=target.root_grant,
             revision=target.revision,
+            removing=False,
         ),
         *(
             LocalFolder(
@@ -82,6 +84,7 @@ def local_folders(chat_id: str, metadata: ChatSessionMetadata) -> list[LocalFold
                 root_fingerprint=folder.root_fingerprint,
                 root_grant=folder.root_grant,
                 revision=folder.revision,
+                removing=folder.removing,
             )
             for folder in metadata.local_folders
         ),

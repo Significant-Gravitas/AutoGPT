@@ -5,15 +5,16 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { useChatFolders } from "../useChatFolders";
 
-const { toast, postAdd } = vi.hoisted(() => ({
+const { toast, postAdd, deleteV2RemoveLocalFolder } = vi.hoisted(() => ({
   toast: vi.fn(),
   postAdd: vi.fn(),
+  deleteV2RemoveLocalFolder: vi.fn(),
 }));
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({ toast }));
 vi.mock("@/app/api/__generated__/endpoints/chat/chat", () => ({
   getGetV2GetSessionQueryKey: (id: string) => ["session", id],
-  deleteV2RemoveLocalFolder: vi.fn(),
+  deleteV2RemoveLocalFolder,
   postV2AddLocalFolder: postAdd,
 }));
 vi.mock("@/app/api/__generated__/endpoints/copilot/copilot", () => ({
@@ -77,5 +78,93 @@ describe("useChatFolders refusals", () => {
         description: "Check that your computer is connected and try again.",
       }),
     );
+  });
+});
+
+describe("useChatFolders removal", () => {
+  beforeEach(() => {
+    toast.mockClear();
+    deleteV2RemoveLocalFolder.mockReset();
+  });
+
+  function sessionClient(root: string | null) {
+    const client = new QueryClient();
+    client.setQueryData(["session", "s1"], {
+      status: 200,
+      data: {
+        metadata: {
+          execution_target: {
+            folders:
+              root === null ? [] : [{ folder_id: "f1", allowed_root: root }],
+          },
+        },
+      },
+    });
+    vi.spyOn(client, "refetchQueries").mockResolvedValue();
+    return client;
+  }
+
+  test("sends the path the person saw and refuses a replaced folder", async () => {
+    const client = sessionClient("/work/new");
+    const { result } = renderHook(
+      () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await act(async () => {
+      await result.current.removeFolder("f1", "/work/old");
+    });
+
+    expect(deleteV2RemoveLocalFolder).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "The folders changed" }),
+    );
+  });
+
+  test("does not remove when the chat cannot be checked", async () => {
+    const client = new QueryClient();
+    vi.spyOn(client, "refetchQueries").mockRejectedValue(new Error("offline"));
+    const { result } = renderHook(
+      () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await act(async () => {
+      await result.current.removeFolder("f1", "/work/two");
+    });
+
+    expect(deleteV2RemoveLocalFolder).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Could not check the folders" }),
+    );
+  });
+
+  test("removes the folder whose path still matches", async () => {
+    deleteV2RemoveLocalFolder.mockResolvedValue({ status: 200, data: {} });
+    const client = sessionClient("/work/two");
+    const { result } = renderHook(
+      () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await act(async () => {
+      await result.current.removeFolder("f1", "/work/two");
+    });
+
+    expect(deleteV2RemoveLocalFolder).toHaveBeenCalledWith("s1", "f1", {
+      expected_root: "/work/two",
+    });
   });
 });

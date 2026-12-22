@@ -756,6 +756,29 @@ async def update_chat_session_local_folders(
     return result > 0
 
 
+async def update_chat_session_folder_notice(
+    session_id: str,
+    user_id: str,
+    roots: list[str],
+    unavailable: list[str],
+) -> bool:
+    """Remember the folder state last named in a folder-update notice."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object("
+        "'folder_notice_roots', $3::jsonb, "
+        "'folder_notice_unavailable', $4::jsonb), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(roots),
+        dumps(unavailable),
+    )
+    return result > 0
+
+
 # The stored stage's place in ``INTERVIEW_STAGES``: 0 for none yet, and past
 # the end for a value this code does not know, which it then never moves. Built
 # from our own constants, never from input.
