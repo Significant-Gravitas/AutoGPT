@@ -6,6 +6,7 @@ import { Input } from "@/components/atoms/Input/Input";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import { Text } from "@/components/atoms/Text/Text";
 import { Textarea } from "@/components/atoms/Textarea/Textarea";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import Link from "next/link";
 import {
   MAX_COOLDOWN_MINUTES,
@@ -26,7 +27,6 @@ export function ExpertIdleSection({ expert }: Props) {
     saved,
     isLoading,
     loadFailed,
-    isRetrying,
     retryLoad,
     prompt,
     setPrompt,
@@ -107,24 +107,11 @@ export function ExpertIdleSection({ expert }: Props) {
       ) : null}
 
       {loadFailed ? (
-        <div
-          role="alert"
-          className="border-red-200 bg-red-50 mt-4 flex items-center justify-between gap-3 rounded-lg border p-3"
-        >
-          <Text variant="small" tone="danger">
-            Could not load the saved idle instructions. Saving is off until they
-            load, so nothing is overwritten.
-          </Text>
-          <Button
-            type="button"
-            size="small"
-            variant="secondary"
-            onClick={retryLoad}
-            loading={isRetrying}
-          >
-            Retry
-          </Button>
-        </div>
+        <ErrorCard
+          context="idle instructions"
+          hint="Could not load the saved idle instructions. Saving is off until they load, so nothing is overwritten."
+          onRetry={retryLoad}
+        />
       ) : null}
 
       <form onSubmit={submit} className="mt-4 flex flex-col gap-4">

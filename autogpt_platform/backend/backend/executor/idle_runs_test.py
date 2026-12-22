@@ -74,7 +74,10 @@ def started():
         patch(f"{_M}._enforce_expert_run_budget", budget),
         patch(f"{_M}.experts_db", return_value=db),
         patch(f"{_M}.resolve_default_chat_route", AsyncMock(return_value=("p", "c"))),
-        patch(f"{_M}.turn_refusal", AsyncMock(return_value=None)) as refusal,
+        patch(
+            f"{_M}.turn_refusal",
+            AsyncMock(return_value=SimpleNamespace(refusal=None)),
+        ) as refusal,
         patch(
             f"{_M}.create_chat_session", AsyncMock(return_value=_session())
         ) as create,
@@ -98,6 +101,10 @@ async def test_a_due_run_starts_one_unattended_idle_turn(started):
     assert "idle run" in kwargs["message"]
     assert "Tidy the backlog." in kwargs["message"]
     started.db.claim_idle_instruction.assert_awaited_once_with("idle-1", None, NOW, NOW)
+    started.db.expert_is_busy.assert_awaited_once_with("user-1", "expert-1", now=NOW)
+    started.refusal.assert_awaited_once_with("user-1", "p", None)
+    assert started.schedule.await_args.kwargs["refuse_if_expert_busy"] is True
+    assert started.schedule.await_args.kwargs["expert_id"] == "expert-1"
     started.db.record_idle_run_session.assert_awaited_once_with("idle-1", "chat-1")
 
 
@@ -133,7 +140,9 @@ async def test_a_paused_expert_is_not_run(started):
 
 
 async def test_the_owners_usage_limit_stops_the_run(started):
-    started.refusal.return_value = SimpleNamespace(reason="usage limit")
+    started.refusal.return_value = SimpleNamespace(
+        refusal=SimpleNamespace(reason="usage limit")
+    )
 
     assert await idle_runs.start_idle_run(_due(), now=NOW) == "skipped"
 
@@ -252,12 +261,35 @@ async def test_a_sweep_cancelled_before_dispatch_gives_the_claim_back(started):
 
 
 async def test_a_sweep_cancelled_while_publishing_keeps_the_claim(started):
-    started.schedule.side_effect = asyncio.CancelledError()
+    async def cancel_after_publish(**kwargs):
+        kwargs["on_publishing"]()
+        raise asyncio.CancelledError()
+
+    started.schedule.side_effect = cancel_after_publish
 
     with pytest.raises(asyncio.CancelledError):
         await idle_runs.start_idle_run(_due(), now=NOW)
 
     started.db.release_idle_claim.assert_not_awaited()
+
+
+async def test_a_sweep_cancelled_before_publication_gives_the_claim_back(started):
+    started.schedule.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await idle_runs.start_idle_run(_due(), now=NOW)
+
+    started.db.release_idle_claim.assert_awaited_once()
+
+
+async def test_a_sweep_cancelled_during_the_claim_gives_it_back(started):
+    started.db.claim_idle_instruction.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await idle_runs.start_idle_run(_due(), now=NOW)
+
+    started.db.release_idle_claim.assert_awaited_once()
+    started.schedule.assert_not_awaited()
 
 
 async def test_an_expert_that_went_away_runs_nothing(started):

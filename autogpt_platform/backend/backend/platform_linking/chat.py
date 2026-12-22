@@ -696,7 +696,10 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
         ):
             try:
                 async with acquire_turn_slot(
-                    owner_user_id, session_id, capacity=inflight_cap
+                    owner_user_id,
+                    session_id,
+                    capacity=inflight_cap,
+                    expert_id=session.expert_id,
                 ) as slot:
                     turn_id = await _persist_and_dispatch(
                         request, slot, session, owner_user_id, model

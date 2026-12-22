@@ -68,10 +68,10 @@ from backend.api.features.experts.idle_instructions import (
     record_idle_run_session as record_idle_run_session,
 )
 from backend.api.features.experts.idle_instructions import (
-    release_idle_claim as release_idle_claim,
+    record_idle_skip as record_idle_skip,
 )
 from backend.api.features.experts.idle_instructions import (
-    record_idle_skip as record_idle_skip,
+    release_idle_claim as release_idle_claim,
 )
 from backend.api.features.experts.models import (
     PROTECTED_SOUL_RULES,

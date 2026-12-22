@@ -191,6 +191,9 @@ async def acquire_turn_slot(
     user_id: str | None,
     session_id: str,
     capacity: int | None = None,
+    *,
+    expert_id: str | None = None,
+    refuse_if_expert_busy: bool = False,
 ) -> AsyncIterator[TurnSlot]:
     """Reserve a turn slot for the duration of the ``async with`` block.
 
@@ -205,7 +208,51 @@ async def acquire_turn_slot(
     * **Rejected** — at the cap; raises :class:`ConcurrentTurnLimitError`.
 
     Anonymous sessions (``user_id`` falsy) bypass the cap entirely.
+
+    When ``expert_id`` is set, admission holds that expert's lock so an
+    idle run and an owner turn cannot both pass a busy check and then
+    both start. ``refuse_if_expert_busy`` is the idle path: while the
+    lock is held it rechecks the expert and raises ``SessionNotIdle``
+    when another chat is already queued or running.
     """
+    if user_id and expert_id:
+        from backend.api.features.experts.idle_admit_lock import expert_admission_lock
+
+        async with expert_admission_lock(user_id, expert_id) as held:
+            if refuse_if_expert_busy:
+                await _refuse_busy_expert(
+                    user_id, expert_id, session_id, lock_held=held
+                )
+            async with _acquire_turn_slot_body(user_id, session_id, capacity) as slot:
+                yield slot
+        return
+
+    async with _acquire_turn_slot_body(user_id, session_id, capacity) as slot:
+        yield slot
+
+
+async def _refuse_busy_expert(
+    user_id: str, expert_id: str, session_id: str, *, lock_held: bool
+) -> None:
+    from datetime import datetime, timezone
+
+    from backend.data.db_accessors import experts_db
+
+    if not lock_held or await experts_db().expert_is_busy(
+        user_id,
+        expert_id,
+        now=datetime.now(timezone.utc),
+        exclude_session_id=session_id,
+    ):
+        raise SessionNotIdle(session_id)
+
+
+@asynccontextmanager
+async def _acquire_turn_slot_body(
+    user_id: str | None,
+    session_id: str,
+    capacity: int | None,
+) -> AsyncIterator[TurnSlot]:
     handle = TurnSlot(user_id or "", session_id)
     if not user_id:
         yield handle

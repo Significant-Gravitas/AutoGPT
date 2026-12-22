@@ -163,6 +163,8 @@ class DueIdleInstruction(BaseModel):
     # than ``BUSY_STALE_AFTER``. Each is either a long command still going or a
     # lost turn; the run starter checks the live turn registry for each.
     stale_in_flight_session_ids: list[str] = []
+    # The expert's organization, so the sweep can check that org's plan.
+    organization_id: str | None = None
 
 
 class DueIdlePage(BaseModel):
@@ -445,13 +447,25 @@ async def expert_activity(
     """
     sessions = prisma.models.ChatSession.prisma()
     busy = await expert_is_busy(user_id, expert_id, now=now)
-    page = 0
+    cursor_updated: datetime | None = None
+    cursor_id: str | None = None
     while True:
+        where: dict[str, Any] = {
+            "userId": user_id,
+            "expertId": expert_id,
+            "archivedAt": None,
+        }
+        if cursor_updated is not None and cursor_id is not None:
+            # Keyset, not offset: an archive or an update between pages must
+            # not skip the chat that sat on the previous page boundary.
+            where["OR"] = [
+                {"updatedAt": {"lt": cursor_updated}},
+                {"updatedAt": cursor_updated, "id": {"lt": cursor_id}},
+            ]
         rows = await sessions.find_many(
-            where={"userId": user_id, "expertId": expert_id, "archivedAt": None},
-            order={"updatedAt": "desc"},
+            where=where,
+            order=[{"updatedAt": "desc"}, {"id": "desc"}],
             take=_ACTIVITY_PAGE,
-            skip=page * _ACTIVITY_PAGE,
         )
         for row in rows:
             if row.id == exclude_session_id:
@@ -462,30 +476,36 @@ async def expert_activity(
             # Every chat was looked at and none counts: only now is the hire
             # time the answer.
             return floor, busy
-        page += 1
+        cursor_updated = rows[-1].updatedAt
+        cursor_id = rows[-1].id
 
 
-async def expert_is_busy(user_id: str, expert_id: str, *, now: datetime) -> bool:
+async def expert_is_busy(
+    user_id: str,
+    expert_id: str,
+    *,
+    now: datetime,
+    exclude_session_id: str | None = None,
+) -> bool:
     """Whether a chat of this expert has a turn queued or running right now.
     The sweep asks again just before it claims a run, because a turn can start
-    after the list of due instructions was read."""
-    return (
-        await prisma.models.ChatSession.prisma().count(
-            where={
-                "userId": user_id,
-                "expertId": expert_id,
-                "archivedAt": None,
-                "chatStatus": {
-                    "in": [
-                        prisma.enums.ChatSessionStatus.queued,
-                        prisma.enums.ChatSessionStatus.running,
-                    ]
-                },
-                "updatedAt": {"gte": now - BUSY_STALE_AFTER},
-            }
-        )
-        > 0
-    )
+    after the list of due instructions was read. ``exclude_session_id`` leaves
+    out the idle chat being admitted, which is not busy until that admit."""
+    where: dict[str, Any] = {
+        "userId": user_id,
+        "expertId": expert_id,
+        "archivedAt": None,
+        "chatStatus": {
+            "in": [
+                prisma.enums.ChatSessionStatus.queued,
+                prisma.enums.ChatSessionStatus.running,
+            ]
+        },
+        "updatedAt": {"gte": now - BUSY_STALE_AFTER},
+    }
+    if exclude_session_id is not None:
+        where["id"] = {"not": exclude_session_id}
+    return await prisma.models.ChatSession.prisma().count(where=where) > 0
 
 
 async def stale_in_flight(user_id: str, expert_id: str, *, now: datetime) -> list[str]:
@@ -607,6 +627,7 @@ async def list_due_idle_instructions(
                     observed_last_run_at=row.lastRunAt,
                     observed_updated_at=row.updatedAt,
                     stale_in_flight_session_ids=stale,
+                    organization_id=expert.organizationId,
                 )
             )
         if len(rows) < _SWEEP_PAGE:

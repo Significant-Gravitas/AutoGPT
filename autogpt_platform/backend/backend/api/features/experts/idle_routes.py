@@ -8,8 +8,13 @@ change them.
 
 from typing import Any
 
-from autogpt_libs.auth import get_user_id, requires_user
-from fastapi import APIRouter, Depends, HTTPException, Response, Security
+from autogpt_libs.auth import (
+    RequestContext,
+    get_request_context,
+    get_user_id,
+    requires_user,
+)
+from fastapi import APIRouter, HTTPException, Response, Security
 
 from backend.api.features.experts import experts_db
 from backend.api.features.experts import idle_instructions as idle_db
@@ -17,7 +22,7 @@ from backend.api.features.experts.idle_instructions import (
     IdleInstruction,
     IdleInstructionInput,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.api.features.experts.tenancy import expert_paid_for
 
 router = APIRouter(
     prefix="/{expert_id}/idle-instruction",
@@ -41,19 +46,23 @@ async def get_expert_idle_instruction(
 
 @router.put(
     "",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="set_expert_idle_instruction",
     responses={
         **_NOT_FOUND,
         400: {"description": "The workflow is not installed on this expert"},
+        402: {"description": "The plan of the organization the expert is in"},
     },
 )
 async def set_expert_idle_instruction(
     expert_id: str,
     data: IdleInstructionInput,
     user_id: str = Security(get_user_id),
+    ctx: RequestContext = Security(get_request_context),
 ) -> IdleInstruction:
-    """Set or replace the expert's idle instruction."""
+    """Set or replace the expert's idle instruction. The plan of the
+    organization the expert was hired into decides, whichever one the request
+    names."""
+    await expert_paid_for(user_id, expert_id, ctx)
     await _require_expert(user_id, expert_id)
     try:
         return await idle_db.set_idle_instruction(user_id, expert_id, data)
@@ -75,14 +84,20 @@ async def pause_expert_idle_instruction(
 
 @router.post(
     "/resume",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="resume_expert_idle_instruction",
-    responses=_NOT_FOUND,
+    responses={
+        **_NOT_FOUND,
+        402: {"description": "The plan of the organization the expert is in"},
+    },
 )
 async def resume_expert_idle_instruction(
-    expert_id: str, user_id: str = Security(get_user_id)
+    expert_id: str,
+    user_id: str = Security(get_user_id),
+    ctx: RequestContext = Security(get_request_context),
 ) -> IdleInstruction:
-    """Let a paused idle instruction run again."""
+    """Let a paused idle instruction run again. The plan of the organization
+    the expert was hired into decides, whichever one the request names."""
+    await expert_paid_for(user_id, expert_id, ctx)
     return await _set_paused(user_id, expert_id, paused=False)
 
 

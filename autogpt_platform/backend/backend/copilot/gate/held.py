@@ -473,7 +473,10 @@ async def wake(
         with restore_cost_context(user_id, latest.cost_context):
             try:
                 async with acquire_turn_slot(
-                    user_id, session_id, capacity=capacity
+                    user_id,
+                    session_id,
+                    capacity=capacity,
+                    expert_id=info.expert_id,
                 ) as slot:
                     # Not admitted: a turn is already running, and its end wakes us.
                     if not slot.admitted:

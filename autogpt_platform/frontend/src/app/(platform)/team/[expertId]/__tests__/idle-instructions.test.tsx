@@ -461,8 +461,9 @@ describe("Expert idle instructions", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: "Settings" }));
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Could not load");
+    expect(
+      await screen.findByText(/Could not load the saved idle instructions/),
+    ).toBeTruthy();
     expect(
       (screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
         .disabled,
@@ -470,12 +471,14 @@ describe("Expert idle instructions", () => {
     expect(putBodies).toHaveLength(0);
 
     failing = false;
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(screen.getByRole("button", { name: "Try Again" }));
     await waitFor(() =>
       expect(
         (screen.getByLabelText("Prompt") as HTMLTextAreaElement).value,
       ).toBe("Existing prompt"),
     );
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.queryByText(/Could not load the saved idle instructions/),
+    ).toBeNull();
   });
 });

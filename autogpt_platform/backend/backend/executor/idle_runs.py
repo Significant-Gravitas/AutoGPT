@@ -132,7 +132,8 @@ async def start_idle_run(
         return await skip(SKIP_BUDGET if "budget" in str(e) else SKIP_UNAVAILABLE)
 
     llm_auth_provider, llm_credential_id = await resolve_default_chat_route(due.user_id)
-    refusal = await turn_refusal(due.user_id, llm_auth_provider)
+    check = await turn_refusal(due.user_id, llm_auth_provider, due.organization_id)
+    refusal = check.refusal
     if refusal is not None:
         logger.info(
             f"Idle run for expert {due.expert_id[:12]} not started: "
@@ -144,17 +145,45 @@ async def start_idle_run(
         return await skip(SKIP_BUSY)
 
     # A turn can have started since the due list was read; look again now.
-    if await db.expert_is_busy(due.user_id, due.expert_id, now):
+    if await db.expert_is_busy(due.user_id, due.expert_id, now=now):
         return await skip(SKIP_BUSY)
 
-    if not await db.claim_idle_instruction(
-        due.id, due.observed_last_run_at, now, due.observed_updated_at
-    ):
+    try:
+        claimed = await db.claim_idle_instruction(
+            due.id, due.observed_last_run_at, now, due.observed_updated_at
+        )
+    except asyncio.CancelledError:
+        # The write may have committed before the deadline cancelled the await.
+        await _release_after_cancel(release, due)
+        raise
+    if not claimed:
         return "lost_claim"
 
+    return await _dispatch_claimed_run(
+        db,
+        due,
+        release,
+        llm_auth_provider=llm_auth_provider,
+        llm_credential_id=llm_credential_id,
+    )
+
+
+async def _dispatch_claimed_run(
+    db,
+    due: DueIdleInstruction,
+    release,
+    *,
+    llm_auth_provider,
+    llm_credential_id,
+) -> IdleRunOutcome:
     # Once the turn is being published, the claim is kept whatever happens.
     publishing = False
     session = None
+
+    def mark_publishing() -> None:
+        nonlocal publishing
+        publishing = True
+
     try:
         session = await create_chat_session(
             due.user_id,
@@ -169,7 +198,6 @@ async def start_idle_run(
             # nothing in Otto's scope in its place.
             await release(SKIP_UNAVAILABLE)
             return "skipped"
-        publishing = True
         await schedule_turn(
             session_id=session.session_id,
             user_id=due.user_id,
@@ -190,6 +218,9 @@ async def start_idle_run(
             llm_credential_id=session.metadata.llm_credential_id,
             permissions=idle_turn_permissions(),
             scheduled=ScheduledTurnOrigin(schedule_id=f"idle-{due.id}"),
+            expert_id=due.expert_id,
+            refuse_if_expert_busy=True,
+            on_publishing=mark_publishing,
         )
     except asyncio.CancelledError:
         # The sweep's deadline. A claim whose turn was never published goes

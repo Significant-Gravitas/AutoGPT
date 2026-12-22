@@ -96,8 +96,21 @@ export function useExpertIdleSection({ expert }: Args) {
   const [timezone, setTimezone] = useState(browserTimezone);
 
   // Show what is saved, and follow it after every save, pause or removal.
-  const savedVersion = saved?.updated_at
-    ? new Date(saved.updated_at).getTime()
+  // Bookkeeping such as last_skip_reason also bumps updated_at, and must not
+  // wipe a draft the owner has not saved.
+  const savedVersion = saved
+    ? [
+        saved.prompt,
+        saved.workflow_id,
+        saved.idle_minutes,
+        saved.cooldown_minutes,
+        saved.count_automation_activity,
+        saved.active_days,
+        saved.active_start_minute,
+        saved.active_end_minute,
+        saved.active_timezone,
+        saved.paused,
+      ].join("|")
     : null;
   useEffect(() => {
     setPrompt(saved?.prompt ?? "");

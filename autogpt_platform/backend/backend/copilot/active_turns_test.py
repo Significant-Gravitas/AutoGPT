@@ -6,6 +6,7 @@ tests patch ``backend.copilot.active_turns.chat_db`` to return an
 """
 
 import logging
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from backend.copilot import active_turns
 from backend.copilot.active_turns import (
     ConcurrentTurnLimitError,
+    SessionNotIdle,
     acquire_turn_slot,
     release_turn_slot,
 )
@@ -214,6 +216,37 @@ async def test_a_failed_release_never_hides_the_error_that_caused_it() -> None:
             async with acquire_turn_slot("user-1", "session-a"):
                 raise RuntimeError("publish may have landed")
     db.update_chat_session_status.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_admit_refuses_when_the_expert_is_busy() -> None:
+    db = _mock_db()
+    experts = MagicMock()
+    experts.expert_is_busy = AsyncMock(return_value=True)
+
+    @asynccontextmanager
+    async def held(*_args, **_kwargs):
+        yield True
+
+    with (
+        patch.object(active_turns, "chat_db", return_value=db),
+        patch(
+            "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
+            held,
+        ),
+        patch("backend.data.db_accessors.experts_db", return_value=experts),
+    ):
+        with pytest.raises(SessionNotIdle):
+            async with acquire_turn_slot(
+                "user-1",
+                "session-a",
+                expert_id="expert-1",
+                refuse_if_expert_busy=True,
+            ):
+                pass
+    db.admit_chat_session_turn.assert_not_awaited()
+    experts.expert_is_busy.assert_awaited_once()
+    assert experts.expert_is_busy.await_args.kwargs["exclude_session_id"] == "session-a"
 
 
 @pytest.mark.asyncio

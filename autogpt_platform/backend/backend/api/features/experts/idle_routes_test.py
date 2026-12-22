@@ -22,7 +22,6 @@ from backend.api.features.experts.idle_instructions import (
     IdleInstructionInvalidError,
     IdleInstructionNotFoundError,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 
 app = fastapi.FastAPI()
 app.include_router(idle_routes.router)
@@ -56,9 +55,19 @@ _URL = "/expert-1/idle-instruction"
 def setup_app_auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
-    app.dependency_overrides[enforce_payment_paywall] = lambda: None
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def paid_expert(mocker: pytest_mock.MockerFixture):
+    """PUT and resume check the expert's organization plan. Tests that need a
+    missing expert still see a 404 from ``_require_expert``."""
+    return mocker.patch.object(
+        idle_routes,
+        "expert_paid_for",
+        AsyncMock(return_value=SimpleNamespace(is_archived=False)),
+    )
 
 
 def _expert(mocker: pytest_mock.MockerFixture, expert: object) -> AsyncMock:
@@ -123,7 +132,7 @@ def test_an_archived_expert_is_a_404(mocker: pytest_mock.MockerFixture):
 
 
 def test_put_sets_the_instruction_for_the_caller(
-    mocker: pytest_mock.MockerFixture, test_user_id: str
+    mocker: pytest_mock.MockerFixture, test_user_id: str, paid_expert
 ):
     _expert(mocker, SimpleNamespace(is_archived=False))
     saved = mocker.patch(f"{_DB}.set_idle_instruction", AsyncMock(return_value=_IDLE))
@@ -138,6 +147,7 @@ def test_put_sets_the_instruction_for_the_caller(
     assert data.prompt == "Tidy the backlog."
     assert data.idle_minutes == 30
     assert data.cooldown_minutes is None
+    paid_expert.assert_awaited()
 
 
 def test_put_passes_the_idle_definition_through(

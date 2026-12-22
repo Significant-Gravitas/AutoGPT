@@ -522,6 +522,23 @@ async def test_a_queued_or_running_chat_makes_the_expert_busy():
     assert where["updatedAt"] == {"gte": NOW - idle.BUSY_STALE_AFTER}
 
 
+async def test_the_chat_being_admitted_does_not_make_the_expert_busy():
+    sessions = _sessions([], busy=0)
+    with patch.object(prisma.models.ChatSession, "prisma", return_value=sessions):
+        assert (
+            await idle.expert_is_busy(
+                "user-1",
+                "expert-1",
+                now=NOW,
+                exclude_session_id="idle-chat",
+            )
+            is False
+        )
+
+    where = sessions.count.await_args.kwargs["where"]
+    assert where["id"] == {"not": "idle-chat"}
+
+
 async def test_quiet_in_flight_chats_are_handed_to_the_live_check():
     sessions = MagicMock()
     sessions.find_many = AsyncMock(
@@ -541,7 +558,11 @@ async def test_quiet_in_flight_chats_are_handed_to_the_live_check():
 
 
 async def test_the_sweep_lists_only_due_rows_for_the_experts_own_owner():
-    expert = SimpleNamespace(ownerUserId="user-1", createdAt=NOW - timedelta(days=5))
+    expert = SimpleNamespace(
+        ownerUserId="user-1",
+        createdAt=NOW - timedelta(days=5),
+        organizationId="org-1",
+    )
     due = _row(Expert=expert)
     wrong_owner = _row(id="idle-2", userId="intruder", Expert=expert)
     not_yet = _row(id="idle-3", idleMinutes=10_000, Expert=expert)
@@ -561,6 +582,7 @@ async def test_the_sweep_lists_only_due_rows_for_the_experts_own_owner():
     assert result.next_after_id is None
     assert result.due[0].observed_updated_at == NOW
     assert result.due[0].stale_in_flight_session_ids == ["chat-x"]
+    assert result.due[0].organization_id == "org-1"
     where = rows.find_many.await_args.kwargs["where"]
     assert where["pausedAt"] is None
     assert where["Expert"]["is"] == {
@@ -571,7 +593,11 @@ async def test_the_sweep_lists_only_due_rows_for_the_experts_own_owner():
 
 
 async def test_a_busy_expert_is_left_out_of_the_sweep():
-    expert = SimpleNamespace(ownerUserId="user-1", createdAt=NOW - timedelta(days=5))
+    expert = SimpleNamespace(
+        ownerUserId="user-1",
+        createdAt=NOW - timedelta(days=5),
+        organizationId="org-1",
+    )
     rows = _table(find_many=AsyncMock(return_value=[_row(Expert=expert)]))
     with (
         patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows),
@@ -638,7 +664,11 @@ async def test_a_claim_another_sweep_has_replaced_is_not_released():
 
 
 async def test_the_sweep_resumes_where_the_last_pass_stopped():
-    expert = SimpleNamespace(ownerUserId="user-1", createdAt=NOW - timedelta(days=5))
+    expert = SimpleNamespace(
+        ownerUserId="user-1",
+        createdAt=NOW - timedelta(days=5),
+        organizationId="org-1",
+    )
     full_page = [_row(id=f"idle-{n}", Expert=expert) for n in range(idle._SWEEP_PAGE)]
     rows = _table(find_many=AsyncMock(return_value=full_page))
     with (
@@ -678,6 +708,12 @@ async def test_activity_is_searched_past_a_full_set_of_automation_chats():
         )
 
     assert last == NOW - timedelta(hours=5)
+    second = sessions.find_many.await_args_list[1].kwargs
+    assert "skip" not in second
+    assert second["where"]["OR"] == [
+        {"updatedAt": {"lt": NOW}},
+        {"updatedAt": NOW, "id": {"lt": "auto-49"}},
+    ]
 
 
 async def test_every_quiet_in_flight_chat_is_handed_to_the_live_check():
