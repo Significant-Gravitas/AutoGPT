@@ -7,7 +7,13 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { getSectionMotionProps } from "../../../helpers";
+import type { TransactionHistoryView } from "@/app/api/__generated__/models/transactionHistoryView";
 import { TransactionHistoryTable } from "./components/TransactionHistoryTable";
+import {
+  emptyHistory,
+  historyDescription,
+  historyHeading,
+} from "./history-view";
 import { useTransactionHistoryCard } from "./useTransactionHistoryCard";
 
 type Props = { index?: number };
@@ -38,10 +44,10 @@ export function TransactionHistoryCard({ index = 0 }: Props) {
             // oxlint-disable-next-line design-system/no-restyle -- a programmatic focus target that shows no outline
             className="focus:outline-none"
           >
-            Transaction history
+            {historyHeading(history.view)}
           </Text>
           <Text variant="small" tone="secondary" className="mt-1">
-            Changes to your automation credit balance.
+            {historyDescription(history.view)}
           </Text>
         </div>
         <Text variant="small" tone="secondary">
@@ -57,7 +63,7 @@ export function TransactionHistoryCard({ index = 0 }: Props) {
           onRetry={() => void retryHistory()}
         />
       ) : history.transactions.length === 0 ? (
-        <EmptyHistory />
+        <EmptyHistory view={history.view} />
       ) : (
         <TransactionHistoryTable
           transactions={history.transactions}
@@ -111,14 +117,15 @@ function HistorySkeleton() {
   );
 }
 
-function EmptyHistory() {
+function EmptyHistory({ view }: { view: TransactionHistoryView }) {
+  const copy = emptyHistory(view);
   return (
     <div className="rounded-large border border-border-base bg-surface px-5 py-10 text-center">
       <Text variant="body" weight="medium">
-        No transactions yet.
+        {copy.title}
       </Text>
       <Text variant="small" tone="secondary" className="mt-2">
-        Credit purchases and paid activity will appear here.
+        {copy.detail}
       </Text>
     </div>
   );

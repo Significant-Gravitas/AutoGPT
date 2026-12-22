@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-from backend.blocks import load_all_blocks
+from backend.blocks import load_every_block
 
 
 def test_block_discovery_does_not_import_tests(tmp_path: Path):
@@ -23,12 +23,17 @@ def test_block_discovery_does_not_import_tests(tmp_path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 
+    # The cost sync's lazy import resolves here, before `import_module` (which
+    # every import machinery call shares) is replaced.
     with (
+        patch("backend.sdk.cost_integration.sync_all_provider_costs"),
         patch("backend.blocks.__file__", str(tmp_path / "__init__.py")),
         patch("backend.blocks._all_subclasses", return_value=[]),
         patch("backend.blocks.importlib.import_module") as import_module,
     ):
-        inspect.unwrap(load_all_blocks)()
+        # Discovery lives in load_every_block; load_all_blocks filters its
+        # cached result. Unwrapped, it imports whatever the folder holds.
+        inspect.unwrap(load_every_block)()
     assert {call.args[0] for call in import_module.call_args_list} == {
         ".provider.action",
         ".provider._config",

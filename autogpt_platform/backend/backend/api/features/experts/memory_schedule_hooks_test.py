@@ -49,6 +49,17 @@ TEMPLATE = SimpleNamespace(
 )
 
 
+@pytest.fixture(autouse=True)
+def creation_scope(mocker) -> AsyncMock:
+    """A new expert is created in the user's personal org and default team,
+    which the real lookup reads from the membership tables."""
+    return mocker.patch.object(
+        experts_db,
+        "resolve_expert_creation_scope",
+        new=AsyncMock(return_value=("org-1", "team-1")),
+    )
+
+
 @pytest.fixture
 def sync(mocker) -> AsyncMock:
     return mocker.patch.object(experts_db, "sync_expert_scope", new=AsyncMock())

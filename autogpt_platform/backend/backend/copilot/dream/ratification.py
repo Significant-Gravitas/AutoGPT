@@ -38,6 +38,7 @@ from backend.copilot.graphiti.guarded_writes import (
 )
 from backend.copilot.graphiti.recall_stamp import RecallProtection, stamp_recalls
 from backend.copilot.graphiti.scope import HIT_TRACKER_KEY_PREFIX, MemoryScope
+from backend.copilot.graphiti.scope_resolution import resolve_memory_scope
 
 from .ratification_hits import (
     RATIFICATION_GRACE_PERIOD,
@@ -103,7 +104,7 @@ class HitRatification(BaseModel):
 
 
 async def run_ratification_pass(
-    user_id: str, expert_id: str | None = None
+    user_id: str, expert_id: str | None = None, organization_id: str | None = None
 ) -> RatificationResult:
     """Promote or supersede every ``status='tentative'`` edge for one user.
 
@@ -120,7 +121,7 @@ async def run_ratification_pass(
     result = RatificationResult(user_id=user_id, started_at=started_at)
 
     try:
-        scope = MemoryScope.build(user_id, expert_id)
+        scope = await resolve_memory_scope(user_id, expert_id, organization_id)
     except ValueError as exc:
         result.error = f"invalid_user_id: {exc}"
         result.completed_at = datetime.now(timezone.utc)
@@ -365,11 +366,18 @@ async def try_ratify_on_hit(
     return result
 
 
-async def _promote_if_tentative(driver: GraphDriver, edge_uuid: str) -> WriteOutcome:
+async def _promote_if_tentative(
+    driver: GraphDriver,
+    edge_uuid: str,
+    *,
+    actor_user_id: str | None = None,
+) -> WriteOutcome:
     """Flip a still-tentative, unexpired edge to ``status='active'`` with a
     ``ratified_at`` stamp: ``CHANGED`` when it did, ``UNMATCHED`` when the
     edge is no longer one to promote, and ``UNKNOWN`` when the write raised
     (logged; it may have committed, never arrived, or still land).
+    *actor_user_id* is the admin approving a held shared-tier write: it is
+    stamped as ``approved_by`` / ``approved_at`` alongside the promotion.
 
     The one promotion write, for the hit hook and the nightly sweep alike.
     The guard makes a repeat hit on an active edge a no-op (its first
@@ -378,17 +386,26 @@ async def _promote_if_tentative(driver: GraphDriver, edge_uuid: str) -> WriteOut
     active again.
     ``now`` comes from Python: FalkorDB has no no-arg ``datetime()``.
     """
-    query = """
-    MATCH ()-[e:RELATES_TO {uuid: $uuid}]->()
+    approval_set = (
+        ", e.approved_by = $actor_user_id, e.approved_at = $now"
+        if actor_user_id
+        else ""
+    )
+    query = f"""
+    MATCH ()-[e:RELATES_TO {{uuid: $uuid}}]->()
     WHERE e.status = 'tentative' AND e.expired_at IS NULL
       AND e.forgotten_at IS NULL
-    SET e.status = 'active', e.ratified_at = $now
+    SET e.status = 'active', e.ratified_at = $now{approval_set}
     RETURN e.uuid AS uuid
     """
+    params = {
+        "uuid": edge_uuid,
+        "now": datetime.now(timezone.utc).isoformat(),
+    }
+    if actor_user_id:
+        params["actor_user_id"] = actor_user_id
     try:
-        result = await driver.execute_query(
-            query, uuid=edge_uuid, now=datetime.now(timezone.utc).isoformat()
-        )
+        result = await driver.execute_query(query, **params)
     except Exception:
         logger.warning(
             f"Promoting edge {edge_uuid} raised; it may have committed or may "
