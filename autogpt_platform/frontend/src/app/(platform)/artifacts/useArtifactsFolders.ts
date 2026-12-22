@@ -2,7 +2,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   getListWorkspaceFoldersQueryKey,
@@ -25,7 +25,7 @@ interface TenantScope {
 export function useArtifactsFolders(requestedScope?: TenantScope) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const organizationId = requestedScope
     ? requestedScope.organizationId
     : activeOrgID;
