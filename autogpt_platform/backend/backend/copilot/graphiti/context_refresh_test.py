@@ -187,6 +187,27 @@ class TestRefreshWarmContext:
         assert mock_fetch.await_args.args[2] == "expert-1"
 
     @pytest.mark.asyncio
+    async def test_refresh_reads_the_sessions_organization(self) -> None:
+        """An organization's chat refreshes from the memory scope of that
+        organization and its shared tiers, as its first turn read, never the
+        owner's memory elsewhere."""
+        with patch.object(
+            context_refresh,
+            "fetch_warm_context",
+            new_callable=AsyncMock,
+            return_value="<temporal_context>x</temporal_context>",
+        ) as mock_fetch:
+            await refresh_warm_context(
+                "user-abc",
+                "deploy the staging environment now",
+                expert_id="expert-1",
+                organization_id="org-1",
+                team_id="team-1",
+            )
+        kwargs = mock_fetch.await_args.kwargs
+        assert (kwargs["organization_id"], kwargs["team_id"]) == ("org-1", "team-1")
+
+    @pytest.mark.asyncio
     async def test_expert_id_reaches_the_group_id_derivation(self) -> None:
         """End-to-end through the real ``fetch_warm_context`` and
         ``recall.search_facts``: the expert must select the graph, so a
@@ -272,7 +293,14 @@ class TestJoinGrace:
             assert forced is not None
             await forced.task
 
-        mock.assert_awaited_once_with("user-abc", "ok", expert_id=None, force=True)
+        mock.assert_awaited_once_with(
+            "user-abc",
+            "ok",
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=True,
+        )
 
     @pytest.mark.asyncio
     async def test_a_refresh_done_within_the_grace_is_returned(

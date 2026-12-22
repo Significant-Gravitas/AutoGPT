@@ -9,10 +9,14 @@ import {
   usePostV2ExecuteAPreset,
 } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
-import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
+import {
+  getTenantRequestInit,
+  getTeamScopedQueryKey,
+} from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
@@ -30,31 +34,33 @@ import {
 } from "../SelectedTriggerView/helpers";
 import { useSeedPresetForm } from "../shared/useSeedPresetForm";
 
-type TriggerConfigSchema = NonNullable<
-  LibraryAgent["trigger_setup_info"]
->["config_schema"];
-
 type Args = {
   templateId: string;
-  graphId: string;
-  // The schemas the form shows, so a stored date is read as the day it shows.
-  inputSchema?: LibraryAgent["input_schema"];
-  triggerConfigSchema?: TriggerConfigSchema;
+  agent: LibraryAgent;
   onRunCreated?: (execution: GraphExecutionMeta) => void;
 };
 
 export function useSelectedTemplateView({
   templateId,
-  graphId,
-  inputSchema,
-  triggerConfigSchema,
+  agent,
   onRunCreated,
 }: Args) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const organizationId = agent.organization_id ?? null;
+  const teamId = agent.team_id ?? null;
+  const graphId = agent.graph_id;
+  const inputSchema = agent.input_schema;
+  const triggerConfigSchema = agent.trigger_setup_info?.config_schema;
 
   const query = useGetV2GetASpecificPreset(templateId, {
+    request: getTenantRequestInit(organizationId, teamId),
     query: {
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetASpecificPresetQueryKey(templateId),
+        organizationId,
+        teamId,
+      ),
       enabled: !!templateId,
       select: okData,
     },
@@ -88,9 +94,12 @@ export function useSelectedTemplateView({
     presetID: templateId,
     preset: query.data,
     seed: seedForm,
+    organizationId,
+    teamId,
   });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
+    request: getTenantRequestInit(organizationId, teamId),
     mutation: {
       onSuccess: (response) => {
         if (response.status === 200) {
@@ -102,10 +111,18 @@ export function useSelectedTemplateView({
           const saved = okData(response);
           if (saved) applySaved(saved);
           queryClient.invalidateQueries({
-            queryKey: getGetV2GetASpecificPresetQueryKey(templateId),
+            queryKey: getTeamScopedQueryKey(
+              getGetV2GetASpecificPresetQueryKey(templateId),
+              organizationId,
+              teamId,
+            ),
           });
           queryClient.invalidateQueries({
-            queryKey: getGetV2ListPresetsQueryKey({ graph_id: graphId }),
+            queryKey: getTeamScopedQueryKey(
+              getGetV2ListPresetsQueryKey({ graph_id: graphId }),
+              organizationId,
+              teamId,
+            ),
           });
         }
       },
@@ -120,6 +137,7 @@ export function useSelectedTemplateView({
   });
 
   const executeMutation = usePostV2ExecuteAPreset({
+    request: getTenantRequestInit(organizationId, teamId),
     mutation: {
       onSuccess: (response) => {
         if (response.status === 200) {
@@ -129,7 +147,11 @@ export function useSelectedTemplateView({
               title: "Task started",
             });
             queryClient.invalidateQueries({
-              queryKey: getGetV1ListGraphExecutionsQueryKey(graphId),
+              queryKey: getTeamScopedQueryKey(
+                getGetV1ListGraphExecutionsQueryKey(graphId),
+                organizationId,
+                teamId,
+              ),
             });
             onRunCreated?.(execution);
           }
@@ -238,8 +260,10 @@ export function useSelectedTemplateView({
 
   function applyPresetInputs(args: {
     presetInputs: Record<string, unknown> | undefined;
-    inputSchema: Args["inputSchema"];
-    triggerConfigSchema: Args["triggerConfigSchema"];
+    inputSchema: LibraryAgent["input_schema"];
+    triggerConfigSchema:
+      | NonNullable<LibraryAgent["trigger_setup_info"]>["config_schema"]
+      | undefined;
   }) {
     const split = splitPresetInputs(args.presetInputs);
     setInputs(withCalendarDates(args.inputSchema, split.inputs));

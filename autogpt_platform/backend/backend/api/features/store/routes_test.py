@@ -1,7 +1,10 @@
 import asyncio
 import datetime
+import io
 import json
 import uuid
+from contextlib import asynccontextmanager
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import fastapi
 import fastapi.testclient
@@ -18,7 +21,7 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.store.db import StoreAgentsSortOptions
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.graph import GraphModelWithoutNodes
 
 from . import cache as store_cache
@@ -39,13 +42,13 @@ client = fastapi.testclient.TestClient(app)
 TEST_ORG_ID = "test-org-id"
 
 
-def _test_request_context():
+def _test_request_context(team_id: str | None = None, org_id: str = TEST_ORG_ID):
     from autogpt_libs.auth.models import RequestContext
 
     return RequestContext(
         user_id="test-user-id",
-        org_id=TEST_ORG_ID,
-        team_id=None,
+        org_id=org_id,
+        team_id=team_id,
         is_org_owner=True,
         is_org_admin=True,
         is_org_billing_manager=False,
@@ -55,8 +58,177 @@ def _test_request_context():
     )
 
 
+@pytest.mark.asyncio
+async def test_submission_media_rechecks_live_workspace_before_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upload = AsyncMock()
+    monkeypatch.setattr(
+        store_routes,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=False)),
+    )
+    monkeypatch.setattr(store_routes.store_media, "upload_media", upload)
+
+    with pytest.raises(fastapi.HTTPException) as exc:
+        await store_routes.upload_submission_media(
+            file=MagicMock(),
+            user_id="test-user-id",
+            ctx=_test_request_context(),
+        )
+
+    assert exc.value.status_code == 403
+    upload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_id", [None, "team-456"])
+async def test_submission_media_checks_the_callers_workspace_then_uploads(
+    monkeypatch: pytest.MonkeyPatch,
+    team_id: str | None,
+) -> None:
+    steps: list[str] = []
+
+    async def has_live_resource_access(user_id, organization_id, checked, access):
+        assert (user_id, organization_id, checked, access) == (
+            "test-user-id",
+            TEST_ORG_ID,
+            team_id,
+            "create",
+        )
+        steps.append("check")
+        return True
+
+    async def upload(**kwargs):
+        steps.append("upload")
+        # The uploader's own storage, as upstream keeps submission media.
+        assert kwargs == {"user_id": "test-user-id", "file": ANY, "is_avatar": False}
+        return "https://example.test/media.png"
+
+    monkeypatch.setattr(
+        store_routes,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=has_live_resource_access),
+    )
+    monkeypatch.setattr(
+        store_routes.store_media, "upload_media", AsyncMock(side_effect=upload)
+    )
+
+    result = await store_routes.upload_submission_media(
+        file=MagicMock(),
+        user_id="test-user-id",
+        ctx=_test_request_context(team_id),
+    )
+
+    assert result == "https://example.test/media.png"
+    assert steps == ["check", "upload"]
+
+
+@pytest.mark.parametrize(
+    "request_path",
+    [
+        "/media/orgs/test-org-id/images/listing.png",
+        "/media/orgs/test-org-id/teams/team-id/images/listing.png",
+    ],
+)
+def test_no_public_route_serves_org_folders(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, request_path: str
+) -> None:
+    """The fork once kept listing media in org and team folders, served to
+    anyone; submission media is private until approval, as upstream has it."""
+    monkeypatch.setattr(
+        store_routes.store_media, "get_local_media_root", lambda: str(tmp_path)
+    )
+    path = tmp_path / "store" / request_path.removeprefix("/media/")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\nlocal")
+
+    assert client.get(request_path).status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_id", [None, "team-456"])
+async def test_generate_image_reads_the_workflow_in_scope_and_stores_it_as_the_users(
+    monkeypatch: pytest.MonkeyPatch,
+    team_id: str | None,
+) -> None:
+    async def has_live_resource_access(user_id, organization_id, checked, access):
+        assert (user_id, organization_id, checked, access) == (
+            "test-user-id",
+            TEST_ORG_ID,
+            team_id,
+            "create",
+        )
+        return True
+
+    graph = MagicMock()
+    get_graph = AsyncMock(return_value=graph)
+    check_media_exists = AsyncMock(return_value=None)
+    generate_agent_image = AsyncMock(return_value=io.BytesIO(b"\xff\xd8\xffimage"))
+    upload_media = AsyncMock(return_value="/api/store/media/generated.jpeg")
+    monkeypatch.setattr(
+        store_routes,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=has_live_resource_access),
+    )
+    monkeypatch.setattr(store_routes.backend.data.graph, "get_graph", get_graph)
+    monkeypatch.setattr(
+        store_routes.store_media, "check_media_exists", check_media_exists
+    )
+    monkeypatch.setattr(
+        store_routes.store_image_gen, "generate_agent_image", generate_agent_image
+    )
+    monkeypatch.setattr(store_routes.store_media, "upload_media", upload_media)
+
+    result = await store_routes.generate_image(
+        graph_id="graph-123",
+        user_id="test-user-id",
+        ctx=_test_request_context(team_id),
+    )
+
+    assert result.image_url == "/api/store/media/generated.jpeg"
+    get_graph.assert_awaited_once_with(
+        graph_id="graph-123",
+        version=None,
+        user_id="test-user-id",
+        organization_id=TEST_ORG_ID,
+        team_id=team_id,
+    )
+    check_media_exists.assert_awaited_once_with("test-user-id", "agent_graph-123.jpeg")
+    upload_media.assert_awaited_once()
+    assert upload_media.await_args.kwargs == {
+        "user_id": "test-user-id",
+        "file": ANY,
+        "use_file_name": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        prisma.enums.ContentType.INTEGRATION,
+        prisma.enums.ContentType.LIBRARY_AGENT,
+        prisma.enums.ContentType.WORKSPACE_FILE,
+        prisma.enums.ContentType.CHAT_SESSION,
+    ],
+)
+def test_store_search_rejects_non_public_content_types(mocker, content_type):
+    search = mocker.patch(
+        "backend.api.features.store.routes.search_engine.unified_hybrid_search",
+        new_callable=AsyncMock,
+    )
+
+    response = client.get(
+        "/search",
+        params={"query": "private", "content_types": content_type.value},
+    )
+
+    assert response.status_code == 422
+    search.assert_not_awaited()
+
+
 @pytest.fixture(autouse=True)
-def setup_app_auth(mock_jwt_user):
+def setup_app_auth(mock_jwt_user, monkeypatch):
     """Setup auth overrides for all tests in this module.
 
     ``get_request_context`` is overridden with a deterministic context —
@@ -67,9 +239,24 @@ def setup_app_auth(mock_jwt_user):
     from autogpt_libs.auth.dependencies import get_request_context
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
+    import backend.util.cache
+
+    redis = MagicMock()
+    redis.get.return_value = None
+    redis.getex.return_value = None
+    redis.scan_iter.return_value = iter(())
+    redis.delete.return_value = 0
+    redis.setex.return_value = True
+    monkeypatch.setattr(backend.util.cache, "_get_redis", lambda: redis)
     store_routes.store_cache.clear_all_caches()
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
     app.dependency_overrides[get_request_context] = _test_request_context
+
+    @asynccontextmanager
+    async def allow(*_args, **_kwargs):
+        yield True
+
+    monkeypatch.setattr("backend.api.live_auth.live_resource_permission_barrier", allow)
     yield
     app.dependency_overrides.clear()
     store_routes.store_cache.clear_all_caches()
@@ -723,6 +910,7 @@ def test_get_submissions_success(
                 run_count=50,
                 review_count=5,
                 review_avg_rating=4.2,
+                organization_id="test-org",
             )
         ],
         pagination=store_model.Pagination(
@@ -748,6 +936,9 @@ def test_get_submissions_success(
     data = store_model.StoreSubmissionsResponse.model_validate(response.json())
     assert len(data.submissions) == 1
     assert data.submissions[0].name == "Test Agent"
+    # Org tenancy surfaced for creator-dashboard badges/filters (team_id is
+    # unavailable for submissions — the view has no teamId column).
+    assert data.submissions[0].organization_id == "test-org"
     assert data.pagination.current_page == 1
     assert data.stats.total == 1
     assert data.stats.total_runs == 50
@@ -762,6 +953,7 @@ def test_get_submissions_success(
         statuses=None,
         sort_key=None,
         sort_dir="desc",
+        team_id_restriction=None,
     )
 
 
@@ -806,6 +998,7 @@ def test_get_submissions_pagination(
         statuses=None,
         sort_key=None,
         sort_dir="desc",
+        team_id_restriction=None,
     )
 
 
@@ -839,6 +1032,7 @@ def test_get_submissions_forwards_search_query(
         statuses=None,
         sort_key=None,
         sort_dir="desc",
+        team_id_restriction=None,
     )
 
 
@@ -875,6 +1069,7 @@ def test_get_submissions_forwards_statuses(
         ],
         sort_key=None,
         sort_dir="desc",
+        team_id_restriction=None,
     )
 
 
@@ -908,6 +1103,7 @@ def test_get_submissions_forwards_sort(
         statuses=None,
         sort_key="runs",
         sort_dir="asc",
+        team_id_restriction=None,
     )
 
 
@@ -964,6 +1160,8 @@ def test_get_my_unpublished_agents_forwards_search_query(
         page_size=10,
         sort_by=store_model.MyAgentsSortBy.MOST_RECENT,
         search_query="scraper",
+        organization_id=TEST_ORG_ID,
+        team_id_restriction=None,
     )
 
 
@@ -1034,8 +1232,12 @@ def test_get_live_submission_reads_the_callers_listing_in_their_org(
 
     assert response.status_code == 200
     assert response.json() == (live.model_dump(mode="json") if live else None)
+    # In the org and team the request acts in (its org home here).
     lookup.assert_called_once_with(
-        user_id=test_user_id, graph_id="graph-1", organization_id=TEST_ORG_ID
+        user_id=test_user_id,
+        graph_id="graph-1",
+        organization_id=TEST_ORG_ID,
+        team_id=None,
     )
 
 
@@ -1266,8 +1468,8 @@ def _record_cache_info_calls(mocker: pytest_mock.MockFixture) -> list[str]:
     return scans
 
 
-SUBMISSION_ROUTE_CALLS = [
-    ("get", "/submissions", None),
+# The submission routes that do more than list.
+SUBMISSION_WRITE_CALLS = [
     (
         "post",
         "/submissions",
@@ -1290,34 +1492,31 @@ SUBMISSION_ROUTE_CALLS = [
 
 
 @pytest.mark.parametrize(
-    "billing_role",
-    ["org", "team"],
-)
-@pytest.mark.parametrize(
     "method,path,body",
-    SUBMISSION_ROUTE_CALLS,
-    ids=[f"{m} {p}" for m, p, _ in SUBMISSION_ROUTE_CALLS],
+    SUBMISSION_WRITE_CALLS,
+    ids=[f"{m} {p}" for m, p, _ in SUBMISSION_WRITE_CALLS],
 )
-def test_a_billing_manager_role_is_refused_marketplace_submissions(
+def test_someone_who_only_views_the_team_submits_or_changes_no_submission(
     mocker: pytest_mock.MockFixture,
     method: str,
     path: str,
     body: dict | None,
-    billing_role: str,
 ) -> None:
-    """Submitting, editing, withdrawing and listing an org's submissions need
-    a role that covers its workflows; managing billing doesn't."""
+    """Submitting, editing and withdrawing a team's submissions take a role
+    there beyond looking at its workflows. A billing manager is a member like any other there (`resource_roles_db_test.py`).
+    """
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
     app.dependency_overrides[get_request_context] = lambda: RequestContext(
         user_id="test-user-id",
         org_id=TEST_ORG_ID,
-        team_id="team-1" if billing_role == "team" else None,
+        team_id="team-1",
         is_org_owner=False,
-        is_org_admin=False,
-        is_org_billing_manager=billing_role == "org",
+        is_org_admin=True,
+        is_org_billing_manager=True,
         is_team_admin=False,
-        is_team_billing_manager=billing_role == "team",
+        is_team_billing_manager=True,
         seat_status="ACTIVE",
+        team_view_only=True,
     )
     db_calls = [
         mocker.patch(f"backend.api.features.store.db.{name}")

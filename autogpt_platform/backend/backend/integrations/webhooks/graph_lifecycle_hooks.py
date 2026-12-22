@@ -7,11 +7,13 @@ from backend.blocks.autopilot import AutoPilotTransport
 from backend.copilot.constants import AUTOPILOT_BLOCK_ID
 from backend.data.graph import set_node_webhook
 from backend.data.integrations import get_webhook
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.exceptions import GraphActivationError, SharedCredentialsRefusedError
 from backend.util.url_redaction import mask_credential
 
 from . import get_webhook_manager, supports_webhooks
+from .utils import prune_webhook_with_credential_lease
 
 if TYPE_CHECKING:
     from backend.data.graph import GraphModel, Node, NodeModel
@@ -41,8 +43,9 @@ async def before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMode
         GraphActivationError: when a required node credential is missing or
             unusable.
     """
-    await clear_unowned_auto_credentials(graph, user_id)
-    return await _before_graph_activate(graph, user_id)
+    with credential_scope(graph.organization_id):
+        await clear_unowned_auto_credentials(graph, user_id)
+        return await _before_graph_activate(graph, user_id)
 
 
 async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> None:
@@ -57,7 +60,12 @@ async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> N
     """
     if not graph.auto_credentials_refs():
         return
-    owned_ids = {c.id for c in await credentials_manager.store.get_all_creds(user_id)}
+    owned_ids = {
+        c.id
+        for c in await credentials_manager.scoped(
+            graph.organization_id
+        ).store.get_all_creds(user_id)
+    }
     for node, field_name, credentials_id in graph.clear_auto_credentials(
         keep_ids=owned_ids
     ):
@@ -241,7 +249,9 @@ async def on_graph_deactivate(graph: "GraphModel", user_id: str):
     this hook calls `on_node_deactivate` on all nodes in `graph`.
     """
     # A webhook registered earlier on a platform key must still deregister.
-    get_credentials = credentials_manager.cached_getter(user_id, allow_sdk_default=True)
+    get_credentials = credentials_manager.scoped(graph.organization_id).cached_getter(
+        user_id, allow_sdk_default=True
+    )
     updated_nodes = []
     for node in graph.nodes:
         block_input_schema = cast(BlockSchema, node.block.input_schema)
@@ -319,9 +329,10 @@ async def on_node_deactivate(
             f"Pruning{' and deregistering' if credentials else ''} "
             f"webhook #{mask_credential(webhook_id)}"
         )
-        await webhooks_manager.prune_webhook_if_dangling(
-            user_id, webhook_id, credentials
-        )
+        if webhook.credentials_id:
+            await prune_webhook_with_credential_lease(user_id, webhook)
+        else:
+            await webhooks_manager.prune_webhook_if_dangling(user_id, webhook_id, None)
         if (
             cast(BlockSchema, block.input_schema).get_credentials_fields()
             and not credentials

@@ -19,6 +19,7 @@ type ChipArgs = Parameters<typeof useCopilotPendingChips>[0];
 
 interface Args {
   sessionId: string | null;
+  tenantScope?: Parameters<typeof queueFollowUpMessage>[2];
   status: ChatStatus;
   isReconnecting: boolean;
   isFinishProbing: boolean;
@@ -42,6 +43,7 @@ interface Args {
  */
 export function useBuilderChatSend({
   sessionId,
+  tenantScope,
   status,
   isReconnecting,
   isFinishProbing,
@@ -78,6 +80,7 @@ export function useBuilderChatSend({
     sessionId,
   );
   const chips = useCopilotPendingChips({
+    sessionTenantScope: tenantScope,
     sessionId,
     status,
     messages,
@@ -128,7 +131,7 @@ export function useBuilderChatSend({
   async function queueBehindTurn(forSessionId: string, text: string) {
     const chipId = chips.queueMessage(text);
     try {
-      await queueFollowUpMessage(forSessionId, text);
+      await queueFollowUpMessage(forSessionId, text, tenantScope);
       return true;
     } catch (error) {
       chips.unqueueMessage(chipId);

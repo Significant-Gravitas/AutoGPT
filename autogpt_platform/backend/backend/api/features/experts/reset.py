@@ -262,7 +262,9 @@ async def _archive_chats(user_id: str, expert_id: str) -> int:
     for chat in still_shared:
         # The cascade the owner's own "stop sharing" runs: it also revokes
         # runs shared through this chat, and keeps runs shared on their own.
-        await disable_chat_session_share(chat.id, user_id)
+        await disable_chat_session_share(
+            chat.id, user_id, chat.organizationId, chat.teamId
+        )
     for chat in await sessions.find_many(
         where={"userId": user_id, "expertId": expert_id}
     ):

@@ -42,6 +42,7 @@ from fastapi import FastAPI, Request, responses
 from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel, TypeAdapter, ValidationError, create_model
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
+from starlette.types import ASGIApp
 from tenacity import RetryCallState
 from tenacity.stop import stop_base
 
@@ -70,6 +71,7 @@ from backend.util.rpc_metrics import (
     answer_status,
     call_attempt,
     count_attempt,
+    count_busy_answer,
     report_calls_in_flight_at_shutdown,
     watch_loop_lag,
 )
@@ -90,34 +92,26 @@ api_comm_max_wait = config.pyro_client_max_wait
 # call written into a connection as the server closes it fails with httpx.ReadError.
 rpc_server_keepalive_seconds = 60
 rpc_client_keepalive_expiry_seconds = rpc_server_keepalive_seconds / 2
-# A call answered busy, such as by a pool with no connection free
-# (`DatabasePoolBusyError`), is tried this many times in all: a pool that
-# stays busy then fails the call within about half a minute, instead of the
-# call being sent again until its deadline (`_CallDeadline`), each try holding
-# the database manager for its whole wait.
+# A call answered busy, on locks a change held past its lock wait
+# (`ScopeLocksBusyError`) or by a pool with no connection free
+# (`DatabasePoolBusyError`), is tried this many times in all: a change stuck
+# holding the locks then fails a checked write, and a pool that stays busy any
+# call, within about half a minute, instead of the call being sent again until
+# its deadline (`_CallDeadline`), each try holding one of the database
+# manager's request slots, or its pool, for its whole wait.
 BUSY_ANSWER_ATTEMPTS = 3
 # How long the RPC server, told to stop, keeps answering the calls it has
-# before it cuts them: past the 30 s a transaction may last
+# before it cuts them: past the 30 s a checked write's transaction may last
 # (`backend.data.db.TRANSACTION_TIMEOUT`), and under the pod's grace period,
 # which also covers the pause before the signal (the infra repo's preStop).
 RPC_GRACEFUL_SHUTDOWN_SECONDS = 45
 # Set on an answer the client may send its call again for
-# (`AppService._handle_internal_http_error`, ``retried``): the server decides
-# which of its errors pass, and the client reads no error class, but for the
-# rollout's (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`).
+# (`AppService._handle_internal_http_error`, ``retried``). The server decides
+# which of its errors pass; the client sends a call again on this header
+# alone, whatever the error's class.
 ASK_AGAIN_HEADER = "X-Ask-Again"
 # Set on the error a call ended in when its answer carried `ASK_AGAIN_HEADER`.
 _ASKED_AGAIN = "asked_again"
-# Temporary, while servers that don't send `ASK_AGAIN_HEADER` are still deployed:
-# such a server answers the conditions in `ASKED_AGAIN_ERRORS` without the
-# header, a lost database connection 503 and the rest
-# (Redis, a webhook's setup lock, an expert's hire) with its catch-all 500. So a
-# client sends a 500 or 503 of one of those again without the header too, and
-# services and their callers deploy in any order. Remove it, its statuses and
-# its branch in `_marked_if_asked_again` once every deployed server sends the
-# header.
-RESEND_UNMARKED_ASK_AGAIN_ERRORS = True
-_UNMARKED_ASK_AGAIN_STATUSES = (500, 503)
 
 
 def _validate_no_prisma_objects(obj: Any, path: str = "result") -> None:
@@ -401,6 +395,9 @@ class AppService(BaseAppService, ABC):
     # Told to stop, it answers the calls it has for this long; a parent
     # stopping it (`AppProcess.stop`) waits that out before it kills it.
     drain_seconds: ClassVar[float] = RPC_GRACEFUL_SHUTDOWN_SECONDS
+    # Middleware of the service's own, inside the internal key check: each
+    # takes the app it wraps, as Starlette's do.
+    call_middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
 
     def answering_a_call(self) -> AbstractContextManager[None]:
         """Entered around each call the service answers, inside the call's
@@ -422,6 +419,12 @@ class AppService(BaseAppService, ABC):
         without a traceback, so an outage logs no error per attempt."""
 
         def handler(request: Request, exc: Exception):
+            if isinstance(exc, exceptions.ScopeLocksBusyError) and request is not None:
+                count_busy_answer(
+                    getattr(request.app.state, "service_name", "unknown"),
+                    request.url.path.lstrip("/"),
+                    exc.lock,
+                )
             if log_error:
                 logged = (
                     ValidationFailure.of(exc)
@@ -563,6 +566,13 @@ class AppService(BaseAppService, ABC):
         )
         app.add_exception_handler(
             exceptions.MissingConfigError, cls._handle_internal_http_error(503)
+        )
+        # A change that waited out its bound for its locks: nothing changed,
+        # and the person who made it is told to try again (logged where raised).
+        # An answer, not "ask again": the client doesn't send it again.
+        app.add_exception_handler(
+            exceptions.OrganizationBusyError,
+            cls._handle_internal_http_error(503, log_error=False),
         )
         # A health check's failure, which logs itself when raised.
         app.add_exception_handler(
@@ -711,6 +721,8 @@ class AppService(BaseAppService, ABC):
         """The service's HTTP app: one POST route per exposed method, the
         health checks and metrics, and nothing else."""
         app = FastAPI(lifespan=self._serving_lifespan)
+        # What the error handlers count a busy answer under.
+        app.state.service_name = self.service_name
         # The calls being handled, by method, for the count made at SIGTERM.
         self._calls_in_flight: Counter[str] = Counter()
 
@@ -748,6 +760,8 @@ class AppService(BaseAppService, ABC):
             "/health_check_async", self._readiness, methods=["POST", "GET"]
         )
         self._register_exception_handlers(app)
+        for middleware in self.call_middleware:
+            app.add_middleware(middleware)
         app.add_middleware(
             CallsInFlight,
             service=self.service_name,
@@ -757,6 +771,9 @@ class AppService(BaseAppService, ABC):
         remember_request_credentials(app)
         # Last, so it is the outermost middleware: every request but the health
         # checks and /metrics needs the internal key before anything reads it.
+        # `CallsInFlight` trusts a call's `X-Call-Attempt`, which keyed writes
+        # read to tell a resend, only because of this order
+        # (`rpc_metrics_test.py` pins it).
         require_internal_key(app, self.service_name)
         return app
 
@@ -1348,11 +1365,13 @@ def get_service_client(
 # What a server answers "ask again" (HTTP 503 with `ASK_AGAIN_HEADER`): a
 # condition that passes, so the same call can succeed when sent again: a lost
 # database connection, or a pool with no connection free (`DatabasePoolBusyError`,
-# one of them); Redis or a webhook's setup lock out of reach; an
+# one of them); a lock or request slot a call outside a request waited out
+# (`ScopeLocksBusyError`); Redis or a webhook's setup lock out of reach; an
 # expert whose hire couldn't reattach its triggers. Anything else a method
 # raises is its answer, and a new passing condition joins this.
 ASKED_AGAIN_ERRORS: tuple[type[Exception], ...] = (
     DatabaseConnectionError,
+    exceptions.ScopeLocksBusyError,
     exceptions.RedisError,
     exceptions.WebhookSetupUnavailableError,
     exceptions.ExpertHireUnavailableError,
@@ -1364,9 +1383,9 @@ def _sent_again(error: BaseException) -> bool:
     answer was lost, or the request never reached the server or was cut off
     on the way (`httpx.TransportError`); the server lacks the call's route, as
     one on the previous release does mid-rollout (`MissingRouteError`); or the
-    server answered to ask again (`ASK_AGAIN_HEADER`, or, from a server that
-    doesn't send it yet, `RESEND_UNMARKED_ASK_AGAIN_ERRORS`). Anything else is the
-    call's answer, a 500 or a 4xx among them, and is never sent again."""
+    server answered to ask again (`ASK_AGAIN_HEADER`). Anything else is the
+    call's answer, a 500, a 4xx or a 503 without that header among them, and
+    is never sent again."""
     return isinstance(error, (httpx.TransportError, MissingRouteError)) or getattr(
         error, _ASKED_AGAIN, False
     )
@@ -1375,19 +1394,12 @@ def _sent_again(error: BaseException) -> bool:
 @contextmanager
 def _marked_if_asked_again(response: httpx.Response) -> Iterator[None]:
     """Mark the error raised inside as one the server answered "ask again",
-    when *response* says so, for `_sent_again`: a 503 with `ASK_AGAIN_HEADER`,
-    or, until every server sends that header, a 500 or 503 of one of
-    `ASKED_AGAIN_ERRORS` without it (`RESEND_UNMARKED_ASK_AGAIN_ERRORS`)."""
+    for `_sent_again`, when *response* is a 503 with `ASK_AGAIN_HEADER`. Only
+    the header marks it: an answer without it is final, whatever its error."""
     try:
         yield
     except Exception as error:
-        marked = response.status_code == 503 and response.headers.get(ASK_AGAIN_HEADER)
-        unmarked = (
-            RESEND_UNMARKED_ASK_AGAIN_ERRORS
-            and response.status_code in _UNMARKED_ASK_AGAIN_STATUSES
-            and isinstance(error, ASKED_AGAIN_ERRORS)
-        )
-        if marked or unmarked:
+        if response.status_code == 503 and response.headers.get(ASK_AGAIN_HEADER):
             setattr(error, _ASKED_AGAIN, True)
         raise
 
@@ -1434,15 +1446,19 @@ def _loaded_backend_error_class(
 
 class _BusyAnswerAttempts(stop_base):
     """Stops a call's retries once ``BUSY_ANSWER_ATTEMPTS`` of its attempts
-    have ended busy, with no pooled connection free (`DatabasePoolBusyError`).
-    Each such attempt held the server for its whole wait, so asking on and on
-    would keep up the load that made it busy."""
+    have ended busy: on a lock a change held (`ScopeLocksBusyError`), or with
+    no pooled connection free (`DatabasePoolBusyError`). Each such attempt held
+    the server for its whole wait, so asking on and on would keep up the load
+    that made it busy."""
 
     def __init__(self) -> None:
         self.busy = 0
 
     def __call__(self, retry_state: RetryCallState) -> bool:
-        if isinstance(_last_error(retry_state), DatabasePoolBusyError):
+        if isinstance(
+            _last_error(retry_state),
+            (exceptions.ScopeLocksBusyError, DatabasePoolBusyError),
+        ):
             self.busy += 1
         return self.busy >= BUSY_ANSWER_ATTEMPTS
 
@@ -1536,8 +1552,10 @@ def _report_given_up(
     and alerted at most once every ``ALERT_RATE_LIMIT_SECONDS`` for each
     service and method. At its busy limit: logged as a warning, and not
     alerted, since a few busy answers are contention that passes, each
-    counted already where the pool waited out (`db_errors.POOL_TIMEOUTS`).
-    Retries stopped for the process's shutdown are neither."""
+    counted already: on a lock where it was answered
+    (`rpc_metrics.BUSY_ANSWERS`), on the pool where it waited out
+    (`db_errors.POOL_TIMEOUTS`). Retries stopped for the process's shutdown
+    are neither."""
     if is_shutting_down():
         return
     took = monotonic() - started_at

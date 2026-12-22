@@ -42,8 +42,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Library counts a run, and takes a live update for it, by its workflow's
+// graph, organization and team, so the workflow and its runs share one.
+const SCOPE = { organization_id: "org-1", team_id: null };
+
 const agent = {
   ...getGetV2ListLibraryAgentsResponseMock().agents[0],
+  ...SCOPE,
   id: "agent-1",
   graph_id: "graph-1",
   name: "Workflow 1",
@@ -79,6 +84,7 @@ function serveLibrary(
       return [
         {
           ...getGetV1ListAllExecutionsResponseMock()[0],
+          ...SCOPE,
           id: "run-1",
           graph_id: agent.graph_id,
           status,
@@ -250,7 +256,12 @@ test("a run update reaches Library once a subscribe the server could not complet
   );
 
   status = AgentExecutionStatus.COMPLETED;
-  await live.publish(socket, { id: "run-1", graph_id: agent.graph_id, status });
+  await live.publish(socket, {
+    ...SCOPE,
+    id: "run-1",
+    graph_id: agent.graph_id,
+    status,
+  });
   await waitFor(() =>
     expect(tile("Recently completed").getByText("1")).toBeDefined(),
   );

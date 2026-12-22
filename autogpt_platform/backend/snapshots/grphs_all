@@ -1,6 +1,7 @@
 [
   {
     "created_at": "2025-09-04T13:37:00",
+    "created_by_user_id": null,
     "description": "A test graph",
     "forked_from_id": null,
     "forked_from_version": null,
@@ -9,6 +10,7 @@
     "is_active": true,
     "name": "Test Graph",
     "organization_id": null,
+    "owner_type": "USER",
     "recommended_schedule_cron": null,
     "team_id": null,
     "user_id": "3e53486c-cf57-477e-ba2a-cb02dc828e1a",

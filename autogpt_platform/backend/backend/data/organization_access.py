@@ -137,7 +137,7 @@ async def owned_organizations(user_id: str) -> list[dict[str, Any]]:
 async def lock_account_orgs(tx: Prisma, *user_ids: str) -> None:
     """The transaction's first call: holds the organizations of *user_ids*
     still until it ends, locking the accounts in id order. Creating or joining
-    an organization takes the same lock first (``_check_membership_count`` in
+    an organization takes the same lock first (``check_membership_count`` in
     ``orgs/db.py``), and so do the account switch and a transfer of ownership,
     so none of them can miss another's change. Under READ COMMITTED, the
     statements after it see what the change before it committed."""

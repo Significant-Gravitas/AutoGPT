@@ -18,7 +18,7 @@ const fetched = {
   },
 };
 const roster: { data: Record<string, unknown>[] } = { data: [] };
-vi.mock("@/app/api/__generated__/endpoints/experts/experts", () => ({
+vi.mock("@/services/experts/scoped-queries", () => ({
   useListExpertIdentities: (options: {
     query: { enabled?: boolean; select: (r: unknown) => unknown };
   }) => ({
