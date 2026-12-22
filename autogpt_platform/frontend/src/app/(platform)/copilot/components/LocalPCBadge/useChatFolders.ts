@@ -9,9 +9,11 @@ import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/en
 import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEntry";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 
 const NO_MACHINES: ExecutorMachine[] = [];
 
@@ -24,6 +26,8 @@ interface Props {
 // from the next message, so the chat's own list is refetched to show it.
 export function useChatFolders({ sessionID, machineID }: Props) {
   const queryClient = useQueryClient();
+  const { organizationId, teamId } = useCopilotTenantScope();
+  const tenantRequest = getTenantRequestInit(organizationId, teamId);
   const [isPickerOpen, setPickerOpen] = useState(false);
   const [isBusy, setBusy] = useState(false);
 
@@ -67,11 +71,15 @@ export function useChatFolders({ sessionID, machineID }: Props) {
       return Promise.resolve();
     setPickerOpen(false);
     setBusy(true);
-    return postV2AddLocalFolder(sessionID, {
-      expected_connection_id: machine.connection_id,
-      browse_id: browseID,
-      directory_ref: directory.directory_ref,
-    })
+    return postV2AddLocalFolder(
+      sessionID,
+      {
+        expected_connection_id: machine.connection_id,
+        browse_id: browseID,
+        directory_ref: directory.directory_ref,
+      },
+      tenantRequest,
+    )
       .then((response) => {
         if (response.status !== 200) {
           toast({
@@ -154,9 +162,14 @@ export function useChatFolders({ sessionID, machineID }: Props) {
       setBusy(false);
       return;
     }
-    return deleteV2RemoveLocalFolder(sessionID, folderID, {
-      expected_root: shownRoot,
-    })
+    return deleteV2RemoveLocalFolder(
+      sessionID,
+      folderID,
+      {
+        expected_root: shownRoot,
+      },
+      tenantRequest,
+    )
       .then((response) => {
         if (response.status !== 200) {
           toast({

@@ -26,6 +26,12 @@ vi.mock("@/app/api/__generated__/endpoints/copilot/copilot", () => ({
     refetch: vi.fn(),
   }),
 }));
+vi.mock("../../../CopilotTenantScopeContext", () => ({
+  useCopilotTenantScope: () => ({
+    organizationId: "chat-org",
+    teamId: "chat-team",
+  }),
+}));
 
 const machine = { machine_id: "m1", connection_id: "c1" } as never;
 const directory = { directory_ref: "ref", path: "/work" } as never;
@@ -166,8 +172,49 @@ describe("useChatFolders removal", () => {
       await result.current.removeFolder("f1", "/work/two");
     });
 
-    expect(deleteV2RemoveLocalFolder).toHaveBeenCalledWith("s1", "f1", {
-      expected_root: "/work/two",
+    expect(deleteV2RemoveLocalFolder).toHaveBeenCalledWith(
+      "s1",
+      "f1",
+      { expected_root: "/work/two" },
+      {
+        headers: {
+          "X-Org-Id": "chat-org",
+          "X-Team-Id": "chat-team",
+        },
+      },
+    );
+  });
+});
+
+describe("useChatFolders tenant scope", () => {
+  beforeEach(() => {
+    postAdd.mockReset();
+    postAdd.mockResolvedValue({ status: 200, data: {} });
+  });
+
+  test("adds a folder with the displayed chat's tenant headers", async () => {
+    const { result } = renderHook(
+      () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
+      { wrapper },
+    );
+
+    await act(async () => {
+      await result.current.addFolder(machine, "browse", directory);
     });
+
+    expect(postAdd).toHaveBeenCalledWith(
+      "s1",
+      {
+        expected_connection_id: "c1",
+        browse_id: "browse",
+        directory_ref: "ref",
+      },
+      {
+        headers: {
+          "X-Org-Id": "chat-org",
+          "X-Team-Id": "chat-team",
+        },
+      },
+    );
   });
 });

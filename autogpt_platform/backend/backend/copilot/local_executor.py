@@ -93,6 +93,14 @@ _ENV_CONTEXT_RE = re.compile(r"<env_context>(.*?)</env_context>", re.DOTALL)
 _ADDITIONAL_FOLDER_RE = re.compile(r"^additional_folder: (.*)$", re.MULTILINE)
 
 
+def folder_roots_from_first_message(first_user_message: str | None) -> list[str] | None:
+    """Extra folders named in the first message, or None when it has no env."""
+    match = _ENV_CONTEXT_RE.search(first_user_message or "")
+    if match is None:
+        return None
+    return [unescape(root) for root in _ADDITIONAL_FOLDER_RE.findall(match.group(1))]
+
+
 def build_folder_update_notice(
     first_user_message: str | None,
     current_extra_roots: Sequence[str],

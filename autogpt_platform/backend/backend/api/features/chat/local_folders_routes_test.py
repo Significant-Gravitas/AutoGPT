@@ -285,6 +285,9 @@ async def test_add_a_folder_in_the_middle_of_a_conversation(world: _World):
         f"grant-for-{folder_session_id(session.session_id, 'f1')}"
     )
     assert world.attached == {}
+    extra = folder_session_id(session.session_id, "f1")
+    assert extra in world.detached
+    assert world.held_at_detach[extra] == []
 
 
 @pytest.mark.asyncio

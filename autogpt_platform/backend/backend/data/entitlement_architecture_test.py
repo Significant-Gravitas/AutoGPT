@@ -195,6 +195,10 @@ CHECKED_IN_THE_REQUESTS_ORGANIZATION: dict[str, str] = {
         "finds the schedule only in the organization the request names, and "
         "keeps it there"
     ),
+    "POST /api/chat/sessions/{session_id}/folders": (
+        "finds the chat only in the organization the request names, and adds "
+        "the folder there"
+    ),
 }
 
 

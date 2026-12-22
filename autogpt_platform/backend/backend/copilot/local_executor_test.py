@@ -3,6 +3,7 @@
 from backend.copilot.local_executor import (
     build_folder_update_notice,
     build_local_pc_env_context,
+    folder_roots_from_first_message,
 )
 
 
@@ -20,6 +21,8 @@ def test_an_unchanged_folder_list_adds_no_notice():
 def test_a_message_without_env_context_adds_no_notice():
     assert build_folder_update_notice("hello", ["/work/f2"]) == ""
     assert build_folder_update_notice(None, ["/work/f2"]) == ""
+    assert folder_roots_from_first_message("hello") is None
+    assert folder_roots_from_first_message(_first_message("/work/f2")) == ["/work/f2"]
 
 
 def test_an_added_folder_is_named_in_the_notice():

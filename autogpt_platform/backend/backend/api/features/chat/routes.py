@@ -2265,6 +2265,9 @@ async def add_local_folder(
                 raise _FolderChangeRefused("Another folder was just added; try again")
             return [*current, grant]
 
+        # Detach before the grant is stored. A turn that starts after the
+        # write restores this folder, and a later detach would stop that child.
+        await _best_effort_detach_local_session(presence, extra_session_id)
         stored = await update_session_local_folders(session_id, user_id, add)
         if stored is None:
             raise HTTPException(status_code=404, detail="Session not found")
@@ -2289,9 +2292,6 @@ async def add_local_folder(
                 status_code=409 if refusal else 503, detail=str(exc)
             ) from exc
         raise
-    # The turn that follows restores the folder; a leftover attach would only
-    # hold the session id.
-    await _best_effort_detach_local_session(presence, extra_session_id)
     return LocalFoldersResponse(
         folders=[
             *_public_folders(session_id, session.metadata).folders[:1],

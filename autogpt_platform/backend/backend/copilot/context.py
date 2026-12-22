@@ -415,20 +415,25 @@ def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
         elif common == normalized_root:
             return normalized
     # A case-insensitive macOS volume can name the same folder with a
-    # different case. Accept that alias only when exactly one root matches,
-    # so two POSIX folders that differ only by case stay distinct. Linux
-    # stays case-sensitive.
+    # different case. Accept that alias for the unique deepest matching
+    # root. Two roots of that depth that differ only by case stay distinct.
+    # Linux stays case-sensitive.
     if macos:
         folded = normalized.casefold()
-        matches = []
+        matches: list[tuple[int, str]] = []
         for root in allowed:
             folded_root = path_module.normpath(root).casefold()
             if folded == folded_root or folded.startswith(
                 folded_root.rstrip("/") + "/"
             ):
-                matches.append(root)
-        if len(matches) == 1:
-            return normalized
+                matches.append((len(folded_root), root))
+        if matches:
+            deepest = max(length for length, _root in matches)
+            winners = [root for length, root in matches if length == deepest]
+            # One deepest root is the folder that holds the path. Two roots
+            # of that depth that differ only by case stay distinct.
+            if len(winners) == 1:
+                return normalized
     raise ValueError(
         f"Path must be within {' or '.join(allowed)}: {path_module.basename(path)}"
     )

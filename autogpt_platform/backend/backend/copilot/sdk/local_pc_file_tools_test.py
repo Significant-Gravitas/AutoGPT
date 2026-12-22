@@ -143,6 +143,16 @@ class TestResolveExecutorPath:
         with pytest.raises(ValueError, match="must be within"):
             resolve_executor_path("/Users/test/REPO/file.txt", shim)
 
+    def test_a_macos_alias_uses_the_unique_deepest_root(self):
+        shim = _shim(allowed_root="/work/Repo", platform="darwin")
+        shim.folder_shims["f1"] = _shim(
+            allowed_root="/work/Repo/pkg", platform="darwin"
+        )
+        assert (
+            resolve_executor_path("/work/repo/pkg/a.txt", shim)
+            == "/work/repo/pkg/a.txt"
+        )
+
     def test_e2b_fallback_when_no_sandbox(self):
         """resolve_executor_path(path, None) preserves E2B_WORKDIR semantics."""
         assert resolve_executor_path("file.txt", None) == "/home/user/file.txt"
