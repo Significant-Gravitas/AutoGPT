@@ -8,6 +8,7 @@ import { useTrialCheckoutReturn } from "@/services/trials/useTrialCheckoutReturn
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { pendingSetupInputs } from "./helpers";
+import { useOnboardingPrefill } from "./prefillContext";
 import { stepKey } from "./progress";
 import { Step, useOnboardingWizardStore } from "./store";
 import { onboardingStepKey, trackOnboardingStep } from "./tracking";
@@ -38,12 +39,20 @@ export function useOnboardingPage() {
     trialConfirmation,
   });
 
+  const prefill = useOnboardingPrefill();
   const progress = useWizardProgress({
     userID: user?.id ?? null,
     ready: isReady,
     isUserSettled: !isUserLoading,
     steps,
     hasPaywall: isPaymentEnabled,
+    serverRead: prefill?.onboardingState
+      ? {
+          userID: prefill.userID,
+          readAt: prefill.readAt,
+          state: prefill.onboardingState,
+        }
+      : null,
   });
   const currentStep =
     isPaymentEnabled && !environment.isLocal()

@@ -22,7 +22,7 @@ export function usePaidCheckoutStatus(
   const query = useGetSubscriptionStatus({
     query: {
       enabled: !!userID,
-      queryKey: [...getGetSubscriptionStatusQueryKey(), userID],
+      queryKey: subscriptionStatusQueryKey(userID),
       select: (res) =>
         res.status === 200
           ? (res.data as SubscriptionStatusResponse).tier
@@ -59,4 +59,8 @@ export function usePaidCheckoutStatus(
         : null,
     retry,
   };
+}
+
+export function subscriptionStatusQueryKey(userID: string | null) {
+  return [...getGetSubscriptionStatusQueryKey(), userID] as const;
 }

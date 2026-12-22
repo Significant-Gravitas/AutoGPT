@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { ACCESS_PROVIDERS } from "./accessProviders";
+import { findAccessProvider } from "./accessProviderIDs";
 
 /** The provider this account signs in with whose data it can also connect. */
 export function useSignInProvider(userID: string | null) {
   const providers = useQuery({
     // Per account: a tab that switches account keeps its query cache.
-    queryKey: ["auth", "sign-in-providers", userID],
+    queryKey: signInProvidersQueryKey(userID),
     queryFn: listSignInProviders,
     enabled: userID !== null,
     staleTime: Infinity,
@@ -13,10 +13,14 @@ export function useSignInProvider(userID: string | null) {
     retry: false,
   });
   return {
-    provider: providers.data?.find((id) => id in ACCESS_PROVIDERS) ?? null,
+    provider: providers.data ? findAccessProvider(providers.data) : null,
     // A failed lookup only drops the optional step; it never blocks onboarding.
     isReady: userID === null || !providers.isPending,
   };
+}
+
+export function signInProvidersQueryKey(userID: string | null) {
+  return ["auth", "sign-in-providers", userID] as const;
 }
 
 // As long as the feature flags the wizard also waits on, for the whole lookup.

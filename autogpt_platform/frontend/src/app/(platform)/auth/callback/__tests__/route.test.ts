@@ -291,6 +291,46 @@ describe("auth callback GET — signup consent", () => {
     expect(postV1RecordUserConsentMock).not.toHaveBeenCalled();
   });
 
+  it("asks where a new account goes while its consent is still being written", async () => {
+    postV1GetOrCreateUserMock.mockResolvedValue(provisioningResponse(true));
+    let finishConsent!: () => void;
+    postV1RecordUserConsentMock.mockReturnValue(
+      new Promise((resolve) => {
+        finishConsent = () => resolve({ status: 200 });
+      }),
+    );
+
+    const response = GET(makeCallbackRequest());
+
+    await vi.waitFor(() => expect(getOnboardingStatusMock).toHaveBeenCalled());
+    expect(postV1RecordUserConsentMock).toHaveBeenCalledOnce();
+    finishConsent();
+    expect((await response).headers.get("location")).toBe(
+      `${origin}/onboarding`,
+    );
+  });
+
+  it("waits for the consent write before rolling back when the onboarding read fails", async () => {
+    postV1GetOrCreateUserMock.mockResolvedValue(provisioningResponse(true));
+    getOnboardingStatusMock.mockRejectedValue(new Error("backend down"));
+    let finishConsent!: () => void;
+    postV1RecordUserConsentMock.mockReturnValue(
+      new Promise((resolve) => {
+        finishConsent = () => resolve({ status: 200 });
+      }),
+    );
+
+    const response = GET(makeCallbackRequest());
+
+    await vi.waitFor(() => expect(getOnboardingStatusMock).toHaveBeenCalled());
+    expect(rollbackSessionMock).not.toHaveBeenCalled();
+    finishConsent();
+    expect((await response).headers.get("location")).toBe(
+      `${origin}/error?message=user-creation-failed`,
+    );
+    expect(rollbackSessionMock).toHaveBeenCalledOnce();
+  });
+
   it("still lands the user on the normal next page when the consent write fails", async () => {
     withOptOutCookie();
     postV1GetOrCreateUserMock.mockResolvedValue(provisioningResponse(true));

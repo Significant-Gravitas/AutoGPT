@@ -18,7 +18,7 @@ export function useSignInConnection(
   const saved = useQuery({
     // Per account, like the provider lookup: kept for good, it must never
     // answer for whoever signs in next in this tab.
-    queryKey: ["onboarding", "sign-in-connection", userID, provider],
+    queryKey: signInConnectionQueryKey(userID, provider),
     queryFn: () => listConnections(provider ?? ""),
     enabled: !!access && userID !== null,
     staleTime: Infinity,
@@ -29,6 +29,13 @@ export function useSignInConnection(
     isReady: !access || userID === null || !saved.isPending,
     isConnected: !!access && !!saved.data && access.isConnected(saved.data),
   };
+}
+
+export function signInConnectionQueryKey(
+  userID: string | null,
+  provider: string | null,
+) {
+  return ["onboarding", "sign-in-connection", userID, provider] as const;
 }
 
 async function listConnections(provider: string) {
