@@ -32,7 +32,8 @@ class TestGetSdkSupplementStaticPlaceholder:
             in prompting.SHARED_TOOL_NOTES
         )
         assert "Local PC" in offline
-        assert "E2B_API_KEY" in offline
+        assert "enable a cloud sandbox" in offline
+        assert "E2B_API_KEY" not in offline
         assert "tool:connect_integration" in cloud
         assert '"for_shell": true' in cloud
         assert "gh auth status" in cloud

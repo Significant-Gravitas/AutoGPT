@@ -127,15 +127,22 @@ async def remember_selection(session_id: str, selections: dict[str, str]) -> Non
         await pipe.execute()
 
 
-async def selected_credentials(session_id: str | None) -> dict[str, str]:
+class CredentialSelectionUnavailable(Exception):
+    """A caller that would otherwise guess an account could not read the pick."""
+
+
+async def selected_credentials(
+    session_id: str | None, *, require_read_for: str | None = None
+) -> dict[str, str]:
     """``{provider: credential_id}`` picked in this session; empty when none.
 
     The pins of the schedule that fired the running turn are laid over the
     chat's picks: the schedule was set up to run on those accounts, whatever
     the chat it lands in picked since.
 
-    Never raises. An unreadable selection degrades to "nothing picked", which
-    makes the tools ask rather than guess.
+    By default an unreadable selection degrades to "nothing picked" for tools
+    that ask rather than guess. A caller that would automatically pick an
+    account can require a successful read unless the schedule pins it.
     """
     pinned = {provider: pin.id for provider, pin in turn_credential_pins().items()}
     if not session_id:
@@ -145,6 +152,8 @@ async def selected_credentials(session_id: str | None) -> dict[str, str]:
         raw = await redis.hgetall(_key(session_id))
     except Exception:
         logger.warning("Could not read credential selection for session %s", session_id)
+        if require_read_for is not None and require_read_for not in pinned:
+            raise CredentialSelectionUnavailable from None
         return pinned
     picked = {
         (k.decode() if isinstance(k, bytes) else k): (

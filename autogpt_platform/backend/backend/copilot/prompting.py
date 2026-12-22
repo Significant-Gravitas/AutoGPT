@@ -132,7 +132,7 @@ GITHUB_SHELL_NOTES = """
 
 ISOLATED_SHELL_NOTES = """
 ### GitHub in the shell
-This shell has no network access. For cloning, pushing or using `gh`, explain this up front and skip sign-in. Suggest a Local PC chat with GitHub access or ask the administrator to configure `E2B_API_KEY`. Standalone GitHub setup and capabilities still work. """
+This shell has no network access. For cloning, pushing or using `gh`, explain this up front and skip sign-in. Suggest a Local PC chat with GitHub access or ask the administrator to enable a cloud sandbox. Standalone GitHub setup and capabilities still work. """
 
 
 # Prepended to the user's message on voice turns only. A voice turn is

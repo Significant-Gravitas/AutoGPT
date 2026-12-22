@@ -38,7 +38,8 @@ class TestConnectIntegrationTool:
         assert result.session_id == session.session_id
         assert "network" in result.message
         assert "Local PC" in result.message
-        assert "E2B_API_KEY" in result.message
+        assert "enable a cloud sandbox" in result.message
+        assert "E2B_API_KEY" not in result.message
         credentials.assert_not_awaited()
         session.messages.extend(
             [

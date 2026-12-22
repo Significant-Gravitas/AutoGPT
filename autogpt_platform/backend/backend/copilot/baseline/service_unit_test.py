@@ -4370,7 +4370,8 @@ async def test_github_guidance_only_for_a_turn_with_a_shell(interview):
         ],
     )
     assert "gh auth status" not in turn.model_input()
-    assert ("E2B_API_KEY" in turn.model_input()) is not interview
+    assert ("enable a cloud sandbox" in turn.model_input()) is not interview
+    assert "E2B_API_KEY" not in turn.model_input()
 
 
 @pytest.mark.asyncio

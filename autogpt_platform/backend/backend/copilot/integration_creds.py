@@ -755,12 +755,15 @@ async def grant_to_box(sandbox_id: str, grants: Mapping[str, str]) -> None:
         )
 
 
-async def grant_scoped_github_to_box(sandbox_id: str, credential_id: str) -> bool:
+async def grant_scoped_github_to_box(
+    sandbox_id: str, credential_id: str
+) -> bool | None:
     """Allow a scope hint to make the first grant or renew an existing one.
 
     Reused boxes may still have processes using older placeholders. Only an
     explicit account pick may add another account based on requested scopes.
     Check and add atomically so simultaneous first grants cannot both win.
+    False means a different account needs consent. None means retry later.
     """
     script = (
         'if redis.call("exists", KEYS[1]) == 1 and '
@@ -782,7 +785,7 @@ async def grant_scoped_github_to_box(sandbox_id: str, credential_id: str) -> boo
         )
     except Exception:
         logger.warning("Could not verify the sandbox GitHub grant")
-        return False
+        return None
 
 
 async def renew_box_grants(sandbox_id: str) -> None:
@@ -991,6 +994,12 @@ async def get_github_user_git_identity(
     Results are cached for 10 minutes; "not connected" results are cached for
     60 s (same as null-token cache).
     """
+    with _identity_lock:
+        epoch = _identity_epoch(user_id)
+    if access_token:
+        # The exact token this command was given: its own profile, never
+        # another selection's.
+        return await _profile_for_command(user_id, access_token, epoch, None)
     allowed_ids = await _still_allowed(allowed_ids, False, "github")
     key: _IdentityKey = (
         user_id,
@@ -999,7 +1008,6 @@ async def get_github_user_git_identity(
         allowed_ids,
     )
     with _identity_lock:
-        epoch = _identity_epoch(user_id)
         if key in _gh_identity_null_cache:
             return None
         profile_key = _grant_profiles.get(key) or _gh_identity_accounts.get(key)
@@ -1007,7 +1015,7 @@ async def get_github_user_git_identity(
             return cached
 
     try:
-        token = access_token or await get_provider_token(
+        token = await get_provider_token(
             user_id,
             "github",
             frozenset(),

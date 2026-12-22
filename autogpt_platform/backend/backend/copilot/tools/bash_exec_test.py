@@ -24,7 +24,7 @@ from e2b.exceptions import NotFoundException, TimeoutException
 from fakeredis.aioredis import FakeRedis
 from pydantic import SecretStr
 
-from backend.copilot import integration_creds
+from backend.copilot import credential_selection, integration_creds
 from backend.copilot.context import bash_command_as_written
 from backend.copilot.sdk.file_ref import text_outside_file_refs
 from backend.data.model import APIKeyCredentials
@@ -348,6 +348,67 @@ async def test_local_pc_gate_probes_never_run_on_the_users_machine() -> None:
 
 class TestBashExecE2BTokenInjection:
     @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("proxy", [False, True])
+    @pytest.mark.parametrize("pinned", [False, True])
+    async def test_scoped_github_selection_outage(self, proxy, pinned):
+        """A failed read must not turn a picked account into an implicit one."""
+        module = "backend.copilot.tools.bash_exec"
+        sandbox = _make_sandbox(stdout="ok")
+        redis = AsyncMock()
+        redis.hgetall.side_effect = [ConnectionError(), {"github": "personal"}]
+        pins = (
+            {"github": credential_selection.CredentialPin(id="pinned")}
+            if pinned
+            else {}
+        )
+        with (
+            patch(
+                f"{module}.selected_credentials",
+                credential_selection.selected_credentials,
+            ),
+            patch.object(
+                credential_selection, "get_redis_async", AsyncMock(return_value=redis)
+            ),
+            patch.object(
+                credential_selection, "turn_credential_pins", return_value=pins
+            ),
+            patch(f"{module}.box_pinned", AsyncMock(return_value=proxy)),
+            (
+                patch(f"{module}.placeholder_grants", new=AsyncMock(return_value={}))
+                if proxy
+                else patch(
+                    f"{module}.leased_integration_env_vars",
+                    side_effect=lambda *_args, **_kwargs: _lease_env({}),
+                )
+            ) as resolve,
+            patch(f"{module}.grant_to_box", new=AsyncMock()),
+        ):
+            # The chat's pick is placeholder_grants' third argument and
+            # leased_integration_env_vars' fourth (after the lease sink).
+            picked = 2 if proxy else 3
+            tool = _make_tool()
+            args = (
+                sandbox,
+                "gh repo view",
+                10,
+                "session",
+                _USER,
+                {"github": frozenset({"repo"})},
+            )
+            result = await tool._execute_on_e2b(*args)
+            if pinned:
+                assert isinstance(result, BashExecResponse)
+                assert resolve.call_args.args[picked] == {"github": "pinned"}
+            else:
+                assert isinstance(result, ErrorResponse)
+                assert "temporarily unavailable" in result.message
+                resolve.assert_not_called()
+                sandbox.commands.run.assert_not_called()
+                retry = await tool._execute_on_e2b(*args)
+                assert isinstance(retry, BashExecResponse)
+                assert resolve.call_args.args[picked] == {"github": "personal"}
+
+    @pytest.mark.asyncio(loop_scope="session")
     @pytest.mark.parametrize(
         "existing, explicit, unavailable, allowed",
         [
@@ -362,7 +423,7 @@ class TestBashExecE2BTokenInjection:
         self, existing, explicit, unavailable, allowed
     ):
         module = "backend.copilot.tools.bash_exec"
-        sandbox = _make_sandbox(stdout="ok")
+        sandbox = _make_sandbox(exit_code=1, stderr="command failed")
         sandbox.sandbox_id = "reused"
         selected = {"github": "work"} if explicit else {}
         redis = FakeRedis(decode_responses=True)
@@ -376,7 +437,7 @@ class TestBashExecE2BTokenInjection:
             patch(
                 f"{module}.selected_credentials", new=AsyncMock(return_value=selected)
             ),
-            patch(f"{module}.proxy_address", return_value="proxy"),
+            patch(f"{module}.box_pinned", AsyncMock(return_value=True)),
             patch(
                 f"{module}.placeholder_grants",
                 new=AsyncMock(return_value={"github": "work"}),
@@ -387,7 +448,7 @@ class TestBashExecE2BTokenInjection:
                 new=AsyncMock(return_value=None),
             ) as identity,
         ):
-            await _make_tool()._execute_on_e2b(
+            result = await _make_tool()._execute_on_e2b(
                 sandbox,
                 "git status",
                 10,
@@ -395,6 +456,13 @@ class TestBashExecE2BTokenInjection:
                 _USER,
                 required_scopes={"github": frozenset({"repo", "workflow"})},
             )
+        assert isinstance(result, BashExecResponse)
+        assert result.stderr == "command failed"
+        assert result.exit_code == 1
+        assert ("choose the GitHub account" in result.message) == (
+            not allowed and not unavailable
+        )
+        assert ("temporarily unavailable" in result.message) == unavailable
         expected = {existing} if existing else set()
         if allowed:
             expected.add("work")
@@ -402,7 +470,9 @@ class TestBashExecE2BTokenInjection:
         await redis.aclose()
         env = sandbox.commands.run.call_args[1]["envs"]
         if allowed:
-            identity.assert_awaited_once_with(_USER, "work", allowed_ids=None)
+            identity.assert_awaited_once_with(
+                _USER, "work", allowed_ids=None, access_token=None
+            )
             assert env["GH_TOKEN"] == "hsurr:github:work"
         else:
             identity.assert_not_awaited()
@@ -416,7 +486,7 @@ class TestBashExecE2BTokenInjection:
         module = "backend.copilot.tools.bash_exec"
         with (
             patch(f"{module}.selected_credentials", new=AsyncMock(return_value={})),
-            patch(f"{module}.proxy_address", return_value="proxy" if proxy else None),
+            patch(f"{module}.box_pinned", AsyncMock(return_value=proxy)),
             patch(
                 f"{module}.placeholder_grants",
                 new=AsyncMock(return_value={"github": "work"}),
@@ -426,8 +496,8 @@ class TestBashExecE2BTokenInjection:
                 f"{module}.grant_scoped_github_to_box", new=AsyncMock(return_value=True)
             ),
             patch(
-                f"{module}.get_integration_env_vars",
-                new=AsyncMock(return_value={"GH_TOKEN": "token"}),
+                f"{module}.leased_integration_env_vars",
+                side_effect=lambda *_args, **_kwargs: _lease_env({"GH_TOKEN": "token"}),
             ) as get_env,
             patch(
                 f"{module}.github_git_identity_for_token",
@@ -447,14 +517,16 @@ class TestBashExecE2BTokenInjection:
                 required_scopes={"github": scopes},
             )
         if proxy:
-            identity.assert_awaited_once_with(_USER, "work", allowed_ids=None)
+            identity.assert_awaited_once_with(
+                _USER, "work", allowed_ids=None, access_token=None
+            )
             profile.assert_not_awaited()
-            get_env.assert_not_awaited()
+            get_env.assert_not_called()
         else:
             profile.assert_awaited_once_with(_USER, "token")
             identity.assert_not_awaited()
-            get_env.assert_awaited_once_with(
-                _USER, {"github": scopes}, {}, None, allowed_ids=None
+            get_env.assert_called_once_with(
+                _USER, [], {"github": scopes}, {}, None, allowed_ids=None
             )
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -468,8 +540,8 @@ class TestBashExecE2BTokenInjection:
         with (
             patch(
                 "backend.copilot.tools.bash_exec.leased_integration_env_vars",
-                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
-                    env_vars
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: (
+                    _lease_env(env_vars)
                 ),
             ) as mock_get_env,
             patch(
@@ -597,8 +669,8 @@ class TestBashExecE2BTokenInjection:
         with (
             patch(
                 "backend.copilot.tools.bash_exec.leased_integration_env_vars",
-                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
-                    {}
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: (
+                    _lease_env({})
                 ),
             ),
             patch(
@@ -630,8 +702,8 @@ class TestBashExecE2BTokenInjection:
         with (
             patch(
                 "backend.copilot.tools.bash_exec.leased_integration_env_vars",
-                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
-                    {}
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: (
+                    _lease_env({})
                 ),
             ),
             patch(
@@ -664,8 +736,8 @@ class TestBashExecE2BTokenInjection:
         with (
             patch(
                 "backend.copilot.tools.bash_exec.leased_integration_env_vars",
-                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
-                    {"GH_TOKEN": "gh-secret"}
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: (
+                    _lease_env({"GH_TOKEN": "gh-secret"})
                 ),
             ),
             patch(
@@ -955,8 +1027,8 @@ class TestBashExecSdkToolResultRedirect:
             ),
             patch(
                 "backend.copilot.tools.bash_exec.leased_integration_env_vars",
-                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
-                    {}
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: (
+                    _lease_env({})
                 ),
             ),
             patch(
@@ -1027,8 +1099,8 @@ async def test_normal_command_still_runs():
         ),
         patch(
             "backend.copilot.tools.bash_exec.leased_integration_env_vars",
-            side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
-                {}
+            side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: (
+                _lease_env({})
             ),
         ),
         patch(
@@ -1411,8 +1483,8 @@ class TestABoxPinnedWhileTheCommandIsPrepared:
             ),
             patch(
                 "backend.copilot.tools.bash_exec.leased_integration_env_vars",
-                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
-                    {"GH_TOKEN": "ghp_the_real_value"}
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: (
+                    _lease_env({"GH_TOKEN": "ghp_the_real_value"})
                 ),
             ),
             patch(

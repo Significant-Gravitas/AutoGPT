@@ -250,8 +250,7 @@ class ConnectIntegrationTool(BaseTool):
                 message=(
                     "This shell has no network access, so signing in to GitHub "
                     "won't let it reach your repository. Use a Local PC chat with "
-                    "GitHub access or ask your administrator to configure "
-                    "E2B_API_KEY for a cloud sandbox."
+                    "GitHub access or ask your administrator to enable a cloud sandbox."
                 ),
                 error="sandbox_unavailable",
                 session_id=session_id,
