@@ -28,6 +28,7 @@ from backend.data.entitlement import enforce_payment_paywall
 from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.scoped_writes import checked_writes
 from backend.data.skill_capacity import SkillLimitError, SkillNameTakenError
+from backend.data.tenancy import get_user_team_ids
 from backend.data.workspace import (
     WorkspaceFile,
     count_workspace_files,
@@ -501,8 +502,9 @@ async def get_storage_usage(
         raise fastapi.HTTPException(
             status_code=404, detail="Workspace not found"
         ) from exc
+    team_ids = await _member_team_ids(ctx)
     (used_bytes, internal_bytes), file_count, limit_bytes = await asyncio.gather(
-        _scope_size_breakdown(ctx, workspace.id),
+        _scope_size_breakdown(ctx, workspace.id, team_ids),
         # Bytes count every file in the scope, since all of them use the
         # quota, and name the share the user cannot see in Files; the count
         # is of the files the user can see.
@@ -511,6 +513,7 @@ async def get_storage_usage(
             organization_id=ctx.org_id,
             team_id=ctx.team_id,
             include_internal=False,
+            with_team_ids=team_ids,
         ),
         get_workspace_storage_limit_bytes(ctx.user_id, ctx.org_id),
     )
@@ -524,14 +527,26 @@ async def get_storage_usage(
     )
 
 
+async def _member_team_ids(ctx: RequestContext) -> list[str] | None:
+    """The teams whose files a list at an organization's home takes in too:
+    those the caller is active in now. None when the request names a team."""
+    if ctx.team_id is not None:
+        return None
+    return await get_user_team_ids(ctx.user_id, ctx.org_id)
+
+
 async def _scope_size_breakdown(
-    ctx: RequestContext, workspace_id: str
+    ctx: RequestContext, workspace_id: str, team_ids: list[str] | None
 ) -> tuple[int, int]:
-    """The size of the caller's files in their organization and team, and the
+    """The size of the caller's files in their organization and team, those in
+    *team_ids* included at the organization's home, and the
     part of it held by files the user's lists leave out (``isInternal``: skill
     packages and Otto's working files), from one scan."""
     files = await workspace_db.list_workspace_files(
-        workspace_id, organization_id=ctx.org_id, team_id=ctx.team_id
+        workspace_id,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        with_team_ids=team_ids,
     )
     return (
         sum(f.size_bytes for f in files),
@@ -548,16 +563,23 @@ def _session_id_of(path: str) -> str | None:
 
 
 async def _sources_by_session(
-    ctx: RequestContext, files: list[WorkspaceFile]
+    ctx: RequestContext,
+    files: list[WorkspaceFile],
+    team_ids: list[str] | None = None,
 ) -> dict[str, ChatSessionSource]:
     """Attribute listed files to the chat (and expert) they live in, linking
     each to its chat only where the chat page would open it: in the
-    request's organization and team, where the files were listed."""
+    request's organization and team, or *team_ids*, where the files were
+    listed."""
     session_ids = sorted({sid for f in files if (sid := _session_id_of(f.path))})
     if not session_ids:
         return {}
     return await get_chat_session_sources(
-        ctx.user_id, session_ids, organization_id=ctx.org_id, team_id=ctx.team_id
+        ctx.user_id,
+        session_ids,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        with_team_ids=team_ids,
     )
 
 
@@ -655,6 +677,15 @@ async def list_workspace_files(
             ),
         ),
     ] = False,
+    include_team_files: Annotated[
+        bool,
+        Query(
+            description=(
+                "At an organization's home, also list your files in every "
+                "team you're in. No effect with session_id, or in a team."
+            ),
+        ),
+    ] = False,
 ) -> ListFilesResponse:
     """
     List files in the user's workspace.
@@ -687,6 +718,12 @@ async def list_workspace_files(
     files (``isInternal``, decided when each file is written) are left out in
     the query, so paging stays correct. ``include_internal`` lists them too,
     for a view that shows them apart.
+
+    A file is listed where it lives: a chat's files are in the chat's team.
+    ``include_team_files`` lists those beside the organization home's, as the
+    chat list does, for a view of everything the caller has. It is opt-in
+    because what a chat may attach is only what lives where the chat does.
+    Files are private, so these are the caller's own in every team.
     """
     # Treat empty-string session_id the same as omitted — an empty value
     # would otherwise silently list files across every session instead of
@@ -770,6 +807,10 @@ async def list_workspace_files(
         list_kwargs["include_user_files"] = (
             include_user_files and scope.reads_user_files
         )
+    team_ids = None
+    if include_team_files and session_id is None:
+        team_ids = await _member_team_ids(ctx)
+        list_kwargs["with_team_ids"] = team_ids
     try:
         files = await manager.list_files(**list_kwargs)
     except LiveResourceAccessRevoked as exc:
@@ -778,7 +819,7 @@ async def list_workspace_files(
         ) from exc
     has_more = len(files) > limit
     page = files[:limit]
-    source_by_session = await _sources_by_session(ctx, page)
+    source_by_session = await _sources_by_session(ctx, page, team_ids)
 
     return ListFilesResponse(
         files=[_to_file_item(f, source_by_session) for f in page],
