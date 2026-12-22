@@ -359,8 +359,15 @@ async def start_background_delegation(
 
     async def open_thread() -> ChatSession:
         thread_id = resumed or await open_delegation_thread(user_id, session, target)
-        thread = await get_chat_session(thread_id)
+        try:
+            thread = await get_chat_session(thread_id)
+        except BaseException:
+            if resumed is None:
+                await _discard_thread(thread_id, user_id)
+            raise
         if thread is None:
+            if resumed is None:
+                await _discard_thread(thread_id, user_id)
             raise TreeRefusal(f"The thread with {target.name} could not be opened.")
         return thread
 

@@ -101,15 +101,34 @@ async def _task_for_poll(session_id: str, user_id: str) -> BackgroundTask | None
     return latest
 
 
+async def _task_by_id(
+    task_id: str, session_id: str, user_id: str
+) -> BackgroundTask | None:
+    rows = await db.query_raw_with_schema(
+        """SELECT * FROM {schema_prefix}"ChatBackgroundTask"
+        WHERE id=$1 AND "userId"=$2 AND "childSessionId"=$3""",
+        task_id,
+        user_id,
+        session_id,
+        model=BackgroundTask,
+    )
+    return rows[0] if rows else None
+
+
 async def background_child_result(
-    session_id: str, user_id: str
+    session_id: str, user_id: str, task_id: str | None = None
 ) -> BackgroundChildResult | None:
     """A background child's recorded state. None for a chat that is not a
     background child, or whose latest turn is no longer that record; an
     outcome of None while the child's turn has not been recorded; otherwise
     the answer and tool calls of that turn, read up to the row recorded when
-    it ended, and the window the turn's files were written in."""
-    task = await _task_for_poll(session_id, user_id)
+    it ended, and the window the turn's files were written in. *task_id*
+    pins the read to the task a completion wake named."""
+    task = (
+        await _task_by_id(task_id, session_id, user_id)
+        if task_id
+        else await _task_for_poll(session_id, user_id)
+    )
     if task is None:
         return None
     if task.outcome is None:

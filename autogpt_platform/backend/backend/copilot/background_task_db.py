@@ -42,6 +42,7 @@ async def get_background_task(task_id: str, user_id: str) -> BackgroundTask | No
 class _TaskState(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
+    id: str
     outcome: BackgroundOutcome | None = None
     child_session_id: str
     parent_session_id: str
@@ -50,13 +51,14 @@ class _TaskState(BaseModel):
 
 
 async def get_session_background_state(
-    session_id: str, user_id: str
+    session_id: str, user_id: str, task_id: str | None = None
 ) -> BackgroundSessionState:
     """What a chat shows about background work without reading its transcript:
     a child's recorded outcome, and whether a parent still has a continuation
-    to come."""
+    to come. *task_id* selects that task's outcome for its card; otherwise the
+    in-flight or latest child task is the session-level state."""
     rows = await db.query_raw_with_schema(
-        """SELECT outcome, "childSessionId", "parentSessionId", "followupState",
+        """SELECT id, outcome, "childSessionId", "parentSessionId", "followupState",
                   "createdAt"
         FROM {schema_prefix}"ChatBackgroundTask"
         WHERE "userId"=$2 AND ("childSessionId"=$1 OR "parentSessionId"=$1)
@@ -66,8 +68,11 @@ async def get_session_background_state(
         model=_TaskState,
     )
     child_rows = [row for row in rows if row.child_session_id == session_id]
-    inflight = next((row for row in child_rows if row.outcome is None), None)
-    latest = inflight or (child_rows[0] if child_rows else None)
+    if task_id:
+        latest = next((row for row in child_rows if row.id == task_id), None)
+    else:
+        inflight = next((row for row in child_rows if row.outcome is None), None)
+        latest = inflight or (child_rows[0] if child_rows else None)
     return BackgroundSessionState(
         outcome=latest.outcome if latest else None,
         pending=any(
@@ -478,9 +483,9 @@ async def release_abandoned_background_turn(
 
 
 async def background_child_result(
-    session_id: str, user_id: str
+    session_id: str, user_id: str, task_id: str | None = None
 ) -> BackgroundChildResult | None:
-    return await _background_child_result(session_id, user_id)
+    return await _background_child_result(session_id, user_id, task_id)
 
 
 async def cancel_queued_background_followup(user_id: str, session_id: str) -> bool:

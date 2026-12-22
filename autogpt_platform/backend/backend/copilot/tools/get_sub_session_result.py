@@ -130,6 +130,7 @@ class GetSubSessionResultTool(BaseTool):
                     ),
                     "default": False,
                 },
+                "background_task_id": {"type": "string"},
             },
             "required": ["sub_session_id"],
         }
@@ -144,6 +145,7 @@ class GetSubSessionResultTool(BaseTool):
         wait_for_result: int | None = None,
         cancel: bool = False,
         include_progress: bool = False,
+        background_task_id: str = "",
         **kwargs,
     ) -> ToolResponseBase:
         # The tools that start a sub-session call this argument
@@ -244,9 +246,11 @@ class GetSubSessionResultTool(BaseTool):
         # answer comes from the turn recorded when it ended, so a later turn
         # in its chat is never handed back as its result, and until that
         # record exists a partial transcript is not a result either.
-        recorded = await background_task_db().background_child_result(
-            inner_session_id, user_id
+        recorded = await _background_record(
+            inner_session_id, user_id, background_task_id, session.session_id
         )
+        if isinstance(recorded, ErrorResponse):
+            return recorded
         outcome: SessionOutcome
         result: SessionResult
         if registry_session is None and _nothing_reached(sub):
@@ -352,6 +356,26 @@ class GetSubSessionResultTool(BaseTool):
             ),
             delegate,
         )
+
+
+async def _background_record(
+    inner_session_id: str,
+    user_id: str,
+    background_task_id: str,
+    parent_session_id: str,
+) -> BackgroundChildResult | ErrorResponse | None:
+    """The background record a poll should read. A named task that is not on
+    this child is an error, so a later turn is not returned in its place."""
+    named_task = background_task_id.strip() or None
+    recorded = await background_task_db().background_child_result(
+        inner_session_id, user_id, named_task
+    )
+    if named_task and recorded is None:
+        return ErrorResponse(
+            message="That background task was not found on this sub-session.",
+            session_id=parent_session_id,
+        ).from_outside()
+    return recorded
 
 
 async def _sub_workspace_files(

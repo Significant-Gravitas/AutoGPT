@@ -315,7 +315,8 @@ def continuation_message(task: BackgroundTask) -> str:
     return (
         f"Background subtask {outcome_label(task)}: "
         f"/copilot?sessionId={task.child_session_id}. Read what it produced with "
-        f'get_sub_session_result(sub_session_id="{task.child_session_id}") and '
+        f'get_sub_session_result(sub_session_id="{task.child_session_id}", '
+        f'background_task_id="{task.id}") and '
         "carry on with the user's request from where you left off. If it did "
         "not complete, say so rather than claiming a result."
     )

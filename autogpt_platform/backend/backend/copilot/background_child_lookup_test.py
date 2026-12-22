@@ -86,6 +86,21 @@ async def test_poll_keeps_a_completed_record_when_no_later_turn_exists():
 
 
 @pytest.mark.asyncio
+async def test_task_specific_read_keeps_the_named_record():
+    named = _task(task_id="old", outcome="completed", result_sequence=4)
+    queries = AsyncMock(side_effect=[[named], []])
+    with patch(
+        "backend.copilot.background_child_lookup.db.query_raw_with_schema",
+        queries,
+    ):
+        chosen = await background_child_result("child-1", "alice", "old")
+    assert chosen is not None
+    assert chosen.outcome == "completed"
+    assert chosen.parent_session_id == "launch-chat"
+    assert queries.await_args_list[0].args[1:4] == ("old", "alice", "child-1")
+
+
+@pytest.mark.asyncio
 async def test_in_flight_poll_reports_the_launching_parent():
     inflight = _task(task_id="new", outcome=None)
     with patch(
