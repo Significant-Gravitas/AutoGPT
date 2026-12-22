@@ -27,6 +27,8 @@ export type ToolInput = Record<string, unknown>;
 export interface ToolDisplayContext {
   displayName?: unknown;
   output?: unknown;
+  /** Cap on a quoted subject; Infinity keeps the whole value for the hover. */
+  subjectLimit?: number;
 }
 
 export interface ToolMeta {
@@ -47,10 +49,15 @@ export function quoted(
   input: ToolInput,
   key: string,
   maxLen = 50,
+  context: ToolDisplayContext = {},
 ): string | null {
-  return quotedName(strField(input, key), maxLen);
+  return quotedName(strField(input, key), context.subjectLimit ?? maxLen);
 }
 
-export function quotedName(value: string | null, maxLen = 50): string | null {
-  return value ? `"${truncate(value, maxLen)}"` : null;
+export function quotedName(
+  value: string | null,
+  maxLen = 50,
+  context: ToolDisplayContext = {},
+): string | null {
+  return value ? `"${truncate(value, context.subjectLimit ?? maxLen)}"` : null;
 }

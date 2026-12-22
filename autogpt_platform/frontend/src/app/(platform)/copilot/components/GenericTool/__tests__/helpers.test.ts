@@ -370,6 +370,18 @@ describe("getAnimationText", () => {
     );
   });
 
+  it("keeps a long Task prompt for the hover text", () => {
+    const prompt =
+      "Review every failing pipeline in the workspace and write a short report";
+    const part = makePart({
+      type: `tool-${TOOL_TASK}`,
+      state: "input-available",
+      input: { prompt },
+    });
+    expect(getAnimationText(part, "agent")).toContain("…");
+    expect(getAnimationText(part, "agent", Infinity)).toContain(prompt);
+  });
+
   it("shows agent streaming text with description", () => {
     const part = makePart({
       type: `tool-${TOOL_AGENT}`,

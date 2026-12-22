@@ -303,10 +303,12 @@ export function toChainRow(part: MessagePart, index: number): ChainRow | null {
       { displayName: tool.title, output: tool.output },
     );
     if (catalogLabel) {
+      const { fullText, ...label } = catalogLabel;
       return {
         key: tool.toolCallId,
-        ...catalogLabel,
+        ...label,
         text: requiredActionLabel ?? catalogLabel.text,
+        ...(requiredActionLabel === null && fullText && { fullText }),
         state,
         detail,
         providerIconSrc,

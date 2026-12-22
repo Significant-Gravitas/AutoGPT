@@ -181,7 +181,7 @@ function getInputSummary(toolName: string, input: unknown): string | null {
       return typeof inp.description === "string"
         ? inp.description
         : typeof inp.prompt === "string"
-          ? truncate(inp.prompt, 60)
+          ? inp.prompt
           : null;
     case TOOL_TASK_OUTPUT:
       return typeof inp.agentId === "string" ? inp.agentId : null;

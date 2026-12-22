@@ -154,14 +154,22 @@ export function ChainRowView({
     isReasoning && row.state === "running" && !!row.reasoningText;
   const hasContent = rowHasContent(row);
   const showContent = liveReasoning || (open && hasContent);
-  const label =
+  const runningLabel =
     stillWorking && row.tool
-      ? (getCatalogLabel(row.tool, row.input, "running")?.text ?? row.text)
-      : row.text;
+      ? getCatalogLabel(row.tool, row.input, "running")
+      : null;
+  const label = stillWorking ? (runningLabel?.text ?? row.text) : row.text;
+  const hoverText = stillWorking
+    ? (runningLabel?.fullText ?? label)
+    : (row.fullText ?? label);
   const rowText = (
     <HoverFullText
-      text={stillWorking ? label : (row.fullText ?? label)}
-      alwaysCut={!stillWorking && row.fullText !== undefined}
+      text={hoverText}
+      alwaysCut={
+        stillWorking
+          ? runningLabel?.fullText !== undefined
+          : row.fullText !== undefined
+      }
     >
       <SwapText
         text={label}

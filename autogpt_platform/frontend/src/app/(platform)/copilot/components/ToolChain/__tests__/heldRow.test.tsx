@@ -443,6 +443,43 @@ test("a settled block run's row shows the card's redacted copy, never the raw ca
   expect(screen.queryByText(/sk-live-4242/)).toBeNull();
 });
 
+test("a settled held row drops the original fullText so the hover matches", () => {
+  const url =
+    "https://example.com/very/long/path/that/would/have/been/cut/in/the/row/label";
+  const part = {
+    type: "tool-WebFetch",
+    state: "output-available",
+    toolCallId: "call-held-fetch",
+    input: { url },
+    output: {
+      type: "approval_required",
+      tool_name: "WebFetch",
+      reason: "Ask First is on.",
+      review_id: "copilot-node-gate-web_fetch:abc",
+      ask: "Fetch a URL",
+      object: url,
+    },
+  } as MessagePart;
+  const row = toChainRow(part, 0)!;
+  expect(row.fullText).toBeDefined();
+
+  const settled = applyHeldOutcome(
+    row,
+    new Map([
+      [
+        "call-held-fetch",
+        {
+          outcome: "rejected",
+          output: null,
+        },
+      ],
+    ]),
+  );
+
+  expect(settled.fullText).toBeUndefined();
+  expect(settled.text.startsWith("Didn't")).toBe(true);
+});
+
 test("a settled call's row words its arguments as its card does", () => {
   // Built by the backend's review_payload; its time limit is a "seconds" field.
   const { review } = realCards().find(

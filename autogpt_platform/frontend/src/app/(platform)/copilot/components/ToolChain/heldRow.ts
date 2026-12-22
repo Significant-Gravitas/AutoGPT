@@ -120,8 +120,9 @@ function settle(
   read = false,
   card?: HeldCard,
 ): ChainRow {
+  const { fullText: _dropped, ...rest } = row;
   return {
-    ...row,
+    ...rest,
     text,
     requiresAction: false,
     held: { state, reviewId, read, card: read ? undefined : card },

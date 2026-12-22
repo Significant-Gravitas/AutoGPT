@@ -46,37 +46,37 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "plan",
     running: "Breaking down the goal",
     done: "Broke down the goal",
-    subject: (input) => quoted(input, "goal"),
+    subject: (input, context) => quoted(input, "goal", 50, context),
   },
   find_block: {
     category: "block",
     running: "Finding blocks for",
     done: "Found blocks for",
-    subject: (input) => quoted(input, "query"),
+    subject: (input, context) => quoted(input, "query", 50, context),
   },
   find_agent: {
     category: "agent",
     running: "Finding workflows for",
     done: "Found workflows for",
-    subject: (input) => quoted(input, "query"),
+    subject: (input, context) => quoted(input, "query", 50, context),
   },
   find_library_agent: {
     category: "agent",
     running: "Searching your library for",
     done: "Searched your library for",
-    subject: (input) => quoted(input, "query"),
+    subject: (input, context) => quoted(input, "query", 50, context),
   },
   memory_search: {
     category: "memory",
     running: "Searching memory for",
     done: "Searched memory for",
-    subject: (input) => quoted(input, "query"),
+    subject: (input, context) => quoted(input, "query", 50, context),
   },
   memory_store: {
     category: "memory",
     running: "Storing memory",
     done: "Stored memory",
-    subject: (input) => quoted(input, "name"),
+    subject: (input, context) => quoted(input, "name", 50, context),
   },
   memory_forget_search: {
     category: "memory",
@@ -92,7 +92,7 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "folder",
     running: "Creating folder",
     done: "Created folder",
-    subject: (input) => quoted(input, "name"),
+    subject: (input, context) => quoted(input, "name", 50, context),
   },
   list_folders: {
     category: "folder",
@@ -104,7 +104,7 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "folder",
     running: "Updating folder",
     done: "Updated folder",
-    subject: (input) => quoted(input, "name"),
+    subject: (input, context) => quoted(input, "name", 50, context),
   },
   move_folder: {
     category: "folder",
@@ -126,7 +126,11 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Running workflow",
     done: "Ran workflow",
     subject: (_input, context) =>
-      quotedName(getAgentDisplayName(context.displayName, context.output)),
+      quotedName(
+        getAgentDisplayName(context.displayName, context.output),
+        50,
+        context,
+      ),
   },
   view_agent_output: {
     category: "agent",
@@ -137,7 +141,7 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "agent",
     running: "Delegating subtask:",
     done: "Subtask completed:",
-    subject: (input) => quoted(input, "prompt", 45),
+    subject: (input, context) => quoted(input, "prompt", 45, context),
   },
   get_sub_session_result: {
     category: "agent",
@@ -148,13 +152,13 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "agent",
     running: "Handing off to a teammate:",
     done: "Teammate handled:",
-    subject: (input) => quoted(input, "prompt", 45),
+    subject: (input, context) => quoted(input, "prompt", 45, context),
   },
   consult_teammate: {
     category: "team",
     running: "Asking a teammate to check:",
     done: "Teammate checked:",
-    subject: (input) => quoted(input, "question", 45),
+    subject: (input, context) => quoted(input, "question", 45, context),
   },
   find_session: {
     category: "team",
@@ -165,13 +169,13 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "team",
     running: "Messaging a session:",
     done: "Messaged a session:",
-    subject: (input) => quoted(input, "message", 45),
+    subject: (input, context) => quoted(input, "message", 45, context),
   },
   handoff_to_expert: {
     category: "agent",
     running: "Handing over:",
     done: "Handed over:",
-    subject: (input) => quoted(input, "prompt", 45),
+    subject: (input, context) => quoted(input, "prompt", 45, context),
   },
   hire_expert: {
     category: "team",
@@ -182,13 +186,13 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "team",
     running: "Writing a charter for",
     done: "Ready to create",
-    subject: (input) => quoted(input, "name", 30),
+    subject: (input, context) => quoted(input, "name", 30, context),
   },
   update_expert: {
     category: "team",
     running: "Updating",
     done: "Updated",
-    subject: (input) => quoted(input, "name", 30),
+    subject: (input, context) => quoted(input, "name", 30, context),
   },
   confirm_expert_change: {
     category: "team",

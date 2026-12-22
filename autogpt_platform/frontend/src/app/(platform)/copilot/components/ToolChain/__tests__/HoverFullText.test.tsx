@@ -94,4 +94,16 @@ describe("ChainRowView full line on hover", () => {
     const tip = await screen.findAllByTestId("tool-full-text");
     expect(tip[0].textContent?.length).toBe(2001);
   });
+
+  it("lets a long hover scroll instead of clipping it", async () => {
+    widthOfEveryElement(600, 200);
+    render(<ChainRowView row={row({})} isLast />);
+
+    await hover(screen.getByText(LONG).parentElement as HTMLElement);
+
+    const tip = (await screen.findAllByTestId("tool-full-text"))[0];
+    expect(tip.className).toContain("overflow-y-auto");
+    expect(tip.className).toContain("max-h-96");
+    expect(tip.className).toContain("pointer-events-auto");
+  });
 });

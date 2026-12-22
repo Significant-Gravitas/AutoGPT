@@ -196,6 +196,9 @@ describe("getCatalogLabel", () => {
 
     expect(text.startsWith('Delegating subtask: "Investigate')).toBe(true);
     expect(text.endsWith('…"…')).toBe(true);
+    expect(
+      getCatalogLabel("run_sub_session", { prompt }, "running")?.fullText,
+    ).toContain(prompt);
   });
 
   it("reads ask_question subjects from the direct field or the array", () => {

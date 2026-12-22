@@ -858,7 +858,7 @@ export function GenericTool({ part }: Props) {
               <TooltipContent
                 side="top"
                 align="start"
-                className="max-w-md break-all whitespace-pre-wrap"
+                className="!pointer-events-auto max-h-96 max-w-md overflow-y-auto break-all whitespace-pre-wrap"
                 data-testid="tool-full-text"
               >
                 {truncate(fullText, MAX_HOVER_CHARS)}
