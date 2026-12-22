@@ -3,12 +3,10 @@
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { cn } from "@/lib/utils";
+import { getWorkspacePreviewHref } from "@/services/org-team/workspace";
 import { useState } from "react";
 import { PREVIEW_IMAGE_WIDTH } from "../../ArtifactsList/ArtifactsTable/FilePreviewCard";
-import {
-  getFilePreviewUrl,
-  getFileTypeLabel,
-} from "../../ArtifactsList/helpers";
+import { getFileTypeLabel } from "../../ArtifactsList/helpers";
 import { DownloadOnly } from "./DownloadOnly";
 
 interface Props {
@@ -35,7 +33,7 @@ export function OfficePreview({ file, downloadUrl }: Props) {
         {isLoaded ? null : <Skeleton className="absolute inset-0" />}
         {/* eslint-disable-next-line @next/next/no-img-element -- the preview endpoint already sizes the image */}
         <img
-          src={getFilePreviewUrl(file.id, { width: PREVIEW_IMAGE_WIDTH })}
+          src={getWorkspacePreviewHref(file, PREVIEW_IMAGE_WIDTH)}
           alt={file.name}
           className={cn(
             "max-h-full max-w-full object-contain",

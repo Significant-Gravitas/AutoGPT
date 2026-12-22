@@ -9,13 +9,16 @@ import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useState } from "react";
 import { useSaveGraph } from "@/app/(platform)/build/hooks/useSaveGraph";
+import { getLoadedGraph } from "@/app/(platform)/build/helpers/waitForLoadedGraph";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
 import { ApiError } from "@/lib/autogpt-server-api/helpers"; // Check if this exists
 import { useTutorialStore } from "@/app/(platform)/build/stores/tutorialStore";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 
-export const useRunGraph = () => {
+export const useRunGraph = ({
+  isShared = false,
+}: { isShared?: boolean } = {}) => {
   const tenantScope = useBuilderTenantScope();
   const { saveGraph, isSaving } = useSaveGraph({
     showToast: false,
@@ -158,7 +161,11 @@ export const useRunGraph = () => {
     // Use the version returned by the save, not the one captured in this
     // closure — saving creates a new graph version and the stale closure value
     // would run the previous (pre-edit) version. See the delete-node-then-run bug.
-    const savedGraph = await saveGraph(undefined);
+    // A shared workflow isn't theirs to save: the version on the canvas runs.
+    const savedGraph =
+      isShared && flowID
+        ? getLoadedGraph(flowID, flowVersion)
+        : await saveGraph(undefined);
     if (!savedGraph) return;
 
     if (!dryRun && (hasInputs() || hasCredentials())) {

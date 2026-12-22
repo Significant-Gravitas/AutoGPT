@@ -23,7 +23,7 @@ export function useEnterJoinedOrganization() {
     } catch {
       // The menu catches up on the next page load; joining already happened.
     }
-    openOrganization(orgId);
+    await openOrganization(orgId);
   }
 
   return { enterJoinedOrganization };

@@ -7,7 +7,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ImpersonationState } from "@/lib/impersonation";
 import * as Sentry from "@sentry/nextjs";
@@ -52,7 +52,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   const lastSeedRef = useRef<MemoryChatSeed | null>(null);
 
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
-  const isLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
   const request = getTenantRequestInit(organizationID, null, isLoaded);
   const { mutateAsync: createSession } = usePostV2CreateSession({ request });
 
