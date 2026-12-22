@@ -278,6 +278,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     META_MUSE_SPARK_OPEN = "meta/muse-spark-open"
     META_MUSE_WONDER = "meta/muse-wonder"
     META_MUSE_EMBER = "meta/muse-ember"
+    META_MUSE_EMBER_1_1 = "meta/muse-ember-1.1"
     META_MUSE_GLIMMER_1_5 = "meta/muse-glimmer-1.5"
     GROK_3 = "x-ai/grok-3"
     GROK_4 = "x-ai/grok-4"
