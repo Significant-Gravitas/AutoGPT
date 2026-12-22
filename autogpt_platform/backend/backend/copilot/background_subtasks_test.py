@@ -259,7 +259,9 @@ async def test_a_subtask_opens_on_the_computer_its_parent_uses(
         root_grant="child-grant",
         revision=1,
     )
-    _runtime_that(monkeypatch, ChildRuntime("child-1", target))
+    _runtime_that(
+        monkeypatch, ChildRuntime(session_id="child-1", execution_target=target)
+    )
     create = AsyncMock(side_effect=RuntimeError("stop here"))
     monkeypatch.setattr(background_subtasks, "create_chat_session", create)
 
