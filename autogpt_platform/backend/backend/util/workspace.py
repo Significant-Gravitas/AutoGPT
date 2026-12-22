@@ -1066,6 +1066,7 @@ class WorkspaceManager:
         include_internal: bool = True,
         created_after: Optional[datetime] = None,
         created_before: Optional[datetime] = None,
+        with_team_ids: Optional[list[str]] = None,
     ) -> list[WorkspaceFile]:
         """
         List files in workspace.
@@ -1106,6 +1107,9 @@ class WorkspaceManager:
             created_after: Only files written at or after this instant.
             created_before: Only files written before this instant. Both
                 apply in the query, ahead of ``limit``.
+            with_team_ids: At an organization's home, also list the user's
+                files in these teams, which the caller has checked they are
+                active in.
 
         Returns:
             List of WorkspaceFile instances
@@ -1128,6 +1132,7 @@ class WorkspaceManager:
                 include_internal=include_internal,
                 created_after=created_after,
                 created_before=created_before,
+                with_team_ids=with_team_ids,
             )
         )
 
@@ -1149,6 +1154,7 @@ class WorkspaceManager:
         include_internal: bool = True,
         created_after: Optional[datetime] = None,
         created_before: Optional[datetime] = None,
+        with_team_ids: Optional[list[str]] = None,
     ) -> list[WorkspaceFile]:
         effective_path = self._get_effective_path(
             path,
@@ -1177,6 +1183,7 @@ class WorkspaceManager:
             include_internal=include_internal,
             created_after=created_after,
             created_before=created_before,
+            with_team_ids=with_team_ids,
         )
 
     async def delete_file(self, file_id: str) -> bool:

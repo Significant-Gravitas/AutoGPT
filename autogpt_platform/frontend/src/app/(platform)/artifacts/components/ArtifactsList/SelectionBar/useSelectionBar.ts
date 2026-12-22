@@ -1,5 +1,6 @@
 import { deleteWorkspaceFile } from "@/app/api/__generated__/endpoints/workspace/workspace";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -17,24 +18,27 @@ export function useSelectionBar(
   const { mutateAsync: deleteFiles, isPending: isDeleting } = useMutation({
     // There is no bulk delete endpoint, so delete one by one and report how
     // many failed; the ones that succeeded leave the list on refetch.
-    mutationFn: async (fileIds: string[]) => {
+    mutationFn: async (files: WorkspaceFileItem[]) => {
       const results = await Promise.allSettled(
-        fileIds.map((fileId) => deleteWorkspaceFile(fileId)),
+        files.map((file) =>
+          deleteWorkspaceFile(
+            file.id,
+            getTenantRequestInit(file.organization_id, file.team_id),
+          ),
+        ),
       );
       const failed = results.filter((r) => r.status === "rejected").length;
       if (failed > 0) {
         throw new Error(
-          `${failed} of ${fileIds.length} files could not be deleted.`,
+          `${failed} of ${files.length} files could not be deleted.`,
         );
       }
     },
     onSettled: () => invalidateWorkspaceFileQueries(queryClient),
-    onSuccess: (_, fileIds) => {
+    onSuccess: (_, files) => {
       toast({
         title:
-          fileIds.length === 1
-            ? "File deleted"
-            : `${fileIds.length} files deleted`,
+          files.length === 1 ? "File deleted" : `${files.length} files deleted`,
       });
       onDone();
     },
@@ -57,7 +61,7 @@ export function useSelectionBar(
     );
     if (!confirmed) return;
     try {
-      await deleteFiles(selectedFiles.map((file) => file.id));
+      await deleteFiles(selectedFiles);
     } catch {
       // Already surfaced by the mutation's onError toast.
     }
@@ -70,6 +74,16 @@ export function useSelectionBar(
     ? firstFolderId
     : null;
 
+  // Each team keeps its own folders, so files of one team move among those.
+  const [first] = selectedFiles;
+  const sharedScope =
+    first && selectedFiles.every((file) => file.team_id === first.team_id)
+      ? {
+          organizationId: first.organization_id ?? null,
+          teamId: first.team_id ?? null,
+        }
+      : undefined;
+
   return {
     isMoveOpen,
     setIsMoveOpen,
@@ -77,5 +91,6 @@ export function useSelectionBar(
     handleDelete,
     moveSubject: count === 1 ? `“${selectedFiles[0].name}”` : `${count} files`,
     sharedFolderId,
+    sharedScope,
   };
 }

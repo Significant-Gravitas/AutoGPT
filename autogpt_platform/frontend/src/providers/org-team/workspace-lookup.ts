@@ -1,13 +1,15 @@
-import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
+import {
+  getGetV2ListWorkspacesQueryKey,
+  type getV2ListWorkspacesResponse,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import { transformDates } from "@/app/api/mutators/date-transformer";
 import { getSystemHeaders } from "@/lib/impersonation";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
-import {
-  type MemberTeamFields,
-  toMemberTeams,
-} from "@/services/org-team/member-teams";
+import { toMemberTeams } from "@/services/org-team/member-teams";
 import { normalizeOrg, normalizeTeam } from "@/services/org-team/normalize";
 import type { Org, Team } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
@@ -123,7 +125,13 @@ export function fetchOrgList() {
 }
 
 /** The teams of `orgID` the caller is a member of. */
-export function fetchMemberTeams(orgID: string) {
+async function fetchMemberTeams(orgID: string): Promise<Lookup<Team[]>> {
+  const teams = await fetchTeams(orgID);
+  return teams.ok ? { ok: true, value: toMemberTeams(teams.value) } : teams;
+}
+
+/** Every team of `orgID` the caller may see, their own or not. */
+export function fetchTeams(orgID: string) {
   return lookUp(
     `/api/proxy/api/orgs/${orgID}/workspaces`,
     {
@@ -133,8 +141,34 @@ export function fetchMemberTeams(orgID: string) {
         [TEAM_HEADER_NAME]: "",
       },
     },
-    (data) => toMemberTeams(unwrap(data) as MemberTeamFields[]),
+    (data) => transformDates(unwrap(data)) as TeamResponse[],
   );
+}
+
+/**
+ * Leaves the team list the provider loaded where the screens that show it
+ * read it (the sidebar's count of teams), so opening an organization asks for
+ * it once. A list one of them read after `askedAt`, when the provider's
+ * request went out, is newer (they may have just joined or deleted a team), so
+ * it stays. Answers with the list that stands.
+ */
+export function shareTeamList(
+  orgID: string,
+  teams: TeamResponse[],
+  askedAt: number,
+) {
+  const queryKey = getGetV2ListWorkspacesQueryKey(orgID);
+  const queryClient = getQueryClient();
+  const read = queryClient.getQueryState<getV2ListWorkspacesResponse>(queryKey);
+  if (read?.data?.status === 200 && read.dataUpdatedAt > askedAt) {
+    return read.data.data;
+  }
+  queryClient.setQueryData<getV2ListWorkspacesResponse>(queryKey, {
+    data: teams,
+    status: 200,
+    headers: new Headers(),
+  });
+  return teams;
 }
 
 /**
@@ -204,16 +238,4 @@ export function readSavedOrg() {
 export function forgetSavedScope() {
   storage.clean(Key.ACTIVE_ORG);
   storage.clean(Key.ACTIVE_TEAM);
-}
-
-/**
- * Refetches everything loaded so far, flags aside. resetQueries, not clear():
- * clear() leaves mounted observers pending for good. Flags belong to the
- * account: dropping them would start the provider over.
- */
-export function resetScopedQueries() {
-  const flagQueryKey = getGetFeatureFlagsQueryKey();
-  void getQueryClient().resetQueries({
-    predicate: (query) => query.queryKey[0] !== flagQueryKey[0],
-  });
 }

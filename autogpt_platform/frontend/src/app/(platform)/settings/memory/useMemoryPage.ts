@@ -16,7 +16,7 @@ import {
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useMemoryScope } from "./useMemoryScope";
 import { RECENT_FACTS_LIMIT } from "./helpers";
 
@@ -25,7 +25,7 @@ export function useMemoryPage() {
   const { scopeExpertID } = scope;
   const queryClient = useQueryClient();
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
-  const isLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
   const request = getTenantRequestInit(organizationID, null, isLoaded);
 
   function scopedKey(key: readonly unknown[]) {
