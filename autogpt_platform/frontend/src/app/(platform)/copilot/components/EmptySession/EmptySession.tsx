@@ -28,8 +28,13 @@ import {
   getGreetingName,
   getIntroLine,
 } from "./helpers";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
+import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { duration } from "@/components/styles/motion";
 
 interface Props {
@@ -48,6 +53,10 @@ interface Props {
   isInteractionLocked?: boolean;
   isKickoffStarting?: boolean;
   expertName?: string;
+  createTeamId: string | null;
+  onCreateTeamChange: (teamId: string | null) => void;
+  isTeamContextReady: boolean;
+  canSelectCreateTeam: boolean;
   /** Expert the new conversation will address; scopes workspace-file pickers. */
   expertId?: string | null;
   /** Starts voice mode from the + menu. Absent when the flag is off. */
@@ -73,6 +82,10 @@ export function EmptySession({
   isInteractionLocked,
   isKickoffStarting,
   expertName,
+  createTeamId,
+  onCreateTeamChange,
+  isTeamContextReady,
+  canSelectCreateTeam,
   expertId = null,
   voiceMode,
   modeSelector,
@@ -106,7 +119,20 @@ export function EmptySession({
     isLoadingRecipient,
     selectRecipient,
   } = useRecipientPicker();
-  const isComposerDisabled = isCreatingSession || !!isInteractionLocked;
+  // An organization whose plan has ended is read-only: no new chats start.
+  // The organization the new chat runs in decides: an expert's, where the
+  // expert was hired (the roster lists only that organization's experts),
+  // or the one a chat with Otto would be made in.
+  const { organizationId } = useCopilotTenantScope();
+  const rosterScope = usePrivateResourceScope();
+  const { readOnlyReason } = useOrgPlanStatus(
+    selectedExpert ? rosterScope.organizationId : organizationId,
+  );
+  const isComposerDisabled =
+    isCreatingSession ||
+    !!isInteractionLocked ||
+    !isTeamContextReady ||
+    readOnlyReason !== null;
   const suggestions = useSuggestedTasks({
     surface: intro.isVisible ? "intro" : "home",
     onSend: onStartTask ?? onSend,
@@ -190,6 +216,17 @@ export function EmptySession({
               the greeting page instead of sitting under a bare hero. */}
           {!intro.isAwaitingGreeting && (
             <div className={cn("mb-6", intro.isVisible && "max-w-[48rem]")}>
+              {canSelectCreateTeam && (
+                <div className="mb-2 flex justify-end px-2">
+                  <TeamPicker
+                    surfaceKey={CreateSurface.Copilot}
+                    hasTeams={canSelectCreateTeam}
+                    value={createTeamId}
+                    onChange={onCreateTeamChange}
+                    wrapperClassName="w-56 text-left"
+                  />
+                </div>
+              )}
               <div
                 {...tourTarget("composer")}
                 className={cn(
@@ -218,11 +255,12 @@ export function EmptySession({
                   atReset={atReset}
                   isUploadingFiles={isUploadingFiles}
                   placeholder={
-                    atReset
+                    readOnlyReason ??
+                    (atReset
                       ? SEND_AT_RESET_PLACEHOLDER
                       : selectedExpert
                         ? getExpertInputPlaceholder(selectedExpert.name)
-                        : inputPlaceholder
+                        : inputPlaceholder)
                   }
                   className={cn(
                     "w-full max-md:[&_[data-slot=input-group-control]]:min-h-16",

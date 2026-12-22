@@ -25,6 +25,9 @@ type SendMessageFn = (
 
 interface Args {
   sessionId: string | null;
+  isSessionScopeReady: boolean;
+  sessionOrganizationId?: string | null;
+  sessionTeamId?: string | null;
   sendMessage: SendMessageFn;
   createSession: (options?: {
     expertKickoff?: boolean;
@@ -45,6 +48,9 @@ interface Args {
  */
 export function useSendMessage({
   sessionId,
+  isSessionScopeReady,
+  sessionOrganizationId,
+  sessionTeamId,
   sendMessage,
   createSession,
   isUserStoppingRef,
@@ -58,7 +64,15 @@ export function useSendMessage({
   const isCreatingSessionRef = useRef(false);
 
   function dispatchToSession(sid: string, message: OutgoingMessage) {
-    return sendWithAttachments({ sessionId: sid, message, sendMessage });
+    return sendWithAttachments({
+      sessionId: sid,
+      message,
+      sendMessage,
+      scope: {
+        organizationId: sessionOrganizationId ?? null,
+        teamId: sessionTeamId ?? null,
+      },
+    });
   }
 
   // Hold dispatchToSession in a ref so the queued-send effect can fire
@@ -71,7 +85,7 @@ export function useSendMessage({
   });
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !isSessionScopeReady) return;
     const { send, parts } = useCopilotStreamStore
       .getState()
       .takePendingFirstSend(sessionId);
@@ -91,7 +105,7 @@ export function useSendMessage({
       .catch((error: unknown) => {
         recoverFailedDeferredSend(send.text, parts, error);
       });
-  }, [sessionId]);
+  }, [isSessionScopeReady, sessionId]);
 
   async function onSend(
     message: string,

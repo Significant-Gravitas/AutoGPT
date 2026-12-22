@@ -121,7 +121,14 @@ async def test_expert_run_listing_is_filtered_in_the_query():
 async def test_run_agent_refuses_uninstalled_workflow_for_expert():
     from backend.copilot.tools.run_agent import RunAgentTool
 
-    lib_agent = MagicMock(id="lib-1", graph_id="graph-out", graph_version=1)
+    # In the chat's workspace, so only the installed gate can refuse it.
+    lib_agent = MagicMock(
+        id="lib-1",
+        graph_id="graph-out",
+        graph_version=1,
+        organization_id=None,
+        team_id=None,
+    )
     graph = MagicMock(id="graph-out", name="Outside", version=1)
     lib_db = MagicMock()
     lib_db.get_library_agent = AsyncMock(return_value=lib_agent)

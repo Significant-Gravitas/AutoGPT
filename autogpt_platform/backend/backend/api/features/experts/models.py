@@ -237,6 +237,9 @@ _DAY_ONE_ITEMS: TypeAdapter[list[ExpertDayOneItem]] = TypeAdapter(
 
 
 class ExpertRoutine(BaseModel):
+    user_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
     """Standing work done unattended, as the API and the fire path see it.
 
     A template's row is a proposal; a hire's row is that proposal until
@@ -344,6 +347,8 @@ class Expert(BaseModel):
     autopilot_mode: AutopilotMode | None = None
     # Owner-scoped grouping. None = ungrouped ("unpodded").
     pod_id: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
     # A hire's workflows, skills and routines land after it is returned.
     setup_status: ExpertSetupStatus = "ready"
     # What setup could not install; re-hiring the template retries it.
@@ -418,6 +423,8 @@ class ExpertRun(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     link: str | None
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 class ExpertActivityDay(BaseModel):

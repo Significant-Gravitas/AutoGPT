@@ -2,7 +2,8 @@
 organization whoever owns it, through the real app's admin API; and the
 organization API follows: a granted account makes a team organization and
 invites someone, who gets organizations from it, and a revoke turns both off
-at once while they can still leave.
+at once while they can still leave. The account's own flags follow the
+switches too, and a transfer of ownership changes none of it.
 """
 
 import uuid
@@ -15,7 +16,9 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from backend.api import org_rollout
 from backend.api.features.orgs.db import create_org, get_user_default_team
 from backend.api.rest_api import app
+from backend.data.org_access import has_org_access
 from backend.data.user import get_or_create_user
+from backend.util.feature_flag import Flag
 from backend.util.test import SpinTestServer
 
 # These read the real grants (see `no_org_access_grants` in the conftest).
@@ -23,6 +26,7 @@ pytestmark = pytest.mark.real_org_access
 
 ACCESS = "/api/admin/org-access"
 REFUSED = "Organization collaboration is not enabled for this account"
+SHOW_ORG_SETTINGS = Flag.SHOW_ORG_SETTINGS.value
 
 
 class _Account:
@@ -86,6 +90,15 @@ async def _as(
     app.dependency_overrides[get_user_id] = lambda: account.user_id
     app.dependency_overrides[get_optional_user_id] = lambda: account.user_id
     return await client.request(method, url, **kwargs)
+
+
+async def _shows_orgs(client: httpx.AsyncClient, account: _Account) -> bool:
+    """Whether the account's flags turn the organization screens on, read
+    afresh: an invitee's cached answer catches up within a minute."""
+    has_org_access.cache_delete(account.user_id)
+    response = await _as(client, account, "GET", "/api/feature-flags")
+    assert response.status_code == 200, response.text
+    return response.json()["flags"].get(SHOW_ORG_SETTINGS) is True
 
 
 def _routes(user_id: str, org_id: str) -> list[tuple[str, str, dict]]:
@@ -328,3 +341,164 @@ async def test_the_organization_switch_refuses_a_personal_or_unknown_organizatio
     assert refused.status_code == 400, refused.text
     unknown = await _as(client, admin, "PUT", f"{ACCESS}/orgs/{uuid.uuid4()}", json={})
     assert unknown.status_code == 404, unknown.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_admin_switches_organizations_on_and_off_for_one_account(
+    server: SpinTestServer, flag_off: None, client: httpx.AsyncClient
+):
+    owner = await _account("owner")
+    invitee = await _account("invitee")
+    admin = await _account("admin", role="admin")
+    slug = f"acme-{uuid.uuid4().hex[:8]}"
+
+    # Off by default: no organization UI, and the API refuses to make one.
+    assert not await _shows_orgs(client, owner)
+    refused = await _as(
+        client, owner, "POST", "/api/orgs", json={"name": "Acme", "slug": slug}
+    )
+    assert refused.status_code == 403
+
+    # Only an admin can turn it on.
+    forbidden = await _as(
+        client, owner, "PUT", f"/api/admin/org-access/users/{owner.user_id}", json={}
+    )
+    assert forbidden.status_code == 403
+    enabled = await _as(
+        client,
+        admin,
+        "PUT",
+        f"/api/admin/org-access/users/{owner.user_id}",
+        json={"note": "Team plan trial"},
+    )
+    assert enabled.status_code == 200, enabled.text
+    assert enabled.json()["has_access"] is True
+
+    # On: the owner sees organizations, creates one and invites a teammate,
+    # whose invitation brings organizations to their account too.
+    assert await _shows_orgs(client, owner)
+    created = await _as(
+        client, owner, "POST", "/api/orgs", json={"name": "Acme", "slug": slug}
+    )
+    assert created.status_code == 200, created.text
+    org_id = created.json()["id"]
+    invited = await _as(
+        client,
+        owner,
+        "POST",
+        f"/api/orgs/{org_id}/invitations",
+        json={"email": invitee.email},
+        headers={"X-Org-Id": org_id},
+    )
+    assert invited.status_code == 200, invited.text
+    assert await _shows_orgs(client, invitee)
+
+    # Off again: both lose organizations and the API refuses once more;
+    # the organization itself is kept.
+    disabled = await _as(
+        client, admin, "DELETE", f"/api/admin/org-access/users/{owner.user_id}"
+    )
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["has_access"] is False
+    assert not await _shows_orgs(client, owner)
+    assert not await _shows_orgs(client, invitee)
+    again = await _as(
+        client,
+        owner,
+        "POST",
+        "/api/orgs",
+        json={"name": "Acme 2", "slug": f"{slug}-2"},
+    )
+    assert again.status_code == 403
+    listed = await _as(
+        client, admin, "GET", f"/api/admin/org-access/users/{owner.user_id}"
+    )
+    assert listed.json()["grant"] is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_buyer_hands_the_organization_to_a_colleague_and_back(
+    server: SpinTestServer, flag_off: None, client: httpx.AsyncClient
+):
+    buyer = await _account("buyer")
+    colleague = await _account("colleague")
+    admin = await _account("admin", role="admin")
+    enabled = await _as(
+        client,
+        admin,
+        "PUT",
+        f"/api/admin/org-access/users/{buyer.user_id}",
+        json={"note": "Invoice 1001"},
+    )
+    assert enabled.status_code == 200, enabled.text
+
+    # The buyer creates the organization and brings a colleague in.
+    created = await _as(
+        client,
+        buyer,
+        "POST",
+        "/api/orgs",
+        json={"name": "Acme", "slug": f"acme-{uuid.uuid4().hex[:8]}"},
+    )
+    assert created.status_code == 200, created.text
+    org_id = created.json()["id"]
+    in_org = {"X-Org-Id": org_id}
+    invited = await _as(
+        client,
+        buyer,
+        "POST",
+        f"/api/orgs/{org_id}/invitations",
+        json={"email": colleague.email},
+        headers=in_org,
+    )
+    assert invited.status_code == 200, invited.text
+    accepted = await _as(
+        client, colleague, "POST", f"/api/invitations/{invited.json()['token']}/accept"
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    # The buyer hands it over. The colleague keeps organizations...
+    handed = await _as(
+        client,
+        buyer,
+        "POST",
+        f"/api/orgs/{org_id}/transfer-ownership",
+        json={"new_owner_id": colleague.user_id},
+        headers=in_org,
+    )
+    assert handed.status_code == 200, handed.text
+    assert await _shows_orgs(client, colleague)
+    # ...but can't start one of their own, which is for sales to give...
+    refused = await _as(
+        client,
+        colleague,
+        "POST",
+        "/api/orgs",
+        json={"name": "Side", "slug": f"side-{uuid.uuid4().hex[:8]}"},
+    )
+    assert refused.status_code == 403
+    # ...and can hand it back.
+    returned = await _as(
+        client,
+        colleague,
+        "POST",
+        f"/api/orgs/{org_id}/transfer-ownership",
+        json={"new_owner_id": buyer.user_id},
+        headers=in_org,
+    )
+    assert returned.status_code == 200, returned.text
+
+    # Only an admin can turn the organization off...
+    forbidden = await _as(
+        client, colleague, "DELETE", f"/api/admin/org-access/orgs/{org_id}"
+    )
+    assert forbidden.status_code == 403
+    disabled = await _as(
+        client, admin, "DELETE", f"/api/admin/org-access/orgs/{org_id}"
+    )
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["enabled"] is False
+    # ...which hides organizations from everyone in it but the buyer, whose
+    # own grant it leaves alone.
+    assert not await _shows_orgs(client, colleague)
+    assert await _shows_orgs(client, buyer)

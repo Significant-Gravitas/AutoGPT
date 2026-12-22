@@ -134,6 +134,8 @@ async def _chatgpt_connection(user_id: str) -> str:
 
 
 async def _expert(owner_id: str, *, archived: bool = False) -> str:
+    """An expert hired into its owner's personal workspace."""
+    org_id, team_id = await get_user_default_team(owner_id)
     expert = await Expert.prisma().create(
         data={
             "ownerUserId": owner_id,
@@ -141,6 +143,8 @@ async def _expert(owner_id: str, *, archived: bool = False) -> str:
             "role": "Research",
             "identity": "Finds things out.",
             "isArchived": archived,
+            "organizationId": org_id,
+            "teamId": team_id,
         }
     )
     return expert.id

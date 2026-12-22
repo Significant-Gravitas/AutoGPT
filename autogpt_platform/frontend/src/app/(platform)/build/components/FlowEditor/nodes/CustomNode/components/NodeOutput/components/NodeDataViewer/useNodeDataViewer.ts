@@ -10,6 +10,7 @@ import {
   normalizeToArray,
   type OutputItem,
 } from "../../helpers";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
 export type GroupedExecution = {
   execId: string;
@@ -23,6 +24,7 @@ export const useNodeDataViewer = (
   executionResults?: NodeExecutionResult[],
   dataType?: NodeDataType,
 ) => {
+  const { organizationId, teamId } = useBuilderTenantScope();
   const { toast } = useToast();
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -38,16 +40,22 @@ export const useNodeDataViewer = (
     () =>
       dataArray.length === 0
         ? []
-        : createOutputItems(dataArray).map((item, index) => ({
-            ...item,
-            label: index === 0 ? beautifyString(pinName) : "",
-          })),
-    [dataArray, pinName],
+        : createOutputItems(dataArray, { organizationId, teamId }).map(
+            (item, index) => ({
+              ...item,
+              label: index === 0 ? beautifyString(pinName) : "",
+            }),
+          ),
+    [dataArray, pinName, organizationId, teamId],
   );
 
   const groupedExecutions = useMemo(
-    () => groupExecutions(executionResults, pinName, dataType),
-    [executionResults, pinName, dataType],
+    () =>
+      groupExecutions(executionResults, pinName, dataType, {
+        organizationId,
+        teamId,
+      }),
+    [executionResults, pinName, dataType, organizationId, teamId],
   );
 
   const totalGroupedItems = groupedExecutions.reduce(
@@ -157,6 +165,7 @@ function groupExecutions(
   executionResults: NodeExecutionResult[] | undefined,
   pinName: string,
   dataType: NodeDataType | undefined,
+  scope: { organizationId: string | null; teamId: string | null },
 ): GroupedExecution[] {
   if (!executionResults || executionResults.length === 0) return [];
   return [...executionResults].reverse().map((result) => {
@@ -170,7 +179,7 @@ function groupExecutions(
 
     return {
       execId: result.node_exec_id,
-      outputItems: createOutputItems(dataArray),
+      outputItems: createOutputItems(dataArray, scope),
     };
   });
 }

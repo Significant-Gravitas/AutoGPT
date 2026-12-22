@@ -276,6 +276,20 @@ export async function openLibrary(page: Page) {
   await expect(allTab(page)).toBeVisible();
 }
 
+/** Opens the Library from inside the app, as a person does: the global
+ * search (Ctrl+Shift+K), then its Library entry, since the sidebar has no
+ * link to it. With nothing typed, the search lists it among a few places to
+ * go. The app navigates without loading the page again, so it keeps what it
+ * has cached, where `openLibrary` starts afresh. */
+export async function openLibraryInApp(page: Page) {
+  const search = page.getByRole("dialog", { name: "Search" });
+  await page.keyboard.press("ControlOrMeta+Shift+K");
+  await expect(search).toBeVisible();
+  await search.getByRole("option", { name: /^Library\b/ }).click();
+  await expect(page).toHaveURL(/\/library\?(.*&)?sort=/);
+  await expect(allTab(page)).toBeVisible();
+}
+
 export function allTab(page: Page) {
   return page.getByRole("tab", { name: /^All\b/ });
 }

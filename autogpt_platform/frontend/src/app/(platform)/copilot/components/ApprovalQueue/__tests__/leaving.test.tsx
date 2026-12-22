@@ -109,7 +109,11 @@ test("an open review dialog keeps its answers past the linger, and the box leave
 function renderQueue() {
   render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
   return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
