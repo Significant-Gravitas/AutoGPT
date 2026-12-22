@@ -18,14 +18,17 @@ the run waits, is added to the test stack's Redis counters as metering adds it.
 
 from collections.abc import AsyncIterator
 
+import httpx
 import prisma.models
 import pytest
 import pytest_asyncio
+from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
 from backend.api.features.experts import spend_approval
-from backend.api.features.graph_executions.review import routes as review_routes
 from backend.api.features.graph_executions.review.model import ReviewItem, ReviewRequest
 from backend.api.model import CreateGraph
+from backend.api.rest_api import app
 from backend.data import expert_spend
 from backend.data import graph as graph_model
 from backend.data.execution import (
@@ -203,16 +206,42 @@ async def _start_a_run(
 
 
 async def _answer_its_approval(user_id: str, run_id: str, *, approved: bool) -> None:
-    """The owner answers the run's approval on its run page."""
-    (review,) = await review_routes.list_pending_reviews_for_execution(
-        run_id, user_id=user_id
-    )
-    await review_routes.process_review_action(
-        ReviewRequest(
-            reviews=[ReviewItem(node_exec_id=review.node_exec_id, approved=approved)]
-        ),
-        user_id=user_id,
-    )
+    """The owner answers the run's approval on its run page: the review
+    routes through the app, with the run's own organization and team open."""
+    run = await get_graph_execution_meta(user_id=user_id, execution_id=run_id)
+    assert run is not None and run.organization_id is not None
+    in_their_team = {"X-Org-Id": run.organization_id, "X-Team-Id": run.team_id or ""}
+    previous = dict(app.dependency_overrides)
+    app.dependency_overrides[get_jwt_payload] = lambda: {
+        "sub": user_id,
+        "role": "user",
+        "email": f"{user_id}@example.com",
+    }
+    app.dependency_overrides[get_user_id] = lambda: user_id
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            pending = await client.get(
+                f"/api/review/execution/{run_id}", headers=in_their_team
+            )
+            assert pending.status_code == 200, pending.text
+            (review,) = pending.json()
+            answered = await client.post(
+                "/api/review/action",
+                headers=in_their_team,
+                json=ReviewRequest(
+                    reviews=[
+                        ReviewItem(
+                            node_exec_id=review["node_exec_id"], approved=approved
+                        )
+                    ]
+                ).model_dump(mode="json"),
+            )
+            assert answered.status_code == 200, answered.text
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
 
 
 async def _status_of(user_id: str, run_id: str) -> ExecutionStatus:

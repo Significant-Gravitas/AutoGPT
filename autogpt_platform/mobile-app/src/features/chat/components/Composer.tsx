@@ -10,6 +10,7 @@ import { createStyles, spacing, type, useScheme } from "@/lib/theme";
 
 import { isUploading, type Attachment } from "../attachmentHelpers";
 import { appendDictation } from "../dictationHelpers";
+import { flushDrafts, readDraft, saveDraft } from "../drafts";
 import { useDictation, type DictationShortcut } from "../useDictation";
 import { AttachmentChips } from "./AttachmentChips";
 import { ComposerField } from "./ComposerField";
@@ -28,6 +29,10 @@ interface Props {
   onRetryAttachment?: (id: string) => void;
   /** Starts the field with this text, focused, ready to finish and send. */
   initialText?: string;
+  /** Keeps what is typed as this chat's draft and starts the field with it. */
+  draftID?: string;
+  /** Focus the field on mount; by default only when `initialText` is given. */
+  autoFocus?: boolean;
   takeDictationShortcut?: () => DictationShortcut | undefined;
 }
 
@@ -43,22 +48,33 @@ export function Composer({
   onRemoveAttachment,
   onRetryAttachment,
   initialText,
+  draftID,
+  autoFocus = !!initialText,
   takeDictationShortcut,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
-  const [text, setText] = useState(initialText ?? "");
+  // Read once: later saves never write back into the field.
+  const [text, setText] = useState(
+    () => initialText ?? (draftID ? readDraft(draftID) : ""),
+  );
+  // The latest text, for writes that land after a render (dictation, a send).
+  const textRef = useRef(text);
   const [isSending, setIsSending] = useState(false);
   // State lands a render late; the ref stops a second press in the same frame.
   const isSendingRef = useRef(false);
   const insets = useSafeAreaInsets();
   const dictation = useDictation({
     getDraft: () => text,
-    onText: (dictated) => setText((prev) => appendDictation(prev, dictated)),
+    onText: (dictated) => writeText(appendDictation(textRef.current, dictated)),
   });
   useMountEffect(() => {
     const shortcut = takeDictationShortcut?.();
     if (shortcut) void dictation.start(shortcut);
+    // Leaving the chat saves at once rather than after the typing pause.
+    return () => {
+      if (draftID) flushDrafts();
+    };
   });
   const hasReadyFile = attachments.some((item) => item.status === "ready");
   // The main button dictates until there is something to send.
@@ -71,6 +87,12 @@ export function Composer({
     !isSendDisabled &&
     !isSending;
 
+  function writeText(next: string) {
+    textRef.current = next;
+    setText(next);
+    if (draftID) saveDraft(draftID, next);
+  }
+
   // The text stays until the send is accepted, so a failure keeps it.
   async function handleSend() {
     if (!canSend || isSendingRef.current) return;
@@ -81,7 +103,7 @@ export function Composer({
       if (await onSend(sent)) {
         tapSend();
         // Text typed while the send was being accepted stays in the field.
-        setText((current) => (current.trim() === sent ? "" : current));
+        if (textRef.current.trim() === sent) writeText("");
       }
     } finally {
       isSendingRef.current = false;
@@ -112,8 +134,8 @@ export function Composer({
   ) : (
     <ComposerField
       text={text}
-      onChangeText={setText}
-      autoFocus={!!initialText}
+      onChangeText={writeText}
+      autoFocus={autoFocus}
       placeholder={placeholder}
       canSend={canSend}
       onSend={handleSend}

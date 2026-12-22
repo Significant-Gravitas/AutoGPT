@@ -115,10 +115,15 @@ function activityMessages(): UIMessage[] {
 
 beforeEach(() => {
   server.use(getListWorkspaceFilesMockHandler200(listResponse()));
+  // The chat page sets the open chat's saved scope; the files load in it.
+  useCopilotUIStore.setState({
+    artifactTenantScope: { organizationId: null, teamId: null },
+  });
 });
 
 afterEach(() => {
   useCopilotUIStore.setState({
+    artifactTenantScope: null,
     artifactPanel: {
       isOpen: false,
       activeArtifact: null,

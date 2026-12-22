@@ -39,7 +39,7 @@ from backend.blocks.desktop._common import (
     WORKSPACE_PATH,
     workspace_volume_mounts,
 )
-from backend.copilot.rate_limit import platform_spend_refusal
+from backend.copilot.org_cost_context import attributed_usage
 from backend.copilot.sdk.env import config as chat_config
 from backend.copilot.token_tracking import persist_and_record_usage
 from backend.copilot.tools.e2b_sandbox import (
@@ -51,7 +51,7 @@ from backend.copilot.tools.e2b_sandbox import (
     get_or_create_owner_sandbox,
     list_owned_sandboxes,
 )
-from backend.copilot.trial_cost_context import attributed_usage
+from backend.data.entitlement_limits import platform_spend_refusal
 from backend.data.redis_client import get_redis_async
 from backend.util.desktop_preview import create_preview_link
 from backend.util.sandbox_limits import SandboxLimitError
@@ -166,6 +166,7 @@ async def open_desktop_from_ui(
     *,
     user_id: str,
     session_id: Optional[str] = None,
+    organization_id: str | None = None,
 ) -> tuple[DesktopStream, bool, bool]:
     """``open_desktop`` for the Computer tab and side panel, which no turn stands behind.
 
@@ -173,7 +174,9 @@ async def open_desktop_from_ui(
     this open checks the allowance itself, raising :class:`DesktopRefused` once
     it is spent, and charges the user for the running time it arms on the box.
     """
-    if refusal := await platform_spend_refusal(user_id, surface="chat"):
+    if refusal := await platform_spend_refusal(
+        user_id, organization_id, surface="chat"
+    ):
         raise DesktopRefused(refusal)
     charge = True
     try:
@@ -188,7 +191,12 @@ async def open_desktop_from_ui(
         # A failed open is charged too: the connect arms the box before its
         # display can fail.
         if charge:
-            await _charge_box_time(owner, user_id=user_id, session_id=session_id)
+            await _charge_box_time(
+                owner,
+                user_id=user_id,
+                session_id=session_id,
+                organization_id=organization_id,
+            )
 
 
 async def open_desktop(
@@ -281,9 +289,13 @@ async def _open_desktop_locked(
     return _owner_bound(stream, user_id, owner, password), not was_on, shared
 
 
-@attributed_usage
+@attributed_usage(org_param="organization_id")
 async def _charge_box_time(
-    owner: SandboxOwner, *, user_id: str, session_id: Optional[str]
+    owner: SandboxOwner,
+    *,
+    user_id: str,
+    session_id: Optional[str],
+    organization_id: str | None = None,
 ) -> None:
     """Charge *user_id* for the running time an open arms on *owner*'s box,
     at ``e2b_desktop_usd_per_hour``, less what earlier opens already paid for."""
@@ -316,6 +328,7 @@ async def _charge_box_time(
         provider="e2b",
         block_name_override=_DESKTOP_BLOCK_NAME,
         chat_session_id_override=session_id,
+        org_id=organization_id,
         expert_id=owner.id if owner.is_expert else None,
         extra_metadata={"surface": "desktop", "seconds": seconds},
     )

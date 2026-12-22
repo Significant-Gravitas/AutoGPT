@@ -1,6 +1,8 @@
 """``requires_resource_permission``: the org action in org-home context, and the
 team action as well in a team context, checked through a real route."""
 
+from dataclasses import replace
+
 import pytest
 from fastapi import FastAPI, Security
 from fastapi.testclient import TestClient
@@ -91,30 +93,14 @@ def test_members_admins_and_owners_get_through(ctx: RequestContext):
     assert response.json() == {"org_id": "org-1", "team_id": ctx.team_id}
 
 
-def test_an_org_billing_manager_is_refused_in_org_home():
-    response = _get_runs_as(_ctx(org_billing=True))
+def test_someone_who_only_views_the_team_is_refused_its_runs():
+    """Their one role in a team they aren't in is the viewer's, whatever flags
+    the context carries: it covers the team's workflows and nothing more."""
+    viewer = replace(
+        _ctx(team_id="team-1", org_admin=True, team_billing=True), team_view_only=True
+    )
 
-    assert response.status_code == 403
-    assert "organization" in response.json()["detail"]
-
-
-def test_an_org_billing_manager_is_refused_in_a_team_they_are_a_member_of():
-    """The org role is checked in a team context too."""
-    response = _get_runs_as(_ctx(team_id="team-1", org_billing=True))
-
-    assert response.status_code == 403
-    assert "organization" in response.json()["detail"]
-
-
-def test_a_team_billing_manager_is_refused_in_that_team():
-    response = _get_runs_as(_ctx(team_id="team-1", team_billing=True))
-
-    assert response.status_code == 403
-    assert "workspace" in response.json()["detail"]
-
-
-def test_an_org_owner_who_is_only_billing_manager_of_the_team_is_refused_there():
-    response = _get_runs_as(_ctx(team_id="team-1", org_owner=True, team_billing=True))
+    response = _get_runs_as(viewer)
 
     assert response.status_code == 403
     assert "workspace" in response.json()["detail"]

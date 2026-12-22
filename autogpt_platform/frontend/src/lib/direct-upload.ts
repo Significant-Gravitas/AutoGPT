@@ -4,6 +4,10 @@ import {
   AuthTokenUnavailableError,
 } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
 
 interface WorkspaceUploadResponse {
   file_id: string;
@@ -70,12 +74,19 @@ interface DirectUploadArgs {
   path: string;
   file: File;
   searchParams?: Record<string, string>;
+  scope?: UploadTenantScope;
+}
+
+export interface UploadTenantScope {
+  organizationId: string | null;
+  teamId: string | null;
 }
 
 async function postFileToBackend({
   path,
   file,
   searchParams,
+  scope,
 }: DirectUploadArgs): Promise<Response> {
   const { token, error: tokenError, retryable } = await getWebSocketToken();
   if (tokenError && retryable) throw new AuthTokenUnavailableError();
@@ -92,10 +103,18 @@ async function postFileToBackend({
 
   const formData = new FormData();
   formData.append("file", file);
+  const tenantHeaders = scope
+    ? {
+        ...(scope.organizationId
+          ? { [ORG_HEADER_NAME]: scope.organizationId }
+          : {}),
+        [TEAM_HEADER_NAME]: scope.teamId ?? "",
+      }
+    : {};
 
   return fetch(url.toString(), {
     method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
+    headers: { Authorization: `Bearer ${token}`, ...tenantHeaders },
     body: formData,
     // Guard against a stalled connection leaving the UI stuck "Uploading…".
     // Generous so large (up to 50MB) uploads on slow links aren't cut off.
@@ -153,6 +172,7 @@ function isMarkup(text: string): boolean {
 export async function uploadFileDirect(
   file: File,
   sessionID?: string,
+  scope?: UploadTenantScope,
 ): Promise<WorkspaceUploadResponse> {
   const res = await postFileToBackend({
     path: "/api/workspace/files/upload",
@@ -161,6 +181,7 @@ export async function uploadFileDirect(
       overwrite: "true",
       ...(sessionID ? { session_id: sessionID } : {}),
     },
+    scope,
   });
   if (!res.ok) throw await uploadError(res);
   return res.json();
@@ -172,11 +193,13 @@ export async function uploadFileDirect(
  */
 export async function uploadSubmissionMediaDirect(
   file: File,
+  scope?: UploadTenantScope,
   purpose: "submission" | "expert-avatar" = "submission",
 ): Promise<string> {
   const res = await postFileToBackend({
     path: "/api/store/submissions/media",
     file,
+    scope,
     searchParams: purpose === "expert-avatar" ? { purpose } : undefined,
   });
   if (!res.ok) throw await uploadError(res);

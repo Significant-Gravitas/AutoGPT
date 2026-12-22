@@ -1,5 +1,6 @@
 """Tests for block execution guards and input validation in RunBlockTool."""
 
+import asyncio
 import time
 from contextlib import contextmanager, nullcontext
 from typing import Any
@@ -26,6 +27,27 @@ from .models import (
 from .run_block import RunBlockTool
 
 _TEST_USER_ID = "test-user-run-block"
+
+
+def _credential_lease(credentials) -> MagicMock:
+    """The lease a block run holds on its stored credential while it runs."""
+    lease = MagicMock(credentials=credentials, is_active=True)
+    lease.release = AsyncMock()
+    lease.validate = AsyncMock()
+
+    async def wait_for_failure():
+        await asyncio.Event().wait()
+
+    lease.wait_for_failure = wait_for_failure
+    return lease
+
+
+def _credentials_manager(acquire_lease: AsyncMock) -> MagicMock:
+    """The credentials manager, scoped to the run's organization."""
+    manager = MagicMock()
+    manager.scoped.return_value = manager
+    manager.acquire_lease = acquire_lease
+    return manager
 
 
 def make_mock_block(
@@ -1127,8 +1149,9 @@ class TestExecuteBlockCredentialRejection:
             stored.provider = "ayrshare"
             stored.type = "api_key"
 
-        creds_manager = MagicMock()
-        creds_manager.get = AsyncMock(return_value=stored, side_effect=load_error)
+        creds_manager = _credentials_manager(
+            AsyncMock(return_value=_credential_lease(stored), side_effect=load_error)
+        )
 
         workspace = MagicMock()
         workspace.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="ws-1"))
@@ -1262,8 +1285,9 @@ class TestExecuteBlockCredentialRejection:
 
         block = TestExecuteBlockCredentialRejection._block(RuntimeError("unused"))
         block.execute = _post
-        creds_manager = MagicMock()
-        creds_manager.get = AsyncMock(side_effect=lambda _u, cid, **_: stored[cid])
+        creds_manager = _credentials_manager(
+            AsyncMock(side_effect=lambda _u, cid: _credential_lease(stored[cid]))
+        )
         workspace = MagicMock()
         workspace.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="ws-1"))
         with (
@@ -1748,8 +1772,9 @@ class TestRunBlockOptionalCredentials:
     async def _run(block, available: list, input_data: dict):
         workspace = MagicMock()
         workspace.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="ws"))
-        creds_manager = MagicMock()
-        creds_manager.get = AsyncMock(side_effect=lambda _u, cid, **_: available[0])
+        creds_manager = _credentials_manager(
+            AsyncMock(side_effect=lambda _u, cid, **_: _credential_lease(available[0]))
+        )
         users = MagicMock()
         users.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
         with (
