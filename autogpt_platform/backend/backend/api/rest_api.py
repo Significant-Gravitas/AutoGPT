@@ -1010,9 +1010,14 @@ class AgentServer(backend.util.service.AppProcess):
     @staticmethod
     async def test_delete_preset(preset_id: str, user_id: str):
         ctx = await _test_request_context(user_id)
-        return await backend.api.features.library.routes.presets.delete_preset(
-            preset_id=preset_id, user_id=user_id, ctx=ctx
+        # What the route leaves for after its answer (deregistering the
+        # webhook) runs before this returns.
+        after = fastapi.BackgroundTasks()
+        result = await backend.api.features.library.routes.presets.delete_preset(
+            preset_id=preset_id, background_tasks=after, user_id=user_id, ctx=ctx
         )
+        await after()
+        return result
 
     @staticmethod
     async def test_execute_preset(

@@ -41,13 +41,17 @@ async function lookUp<T>(
     return { ok: false, refused: false };
   }
   // A refusal gets the handling every request gets (the account-closed
-  // screen, signing a banned account out, or leaving an organization the
-  // caller lost), once: an answer can be read again by a later effect run,
-  // its body can't.
+  // screen, signing a banned account out, or leaving an organization or team
+  // the caller lost), once: an answer can be read again by a later effect
+  // run, its body can't.
   if (!res.ok) {
     return {
       ok: false,
-      refused: await handleRefusedLookup(res, init.headers[ORG_HEADER_NAME]),
+      refused: await handleRefusedLookup(
+        res,
+        init.headers[ORG_HEADER_NAME],
+        init.headers[TEAM_HEADER_NAME],
+      ),
     };
   }
   try {
