@@ -113,6 +113,7 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         min={1}
         max={MAX_SEATS}
         step={1}
+        textSize="body-lg"
         hint={`${org.seats_in_use.toLocaleString("en-GB")} in use`}
         value={form.seats}
         onChange={(event) => update({ seats: event.target.value })}
@@ -123,7 +124,9 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         label="Last day"
         type="date"
         size="small"
-        hint="Optional"
+        textSize="body-lg"
+        hint={<EndDateHint dialog={dialog} />}
+        placeholder="No end date"
         value={form.endDate}
         onChange={(event) => update({ endDate: event.target.value })}
         error={dialog.endDateError}
@@ -142,6 +145,7 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         type="textarea"
         rows={2}
         size="small"
+        textSize="body-lg"
         hint="Optional"
         maxLength={NOTE_MAX_LENGTH}
         placeholder="Invoice INV-1042, annual plan"
@@ -150,5 +154,25 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         wrapperClassName="mb-0"
       />
     </div>
+  );
+}
+
+interface EndDateHintProps {
+  dialog: ReturnType<typeof useSetPlanDialog>;
+}
+
+// iOS fills an empty date field with today the moment it's tapped, and has
+// no way to empty it again; a plan whose last day is today stops tomorrow.
+function EndDateHint({ dialog }: EndDateHintProps) {
+  if (!dialog.form.endDate) return "No end date";
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="inline-xs"
+      onClick={dialog.clearEndDate}
+    >
+      Remove end date
+    </Button>
   );
 }
