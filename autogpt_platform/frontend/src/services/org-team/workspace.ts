@@ -10,7 +10,7 @@ export function getWorkspacePreviewHref(
 ) {
   const params = new URLSearchParams({ w: String(width) });
   if (file.organization_id) params.set("organizationId", file.organization_id);
-  params.set("teamId", file.team_id ?? "");
+  if (file.team_id) params.set("teamId", file.team_id);
   return `/api/workspace/files/${encodeURIComponent(file.id)}/preview?${params.toString()}`;
 }
 

@@ -30,7 +30,7 @@ import { useNodeStore } from "../stores/nodeStore";
 
 // The builder as the "Shared with your teams" card opens it, for someone who
 // can't change the workflow: a share to run it can be run, one to view it
-// can't, and neither offers a copy, which the server refuses.
+// can't, and neither offers Duplicate, which the server refuses.
 
 const USER_ID = "user-1";
 const GRAPH_ID = "graph-1";
@@ -245,10 +245,48 @@ test("a workflow shared to view offers neither a run nor a copy", async () => {
   expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
 });
 
+test("a share of another version doesn't offer to run this one", async () => {
+  openFromTheCard([{ ...GRANT, agent_graph_version: 2 }]);
+
+  await screen.findByText(
+    /Another version of it is the one shared with your team\./,
+    undefined,
+    LOAD_WAIT,
+  );
+
+  expect(screen.queryByRole("button", { name: "Run workflow" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
+});
+
 test("a share with another team doesn't make it theirs to run here", async () => {
   openFromTheCard([{ ...GRANT, principal_id: "team-other" }]);
 
   await screen.findByRole("button", { name: "Duplicate" }, LOAD_WAIT);
 
   expect(screen.queryByRole("button", { name: "Run workflow" })).toBeNull();
+});
+
+test("a share that couldn't be checked is checked again, not taken for none", async () => {
+  openFromTheCard([]);
+  let isDown = true;
+  server.use(
+    http.get("/api/proxy/api/orgs/:orgID/grants/received", () =>
+      isDown
+        ? HttpResponse.json({ detail: "down" }, { status: 500 })
+        : HttpResponse.json([GRANT]),
+    ),
+  );
+
+  const retry = await screen.findByRole(
+    "button",
+    { name: "Try again" },
+    LOAD_WAIT,
+  );
+  expect(screen.queryByRole("button", { name: "Duplicate" })).toBeNull();
+  isDown = false;
+  fireEvent.click(retry);
+
+  expect(
+    await screen.findByRole("button", { name: "Run workflow" }),
+  ).toBeDefined();
 });

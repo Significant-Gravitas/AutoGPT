@@ -1,13 +1,14 @@
 import {
-  buildSafeWorkspaceDownloadHeaders,
   isWorkspaceFileId,
   relayWorkspaceDownload,
   workspaceDownloadRefusal,
 } from "@/app/api/proxy/[...path]/route.helpers";
+import { authTokenUnavailableResponse } from "@/lib/auth/server/authTokenUnavailableResponse";
 import { getServerAuthToken } from "@/lib/auth/server/getServerAuthToken";
+import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
 import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 
 export const dynamic = "force-dynamic";
 
@@ -21,36 +22,31 @@ export async function GET(
   if (!isWorkspaceFileId(fileId)) {
     return workspaceDownloadRefusal("Not a file ID", 400);
   }
+  // Appended, so a backend served under a path keeps it.
   const backendUrl = new URL(
-    `/api/workspace/files/${encodeURIComponent(fileId)}/preview`,
-    environment.getAGPTServerBaseUrl(),
+    `${environment.getAGPTServerBaseUrl()}/api/workspace/files/${encodeURIComponent(fileId)}/preview`,
   );
   const { searchParams } = request.nextUrl;
   const width = searchParams.get("w");
   if (width) backendUrl.searchParams.set("w", width);
 
   const headers = new Headers();
-  const token = await getServerAuthToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
   const organizationId = searchParams.get("organizationId");
   const teamId = searchParams.get("teamId");
-  if (organizationId) headers.set(ORG_HEADER_NAME, organizationId);
-  if (teamId !== null) headers.set(TEAM_HEADER_NAME, teamId);
 
-  const response = await fetch(backendUrl, { headers });
-  if (!response.ok) return await relayWorkspaceDownload(response);
-  const body = await response.arrayBuffer();
-  const relayed = buildSafeWorkspaceDownloadHeaders(
-    response.headers.get("Content-Type"),
-    response.headers.get("Content-Disposition"),
-    body.byteLength,
-  );
-  return new NextResponse(body, {
-    headers: {
-      ...relayed,
-      // The backend lets the person's own browser keep a thumbnail.
-      "Cache-Control":
-        response.headers.get("Cache-Control") ?? relayed["Cache-Control"],
-    },
-  });
+  // Relayed as a download is, and like it never stored: the link doesn't name
+  // the account, so a stored one could show to whoever signs in next.
+  try {
+    if (organizationId) headers.set(ORG_HEADER_NAME, organizationId);
+    if (teamId) headers.set(TEAM_HEADER_NAME, teamId);
+    const token = await getServerAuthToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    return await relayWorkspaceDownload(await fetch(backendUrl, { headers }));
+  } catch (error) {
+    if (error instanceof AuthTokenUnavailableError) {
+      return authTokenUnavailableResponse(error);
+    }
+    console.error("Could not load a file preview:", error);
+    return workspaceDownloadRefusal("The preview couldn't be loaded", 502);
+  }
 }

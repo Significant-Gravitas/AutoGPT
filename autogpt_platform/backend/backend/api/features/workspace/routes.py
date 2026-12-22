@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
+from backend.api.org_rollout import require_personal_scope_without_collaboration
 from backend.copilot.db import ChatSessionSource, get_chat_session_sources
 from backend.copilot.tools.skills import invalidate_skills_index_for_path
 from backend.data import workspace as workspace_db
@@ -34,6 +35,7 @@ from backend.data.workspace import (
     count_workspace_files,
     get_or_create_workspace,
     get_workspace,
+    get_workspace_file_scopes,
     rename_workspace_file,
 )
 from backend.data.workspace_scope import (
@@ -307,6 +309,9 @@ async def download_file(
     Download a file by its ID.
 
     Returns the file content directly or redirects to a signed URL for GCS.
+    A file of the caller's that isn't in the request's workspace is served from
+    the one it's in, if they can use that one now: a workflow's output can link
+    a file from another, and the link carries only the file's ID.
     """
     workspace = await get_workspace(ctx.user_id)
     if workspace is None:
@@ -317,10 +322,38 @@ async def download_file(
         await _require_live_workspace(ctx, "view")
         file = await manager.get_file_info(file_id)
         if file is None:
+            file = await _own_file_elsewhere(ctx, workspace.id, file_id)
+        if file is None:
             raise fastapi.HTTPException(status_code=404, detail="File not found")
         return await create_file_download_response(file)
     except LiveResourceAccessRevoked as exc:
         raise fastapi.HTTPException(status_code=404, detail="File not found") from exc
+
+
+async def _own_file_elsewhere(
+    ctx: RequestContext, workspace_id: str, file_id: str
+) -> WorkspaceFile | None:
+    """The caller's own file *file_id* from another organization or team, as a
+    request naming that one would get it: the account may use the
+    organization, and is active in it and in the team."""
+    scopes = await get_workspace_file_scopes(ctx.user_id, [file_id])
+    organization_id, team_id = scopes.get(file_id, (None, None))
+    if organization_id is None:
+        return None
+    try:
+        await require_personal_scope_without_collaboration(
+            ctx.user_id, organization_id, team_id
+        )
+    except fastapi.HTTPException:
+        return None
+    # Refuses unless they are active in it, and in the team, as it reads.
+    return await WorkspaceManager(
+        ctx.user_id,
+        workspace_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        access="view",
+    ).get_file_info(file_id)
 
 
 @router.get(

@@ -510,6 +510,10 @@ def test_upload_strips_path_components(mocker):
 
 def test_download_file_not_found(mocker):
     mocker.patch(
+        "backend.api.features.workspace.routes.get_workspace_file_scopes",
+        new=mocker.AsyncMock(return_value={}),
+    )
+    mocker.patch(
         "backend.api.features.workspace.routes.get_workspace",
         return_value=_make_workspace(),
     )

@@ -47,7 +47,8 @@ async function moveIntoFolder(
       { file_ids: [fileId], folder_id: folderId },
       getTenantRequestInit(scope.organizationId, scope.teamId),
     );
-    return res.status === 200;
+    // The answer lists what moved, which leaves out a file replaced meanwhile.
+    return res.status === 200 && res.data.some((file) => file.id === fileId);
   } catch {
     return false;
   }

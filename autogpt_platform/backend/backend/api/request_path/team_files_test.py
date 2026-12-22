@@ -54,10 +54,12 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def files_kept_here(mocker, tmp_path: Path) -> None:
-    mocker.patch(
+    storage = LocalWorkspaceStorage(str(tmp_path))
+    for where in (
         "backend.util.workspace.get_workspace_storage",
-        return_value=LocalWorkspaceStorage(str(tmp_path)),
-    )
+        "backend.api.features.workspace.routes.get_workspace_storage",
+    ):
+        mocker.patch(where, return_value=storage)
     mocker.patch("backend.util.workspace.scan_content_safe", AsyncMock())
 
 
@@ -213,6 +215,85 @@ async def test_a_listed_team_file_links_to_its_chat_and_shows_outside_folders(
     ) == (chat.id, "Weekly brief", place.alpha)
 
 
+async def test_a_link_opens_ones_own_file_from_any_workspace_they_are_in(
+    api: httpx.AsyncClient, place: Place
+):
+    """A workflow's output links a file by its ID alone, so the app names the
+    workflow's workspace for a file that may have come from another."""
+    member = place.member
+    asking = {
+        "personal": member.headers(),
+        "home": place.at_home(member),
+        "alpha": place.in_team(member, place.alpha),
+    }
+    kept_in = {
+        there: (await _upload(api, headers, f"{there}.txt")).json()["file_id"]
+        for there, headers in asking.items()
+    }
+
+    opened = {
+        (here, there): (await _open(api, file_id, headers)).status_code
+        for here, headers in asking.items()
+        for there, file_id in kept_in.items()
+    }
+
+    assert opened == {(here, there): 200 for here in asking for there in kept_in}
+
+
+async def test_a_link_opens_no_file_they_could_not_open_where_it_is(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    place: Place,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    member, owner = place.member, place.owner
+    outsider = await accounts.personal()
+    alpha, home, personal = [
+        (await _upload(api, headers, name)).json()["file_id"]
+        for name, headers in (
+            ("alpha.txt", place.in_team(member, place.alpha)),
+            ("home.txt", place.at_home(member)),
+            ("personal.txt", member.headers()),
+        )
+    ]
+
+    # Files are private: neither the organization's owner, in the same team,
+    # nor an outsider opens the member's.
+    for file_id in (alpha, home, personal):
+        for headers in (
+            place.in_team(owner, place.alpha),
+            place.at_home(owner),
+            owner.headers(),
+            outsider.headers(),
+        ):
+            assert (await _open(api, file_id, headers)).status_code == 404
+
+    # With organizations off for the account, only its personal files.
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
+    assert [
+        (await _open(api, file_id, member.headers())).status_code
+        for file_id in (alpha, home, personal)
+    ] == [404, 404, 200]
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+
+    # Out of the team, its files no longer open; out of the organization, none
+    # of its do.
+    await _leave(member, place.alpha)
+    assert (await _open(api, alpha, member.headers())).status_code == 404
+    assert (await _open(api, home, member.headers())).status_code == 200
+    await prisma.orgmember.update_many(
+        where={"orgId": place.org_id, "userId": member.user_id},
+        data={"status": "SUSPENDED"},
+    )
+    assert (await _open(api, home, member.headers())).status_code == 404
+
+
+async def _open(
+    api: httpx.AsyncClient, file_id: str, headers: dict[str, str]
+) -> httpx.Response:
+    return await api.get(f"/api/workspace/files/{file_id}/download", headers=headers)
+
+
 async def _join(person: Account, team_id: str) -> None:
     await prisma.teammember.create(
         data={"teamId": team_id, "userId": person.user_id, "status": "ACTIVE"}
@@ -226,10 +307,12 @@ async def _leave(person: Account, team_id: str) -> None:
     )
 
 
-async def _upload(api: httpx.AsyncClient, headers: dict[str, str]) -> httpx.Response:
+async def _upload(
+    api: httpx.AsyncClient, headers: dict[str, str], name: str = "note.txt"
+) -> httpx.Response:
     return await api.post(
         "/api/workspace/files/upload",
-        files={"file": ("note.txt", b"hello", "text/plain")},
+        files={"file": (name, b"hello", "text/plain")},
         headers=headers,
     )
 

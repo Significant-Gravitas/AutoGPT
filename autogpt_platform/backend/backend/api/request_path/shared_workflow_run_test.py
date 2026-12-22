@@ -4,9 +4,9 @@ reads what the team was given (``/grants/received``), opens the workflow there
 and runs it.
 
 "Can run" runs it, in the team it was shared with and as the person running
-it; "Can view" only opens it. Neither copies it: a share gives the workflow to
-look at or to run, not to take. Someone in another organization, or outside
-the team, gets "not found", and so does everyone once the share is revoked.
+it; "Can view" only opens it. The route behind Duplicate refuses both. Someone
+in another organization, or outside the team, gets "not found", and so does
+everyone once the share is revoked.
 """
 
 from collections.abc import AsyncIterator
@@ -177,7 +177,7 @@ async def test_can_view_opens_it_and_does_not_run_it(
 
 
 @pytest.mark.parametrize("capability", ["VIEW", "EXECUTE"])
-async def test_a_share_does_not_let_anyone_copy_it(
+async def test_a_share_does_not_open_the_duplicate_route(
     api: httpx.AsyncClient, shared: Shared, capability: str
 ):
     await _share(api, shared, capability)

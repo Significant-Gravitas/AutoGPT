@@ -3,11 +3,11 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/auth/server/getServerAuthToken", () => ({
-  getServerAuthToken: vi.fn(async () => "test-token"),
+  getServerAuthToken: async () => "test-token",
 }));
 
 vi.mock("@/services/environment", () => ({
-  environment: { getAGPTServerBaseUrl: () => "https://backend.test" },
+  environment: { getAGPTServerBaseUrl: () => "https://backend.test/_agpt" },
 }));
 
 import { GET } from "../route";
@@ -29,6 +29,7 @@ describe("workspace file preview route", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -47,11 +48,13 @@ describe("workspace file preview route", () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("webp");
     expect(res.headers.get("content-type")).toBe("image/webp");
-    expect(res.headers.get("cache-control")).toBe("private, max-age=86400");
+    // The backend lets a browser keep it for a day, but this link doesn't say
+    // whose it is.
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
     const [url, init] = vi.mocked(fetch).mock.calls[0];
     expect(String(url)).toBe(
-      `https://backend.test/api/workspace/files/${FILE_ID}/preview?w=96`,
+      `https://backend.test/_agpt/api/workspace/files/${FILE_ID}/preview?w=96`,
     );
     const sent = new Headers(init?.headers);
     expect(sent.get("authorization")).toBe("Bearer test-token");
@@ -68,6 +71,28 @@ describe("workspace file preview route", () => {
 
     expect(res.status).toBe(404);
     expect(res.headers.get("cache-control")).toBe("private, no-store");
+  });
+
+  it("sends no team header for a file kept outside any team", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("webp"));
+
+    await preview("?w=96&organizationId=org-1&teamId=");
+
+    const sent = new Headers(vi.mocked(fetch).mock.calls[0][1]?.headers);
+    expect(sent.get("x-org-id")).toBe("org-1");
+    expect(sent.has("x-team-id")).toBe(false);
+  });
+
+  it("answers a backend it can't reach with a refusal", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("fetch failed"));
+
+    const res = await preview("?w=96");
+
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({
+      detail: "The preview couldn't be loaded",
+    });
   });
 
   it("refuses anything that isn't a file ID", async () => {

@@ -32,7 +32,10 @@ describe("uploadFiles", () => {
       mime_type: file.type,
       size_bytes: file.size,
     }));
-    bulkMoveMock.mockResolvedValue({ status: 200, data: [] });
+    bulkMoveMock.mockImplementation(async ({ file_ids }) => ({
+      status: 200,
+      data: file_ids.map((id: string) => ({ id })),
+    }));
   });
 
   test("uploads to the root without moving when no folder is selected", async () => {
@@ -63,6 +66,14 @@ describe("uploadFiles", () => {
 
   test("keeps a file counted as uploaded when the move fails", async () => {
     bulkMoveMock.mockResolvedValueOnce({ status: 422, data: {} });
+
+    const outcome = await uploadFiles([makeFile("a.txt")], "fld-1", TEAM_SCOPE);
+
+    expect(outcome).toEqual({ uploaded: 1, leftAtRoot: ["a.txt"], failed: [] });
+  });
+
+  test("says a file is at the root when the folder didn't take it", async () => {
+    bulkMoveMock.mockResolvedValueOnce({ status: 200, data: [] });
 
     const outcome = await uploadFiles([makeFile("a.txt")], "fld-1", TEAM_SCOPE);
 

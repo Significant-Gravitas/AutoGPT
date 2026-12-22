@@ -172,7 +172,7 @@ it("shows the files a block saved as images", () => {
       .getAllByRole("img", { name: "Image" })
       .map((image) => image.getAttribute("src")),
   ).toEqual([
-    "/api/workspace/files/file-1/download?organizationId=org-1&teamId=",
-    "/api/workspace/files/file-2/download?organizationId=org-1&teamId=",
+    "/api/workspace/files/file-1/download?organizationId=org-1",
+    "/api/workspace/files/file-2/download?organizationId=org-1",
   ]);
 });
