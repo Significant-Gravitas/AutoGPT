@@ -63,13 +63,13 @@ export function useCreateOrgDialog({ onClose }: Args) {
     }
     const org = response.data as OrgResponse;
     setOrgs([...useOrgTeamStore.getState().orgs, normalizeOrg(org)]);
-    await openOrganization(org.id);
+    handleClose();
+    const isOpen = await openOrganization(org.id);
     toast({
       title: `Organization "${org.name}" created`,
-      description: "You're working in it now.",
+      description: isOpen ? "You're working in it now." : undefined,
       variant: "success",
     });
-    handleClose();
   }
 
   function handleClose() {

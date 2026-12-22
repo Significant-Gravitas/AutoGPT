@@ -295,8 +295,10 @@ interface OpenWorkspace {
 
 /**
  * Whether requests for the active organization may go out: as soon as it is
- * open, without waiting for its teams. A remembered team waits for them, since
- * the person may have left it. What lists or picks teams waits for `isLoaded`.
+ * open, without waiting for its teams. It opens at its home, with no team
+ * active: the saved team is never read back. One made active before the teams
+ * load waits for them, in case the person isn't in it. What lists or picks
+ * teams waits for `isLoaded`.
  */
 export function isWorkspaceOpen(state: OpenWorkspace): boolean {
   return state.isLoaded || (state.isOrgOpen && state.activeTeamID === null);

@@ -27,12 +27,18 @@ export function useMemberTeams({ enabled }: Args) {
     const store = useOrgTeamStore.getState();
     store.setTeams([]);
     store.setLoaded(false);
+    const askedAt = Date.now();
 
     void fetchTeams(activeOrgID).then((teams) => {
       if (cancelled) return;
-      if (teams.ok) {
-        shareTeamList(activeOrgID, teams.value);
-        syncMemberTeams(activeOrgID, teams.value);
+      // Teams in the store by now came from a screen that changed them since
+      // (joined one, say): that list is newer than this answer.
+      const hasNewerTeams = useOrgTeamStore.getState().teams.length > 0;
+      if (teams.ok && !hasNewerTeams) {
+        syncMemberTeams(
+          activeOrgID,
+          shareTeamList(activeOrgID, teams.value, askedAt),
+        );
       }
       useOrgTeamStore.getState().setLoaded(true);
     });

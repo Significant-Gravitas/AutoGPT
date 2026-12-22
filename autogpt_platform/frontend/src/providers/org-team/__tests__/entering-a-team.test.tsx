@@ -1,3 +1,4 @@
+import { getGetV2ListWorkspacesQueryOptions } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { Providers } from "@/app/providers";
 import { useTeamPlacesNav } from "@/components/layout/AppSidebar/components/TeamPlacesNav/useTeamPlacesNav";
 import { AccountMenuOrgList } from "@/components/layout/Navbar/components/AccountMenu/components/AccountMenuOrgList";
@@ -6,6 +7,7 @@ import { useLibraryAgents } from "@/hooks/useLibraryAgents/useLibraryAgents";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { server } from "@/mocks/mock-server";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEnterJoinedOrganization } from "@/services/org-team/useEnterJoinedOrganization";
 import { Key, storage } from "@/services/storage/local-storage";
@@ -74,6 +76,8 @@ const TEAM = {
   member_count: 4,
 };
 
+const OTHER_TEAM = { ...TEAM, id: "globex", name: "Globex", slug: "globex" };
+
 // Past the time the app gives the flag service to answer (5 s).
 const LATE_MS = 6_000;
 const FLAGS_TAKE_MS = 2_700;
@@ -81,6 +85,7 @@ const FLAGS_TAKE_MS = 2_700;
 interface Sent {
   path: string;
   org: string | null;
+  team: string | null;
 }
 
 let sent: Sent[] = [];
@@ -93,6 +98,7 @@ function record({ request }: { request: Request }) {
   sent.push({
     path: new URL(request.url).pathname.replace("/api/proxy", ""),
     org: request.headers.get("X-Org-Id"),
+    team: request.headers.get("X-Team-Id"),
   });
 }
 
@@ -119,6 +125,13 @@ function generalOf(orgID: string) {
   };
 }
 
+const DESIGN = {
+  ...generalOf(TEAM.id),
+  id: `${TEAM.id}-design`,
+  name: "Design",
+  is_default: false,
+};
+
 function App() {
   const { agents } = useLibraryAgents();
   const { teamCount } = useTeamPlacesNav();
@@ -134,6 +147,9 @@ function App() {
       <span data-testid="team-count">{teamCount}</span>
       <button onClick={() => void enterJoinedOrganization(TEAM.id)}>
         Accept the invitation
+      </button>
+      <button onClick={() => void enterJoinedOrganization(OTHER_TEAM.id)}>
+        Accept the other invitation
       </button>
       <Toaster />
     </>
@@ -333,13 +349,48 @@ describe("joining a team", () => {
   });
 });
 
-describe("creating a team", () => {
-  it("enters it, says so, and lists it in the menu without a reload", async () => {
-    orgs = [PERSONAL];
-    await openApp();
-    await pass(LATE_MS);
-    flagsTakeMs = FLAGS_TAKE_MS;
+describe("an open still waiting for the flags", () => {
+  let opened: (string | null)[];
+  let stopWatching: () => void;
 
+  beforeEach(async () => {
+    orgs = [PERSONAL];
+    flags = { flags: { SHOW_ORG_SETTINGS: false }, configured: true };
+    await openApp();
+    opened = [];
+    stopWatching = useOrgTeamStore.subscribe(({ activeOrgID }) => {
+      if (activeOrgID !== opened.at(-1)) opened.push(activeOrgID);
+    });
+    orgs = [PERSONAL, TEAM, OTHER_TEAM];
+    flags = { flags: { SHOW_ORG_SETTINGS: true }, configured: true };
+    flagsTakeMs = FLAGS_TAKE_MS;
+    fireEvent.click(screen.getByText("Accept the invitation"));
+    await pass(1_000);
+  });
+
+  afterEach(() => {
+    stopWatching();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("is dropped when the person goes to another page", async () => {
+    window.history.pushState({}, "", "/marketplace");
+    await pass(LATE_MS);
+
+    expect(opened).not.toContain(TEAM.id);
+  });
+
+  it("gives way to another organization picked meanwhile", async () => {
+    fireEvent.click(screen.getByText("Accept the other invitation"));
+    await pass(LATE_MS);
+
+    expect(opened).not.toContain(TEAM.id);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(OTHER_TEAM.id);
+  });
+});
+
+describe("creating a team", () => {
+  async function createTeam() {
     await until(() =>
       expect(screen.getByTestId("create-organization-button")).toBeDefined(),
     );
@@ -351,6 +402,32 @@ describe("creating a team", () => {
     fireEvent.click(
       dialog.getByRole("button", { name: "Create organization" }),
     );
+  }
+
+  it("only confirms the creation when the organization closes again", async () => {
+    orgs = [PERSONAL];
+    await openApp();
+    flags = { flags: { SHOW_ORG_SETTINGS: false }, configured: true };
+    flagsTakeMs = 1_000;
+
+    await createTeam();
+    await pass(LATE_MS);
+
+    await until(() =>
+      expect(screen.getByText('Organization "Acme" created')).toBeDefined(),
+    );
+    expect(screen.queryByText("You're working in it now.")).toBeNull();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
+  });
+
+  it("enters it, says so, and lists it in the menu without a reload", async () => {
+    orgs = [PERSONAL];
+    await openApp();
+    await pass(LATE_MS);
+    flagsTakeMs = FLAGS_TAKE_MS;
+
+    await createTeam();
+    await pass(FLAGS_TAKE_MS);
 
     await until(() =>
       expect(screen.getByText('Organization "Acme" created')).toBeDefined(),
@@ -397,9 +474,68 @@ describe("reloading inside a team", () => {
     );
     expect(sentTo(`/api/orgs/${TEAM.id}/workspaces`)).toHaveLength(1);
     expect(sentTo("/api/library/agents")).toEqual([
-      { path: "/api/library/agents", org: TEAM.id },
+      { path: "/api/library/agents", org: TEAM.id, team: null },
     ]);
   });
+
+  it("opens the organization's home, with no team active, though a team was saved", async () => {
+    storage.set(Key.ACTIVE_TEAM, `${TEAM.id}-design`);
+    await reload();
+
+    await until(() => expect(screen.getByText("Team report")).toBeDefined());
+    expect(useOrgTeamStore.getState().activeTeamID).toBeNull();
+    await pass(teamsTakeMs);
+    await until(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
+
+    // The early answer is what the page still shows: nothing asked in a team,
+    // and nothing asked again.
+    expect(useOrgTeamStore.getState().activeTeamID).toBeNull();
+    expect(sentTo("/api/library/agents")).toEqual([
+      { path: "/api/library/agents", org: TEAM.id, team: null },
+    ]);
+  });
+
+  it.each([
+    {
+      where: "Settings read again",
+      read: () =>
+        getQueryClient().fetchQuery(
+          getGetV2ListWorkspacesQueryOptions(TEAM.id),
+        ),
+    },
+    {
+      where: "a team page read after a join",
+      read: async () => syncMemberTeams(TEAM.id, [generalOf(TEAM.id), DESIGN]),
+    },
+  ])(
+    "keeps the newer list of teams $where while the first was loading",
+    async ({ read }) => {
+      let requests = 0;
+      server.use(
+        http.get("*/api/orgs/:orgID/workspaces", async () => {
+          requests += 1;
+          if (requests > 1)
+            return HttpResponse.json([generalOf(TEAM.id), DESIGN]);
+          await wait(teamsTakeMs);
+          return HttpResponse.json([generalOf(TEAM.id)]);
+        }),
+      );
+      await reload();
+      await until(() => expect(screen.getByText("Team report")).toBeDefined());
+
+      await act(read);
+      await pass(teamsTakeMs);
+      await until(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
+
+      await until(() =>
+        expect(screen.getByTestId("team-count").textContent).toBe("2"),
+      );
+      expect(useOrgTeamStore.getState().teams.map(({ id }) => id)).toEqual([
+        `${TEAM.id}-general`,
+        DESIGN.id,
+      ]);
+    },
+  );
 
   it("asks nothing in a saved team the person has left", async () => {
     orgs = [PERSONAL];

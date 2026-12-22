@@ -1,0 +1,25 @@
+import { useOrgTeamStore } from "./store";
+
+const OPEN_MAX_WAIT_MS = 10_000;
+
+/**
+ * Whether the active organization, `orgID`, loads: false as soon as another
+ * takes its place, or if it takes longer than OPEN_MAX_WAIT_MS.
+ */
+export function whenOrganizationOpens(orgID: string) {
+  return new Promise<boolean>((resolve) => {
+    function settle(isOpen: boolean) {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(isOpen);
+    }
+    function check() {
+      const { activeOrgID, isLoaded } = useOrgTeamStore.getState();
+      if (activeOrgID !== orgID) settle(false);
+      else if (isLoaded) settle(true);
+    }
+    const timer = setTimeout(() => settle(false), OPEN_MAX_WAIT_MS);
+    const unsubscribe = useOrgTeamStore.subscribe(check);
+    check();
+  });
+}
