@@ -48,7 +48,7 @@ from backend.data.db import prisma, transaction
 from backend.data.graph import Graph, Link, Node, create_graph, make_graph_model
 from backend.data.model import APIKeyCredentials
 from backend.data.user import get_or_create_user, mark_signup_reported
-from backend.util.clients import get_openai_client
+from backend.util.clients import get_embedding_client
 from backend.util.encryption import JSONCryptor
 from backend.util.json import SafeJson
 
@@ -1391,7 +1391,7 @@ class TestDataCreator:
 
     async def backfill_content_embeddings(self):
         """Drive embedding coverage to 100% so the CI cache dump carries it."""
-        if not get_openai_client():
+        if not get_embedding_client():
             print("⏭️  No embedding backend configured — skipping embedding backfill")
             return
 
@@ -1466,7 +1466,7 @@ async def main():
         else:
             # Bounds each embedding request. Not in the backfill itself: the admin route
             # runs that inside the server, whose cached client other callers share.
-            if client := get_openai_client():
+            if client := get_embedding_client():
                 client.timeout = EMBEDDING_REQUEST_TIMEOUT_SECONDS
             creator = TestDataCreator()
             await creator.create_all_test_data()
