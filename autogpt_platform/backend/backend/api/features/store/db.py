@@ -2654,9 +2654,16 @@ async def _approve_sub_agent(
 
     # A creator can submit a different graph revision under the same listing.
     # Do not append a hidden approval over a submission that arrived while
-    # waiting for the lock. An exact approval was already reused above.
+    # waiting for the lock. A hidden approval created by a different
+    # parent only advances the version counter. An exact approval was
+    # already reused above.
     if matching_versions or any(
-        v.id not in seen_versions for v in listing.Versions or []
+        v.id not in seen_versions
+        and (
+            v.isAvailable
+            or v.submissionStatus != prisma.enums.SubmissionStatus.APPROVED
+        )
+        for v in listing.Versions or []
     ):
         raise ConflictError(
             f"The submission for sub-workflow #{sub_graph.id} v{sub_graph.version} "

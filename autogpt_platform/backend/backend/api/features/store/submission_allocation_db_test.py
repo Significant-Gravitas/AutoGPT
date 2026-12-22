@@ -24,26 +24,37 @@ from backend.api.features.store.marketplace_db_test_helpers import (
 )
 from backend.data.db import transaction
 from backend.data.graph import Graph, create_graph
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.exceptions import ConflictError
 
 
-async def _overlap_submission(monkeypatch, owner, graph_id, second):
+async def _overlap_submission(monkeypatch, owner, graph_id, second, *, live=None):
     """Keep the creator's insert uncommitted until the other writer blocks."""
     actions = type(prisma.models.StoreListingVersion.prisma())
     create = actions.create
     inserted = asyncio.Event()
+    competing = asyncio.Event()
 
     async def hold_first_insert(client, **kwargs):
         version = await create(client, **kwargs)
         if not inserted.is_set():
             inserted.set()
             await wait_for_blocked_statement(client._client)
+            # An install waiting on the insert would also look like a blocked
+            # writer. It must finish before we release the first submission.
+            assert competing.is_set(), "The submission blocked a live install"
         return version
 
     monkeypatch.setattr(actions, "create", hold_first_insert)
     async with asyncio.timeout(15), asyncio.TaskGroup() as requests:
         first = requests.create_task(submit(owner, graph_id))
         await inserted.wait()
+        if live is not None:
+            async with transaction() as tx:
+                assert await is_store_listing_version_available_for_install(
+                    live, tx=tx, lock_rows=True
+                )
+        competing.set()
         other = requests.create_task(second())
     return first.result(), other.result()
 
@@ -57,6 +68,7 @@ async def test_concurrent_submissions_keep_only_the_newest_pending(
     owner = await seed_creator(tag, avatar_url="")
     graph_id = f"graph-{tag}"
     try:
+        live = None
         if listed:
             [live] = await seed_listing(graph_id, owner, [APPROVED])
         else:
@@ -64,16 +76,8 @@ async def test_concurrent_submissions_keep_only_the_newest_pending(
                 Graph(id=graph_id, name=graph_id, description="test"), owner
             )
 
-        async def submit_again():
-            if listed:
-                async with transaction() as tx:
-                    assert await is_store_listing_version_available_for_install(
-                        live, tx=tx, lock_rows=True
-                    )
-            return await submit(owner, graph_id)
-
         first, second = await _overlap_submission(
-            monkeypatch, owner, graph_id, submit_again
+            monkeypatch, owner, graph_id, lambda: submit(owner, graph_id), live=live
         )
         assert (first.listing_version, second.listing_version) == (
             (2, 3) if listed else (1, 2)
@@ -144,3 +148,50 @@ async def test_parent_review_keeps_the_concurrent_submission_pending(
         )
     finally:
         await clean_up(owner, [parent, child])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_parents_can_approve_different_hidden_revisions(server, monkeypatch):
+    tag = uuid4().hex[:12]
+    owner = await seed_creator(tag, avatar_url="")
+    child = f"shared-{tag}"
+    try:
+        for version in (1, 2):
+            await create_graph(
+                Graph(id=child, version=version, name=child, description="test"), owner
+            )
+        org, _ = await tenancy_for_new_row(owner, None)
+        lock = store_db._lock_submission_version
+        # Both parents see an unlisted dependency before either can insert.
+        ready = asyncio.Barrier(2)
+
+        async def together(tx, graph_id):
+            await ready.wait()
+            await lock(tx, graph_id)
+
+        monkeypatch.setattr(store_db, "_lock_submission_version", together)
+
+        async def review(version):
+            async with transaction() as tx:
+                graph = await tx.agentgraph.find_first_or_raise(
+                    where={"id": child, "version": version}
+                )
+                await store_db._approve_sub_agent(
+                    tx, graph, f"parent-{version}", 1, owner, org
+                )
+
+        async with asyncio.timeout(15), asyncio.TaskGroup() as reviews:
+            reviews.create_task(review(1))
+            reviews.create_task(review(2))
+
+        versions = await prisma.models.StoreListingVersion.prisma().find_many(
+            where={"agentGraphId": child}
+        )
+        assert len(versions) == 2
+        assert {v.version for v in versions} == {1, 2}
+        assert {v.agentGraphVersion for v in versions} == {1, 2}
+        assert all(
+            v.submissionStatus == APPROVED and not v.isAvailable for v in versions
+        )
+    finally:
+        await clean_up(owner, [child])
