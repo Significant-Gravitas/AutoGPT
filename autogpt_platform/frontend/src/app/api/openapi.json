@@ -23031,7 +23031,7 @@
       "get": {
         "tags": ["workspace"],
         "summary": "Download file by ID",
-        "description": "Download a file by its ID.\n\nReturns the file content directly or redirects to a signed URL for GCS.",
+        "description": "Download a file by its ID.\n\nReturns the file content directly or redirects to a signed URL for GCS.\nA file of the caller's that isn't in the request's workspace is served from\nthe one it's in, if they can use that one now: a workflow's output can link\na file from another, and the link carries only the file's ID.",
         "operationId": "getWorkspaceDownloadFileById",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
