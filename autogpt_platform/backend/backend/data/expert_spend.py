@@ -310,3 +310,45 @@ def _resets_key(counter_key: str) -> str:
     script can read and write them. It lives as long as the counter, longer
     than the window, so it can't expire while the window is current."""
     return f"{{{counter_key}}}:resets"
+
+
+# A model worker can die before it records the spend receipt. Store the
+# counter's reset count with each debit in Redis so recovery can refund it
+# exactly once, even if the refund races a paused worker or an owner reset.
+_MODEL_SPEND = """
+local resets = redis.call('GET', KEYS[2]) or '0'
+if tonumber(ARGV[1]) > 0 then
+    if not redis.call('SET', KEYS[3], resets, 'NX', 'EX', ARGV[2]) then return 0 end
+else
+    local charged = redis.call('GET', KEYS[3])
+    redis.call('SET', KEYS[3], 'returned', 'EX', ARGV[2])
+    if charged ~= resets or redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+end
+if tonumber(redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])) < 0 then
+    redis.call('SET', KEYS[1], '0')
+end
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+"""
+
+
+def current_spend_buckets(expert_id: str) -> list[str]:
+    now = spend_now()
+    return [spend_key(expert_id, window, now) for window in ALL_WINDOWS]
+
+
+async def meter_model_spend(buckets: list[str], amount: int, operation_id: str) -> None:
+    redis = await get_redis_async()
+    for window, key in zip(ALL_WINDOWS, buckets, strict=True):
+        await cast(
+            Any,
+            redis.eval(
+                _MODEL_SPEND,
+                3,
+                key,
+                _resets_key(key),
+                f"{{{key}}}:model:{operation_id}",
+                str(amount),
+                str(_KEY_TTL_SECONDS[window]),
+            ),
+        )

@@ -340,6 +340,12 @@ def reconcile_schedule_index():
     _scheduler_instance._reconcile_schedule_index()
 
 
+def settle_model_runs() -> None:
+    from backend.copilot.model_billing import settle_pending_runs
+
+    run_async(settle_pending_runs(), timeout=None)
+
+
 def deliver_background_subtasks() -> None:
     """Keep max_instances guarding the sweep until reconciliation finishes."""
     run_async(reconcile_background_subtasks(), timeout=None)
@@ -3408,6 +3414,17 @@ class Scheduler(AppService):
                 hours=24,
                 replace_existing=True,
                 max_instances=1,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            system_jobs.add_job(
+                settle_model_runs,
+                id="settle_model_runs",
+                trigger="interval",
+                seconds=30,
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
                 jobstore=Jobstores.EXECUTION.value,
             )
 

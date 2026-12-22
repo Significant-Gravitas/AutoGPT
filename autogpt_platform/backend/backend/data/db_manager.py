@@ -136,6 +136,7 @@ from backend.data.credit import (
     UsageTransactionMetadata,
     get_recent_daily_spend,
     get_user_credit_model,
+    model_refund_committed,
     reconcile_stripe_tier_for_user,
     sync_subscription_from_stripe,
 )
@@ -480,6 +481,7 @@ class DatabaseManager(AppService):
 
     # ============ Credits ============ #
     spend_credits = _(_spend_credits, name="spend_credits")
+    model_refund_committed = _(model_refund_committed)
     get_credits = _(_get_credits, name="get_credits")
     spend_org_credits = _(_spend_org_credits, name="spend_org_credits")
     get_org_credits = _(_get_org_credits, name="get_org_credits")
@@ -1304,6 +1306,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Credits ============ #
     spend_credits = d.spend_credits
+    model_refund_committed = d.model_refund_committed
     get_credits = d.get_credits
     spend_org_credits = d.spend_org_credits
     get_org_credits = d.get_org_credits

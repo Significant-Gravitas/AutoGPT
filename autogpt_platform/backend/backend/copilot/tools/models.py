@@ -72,6 +72,7 @@ class ResponseType(str, Enum):
     APPROVAL_REQUIRED = "approval_required"
 
     # Capability registry (find/describe/run_capability)
+    MODEL_RESULT = "model_result"
     CAPABILITY_LIST = "capability_list"
     CAPABILITY_DETAILS = "capability_details"
 

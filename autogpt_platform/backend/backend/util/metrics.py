@@ -133,6 +133,7 @@ _SENTRY_SENSITIVE_FIELDS = sorted(
         "profile_key",
         "proxy_password",
         "proxy_username",
+        "redact",  # safe_error_detail receives the provider's raw API key here.
         "smtp_password",
         "smtp_username",
     }

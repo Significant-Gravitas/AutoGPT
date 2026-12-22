@@ -72,6 +72,8 @@ JUDGED_READS: frozenset[str] = frozenset(
         "resume_capability",
         "run_agent",
         "run_capability",
+        "fal_models",
+        "replicate_models",
         "run_sub_session",
         "search_feature_requests",
         "view_agent_output",

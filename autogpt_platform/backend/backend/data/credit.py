@@ -21,7 +21,7 @@ from prisma.types import (
     CreditTransactionWhereInput,
     UserUpdateInput,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.api.features.admin.model import UserHistoryResponse
 from backend.data import subscription_activation, subscription_trial_stripe
@@ -152,6 +152,12 @@ POSTGRES_INT_MIN = -2147483648
 BillingCycle = Literal["monthly", "yearly"]
 
 
+def model_refund_key(
+    user_id: str, chat_session_id: str | None, node_exec_id: str
+) -> str:
+    return f"model-refund:{user_id}:{chat_session_id}:{node_exec_id}"
+
+
 class UsageTransactionMetadata(BaseModel):
     graph_exec_id: str | None = None
     graph_id: str | None = None
@@ -163,6 +169,9 @@ class UsageTransactionMetadata(BaseModel):
     block: str | None = None
     input: dict[str, Any] | None = None
     reason: str | None = None
+    reservation_action: Literal["reserve", "recover", "refund"] | None = Field(
+        default=None, exclude_if=lambda action: action is None
+    )
 
 
 class InvoiceListItem(BaseModel):
@@ -910,6 +919,54 @@ class UserCreditBase(ABC):
         raise ValueError(f"Transaction failed for user {user_id}, amount {amount}")
 
 
+async def model_refund_committed(
+    user_id: str, session_id: str, node_exec_id: str, amount: int
+) -> bool:
+    """Verify the exact wallet return before retiring a rejected dispatch."""
+    return amount > 0 and await _model_usage_exists(
+        user_id, model_refund_key(user_id, session_id, node_exec_id), amount
+    )
+
+
+async def _model_usage_exists(user_id: str, transaction_key: str, amount: int) -> bool:
+    return (
+        await CreditTransaction.prisma().find_first(
+            where={
+                "userId": user_id,
+                "transactionKey": transaction_key,
+                "amount": amount,
+                "type": CreditTransactionType.USAGE,
+                "isActive": True,
+            }
+        )
+        is not None
+    )
+
+
+async def _model_debit_committed(
+    user_id: str, transaction_key: str, cost: int, *, fence_missing: bool = False
+) -> bool:
+    if await _model_usage_exists(user_id, transaction_key, -cost):
+        return True
+    if fence_missing:
+        # Recovery may race a delayed debit. Claim the same unique key with
+        # an inactive zero row. A concurrent wallet update must win this key
+        # or roll back together with its ledger insert.
+        try:
+            await CreditTransaction.prisma().create(
+                data={
+                    "userId": user_id,
+                    "transactionKey": transaction_key,
+                    "type": CreditTransactionType.USAGE,
+                    "amount": 0,
+                    "isActive": False,
+                }
+            )
+        except UniqueViolationError:
+            return await _model_usage_exists(user_id, transaction_key, -cost)
+    return False
+
+
 class UserCredit(UserCreditBase):
     async def _send_refund_notification(
         self,
@@ -966,13 +1023,50 @@ class UserCredit(UserCreditBase):
         if cost == 0:
             return 0
 
-        balance, _ = await self._add_transaction(
-            user_id=user_id,
-            amount=-cost,
-            transaction_type=CreditTransactionType.USAGE,
-            metadata=SafeJson(metadata.model_dump()),
-            fail_insufficient_credits=fail_insufficient_credits,
-        )
+        transaction_key = None
+        action = metadata.reservation_action
+        if action is not None:
+            if (
+                not metadata.node_exec_id
+                or not metadata.chat_session_id
+                or (action == "reserve") != (cost > 0)
+            ):
+                raise ValueError("Invalid credit reservation")
+            refund_key = model_refund_key(
+                user_id, metadata.chat_session_id, metadata.node_exec_id
+            )
+            debit_key = f"reservation:{refund_key}"
+            if action == "recover" and not await _model_debit_committed(
+                user_id, debit_key, -cost, fence_missing=True
+            ):
+                balance, _ = await self._get_credits(user_id)
+                return balance
+            transaction_key = debit_key if action == "reserve" else refund_key
+        try:
+            balance, _ = await self._add_transaction(
+                user_id=user_id,
+                amount=-cost,
+                transaction_type=CreditTransactionType.USAGE,
+                metadata=SafeJson(metadata.model_dump()),
+                fail_insufficient_credits=fail_insufficient_credits,
+                transaction_key=transaction_key,
+            )
+        except (UniqueViolationError, InsufficientBalanceError) as exc:
+            if not transaction_key:
+                raise
+            if cost > 0:
+                # A retried debit can fail the balance guard before the
+                # unique constraint runs. Only the exact active debit counts.
+                if not await _model_debit_committed(user_id, transaction_key, cost):
+                    raise
+            elif isinstance(exc, InsufficientBalanceError):
+                raise
+            balance, _ = await self._get_credits(user_id)
+            return balance
+
+        # Model reservations and credit returns must never initiate a purchase.
+        if action is not None:
+            return balance
 
         # The debit is committed, so nothing after it may fail the call: the
         # database manager's client retries a failed spend, debiting it again.

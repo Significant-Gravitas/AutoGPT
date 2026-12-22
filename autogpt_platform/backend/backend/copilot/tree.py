@@ -747,6 +747,61 @@ async def meters_spend(user_id: str | None) -> bool:
     return await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False)
 
 
+async def model_spend_ledgers(user_id: str) -> dict[str, int]:
+    """Pin the ledger keys and idle lifetimes before a model reservation."""
+    envelope = get_current_envelope()
+    if envelope is None or not await meters_spend(user_id):
+        return {}
+    tree = await get_tree_ledger()
+    ledgers = {tree.key(envelope.tree_id): tree._ttl}
+    if envelope.spend_session_id:
+        chat = await get_chat_ledger()
+        ledgers[chat.key(chat_ledger_id(envelope.spend_session_id))] = chat._ttl
+    return ledgers
+
+
+# A reservation has one charge and at most one (possibly partial) return.
+# The marker expires with its ledger. A return racing ahead of the original
+# charge fences it, without subtracting from a replacement ledger.
+_METER_MODEL_SCRIPT = """
+if redis.call('HEXISTS', KEYS[1], 'ceiling') == 0 then return 0 end
+local prior = redis.call('HGET', KEYS[1], ARGV[1])
+local delta = tonumber(ARGV[2])
+if delta > 0 then
+    if prior then return 0 end
+    redis.call('HINCRBY', KEYS[1], 'spent', ARGV[2])
+    redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+    redis.call('EXPIRE', KEYS[1], ARGV[3])
+else
+    if prior and tonumber(prior) >= -delta then
+        redis.call('HINCRBY', KEYS[1], 'spent', ARGV[2])
+    end
+    redis.call('HSET', KEYS[1], ARGV[1], 0)
+end
+return 1
+"""
+
+
+async def meter_model_credits(
+    ledgers: dict[str, int], execution_id: str, amount: int
+) -> None:
+    if not ledgers or not amount:
+        return
+    redis = await get_redis_async()
+    for key, ttl in ledgers.items():
+        await cast(
+            Awaitable[int],
+            redis.eval(
+                _METER_MODEL_SCRIPT,
+                1,
+                key,
+                "model:" + execution_id,
+                amount * MICRODOLLARS_PER_CREDIT,
+                ttl,
+            ),
+        )
+
+
 async def charge_credits(user_id: str | None, credits: Callable[[], int]) -> None:
     """Charge block or workflow spend to the running turn's tree, beside the
     model tokens ``token_tracking`` charges there. ``credits`` is priced only

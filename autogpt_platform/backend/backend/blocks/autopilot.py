@@ -492,9 +492,6 @@ class AutoPilotBlock(Block):
         from backend.copilot.sdk.session_waiter import (
             run_copilot_turn_via_queue,  # avoid circular import
         )
-        from backend.copilot.tools.render_ui import (
-            without_render_ui,  # avoid circular import
-        )
 
         tokens = _check_recursion(max_recursion_depth)
         perm_token = None
@@ -518,7 +515,7 @@ class AutoPilotBlock(Block):
                 # The block outputs only the final text, so no turn it runs
                 # may put the answer in cards, a resumed session included.
                 # The ceiling nested runs inherit stays as the graph set it.
-                permissions=without_render_ui(effective_permissions),
+                permissions=_workflow_permissions(effective_permissions),
                 tool_call_id=_AUTOPILOT_TOOL_CALL_ID,
                 tool_name=_AUTOPILOT_TOOL_NAME,
                 # Never ride an in-flight turn: the prompt would execute under
@@ -891,6 +888,22 @@ _inherited_permissions: contextvars.ContextVar["CopilotPermissions | None"] = (
 )
 
 
+def _workflow_permissions(permissions: CopilotPermissions | None) -> CopilotPermissions:
+    """Apply workflow restrictions on every turn, including reused sessions."""
+    from backend.copilot.tools.render_ui import without_render_ui
+
+    base = without_render_ui(permissions)
+    catalog = {"fal_models", "replicate_models"}
+    if base.tools_exclude:
+        return base.model_copy(update={"tools": sorted(set(base.tools) | catalog)})
+    kept = [name for name in base.tools if name not in catalog]
+    if kept:
+        return base.model_copy(update={"tools": kept})
+    return base.model_copy(
+        update={"tools": sorted(all_known_tool_names()), "tools_exclude": True}
+    )
+
+
 async def _build_and_validate_permissions(
     input_data: "AutoPilotBlock.Input",
 ) -> "CopilotPermissions | str":
@@ -1006,7 +1019,6 @@ async def _enqueue_for_recovery(
             schedule_turn,
         )
         from backend.copilot.model import get_chat_session
-        from backend.copilot.tools.render_ui import without_render_ui
         from backend.copilot.tree import TreeRefusal
 
         session = await get_chat_session(session_id, user_id)
@@ -1033,7 +1045,7 @@ async def _enqueue_for_recovery(
                     llm_auth_provider=session.metadata.llm_auth_provider,
                     llm_credential_id=session.metadata.llm_credential_id,
                     # The same filter ``execute_copilot`` gave the first run.
-                    permissions=without_render_ui(permissions),
+                    permissions=_workflow_permissions(permissions),
                 ),
                 timeout=10,
             )

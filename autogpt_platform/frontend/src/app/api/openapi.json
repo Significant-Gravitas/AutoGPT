@@ -38922,6 +38922,7 @@
           "block_output",
           "review_required",
           "approval_required",
+          "model_result",
           "capability_list",
           "capability_details",
           "schedule_list",

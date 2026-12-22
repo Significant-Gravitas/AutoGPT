@@ -20,6 +20,9 @@ from fastapi import (
 from pydantic import BaseModel, Field, model_validator
 from starlette.status import HTTP_500_INTERNAL_SERVER_ERROR, HTTP_502_BAD_GATEWAY
 
+from backend.api.features.integrations.model_callbacks import (
+    router as model_callback_router,
+)
 from backend.api.features.library.db import set_preset_webhook, update_preset
 from backend.api.features.library.model import LibraryAgentPreset, split_trigger_inputs
 from backend.api.middleware.body_limit import MiB, request_body_limit
@@ -169,6 +172,7 @@ _INITIATE_COOLDOWN_SECONDS = 3
 _THROTTLE_TIMEOUT_SECONDS = 1.0
 settings = Settings()
 router = APIRouter()
+router.include_router(model_callback_router)
 router.include_router(codex_router, prefix="/codex")
 router.include_router(airtable_router, prefix="/airtable")
 

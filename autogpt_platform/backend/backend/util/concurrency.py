@@ -27,3 +27,14 @@ async def gather_bounded(
             *(bounded(aw) for aw in aws), return_exceptions=return_exceptions
         )
     )
+
+
+async def finish_despite_cancellation(work: "asyncio.Future[T]") -> T:
+    """Wait for shielded cleanup *work* however many times the caller is
+    cancelled meanwhile; the caller re-raises its own cancellation after."""
+    while True:
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            if work.done():
+                return work.result()

@@ -11,10 +11,10 @@ from backend.copilot.pending_messages import (
     PendingMessage,
     _buffer_key,
     _notify_channel,
-    finish_despite_cancellation,
 )
 from backend.data.redis_client import get_redis_async
 from backend.data.redis_list_recovery import prepend_json_items_by_id
+from backend.util.concurrency import finish_despite_cancellation
 
 logger = logging.getLogger(__name__)
 

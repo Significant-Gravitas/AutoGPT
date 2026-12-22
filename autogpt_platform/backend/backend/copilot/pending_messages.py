@@ -27,7 +27,7 @@ import json
 import logging
 import time
 import uuid
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -43,10 +43,9 @@ from backend.data.redis_helpers import (
     string_compare_and_set,
     take_list_and_hold,
 )
+from backend.util.concurrency import finish_despite_cancellation
 
 logger = logging.getLogger(__name__)
-
-T = TypeVar("T")
 
 # Per-session cap; typing faster than the copilot drains is already unusual.
 # Documented in docs/platform/rate-limits.md: update it with any change here.
@@ -214,17 +213,6 @@ async def claim_client_message(
             e,
         )
         return "claimed"
-
-
-async def finish_despite_cancellation(work: "asyncio.Future[T]") -> T:
-    """Wait for shielded cleanup *work* however many times the caller is
-    cancelled meanwhile; the caller re-raises its own cancellation after."""
-    while True:
-        try:
-            return await asyncio.shield(work)
-        except asyncio.CancelledError:
-            if work.done():
-                return work.result()
 
 
 async def accept_client_message(

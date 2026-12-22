@@ -206,6 +206,7 @@ async def store_media_file(
     *,
     return_format: MediaReturnFormat,
     organization_id: str | None = None,
+    output_key: str | None = None,
 ) -> MediaFileType:
     """
     Safely handle 'file' (a data URI, a URL, a workspace:// reference, or a local path
@@ -229,6 +230,7 @@ async def store_media_file(
     :param file:               Data URI, URL, workspace://, or local (relative) path.
     :param execution_context:  ExecutionContext with user_id, graph_exec_id, workspace_id.
     :param return_format:      What to return: "for_local_processing", "for_external_api", or "for_block_output".
+    :param output_key:         Stable SHA-256 of job and source for retryable workspace outputs.
     :return:                   The requested result based on return_format.
     """
     # Extract values from execution_context
@@ -252,6 +254,25 @@ async def store_media_file(
             execution_context.session_id,
             scope=await _expert_workspace_scope(execution_context),
         )
+    output_name = None
+    if output_key is not None:
+        if not workspace_manager or return_format != "for_block_output":
+            raise ValueError("A reusable output needs a workspace.")
+        if not re.fullmatch(r"[0-9a-f]{64}", output_key):
+            raise ValueError("Invalid workspace output key.")
+        if file.startswith("data:"):
+            suffix = mimetypes.guess_extension(file[5:128].split(";")[0]) or ""
+        else:
+            suffix = Path(urlparse(file).path).suffix
+        if not re.fullmatch(r"\.[a-zA-Z0-9]{1,12}", suffix):
+            suffix = ""
+        output_name = f"generation-{output_key[:20]}{suffix}"
+        existing = await workspace_manager.get_file_info_by_path(output_name)
+        if existing is not None:
+            if existing.metadata.get("output_key") != output_key:
+                raise ValueError("The workspace output path is already in use.")
+            return MediaFileType(f"workspace://{existing.id}#{existing.mime_type}")
+
     # Build base path
     base_path = Path(get_exec_file_path(graph_exec_id, ""))
     base_path.mkdir(parents=True, exist_ok=True)
@@ -490,12 +511,20 @@ async def store_media_file(
         content = target_path.read_bytes()
         filename = target_path.name
 
-        # Another run's output of the same name keeps its file: its links point there.
-        file_record = await workspace_manager.write_file(
-            content=content,
-            filename=filename,
-            rename_on_conflict=True,
-        )
+        if output_name is not None:
+            # A concurrent winner owns the unique path. A retry looks it up above.
+            file_record = await workspace_manager.write_file(
+                content=content,
+                filename=output_name,
+                mime_type=mimetypes.guess_type(filename)[0],
+                metadata={"output_key": output_key},
+            )
+        else:
+            file_record = await workspace_manager.write_file(
+                content=content,
+                filename=filename,
+                rename_on_conflict=True,
+            )
         return MediaFileType(f"workspace://{file_record.id}#{file_record.mime_type}")
 
     else:
