@@ -44,6 +44,7 @@ a team: their part goes first, as their removal would take it.
 """
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -93,8 +94,37 @@ from backend.data.user import find_orphaned_auth_identities, get_or_create_user
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer, erase_account_rows
 
+# Every account `_account` made in the running test, in order.
+_made: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+async def _erase_what_the_test_left():
+    """After each test, whether it passed or not, erase the rows of every
+    account it made that is still there, in the order made (an organization's
+    owner, made first, before its members). A test that fails partway would
+    otherwise leave what it seeded, such as a workflow in an organization
+    that is gone, and the read-only check's must-be-0 test
+    (check_before_tenancy_keys_db_test) would fail with it."""
+    _made.clear()
+    try:
+        yield
+    finally:
+        for user_id in _made:
+            if not await prisma.models.User.prisma().find_unique(where={"id": user_id}):
+                continue
+            try:
+                await erase_account_rows(user_id)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Cleaning up test account %s failed", user_id
+                )
+        _made.clear()
+
+
 async def _account() -> str:
     user_id = str(uuid.uuid4())
+    _made.append(user_id)
     email = f"deletion-{user_id[:8]}@example.com"
     # Provisions the marketplace Profile and the personal org, as sign-up does.
     await get_or_create_user({"sub": user_id, "email": email})
