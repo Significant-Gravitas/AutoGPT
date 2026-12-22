@@ -1719,6 +1719,7 @@ def test_label_url_keeps_an_owner_named_pull():
         "https://github.com/owner/repo",
         "https://github.com/owner/repo/issues",
         "https://github.com/owner/repo/issues/7x",
+        "https://github.com/owner/repo/tree/main/issues/7",
     ],
 )
 def test_label_url_rejects_other_urls(issue_url):
@@ -1726,7 +1727,7 @@ def test_label_url_rejects_other_urls(issue_url):
         issues._issue_labels_url(issue_url)
 
 
-@pytest.mark.parametrize("label", [".", ".."])
+@pytest.mark.parametrize("label", ["", ".", ".."])
 def test_remove_label_rejects_dot_segments(label):
     sent = []
 
@@ -1738,3 +1739,12 @@ def test_remove_label_rejects_dot_segments(label):
 
     _, sent = _via_requests(call, [{}])
     assert sent == []
+
+
+@pytest.mark.parametrize(
+    "issue_url",
+    ["https://github.com/owner/repo/issues/7;x", "github.com/owner/repo/pull/7"],
+)
+def test_label_url_drops_params_and_accepts_a_missing_scheme(issue_url):
+    url = issues._issue_labels_url(issue_url)
+    assert url == "https://github.com/owner/repo/issues/7/labels"
