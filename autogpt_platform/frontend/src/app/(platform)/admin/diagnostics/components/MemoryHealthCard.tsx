@@ -28,10 +28,10 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
         data-testid="memory-health"
         className="rounded-lg bg-warning-surface p-4"
       >
-        <Text variant="body-sm" tone="yellow" weight="semibold">
+        <Text variant="body-sm" tone="warning" weight="semibold">
           Memory: could not be checked
         </Text>
-        <Text variant="body-sm" tone="yellow">
+        <Text variant="body-sm" tone="warning">
           The health check itself failed. Try Refresh.
         </Text>
       </div>
@@ -50,7 +50,7 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
     >
       <Text
         variant="body-sm"
-        tone={health.healthy ? "accent" : "error"}
+        tone={health.healthy ? "accent" : "error-strong"}
         weight="semibold"
       >
         {health.healthy ? "Memory: healthy" : "Memory: not working"}
@@ -63,10 +63,15 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
         <ul className="mt-1 space-y-1">
           {problems.map((check) => (
             <li key={check.name}>
-              <Text variant="body-sm" tone="error" as="span" weight="medium">
+              <Text
+                variant="body-sm"
+                tone="error-strong"
+                as="span"
+                weight="medium"
+              >
                 {check.name}:
               </Text>{" "}
-              <Text variant="body-sm" tone="error" as="span">
+              <Text variant="body-sm" tone="error-strong" as="span">
                 {check.message ?? "Not working."}
               </Text>
             </li>

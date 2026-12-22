@@ -25,8 +25,10 @@ shorter line the chat can show:
 
 import asyncio
 import logging
+import weakref
+from collections.abc import Awaitable, Callable
 from time import monotonic
-from typing import Literal
+from typing import Literal, TypeVar
 
 import openai
 
@@ -191,22 +193,62 @@ class ProbeResult:
 
 _probe_cache: ProbeResult | None = None
 _llm_probe_cache: ProbeResult | None = None
-_probe_lock: asyncio.Lock | None = None
-_llm_probe_lock: asyncio.Lock | None = None
+# Each copilot worker runs its own event loop. An asyncio.Lock binds to the
+# loop that first contends it, so a process-global lock raises RuntimeError
+# on the next worker. Keep one lock per running loop.
+_probe_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+_llm_probe_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+_T = TypeVar("_T")
+# Close is bounded even after the probe budget is spent, so a stuck client
+# cannot hold the diagnostics request open.
+_CLEANUP_TIMEOUT_SECONDS = 0.5
+
+
+def _loop_lock(
+    locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock],
+) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[loop] = lock
+    return lock
 
 
 def _embedder_lock() -> asyncio.Lock:
-    global _probe_lock
-    if _probe_lock is None:
-        _probe_lock = asyncio.Lock()
-    return _probe_lock
+    return _loop_lock(_probe_locks)
 
 
 def _llm_lock() -> asyncio.Lock:
-    global _llm_probe_lock
-    if _llm_probe_lock is None:
-        _llm_probe_lock = asyncio.Lock()
-    return _llm_probe_lock
+    return _loop_lock(_llm_probe_locks)
+
+
+def _remaining(deadline: float) -> float:
+    return deadline - monotonic()
+
+
+async def _await_before(awaitable: Awaitable[_T], deadline: float) -> _T:
+    timeout = _remaining(deadline)
+    if timeout <= 0:
+        if asyncio.iscoroutine(awaitable):
+            awaitable.close()
+        raise TimeoutError("memory health probe ran out of time")
+    return await asyncio.wait_for(awaitable, timeout=timeout)
+
+
+async def _close_before(
+    close: Callable[[], Awaitable[object]], deadline: float
+) -> None:
+    timeout = min(_CLEANUP_TIMEOUT_SECONDS, max(_remaining(deadline), 0.05))
+    try:
+        await asyncio.wait_for(close(), timeout=timeout)
+    except Exception:
+        logger.debug("Closing a memory health probe client failed")
 
 
 def _cached(cache: ProbeResult | None, now: float) -> ProbeResult | None:
@@ -258,19 +300,20 @@ async def _run_embedder_probe(now: float) -> ProbeResult:
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
     client: openai.AsyncOpenAI | None = None
+    deadline = monotonic() + _PROBE_TIMEOUT_SECONDS
     try:
         # Built inside the handler: a malformed base URL raises here.
         client = openai.AsyncOpenAI(
             api_key=graphiti_config.resolve_embedder_api_key() or "not-needed",
             base_url=graphiti_config.resolve_embedder_base_url(),
-            timeout=_PROBE_TIMEOUT_SECONDS,
+            timeout=max(_remaining(deadline), 0.001),
             max_retries=0,
         )
-        await asyncio.wait_for(
+        await _await_before(
             client.embeddings.create(
                 model=graphiti_config.embedder_model, input="memory health check"
             ),
-            timeout=_PROBE_TIMEOUT_SECONDS + 2,
+            deadline,
         )
         return ProbeResult("ok", None, now)
     except openai.AuthenticationError:
@@ -285,7 +328,7 @@ async def _run_embedder_probe(now: float) -> ProbeResult:
         )
     finally:
         if client is not None:
-            await client.close()
+            await _close_before(client.close, deadline)
 
 
 async def _run_llm_probe(now: float) -> ProbeResult:
@@ -293,20 +336,21 @@ async def _run_llm_probe(now: float) -> ProbeResult:
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
     client: openai.AsyncOpenAI | None = None
+    deadline = monotonic() + _PROBE_TIMEOUT_SECONDS
     try:
         client = openai.AsyncOpenAI(
             api_key=graphiti_config.resolve_llm_api_key() or "not-needed",
             base_url=graphiti_config.resolve_llm_base_url(),
-            timeout=_PROBE_TIMEOUT_SECONDS,
+            timeout=max(_remaining(deadline), 0.001),
             max_retries=0,
         )
-        await asyncio.wait_for(
+        await _await_before(
             client.chat.completions.create(
                 model=graphiti_config.llm_model,
                 messages=[{"role": "user", "content": "memory health check"}],
                 max_tokens=1,
             ),
-            timeout=_PROBE_TIMEOUT_SECONDS + 2,
+            deadline,
         )
         return ProbeResult("ok", None, now)
     except openai.AuthenticationError:
@@ -321,7 +365,7 @@ async def _run_llm_probe(now: float) -> ProbeResult:
         )
     finally:
         if client is not None:
-            await client.close()
+            await _close_before(client.close, deadline)
 
 
 async def probe_database() -> str | None:
@@ -330,11 +374,10 @@ async def probe_database() -> str | None:
     from .falkordb_connect import build_off_loop, new_falkordb_client
 
     client = None
+    deadline = monotonic() + _PROBE_TIMEOUT_SECONDS
     try:
-        client = await asyncio.wait_for(
-            build_off_loop(new_falkordb_client), timeout=_PROBE_TIMEOUT_SECONDS
-        )
-        await asyncio.wait_for(client.list_graphs(), timeout=_PROBE_TIMEOUT_SECONDS)
+        client = await _await_before(build_off_loop(new_falkordb_client), deadline)
+        await _await_before(client.list_graphs(), deadline)
         return None
     except Exception as exc:
         logger.warning("Memory database probe failed: %s", type(exc).__name__)
@@ -345,16 +388,13 @@ async def probe_database() -> str | None:
         )
     finally:
         if client is not None:
-            try:
-                await client.aclose()
-            except Exception:
-                logger.debug("Closing the probe's FalkorDB client failed")
+            await _close_before(client.aclose, deadline)
 
 
 def reset_for_tests() -> None:
-    global _probe_cache, _llm_probe_cache, _probe_lock, _llm_probe_lock
+    global _probe_cache, _llm_probe_cache
     _probe_cache = None
     _llm_probe_cache = None
-    _probe_lock = None
-    _llm_probe_lock = None
+    _probe_locks.clear()
+    _llm_probe_locks.clear()
     _last_logged.clear()

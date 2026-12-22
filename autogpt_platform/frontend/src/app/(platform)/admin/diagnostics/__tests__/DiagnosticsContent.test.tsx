@@ -384,6 +384,9 @@ describe("DiagnosticsContent", () => {
   it("names what is wrong when memory is not working", () => {
     renderContent({ memory: loaded(brokenMemory) });
     expect(screen.getByText("Memory: not working")).toBeDefined();
+    expect(screen.getByText("Memory: not working").className).toContain(
+      "text-error-foreground",
+    );
     expect(screen.getByText(/no API key for embeddings/)).toBeDefined();
     expect(screen.queryByText(/Memory database:/)).toBeNull();
   });
@@ -391,6 +394,9 @@ describe("DiagnosticsContent", () => {
   it("says so when the memory check itself fails, and keeps the page", () => {
     renderContent({ memory: queryResult({ isError: true }) });
     expect(screen.getByText("Memory: could not be checked")).toBeDefined();
+    expect(
+      screen.getByText("Memory: could not be checked").className,
+    ).toContain("text-warning-foreground");
     expect(screen.getByText("System Diagnostics")).toBeDefined();
   });
 

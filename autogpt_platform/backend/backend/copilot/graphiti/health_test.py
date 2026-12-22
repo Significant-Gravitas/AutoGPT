@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import threading
+from time import monotonic
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -381,3 +383,112 @@ class TestProbeDatabase:
         assert message is not None
         assert "FalkorDB" in message
         assert "refused" not in message
+
+    @pytest.mark.asyncio
+    async def test_construction_and_the_query_share_one_budget(self):
+        client = MagicMock()
+
+        async def slow_list():
+            await asyncio.sleep(0.08)
+            return []
+
+        client.list_graphs = AsyncMock(side_effect=slow_list)
+        client.aclose = AsyncMock()
+
+        async def slow_build(_factory):
+            await asyncio.sleep(0.08)
+            return client
+
+        with (
+            patch.object(health, "_PROBE_TIMEOUT_SECONDS", 0.1),
+            patch(
+                "backend.copilot.graphiti.falkordb_connect.build_off_loop",
+                slow_build,
+            ),
+        ):
+            started = monotonic()
+            message = await health.probe_database()
+            elapsed = monotonic() - started
+        assert message is not None
+        assert "TimeoutError" in message
+        # Two stages of 0.08s would finish if each restarted an 0.1s budget.
+        assert elapsed < 0.25
+        client.aclose.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_stuck_close_does_not_hold_the_probe(self):
+        client = MagicMock()
+        client.list_graphs = AsyncMock(return_value=[])
+
+        async def hang():
+            await asyncio.sleep(5)
+
+        client.aclose = hang
+        with (
+            patch.object(health, "_CLEANUP_TIMEOUT_SECONDS", 0.05),
+            patch(
+                "backend.copilot.graphiti.falkordb_connect.build_off_loop",
+                AsyncMock(return_value=client),
+            ),
+        ):
+            started = monotonic()
+            assert await health.probe_database() is None
+            elapsed = monotonic() - started
+        assert elapsed < 1
+
+
+class TestProbeBudget:
+    @pytest.mark.asyncio
+    async def test_the_embedder_request_uses_the_remaining_budget(self):
+        client = _openai_client(AsyncMock(return_value=object()))
+        factory = MagicMock(return_value=client)
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(health.openai, "AsyncOpenAI", factory),
+        ):
+            await health.probe_embedder()
+        timeout = factory.call_args.kwargs["timeout"]
+        assert 0 < timeout <= health._PROBE_TIMEOUT_SECONDS
+
+    @pytest.mark.asyncio
+    async def test_a_slow_embedder_request_stops_at_the_budget(self):
+        async def hang(**_kwargs):
+            await asyncio.sleep(2)
+            return object()
+
+        client = _openai_client(AsyncMock(side_effect=hang))
+        with (
+            patch.object(health, "_PROBE_TIMEOUT_SECONDS", 0.05),
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+        ):
+            started = monotonic()
+            result = await health.probe_embedder()
+            elapsed = monotonic() - started
+        assert result.status == "unreachable"
+        assert elapsed < 1
+        client.close.assert_awaited()
+
+
+class TestProbeLocks:
+    def test_contending_a_probe_lock_on_another_loop_does_not_raise(self):
+        errors: list[BaseException] = []
+
+        def worker():
+            async def contend():
+                async with health._embedder_lock():
+                    await asyncio.sleep(0)
+                async with health._llm_lock():
+                    await asyncio.sleep(0)
+
+            try:
+                asyncio.run(contend())
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert errors == []
