@@ -52,7 +52,7 @@ export function ResetExpertDialog({
     <Dialog
       variant="compact"
       controlled={{ isOpen: open, set: handleOpenChange }}
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       title={title}
     >
       <Dialog.Content>

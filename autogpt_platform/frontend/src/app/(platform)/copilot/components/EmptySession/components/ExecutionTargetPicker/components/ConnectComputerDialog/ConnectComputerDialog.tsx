@@ -33,7 +33,8 @@ export function ConnectComputerDialog({
       title={
         hasComputers ? "Connect Another Computer" : "Run Chats on a Computer"
       }
-      styling={{ maxWidth: "40rem", minWidth: "auto" }}
+      size="2xl"
+      styling={{ minWidth: "auto" }}
       controlled={{ isOpen, set: onOpenChange }}
     >
       <Dialog.Content>

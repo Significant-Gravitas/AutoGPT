@@ -40,7 +40,8 @@ export function ProviderLimitDialog({ failure, sessionId, onDismiss }: Props) {
   return (
     <Dialog
       title="You've hit this connection's limit"
-      styling={{ maxWidth: "30rem", minWidth: "auto" }}
+      size="md"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen: Boolean(failure),
         set: (open) => {

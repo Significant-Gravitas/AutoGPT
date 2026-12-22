@@ -20,7 +20,7 @@ export function RenameFileDialog({ file, isOpen, setIsOpen }: Props) {
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       title="Rename file"
     >
       <Dialog.Content>

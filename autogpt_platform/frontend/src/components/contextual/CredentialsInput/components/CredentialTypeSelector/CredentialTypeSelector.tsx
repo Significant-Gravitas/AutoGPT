@@ -66,7 +66,7 @@ export function CredentialTypeSelector({
         },
       }}
       onClose={onClose}
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
     >
       <Dialog.Content>
         <TabsLine defaultValue={defaultTab}>

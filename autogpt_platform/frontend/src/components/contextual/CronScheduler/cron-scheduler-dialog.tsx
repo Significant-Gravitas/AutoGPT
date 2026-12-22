@@ -93,11 +93,7 @@ export function CronSchedulerDialog(props: CronSchedulerDialogProps) {
   };
 
   return (
-    <Dialog
-      controlled={{ isOpen: open, set: setOpen }}
-      title={title}
-      styling={{ maxWidth: "600px" }}
-    >
+    <Dialog controlled={{ isOpen: open, set: setOpen }} title={title} size="xl">
       <Dialog.Content>
         <div className="flex flex-col gap-4">
           {props.mode === "with-name" && (

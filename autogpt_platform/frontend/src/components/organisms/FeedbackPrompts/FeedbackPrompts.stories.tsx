@@ -198,7 +198,7 @@ export const TopUpNotNow: Story = {
       <SkeletonBlocks />
       <Dialog
         title={TOP_UP_QUESTION}
-        styling={{ maxWidth: "28rem" }}
+        size="sm"
         controlled={{ isOpen: true, set: () => {} }}
       >
         <Dialog.Content>

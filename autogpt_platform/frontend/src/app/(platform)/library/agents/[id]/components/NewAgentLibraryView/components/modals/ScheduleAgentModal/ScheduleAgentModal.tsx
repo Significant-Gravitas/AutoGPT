@@ -82,7 +82,8 @@ export function ScheduleAgentModal({
     <Dialog
       title="Schedule Run"
       controlled={{ isOpen, set: handleClose }}
-      styling={{ maxWidth: "600px", maxHeight: "90vh" }}
+      size="xl"
+      styling={{ maxHeight: "90vh" }}
     >
       <Dialog.Content>
         <div className="flex h-full flex-col">

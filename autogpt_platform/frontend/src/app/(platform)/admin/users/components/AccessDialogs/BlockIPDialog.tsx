@@ -69,7 +69,7 @@ export function BlockIPDialog({ ip, ownIP, showTrigger }: Props) {
   return (
     <Dialog
       title={`Block ${address}?`}
-      styling={{ maxWidth: "480px" }}
+      size="md"
       controlled={{ isOpen, set: handleOpenChange }}
     >
       {showTrigger ? (

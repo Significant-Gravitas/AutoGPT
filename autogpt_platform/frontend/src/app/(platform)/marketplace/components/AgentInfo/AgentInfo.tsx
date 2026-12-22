@@ -298,12 +298,7 @@ export const AgentInfo = ({
                 Version
               </Text>
               {allVersions.length > 0 && (
-                <Dialog
-                  title="Changelog"
-                  styling={{
-                    maxWidth: "30rem",
-                  }}
-                >
+                <Dialog title="Changelog" size="md">
                   <Dialog.Trigger>
                     <Button
                       variant="ghost"

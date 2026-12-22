@@ -71,7 +71,7 @@ export function useRemoveTriggerAgent({
   const dialog = (
     <Dialog
       controlled={{ isOpen: showDialog, set: setShowDialog }}
-      styling={{ maxWidth: "32rem" }}
+      size="lg"
       title="Remove trigger"
     >
       <Dialog.Content>

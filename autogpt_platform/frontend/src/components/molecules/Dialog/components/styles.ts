@@ -16,6 +16,24 @@ export const modalStyles = {
   icon: "w-4 h-4 text-foreground-emphasis",
 };
 
+// The modal's width steps, as the max-width each replaces max-w-[60vw] with.
+// min-w-[40vw] still applies, and the drawer below lg is always full width.
+export const modalSizes = {
+  sm: "max-w-md",
+  md: "max-w-[30rem]",
+  lg: "max-w-lg",
+  xl: "max-w-[37.5rem]",
+  "2xl": "max-w-[40rem]",
+} as const;
+
+export const modalSizeRem = {
+  sm: 28,
+  md: 30,
+  lg: 32,
+  xl: 37.5,
+  "2xl": 40,
+} satisfies Record<keyof typeof modalSizes, number>;
+
 // Compact variant: dense neutral dialog for in-app forms — smaller radius,
 // tighter padding, sans title.
 export const compactStyles = {

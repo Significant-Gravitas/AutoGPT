@@ -45,7 +45,8 @@ export function CronSchedulerDialog({
     <Dialog
       controlled={{ isOpen: open, set: setOpen }}
       title={title}
-      styling={{ maxWidth: "600px", minWidth: "600px" }}
+      size="xl"
+      styling={{ minWidth: "600px" }}
     >
       <Dialog.Content>
         <div className="flex flex-col gap-4">

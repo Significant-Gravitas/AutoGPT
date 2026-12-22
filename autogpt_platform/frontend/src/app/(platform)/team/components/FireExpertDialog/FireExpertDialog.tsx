@@ -51,7 +51,7 @@ export function FireExpertDialog({
     <Dialog
       variant="compact"
       controlled={{ isOpen: open, set: handleOpenChange }}
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       title={`Fire ${expertName}?`}
     >
       <Dialog.Content>

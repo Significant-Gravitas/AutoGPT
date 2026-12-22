@@ -125,7 +125,7 @@ export function ExportCreditTransactionsButton() {
   return (
     <Dialog
       title="Export credit transactions"
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       controlled={{ isOpen: open, set: setOpen }}
     >
       <Dialog.Trigger>

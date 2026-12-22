@@ -19,7 +19,7 @@ export function UnbanDialog({ user }: Props) {
   return (
     <Dialog
       title={`Unban ${getDisplayName(user)}?`}
-      styling={{ maxWidth: "480px" }}
+      size="md"
       controlled={{ isOpen, set: setIsOpen }}
     >
       <Dialog.Trigger>
