@@ -92,11 +92,11 @@ async def _apply(user_id: str) -> tuple[bool, AppliedSetup | None]:
     return await _apply_once(user_id)
 
 
-async def _free_slug(name: str) -> str:
+async def _free_slug(tx: Prisma, name: str) -> str:
     # A name with no Latin letter or digit leaves nothing for a slug.
     if re.search("[a-z0-9]", name.lower()) is None:
         name = "team"
-    return await _resolve_unique_slug(_sanitize_slug(name))
+    return await _resolve_unique_slug(_sanitize_slug(name), client=tx)
 
 
 async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
@@ -117,7 +117,7 @@ async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
             org_id = theirs.id
         elif setup.organizationName is not None:
             await check_membership_count(tx, user_id)
-            slug = await _free_slug(setup.organizationName)
+            slug = await _free_slug(tx, setup.organizationName)
             org = await write_team_org(tx, setup.organizationName, slug, user_id)
             org_id = org.id
         else:
