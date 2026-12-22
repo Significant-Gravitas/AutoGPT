@@ -285,6 +285,7 @@ describe("rendering a turn log", () => {
       steps: null,
       checkpoint_saved: true,
       started: true,
+      expert_id: null,
     };
     const log = fold([
       { type: "text-start", id: "a" },
