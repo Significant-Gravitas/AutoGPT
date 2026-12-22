@@ -9889,6 +9889,35 @@
       }
     },
     "/api/experts/{expert_id}/idle-instruction": {
+      "delete": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Delete Expert Idle Instruction",
+        "operationId": "delete_expert_idle_instruction",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or idle instruction not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
       "get": {
         "tags": ["v2", "experts", "experts", "private"],
         "summary": "Get Expert Idle Instruction",
@@ -9918,6 +9947,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
           "404": { "description": "Expert or idle instruction not found" },
           "422": {
             "description": "Validation Error",
@@ -9926,16 +9958,13 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           }
         }
       },
       "put": {
         "tags": ["v2", "experts", "experts", "private"],
         "summary": "Set Expert Idle Instruction",
-        "description": "Set or replace the expert's idle instruction.",
+        "description": "Set or replace the expert's idle instruction. The plan of the\norganization the expert was hired into decides, whichever one the request\nnames.",
         "operationId": "set_expert_idle_instruction",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -9963,38 +9992,15 @@
               }
             }
           },
-          "404": { "description": "Expert or idle instruction not found" },
           "400": {
             "description": "The workflow is not installed on this expert"
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            }
-          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
-          }
-        }
-      },
-      "delete": {
-        "tags": ["v2", "experts", "experts", "private"],
-        "summary": "Delete Expert Idle Instruction",
-        "operationId": "delete_expert_idle_instruction",
-        "security": [{ "HTTPBearerJWT": [] }],
-        "parameters": [
-          {
-            "name": "expert_id",
-            "in": "path",
-            "required": true,
-            "schema": { "type": "string", "title": "Expert Id" }
-          }
-        ],
-        "responses": {
-          "204": { "description": "Successful Response" },
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
+          },
           "404": { "description": "Expert or idle instruction not found" },
           "422": {
             "description": "Validation Error",
@@ -10003,9 +10009,6 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           }
         }
       }
@@ -10034,6 +10037,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
           "404": { "description": "Expert or idle instruction not found" },
           "422": {
             "description": "Validation Error",
@@ -10042,9 +10048,6 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           }
         }
       }
@@ -10053,7 +10056,7 @@
       "post": {
         "tags": ["v2", "experts", "experts", "private"],
         "summary": "Resume Expert Idle Instruction",
-        "description": "Let a paused idle instruction run again.",
+        "description": "Let a paused idle instruction run again. The plan of the organization\nthe expert was hired into decides, whichever one the request names.",
         "operationId": "resume_expert_idle_instruction",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -10073,6 +10076,12 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
+          },
           "404": { "description": "Expert or idle instruction not found" },
           "422": {
             "description": "Validation Error",
@@ -10081,9 +10090,6 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
-          },
-          "401": {
-            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           }
         }
       }

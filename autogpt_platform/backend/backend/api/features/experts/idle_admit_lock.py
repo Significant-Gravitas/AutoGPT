@@ -11,6 +11,9 @@ import logging
 from asyncio import sleep
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from datetime import datetime
 from time import monotonic
 from uuid import uuid4
 
@@ -22,11 +25,43 @@ logger = logging.getLogger(__name__)
 _LOCK_PREFIX = "copilot:expert-admit:"
 _LOCK_TTL_SECONDS = 30
 _WAIT_SECONDS = 5.0
+# An owner turn waits up to the lock TTL, then refuses rather than admitting
+# without the lock. The idle path keeps the shorter wait and skips the run.
+OWNER_WAIT_SECONDS = float(_LOCK_TTL_SECONDS)
 _POLL_SECONDS = 0.05
 
 
+@dataclass(frozen=True)
+class IdleDueSnapshot:
+    """The due row an idle admit is about to start, for the locked recheck."""
+
+    instruction_id: str
+    user_id: str
+    expert_id: str
+    observed_last_run_at: datetime | None
+
+
+_idle_due_snapshot: ContextVar[IdleDueSnapshot | None] = ContextVar(
+    "idle_due_snapshot", default=None
+)
+
+
+def set_idle_due_snapshot(snapshot: IdleDueSnapshot) -> Token:
+    return _idle_due_snapshot.set(snapshot)
+
+
+def reset_idle_due_snapshot(token: Token) -> None:
+    _idle_due_snapshot.reset(token)
+
+
+def current_idle_due_snapshot() -> IdleDueSnapshot | None:
+    return _idle_due_snapshot.get()
+
+
 @asynccontextmanager
-async def expert_admission_lock(user_id: str, expert_id: str) -> AsyncIterator[bool]:
+async def expert_admission_lock(
+    user_id: str, expert_id: str, *, wait_seconds: float | None = None
+) -> AsyncIterator[bool]:
     """Hold the expert admission lock. Yields False when it could not be taken."""
     lock = AsyncClusterLock(
         redis=await get_redis_async(),
@@ -34,7 +69,7 @@ async def expert_admission_lock(user_id: str, expert_id: str) -> AsyncIterator[b
         owner_id=uuid4().hex,
         timeout=_LOCK_TTL_SECONDS,
     )
-    deadline = monotonic() + _WAIT_SECONDS
+    deadline = monotonic() + (_WAIT_SECONDS if wait_seconds is None else wait_seconds)
     held = False
     try:
         while True:

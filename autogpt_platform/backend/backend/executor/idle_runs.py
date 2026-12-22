@@ -26,6 +26,11 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from backend.api.features.experts import scheduling as experts_scheduling
+from backend.api.features.experts.idle_admit_lock import (
+    IdleDueSnapshot,
+    reset_idle_due_snapshot,
+    set_idle_due_snapshot,
+)
 from backend.api.features.experts.idle_instructions import (
     SKIP_BUDGET,
     SKIP_BUSY,
@@ -148,12 +153,21 @@ async def start_idle_run(
     if await db.expert_is_busy(due.user_id, due.expert_id, now=now):
         return await skip(SKIP_BUSY)
 
-    try:
-        claimed = await db.claim_idle_instruction(
-            due.id, due.observed_last_run_at, now, due.observed_updated_at
+    claim = asyncio.ensure_future(
+        db.claim_idle_instruction(
+            due.id,
+            due.observed_last_run_at,
+            now,
+            due.observed_updated_at,
+            due.observed_workflow_id,
         )
+    )
+    try:
+        claimed = await asyncio.shield(claim)
     except asyncio.CancelledError:
-        # The write may have committed before the deadline cancelled the await.
+        # The claim RPC keeps running after the sweep is cancelled. Wait for
+        # it, so the release sees whether the claim committed.
+        await asyncio.gather(claim, return_exceptions=True)
         await _release_after_cancel(release, due)
         raise
     if not claimed:
@@ -198,30 +212,7 @@ async def _dispatch_claimed_run(
             # nothing in Otto's scope in its place.
             await release(SKIP_UNAVAILABLE)
             return "skipped"
-        await schedule_turn(
-            session_id=session.session_id,
-            user_id=due.user_id,
-            turn_id=str(uuid.uuid4()),
-            message=idle_turn_message(
-                idle_minutes=due.idle_minutes,
-                prompt=due.prompt,
-                workflow_name=due.workflow_name,
-                workflow_library_agent_id=due.workflow_library_agent_id,
-            ),
-            is_user_message=True,
-            tool_call_id="idle_instructions",
-            tool_name="idle_instructions",
-            unattended=True,
-            organization_id=session.organization_id,
-            team_id=session.team_id,
-            llm_auth_provider=session.metadata.llm_auth_provider,
-            llm_credential_id=session.metadata.llm_credential_id,
-            permissions=idle_turn_permissions(),
-            scheduled=ScheduledTurnOrigin(schedule_id=f"idle-{due.id}"),
-            expert_id=due.expert_id,
-            refuse_if_expert_busy=True,
-            on_publishing=mark_publishing,
-        )
+        await _schedule_idle_turn(due, session, mark_publishing)
     except asyncio.CancelledError:
         # The sweep's deadline. A claim whose turn was never published goes
         # back, so the run is tried again rather than lost.
@@ -258,6 +249,45 @@ async def _dispatch_claimed_run(
         f"(instruction {due.id[:12]}) in chat {session.session_id[:12]}"
     )
     return "started"
+
+
+async def _schedule_idle_turn(due: DueIdleInstruction, session, on_publishing) -> None:
+    """Publish the idle turn while the due snapshot is visible to admission."""
+    snapshot = set_idle_due_snapshot(
+        IdleDueSnapshot(
+            instruction_id=due.id,
+            user_id=due.user_id,
+            expert_id=due.expert_id,
+            observed_last_run_at=due.observed_last_run_at,
+        )
+    )
+    try:
+        await schedule_turn(
+            session_id=session.session_id,
+            user_id=due.user_id,
+            turn_id=str(uuid.uuid4()),
+            message=idle_turn_message(
+                idle_minutes=due.idle_minutes,
+                prompt=due.prompt,
+                workflow_name=due.workflow_name,
+                workflow_library_agent_id=due.workflow_library_agent_id,
+            ),
+            is_user_message=True,
+            tool_call_id="idle_instructions",
+            tool_name="idle_instructions",
+            unattended=True,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            llm_auth_provider=session.metadata.llm_auth_provider,
+            llm_credential_id=session.metadata.llm_credential_id,
+            permissions=idle_turn_permissions(),
+            scheduled=ScheduledTurnOrigin(schedule_id=f"idle-{due.id}"),
+            expert_id=due.expert_id,
+            refuse_if_expert_busy=True,
+            on_publishing=on_publishing,
+        )
+    finally:
+        reset_idle_due_snapshot(snapshot)
 
 
 async def _remember_session(db, due: DueIdleInstruction, session) -> None:

@@ -159,6 +159,9 @@ class DueIdleInstruction(BaseModel):
     # threshold or hours changes it, so a claim on a stale snapshot is refused
     # and the next sweep judges the saved configuration.
     observed_updated_at: datetime
+    # The installed workflow the sweep saw. Uninstalling it clears the column
+    # without bumping ``updatedAt``, so the claim compares this too.
+    observed_workflow_id: str | None = None
     # Chats that say a turn is queued or running but have been quiet for longer
     # than ``BUSY_STALE_AFTER``. Each is either a long command still going or a
     # lost turn; the run starter checks the live turn registry for each.
@@ -626,6 +629,7 @@ async def list_due_idle_instructions(
                     idle_minutes=row.idleMinutes,
                     observed_last_run_at=row.lastRunAt,
                     observed_updated_at=row.updatedAt,
+                    observed_workflow_id=row.workflowId,
                     stale_in_flight_session_ids=stale,
                     organization_id=expert.organizationId,
                 )
@@ -642,14 +646,16 @@ async def claim_idle_instruction(
     observed_last_run_at: datetime | None,
     now: datetime,
     observed_updated_at: datetime,
+    observed_workflow_id: str | None = None,
 ) -> bool:
     """Take the right to run this instruction now.
 
-    A compare-and-set on ``lastRunAt`` and the row's revision: it succeeds only
-    if the row still says what the sweep saw, so overlapping sweeps (two
-    scheduler processes, a slow tick) start one run between them, an owner's
-    edit made meanwhile means the saved configuration is judged afresh, and a
-    pause that landed meanwhile wins.
+    A compare-and-set on ``lastRunAt``, the row's revision, and the workflow
+    the sweep saw: it succeeds only if the row still says what the sweep saw,
+    so overlapping sweeps (two scheduler processes, a slow tick) start one run
+    between them, an owner's edit made meanwhile means the saved configuration
+    is judged afresh, a pause that landed meanwhile wins, and an uninstall that
+    cleared ``workflowId`` without bumping the revision is refused.
     """
     claimed = await prisma.models.ExpertIdleInstruction.prisma().update_many(
         where={
@@ -657,10 +663,59 @@ async def claim_idle_instruction(
             "pausedAt": None,
             "lastRunAt": observed_last_run_at,
             "updatedAt": observed_updated_at,
+            "workflowId": observed_workflow_id,
         },
         data={"lastRunAt": now, "lastSkipReason": None},
     )
     return claimed == 1
+
+
+async def instruction_still_due(
+    instruction_id: str,
+    user_id: str,
+    expert_id: str,
+    observed_last_run_at: datetime | None,
+    now: datetime | None = None,
+) -> bool:
+    """Whether this instruction is still due, judged at ``now``.
+
+    Admission calls this under the expert lock. The claim has already written
+    ``lastRunAt``, so the check uses the value the sweep saw, not the claim.
+    """
+    now = now or datetime.now(timezone.utc)
+    row = await prisma.models.ExpertIdleInstruction.prisma().find_unique(
+        where={"id": instruction_id},
+        include={"Expert": True},
+    )
+    if (
+        row is None
+        or row.userId != user_id
+        or row.expertId != expert_id
+        or row.pausedAt is not None
+        or row.Expert is None
+    ):
+        return False
+    last_activity, busy = await expert_activity(
+        user_id,
+        expert_id,
+        now=now,
+        floor=row.Expert.createdAt,
+        count_automation=row.countAutomationActivity,
+        exclude_session_id=row.lastRunSessionId,
+    )
+    return is_due(
+        now=now,
+        idle_minutes=row.idleMinutes,
+        cooldown_minutes=row.cooldownMinutes,
+        paused=False,
+        busy=busy,
+        last_activity_at=last_activity,
+        last_run_at=observed_last_run_at,
+        active_days=list(row.activeDays or []),
+        active_start_minute=row.activeStartMinute,
+        active_end_minute=row.activeEndMinute,
+        active_timezone=row.activeTimezone,
+    )
 
 
 async def record_idle_run_session(instruction_id: str, session_id: str) -> None:

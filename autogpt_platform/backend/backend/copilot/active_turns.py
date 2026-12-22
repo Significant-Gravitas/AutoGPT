@@ -216,9 +216,19 @@ async def acquire_turn_slot(
     when another chat is already queued or running.
     """
     if user_id and expert_id:
-        from backend.api.features.experts.idle_admit_lock import expert_admission_lock
+        from backend.api.features.experts.idle_admit_lock import (
+            OWNER_WAIT_SECONDS,
+            expert_admission_lock,
+        )
 
-        async with expert_admission_lock(user_id, expert_id) as held:
+        wait_seconds = None if refuse_if_expert_busy else OWNER_WAIT_SECONDS
+        async with expert_admission_lock(
+            user_id, expert_id, wait_seconds=wait_seconds
+        ) as held:
+            if not held and not refuse_if_expert_busy:
+                raise ConcurrentTurnLimitError(
+                    "This expert is starting another turn. Try again in a moment."
+                )
             if refuse_if_expert_busy:
                 await _refuse_busy_expert(
                     user_id, expert_id, session_id, lock_held=held
@@ -236,13 +246,26 @@ async def _refuse_busy_expert(
 ) -> None:
     from datetime import datetime, timezone
 
+    from backend.api.features.experts.idle_admit_lock import current_idle_due_snapshot
     from backend.data.db_accessors import experts_db
 
+    now = datetime.now(timezone.utc)
     if not lock_held or await experts_db().expert_is_busy(
         user_id,
         expert_id,
-        now=datetime.now(timezone.utc),
+        now=now,
         exclude_session_id=session_id,
+    ):
+        raise SessionNotIdle(session_id)
+    snapshot = current_idle_due_snapshot()
+    if snapshot is None:
+        return
+    if not await experts_db().instruction_still_due(
+        snapshot.instruction_id,
+        snapshot.user_id,
+        snapshot.expert_id,
+        snapshot.observed_last_run_at,
+        now,
     ):
         raise SessionNotIdle(session_id)
 

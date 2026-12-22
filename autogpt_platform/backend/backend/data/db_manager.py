@@ -950,6 +950,7 @@ class DatabaseManager(AppService):
     # compare-and-set that claims one, and what a run writes back.
     list_due_idle_instructions = _(experts_db.list_due_idle_instructions)
     claim_idle_instruction = _(experts_db.claim_idle_instruction)
+    instruction_still_due = _(experts_db.instruction_still_due)
     record_idle_run_session = _(experts_db.record_idle_run_session)
     record_idle_skip = _(experts_db.record_idle_skip)
     release_idle_claim = _(experts_db.release_idle_claim)
@@ -1657,6 +1658,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     mark_routine_unscheduled = d.mark_routine_unscheduled
     list_due_idle_instructions = d.list_due_idle_instructions
     claim_idle_instruction = d.claim_idle_instruction
+    instruction_still_due = d.instruction_still_due
     record_idle_run_session = d.record_idle_run_session
     record_idle_skip = d.record_idle_skip
     release_idle_claim = d.release_idle_claim

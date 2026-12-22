@@ -36,6 +36,7 @@ def _due(**overrides) -> DueIdleInstruction:
         idle_minutes=60,
         observed_last_run_at=None,
         observed_updated_at=NOW,
+        observed_workflow_id=None,
     )
     base.update(overrides)
     return DueIdleInstruction(**base)
@@ -100,7 +101,9 @@ async def test_a_due_run_starts_one_unattended_idle_turn(started):
     assert kwargs["user_id"] == "user-1"
     assert "idle run" in kwargs["message"]
     assert "Tidy the backlog." in kwargs["message"]
-    started.db.claim_idle_instruction.assert_awaited_once_with("idle-1", None, NOW, NOW)
+    started.db.claim_idle_instruction.assert_awaited_once_with(
+        "idle-1", None, NOW, NOW, None
+    )
     started.db.expert_is_busy.assert_awaited_once_with("user-1", "expert-1", now=NOW)
     started.refusal.assert_awaited_once_with("user-1", "p", None)
     assert started.schedule.await_args.kwargs["refuse_if_expert_busy"] is True
@@ -289,6 +292,33 @@ async def test_a_sweep_cancelled_during_the_claim_gives_it_back(started):
         await idle_runs.start_idle_run(_due(), now=NOW)
 
     started.db.release_idle_claim.assert_awaited_once()
+    started.schedule.assert_not_awaited()
+
+
+async def test_a_cancelled_claim_finishes_before_it_is_released(started):
+    order: list[str] = []
+    started_claim = asyncio.Event()
+
+    async def slow_claim(*_args):
+        started_claim.set()
+        await asyncio.sleep(0.05)
+        order.append("claimed")
+        return True
+
+    async def release(*_args):
+        order.append("released")
+        return True
+
+    started.db.claim_idle_instruction.side_effect = slow_claim
+    started.db.release_idle_claim.side_effect = release
+
+    task = asyncio.create_task(idle_runs.start_idle_run(_due(), now=NOW))
+    await started_claim.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert order == ["claimed", "released"]
     started.schedule.assert_not_awaited()
 
 

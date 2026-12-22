@@ -62,6 +62,9 @@ from backend.api.features.experts.idle_instructions import (
     expert_is_busy as expert_is_busy,
 )
 from backend.api.features.experts.idle_instructions import (
+    instruction_still_due as instruction_still_due,
+)
+from backend.api.features.experts.idle_instructions import (
     list_due_idle_instructions as list_due_idle_instructions,
 )
 from backend.api.features.experts.idle_instructions import (

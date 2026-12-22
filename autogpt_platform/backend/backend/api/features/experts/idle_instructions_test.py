@@ -581,6 +581,7 @@ async def test_the_sweep_lists_only_due_rows_for_the_experts_own_owner():
     assert [d.id for d in result.due] == ["idle-1"]
     assert result.next_after_id is None
     assert result.due[0].observed_updated_at == NOW
+    assert result.due[0].observed_workflow_id is None
     assert result.due[0].stale_in_flight_session_ids == ["chat-x"]
     assert result.due[0].organization_id == "org-1"
     where = rows.find_many.await_args.kwargs["where"]
@@ -617,7 +618,10 @@ async def test_a_claim_only_wins_if_the_row_is_as_the_sweep_saw_it():
     seen = NOW - timedelta(hours=3)
     rows = _table(update_many=AsyncMock(return_value=1))
     with patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows):
-        assert await idle.claim_idle_instruction("idle-1", seen, NOW, NOW) is True
+        assert (
+            await idle.claim_idle_instruction("idle-1", seen, NOW, NOW, "workflow-1")
+            is True
+        )
 
     assert rows.update_many.await_args.kwargs["where"] == {
         "id": "idle-1",
@@ -625,8 +629,35 @@ async def test_a_claim_only_wins_if_the_row_is_as_the_sweep_saw_it():
         "lastRunAt": seen,
         # An edit since the sweep read the row changes this and refuses the claim.
         "updatedAt": NOW,
+        # Uninstall clears this without bumping updatedAt.
+        "workflowId": "workflow-1",
     }
     assert rows.update_many.await_args.kwargs["data"]["lastRunAt"] == NOW
+
+
+async def test_admission_rechecks_due_with_the_pre_claim_last_run():
+    expert = SimpleNamespace(createdAt=NOW - timedelta(days=5))
+    row = _row(Expert=expert, lastRunAt=NOW, idleMinutes=60)
+    rows = _table(find_unique=AsyncMock(return_value=row))
+    with (
+        patch.object(prisma.models.ExpertIdleInstruction, "prisma", return_value=rows),
+        patch.object(
+            idle,
+            "expert_activity",
+            AsyncMock(return_value=(NOW - timedelta(minutes=5), False)),
+        ),
+    ):
+        # The owner turn five minutes ago reset the quiet interval.
+        assert (
+            await idle.instruction_still_due("idle-1", "user-1", "expert-1", None, NOW)
+            is False
+        )
+        # Still quiet for two hours, judged against the pre-claim last run.
+        idle.expert_activity.return_value = (NOW - timedelta(hours=2), False)
+        assert (
+            await idle.instruction_still_due("idle-1", "user-1", "expert-1", None, NOW)
+            is True
+        )
 
 
 async def test_a_second_sweep_that_saw_the_same_row_loses_the_claim():
