@@ -118,10 +118,12 @@ async def get_chat_session_sources(
     *,
     organization_id: str,
     team_id: str | None,
+    with_team_ids: list[str] | None = None,
 ) -> dict[str, ChatSessionSource]:
     """Map each session in *session_ids* that *user_id* can see in
     *organization_id* and *team_id* to its expert, and say whether the chat
-    page would open it there, with its title only if so.
+    page would open it there, with its title only if so. *with_team_ids* adds
+    the user's chats in those teams, for files listed across them.
 
     Visibility is the chat page's own (``_own_org_scope``), so a session left
     out is one that page would not open: deleted, someone else's, or one of
@@ -131,7 +133,10 @@ async def get_chat_session_sources(
     if not session_ids:
         return {}
     where: ChatSessionWhereInput = {"id": {"in": session_ids}, "userId": user_id}
-    if org_scope := _own_org_scope(organization_id, team_id):
+    if with_team_ids and team_id is None:
+        where["organizationId"] = organization_id
+        where["OR"] = [{"teamId": None}, {"teamId": {"in": with_team_ids}}]
+    elif org_scope := _own_org_scope(organization_id, team_id):
         where["AND"] = org_scope
     rows = await PrismaChatSession.prisma().find_many(where=where)
     opening = {row.id for row in rows if row.archivedAt is None}

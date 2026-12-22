@@ -8,7 +8,13 @@ import { ScheduleGraph } from "./components/ScheduleGraph/ScheduleGraph";
 import { PublishToMarketplace } from "./components/PublishToMarketplace/PublishToMarketplace";
 import { memo } from "react";
 
-export const BuilderActions = memo(() => {
+interface Props {
+  // A workflow shared with the person's team to run: they start it as it is,
+  // since they can't save it.
+  isShared?: boolean;
+}
+
+export const BuilderActions = memo(({ isShared = false }: Props) => {
   const [{ flowID, flowVersion }] = useQueryStates({
     flowID: parseAsString,
     flowVersion: parseAsInteger,
@@ -27,9 +33,17 @@ export const BuilderActions = memo(() => {
         className="flex items-center gap-4 rounded-pill bg-surface p-2 px-2 shadow-lg"
       >
         <AgentOutputs flowID={flowID} />
-        <RunGraph flowID={flowID} blockedReason={readOnlyReason} />
-        <ScheduleGraph flowID={flowID} blockedReason={readOnlyReason} />
-        <PublishToMarketplace flowID={flowID} flowVersion={flowVersion} />
+        <RunGraph
+          flowID={flowID}
+          blockedReason={readOnlyReason}
+          isShared={isShared}
+        />
+        {isShared ? null : (
+          <>
+            <ScheduleGraph flowID={flowID} blockedReason={readOnlyReason} />
+            <PublishToMarketplace flowID={flowID} flowVersion={flowVersion} />
+          </>
+        )}
       </div>
     </div>
   );
