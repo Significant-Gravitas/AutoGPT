@@ -365,7 +365,7 @@ assert {
     "FirecrawlScrapeBlock",
     "SendDiscordMessageBlock",
 } <= names, names
-heavy = {"moviepy", "googleapiclient", "exa_py", "firecrawl", "discord"}
+heavy = {"moviepy", "googleapiclient", "exa_py", "firecrawl", "discord", "elevenlabs"}
 assert not heavy & set(sys.modules), heavy & set(sys.modules)
 """
     )
