@@ -80,11 +80,18 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
     app.dependency_overrides.update(previous)
 
 
-async def test_a_personal_organization_counts_its_one_member(
+async def test_a_personal_organization_counts_only_its_active_member(
     world: World, client: httpx.AsyncClient
 ):
     member = world.members[0]
     personal = member.personal_org_id
+    await prisma.orgmember.create(
+        data={
+            "orgId": personal,
+            "userId": world.suspended.user_id,
+            "status": "SUSPENDED",
+        }
+    )
     _signed_in(member)
 
     listed = await client.get("/api/orgs")

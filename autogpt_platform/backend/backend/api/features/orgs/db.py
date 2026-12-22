@@ -348,6 +348,7 @@ _DEFAULT_TEAM_ORDER: list[TeamOrderByInput] = [{"createdAt": "asc"}, {"id": "asc
 _WITH_DEFAULT_TEAM: OrgMemberInclude = {
     "Org": {
         "include": {
+            "Members": {"where": {"status": OrgMemberStatus.ACTIVE}},
             "Teams": {
                 "where": _DEFAULT_TEAM,
                 "order_by": _DEFAULT_TEAM_ORDER,
@@ -358,7 +359,7 @@ _WITH_DEFAULT_TEAM: OrgMemberInclude = {
                         "include": {"Use": True},
                     }
                 },
-            }
+            },
         }
     }
 }
@@ -387,9 +388,7 @@ async def get_personal_org_context(
     if member is None or member.Org is None:
         return None
     org = member.Org
-    org_response = OrgResponse.from_db(
-        org, member_count=await _active_member_count(org.id)
-    )
+    org_response = OrgResponse.from_db(org, member_count=len(org.Members or []))
     team = next(iter(org.Teams or []), None)
     if team is None:
         return org_response, None
