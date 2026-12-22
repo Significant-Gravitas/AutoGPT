@@ -120,6 +120,10 @@ class Flag(str, Enum):
     # only.
     DREAM_PASS_ENABLED = "dream-pass-enabled"
 
+    # Role-first prompts: Otto as head of the user's team, an expert as one hire.
+    # Off (the default), every prompt is the one that shipped before the split.
+    EXPERT_TASK_MANAGEMENT = "expert-task-management"
+
     # Per-feature gate for the cascading-expiry helper
     # ``invalidate_entity_direct_neighbors`` (P0.3b). When on, the
     # dream pass may demote every ``:RELATES_TO`` edge directly
