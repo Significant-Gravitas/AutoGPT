@@ -524,12 +524,16 @@ export function VoiceControls() {
 Protect a route or page component:
 
 ```tsx
-import { withFeatureFlag } from "@/services/feature-flags/with-feature-flag";
+import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
+import { notFound } from "next/navigation";
 import { Text } from "@/components/atoms/Text/Text";
 
-export const MyFeaturePage = withFeatureFlag(function Page() {
+export default function MyFeaturePage() {
+  const { enabled, ready } = useFlagStatus(Flag.MY_FEATURE);
+  if (!ready) return <Text variant="body">Loading…</Text>;
+  if (!enabled) notFound();
   return <Text variant="h1">My feature page</Text>;
-}, "my-feature-flag");
+}
 ```
 
 Local dev and Playwright:

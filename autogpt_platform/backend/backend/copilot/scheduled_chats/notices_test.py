@@ -329,6 +329,8 @@ async def test_the_note_goes_to_the_schedules_own_chat_first(
             title="Briefing",
             session_id=session_id,
             expert_id=expert_id,
+            organization_id="org-1",
+            team_id="team-1",
         )
 
     assert posted is True
@@ -345,9 +347,36 @@ async def test_the_note_goes_to_the_schedules_own_chat_first(
         user_id="user-1", schedule_key="routine-1", window_key=notice.window_key
     )
     assert kwargs["metadata"]["hidden_from_model"] is True
+    if called != "append_session_message":
+        # A chat found or opened for the note is in the schedule's own scope.
+        assert kwargs["organization_id"] == "org-1"
+        assert kwargs["team_id"] == "team-1"
     if called == "append_plain_session_message":
         # The chat it opens is named for the schedule, as its run's would be.
         assert kwargs["title"] == "Briefing"
+
+
+@pytest.mark.asyncio
+async def test_an_expert_note_without_an_organization_is_not_posted():
+    """An expert's threads only exist inside an organization, so there is no
+    thread to find or open for a schedule that never recorded one."""
+    notice = skip_notice(_usage("daily"), title="Briefing", now=_NOW, run="recurring")
+    assert notice is not None
+    db = _db()
+
+    with patch("backend.copilot.scheduled_chats.notices.chat_db", return_value=db):
+        posted = await post_notice(
+            notice,
+            user_id="user-1",
+            schedule_key="routine-1",
+            title="Briefing",
+            session_id=None,
+            expert_id="expert-1",
+        )
+
+    assert posted is False
+    db.append_expert_run_message.assert_not_awaited()
+    db.append_plain_session_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

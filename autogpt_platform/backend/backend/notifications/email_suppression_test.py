@@ -1,5 +1,5 @@
 from typing import Literal
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from prisma.enums import NotificationType
@@ -18,10 +18,28 @@ def postmark() -> MagicMock:
 
 
 @pytest.fixture
-def sender(postmark: MagicMock) -> EmailSender:
+def api_post() -> AsyncMock:
+    """The Postmark API call notifications are sent with (auth and owner mail
+    go through the postmarker client)."""
+    response = MagicMock()
+    response.json.return_value = {"ErrorCode": 0, "MessageID": "message-1"}
+    return AsyncMock(return_value=response)
+
+
+@pytest.fixture
+def sender(postmark: MagicMock, api_post: AsyncMock) -> EmailSender:
     sender = EmailSender.__new__(EmailSender)
     sender.postmark = postmark
+    sender.server_token = "test-token"
+    sender._email_url = "https://api.postmarkapp.com/email"
+    sender._http_client = MagicMock(post=api_post)
     return sender
+
+
+def _delivered_to(postmark: MagicMock, api_post: AsyncMock) -> list[str]:
+    return [call.kwargs["To"] for call in postmark.emails.send.call_args_list] + [
+        call.kwargs["json"]["To"] for call in api_post.await_args_list
+    ]
 
 
 @pytest.mark.parametrize("path", SEND_PATHS)
@@ -35,10 +53,14 @@ def sender(postmark: MagicMock) -> EmailSender:
     ],
 )
 async def test_preview_recipients_never_reach_postmark(
-    sender: EmailSender, postmark: MagicMock, path: SendPath, recipient: str
+    sender: EmailSender,
+    postmark: MagicMock,
+    api_post: AsyncMock,
+    path: SendPath,
+    recipient: str,
 ):
     await _send(sender, path, recipient)
-    postmark.emails.send.assert_not_called()
+    assert _delivered_to(postmark, api_post) == []
 
 
 @pytest.mark.parametrize("path", SEND_PATHS)
@@ -54,18 +76,22 @@ async def test_preview_recipients_never_reach_postmark(
     ],
 )
 async def test_other_recipients_still_reach_postmark(
-    sender: EmailSender, postmark: MagicMock, path: SendPath, recipient: str
+    sender: EmailSender,
+    postmark: MagicMock,
+    api_post: AsyncMock,
+    path: SendPath,
+    recipient: str,
 ):
     await _send(sender, path, recipient)
-    postmark.emails.send.assert_called_once()
-    assert postmark.emails.send.call_args.kwargs["To"] == recipient
+    assert _delivered_to(postmark, api_post) == [recipient]
 
 
 @pytest.mark.parametrize("path", SEND_PATHS)
 async def test_real_recipient_provider_errors_still_propagate(
-    sender: EmailSender, postmark: MagicMock, path: SendPath
+    sender: EmailSender, postmark: MagicMock, api_post: AsyncMock, path: SendPath
 ):
     postmark.emails.send.side_effect = RuntimeError("Provider unavailable")
+    api_post.side_effect = RuntimeError("Provider unavailable")
     with pytest.raises(RuntimeError, match="Provider unavailable"):
         await _send(sender, path, "sam@example.com")
 

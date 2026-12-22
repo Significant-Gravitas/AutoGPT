@@ -6,6 +6,7 @@ import {
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   streamSseResponse,
@@ -64,6 +65,8 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 
 beforeEach(() => {
   flags.autoMode = true;
+  // A new chat is created in the active organization, so one must be loaded.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   server.use(
     http.get(/\/api\/proxy\/api\/home(?:\?.*)?$/, () =>
       HttpResponse.json(makeDashboard([])),
