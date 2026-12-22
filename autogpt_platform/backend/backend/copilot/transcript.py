@@ -22,7 +22,7 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 from uuid import uuid4
 
 from backend.data.db_accessors import chat_db
@@ -96,6 +96,38 @@ MENTION_ATTACHMENT_TYPES = frozenset(
 _UUID_REFERENCE_FIELDS = ("parentUuid", "logicalParentUuid", "leafUuid")
 # Parts of a compact boundary's ``compactMetadata`` that name entries by uuid.
 _PRESERVED_SECTIONS = ("preservedSegment", "preservedMessages")
+# Uuid-less rows the CLI treats as last-wins, keyed by type and sessionId.
+# Accumulate types (content-replacement, memory-mode, fork-context-ref,
+# frame-link, artifact-comment-monitor) and any type not listed here stay.
+_LAST_WINS_STATE_TYPES = frozenset(
+    {
+        "agent-color",
+        "agent-name",
+        "agent-setting",
+        "ai-title",
+        "atis-latch",
+        "attribution-snapshot",
+        "bridge-session",
+        "continued-in",
+        "cost-state",
+        "custom-title",
+        "ended-by-model",
+        "file-history-delta",
+        "file-history-snapshot",
+        "isolation-latch",
+        "last-prompt",
+        "mode",
+        "observer-ref",
+        "permission-mode",
+        "pr-link",
+        "queue-operation",
+        "relocated",
+        "session-owner",
+        "summary",
+        "tag",
+        "worktree-state",
+    }
+)
 
 
 TranscriptMode = Literal["sdk", "baseline"]
@@ -416,9 +448,11 @@ def _compacted_history(entries: list[dict | None]) -> set[int]:
     last compaction replaced them with a summary.
 
     From before the boundary it spares the messages the boundary preserves and
-    the latest of each state row, which have no ``uuid`` (the CLI counts a
-    session's cost on from its last ``cost-state``). Empty when the session was
-    never compacted, or when its references don't fit that picture.
+    the latest of each last-wins state row, which have no ``uuid`` (the CLI
+    counts a session's cost on from its last ``cost-state``). Rows the CLI
+    accumulates, and any other uuid-less type, stay. Empty when the session
+    was never compacted, when its references don't fit that picture, or when
+    no assistant entry would remain.
     """
     boundary_idx = next(
         (
@@ -451,17 +485,24 @@ def _compacted_history(entries: list[dict | None]) -> set[int]:
 
     replaced: set[int] = set()
     replaced_uuids: set[str] = set()
-    latest_state_rows = {
-        (entry.get("type"), entry.get("sessionId")): i
-        for i, entry in enumerate(entries)
-        if entry and not entry.get("uuid")
-    }
+    latest_state_rows: dict[tuple[str | None, str | None], int] = {}
+    for i, entry in enumerate(entries):
+        if not entry or entry.get("uuid"):
+            continue
+        kind = entry.get("type")
+        session = entry.get("sessionId")
+        if not _is_state_key(kind) or not _is_state_key(session):
+            return set()
+        if isinstance(kind, str) and kind in _LAST_WINS_STATE_TYPES:
+            latest_state_rows[(kind, session if isinstance(session, str) else None)] = i
     for i, entry in enumerate(entries[:boundary_idx]):
         if not entry:
             continue
         uid = entry.get("uuid")
         if not uid:
-            if latest_state_rows[(entry.get("type"), entry.get("sessionId"))] != i:
+            key = (entry.get("type"), entry.get("sessionId"))
+            latest = latest_state_rows.get(key)
+            if latest is not None and latest != i:
                 replaced.add(i)
         elif uid not in preserved:
             replaced.add(i)
@@ -470,7 +511,19 @@ def _compacted_history(entries: list[dict | None]) -> set[int]:
     # A later message that hangs off the old history still needs it.
     if any(entry.get("parentUuid") in replaced_uuids for entry in active):
         return set()
+    # ``validate_transcript`` needs an assistant entry; a turn stopped right
+    # after compaction can leave none among the rows the trim would keep.
+    if not any(
+        entry and i not in replaced and entry.get("type") == "assistant"
+        for i, entry in enumerate(entries)
+    ):
+        return set()
     return replaced
+
+
+def _is_state_key(value: object) -> TypeGuard[str | None]:
+    """Whether *value* can key a last-wins state row: a string or missing."""
+    return value is None or isinstance(value, str)
 
 
 def _preserved_uuids(boundary: dict, parents: dict[str, str | None]) -> set[str] | None:

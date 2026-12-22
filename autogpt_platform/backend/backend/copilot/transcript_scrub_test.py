@@ -277,13 +277,68 @@ def test_only_the_latest_of_each_state_row_is_kept_from_before_a_compaction():
     assert [e["totalCostUSD"] for e in after if "totalCostUSD" in e] == [2, 9]
 
 
+def test_accumulate_state_rows_from_before_a_compaction_are_all_kept():
+    replacements = [
+        {
+            "type": "content-replacement",
+            "sessionId": "s",
+            "replacements": [{"toolUseId": name}],
+        }
+        for name in ("A", "B")
+    ]
+
+    after = _entries(
+        strip_for_upload(_jsonl(*replacements, *_compacted_session(_PRESERVED)))
+    )
+
+    kept = [e for e in after if e.get("type") == "content-replacement"]
+    assert [e["replacements"][0]["toolUseId"] for e in kept] == ["A", "B"]
+
+
+def test_an_unknown_uuid_less_row_from_before_a_compaction_is_kept():
+    rows = [{"type": "future-state", "sessionId": "s", "n": n} for n in (1, 2)]
+
+    after = _entries(strip_for_upload(_jsonl(*rows, *_compacted_session(_PRESERVED))))
+
+    assert [e["n"] for e in after if e.get("type") == "future-state"] == [1, 2]
+
+
+def test_history_stays_when_a_state_row_key_is_not_a_string():
+    bad = {"type": "cost-state", "sessionId": ["x"], "totalCostUSD": 1}
+
+    after = _entries(strip_for_upload(_jsonl(bad, *_compacted_session(_PRESERVED))))
+
+    assert {_uid("u2"), _uid("r17")} <= {entry.get("uuid") for entry in after}
+
+
+def test_history_stays_when_the_trim_would_leave_no_assistant():
+    # Compaction wrote the boundary and summary; the reply never arrived.
+    before = [
+        entry
+        for entry in _compacted_session(_PRESERVED)
+        if entry.get("type") != "assistant"
+    ]
+
+    after = _entries(strip_for_upload(_jsonl(*before)))
+
+    assert _uid("u2") in {entry.get("uuid") for entry in after}
+
+
 def test_a_second_compaction_replaces_the_first():
     first = _compacted_session(_PRESERVED)
     summary = {**_user("u61", "s60"), "isCompactSummary": True}
 
-    after = _entries(strip_for_upload(_jsonl(*first, _boundary("s60", {}), summary)))
+    after = _entries(
+        strip_for_upload(
+            _jsonl(*first, _boundary("s60", {}), summary, _assistant("r62", "u61"))
+        )
+    )
 
-    assert [e["uuid"] for e in after if "uuid" in e] == [_uid("s60"), _uid("u61")]
+    assert [e["uuid"] for e in after if "uuid" in e] == [
+        _uid("s60"),
+        _uid("u61"),
+        _uid("r62"),
+    ]
 
 
 @pytest.mark.parametrize(
