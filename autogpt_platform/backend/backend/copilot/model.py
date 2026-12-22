@@ -2,6 +2,7 @@ import asyncio
 import logging
 import uuid
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Annotated, Any, AsyncIterator, Literal, Self, cast
 
@@ -53,6 +54,10 @@ from .expert_kickoff import is_hidden_chat_message
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
+
+_session_locks_held: ContextVar[frozenset[str]] = ContextVar(
+    "copilot_session_locks_held", default=frozenset()
+)
 
 
 # The routing layer that picked a turn's model. Defined here — on the
@@ -1082,19 +1087,22 @@ async def cache_chat_session(session: ChatSession) -> None:
     await async_redis.setex(redis_key, config.session_ttl, session.model_dump_json())
 
 
-async def invalidate_session_cache(session_id: str) -> None:
+async def invalidate_session_cache(session_id: str) -> bool:
     """Invalidate a chat session from Redis cache.
 
     Used by background tasks to ensure fresh data is loaded on next access.
     This is best-effort - Redis failures are logged but don't fail the operation.
+    Returns whether the cache entry was deleted.
     """
     try:
         redis_key = _get_session_cache_key(session_id)
         async_redis = await get_redis_async()
         await async_redis.delete(redis_key)
+        return True
     except Exception as e:
         # Best-effort: log but don't fail - cache will expire naturally
         logger.warning(f"Failed to invalidate session cache for {session_id}: {e}")
+        return False
 
 
 async def get_chat_session(
@@ -2638,7 +2646,10 @@ async def update_session_llm_endpoint(
                 f"Cache endpoint update failed for session {session_id}; "
                 f"evicting so the next read takes the database's endpoint: {e}"
             )
-            await invalidate_session_cache(session_id)
+            if not await invalidate_session_cache(session_id):
+                raise RedisError(
+                    f"Could not repair the cached endpoint for session {session_id}"
+                ) from e
         return True
 
 
@@ -2800,7 +2811,16 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
     Uses redis-py's built-in Lock (Lua-script acquire/release) so lock acquisition
     is atomic and release is owner-verified. Blocks up to 2s for a concurrent
     writer to finish; the 10s TTL ensures a dead pod never holds the lock forever.
+
+    The lock is reentrant for the task that already holds it. A cache miss
+    inside ``append_and_save_message`` calls ``get_chat_session``, which would
+    otherwise wait on the lock that same append is holding.
     """
+    held = _session_locks_held.get()
+    if session_id in held:
+        yield True
+        return
+
     _lock_key = f"copilot:session_lock:{session_id}"
     lock = None
     acquired = False
@@ -2815,9 +2835,14 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
     except Exception as e:
         logger.warning("Redis unavailable for session lock on %s: %s", session_id, e)
 
+    token = None
+    if acquired:
+        token = _session_locks_held.set(held | {session_id})
     try:
         yield acquired
     finally:
+        if token is not None:
+            _session_locks_held.reset(token)
         if acquired and lock is not None:
             try:
                 await lock.release()

@@ -243,6 +243,27 @@ class TestFallbackAndWarnings:
         assert w2 == 8192  # reused, not LOCAL_CONTEXT_FALLBACK
         assert w2 != LOCAL_CONTEXT_FALLBACK
 
+    @pytest.mark.asyncio
+    async def test_probe_sends_the_endpoint_credential(self):
+        client = _mock_client(
+            [_resp(200, {"models": [{"name": "m", "context_length": 8192}]})]
+        )
+        created = {}
+
+        def factory(*_args, **kwargs):
+            created.update(kwargs)
+            return client
+
+        with patch(
+            "backend.copilot.local_context_probe.httpx.AsyncClient", side_effect=factory
+        ):
+            window = await probe_local_context_window(
+                "http://h:11434/v1", "m", api_key="secret"
+            )
+        assert window == 8192
+        assert created["headers"] == {"Authorization": "Bearer secret"}
+        assert created["follow_redirects"] is False
+
 
 class TestCaching:
     def setup_method(self):

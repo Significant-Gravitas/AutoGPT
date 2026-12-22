@@ -80,6 +80,7 @@ describe("LLM endpoint selector", { timeout: 15_000 }, () => {
     await typeAndSend("hi");
 
     await waitFor(() => expect(bodies).toHaveLength(1));
+    await openMoreOptions();
     expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
     expect(bodies[0]).not.toHaveProperty("llm_endpoint_id");
     expect(bodies[0]).not.toHaveProperty("llm_endpoint_model");
@@ -260,6 +261,7 @@ describe("LLM endpoint selector", { timeout: 15_000 }, () => {
       ),
     );
 
+    await openMoreOptions();
     expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
   });
 
@@ -323,6 +325,7 @@ describe("LLM endpoint selector", { timeout: 15_000 }, () => {
       ),
     );
 
+    await openMoreOptions();
     expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
   });
 
@@ -389,6 +392,7 @@ describe("LLM endpoint selector", { timeout: 15_000 }, () => {
       ),
     );
 
+    await openMoreOptions();
     expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
   });
 
@@ -498,6 +502,16 @@ function captureStreamBodies() {
 
 // The picker lives behind the composer's "..." menu, and the panel closes
 // again once a pick is made: open it only when it is not showing.
+async function openMoreOptions() {
+  if (screen.queryByRole("button", { name: /model source/i })) return;
+  // The overflow menu is omitted when nothing inside it is showing. A
+  // selector that rendered would put "More options" on the composer.
+  const more = screen.queryByRole("button", { name: /more options/i });
+  if (!more) return;
+  const user = userEvent.setup();
+  await user.click(more);
+}
+
 async function findPickerButton(name: RegExp) {
   if (!screen.queryByRole("button", { name: /model source/i })) {
     const user = userEvent.setup();

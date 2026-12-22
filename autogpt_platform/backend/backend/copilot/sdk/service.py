@@ -6169,7 +6169,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # The CLI assumes a Claude-sized window; an endpoint's model has its own.
         endpoint_window = (
-            await probe_local_context_window(llm_endpoint_pick[0].base_url, sdk_model)
+            await probe_local_context_window(
+                llm_endpoint_pick[0].base_url,
+                sdk_model,
+                api_key=llm_endpoint_pick[0].api_key.get_secret_value(),
+            )
             if llm_endpoint_pick is not None and sdk_model
             else None
         )

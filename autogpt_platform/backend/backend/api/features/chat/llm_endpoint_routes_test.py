@@ -100,7 +100,7 @@ async def test_same_pick_is_not_written_again(persist):
         USER_ID,
         _request(llm_endpoint_id="ollama", llm_endpoint_model="qwen3"),
     )
-    persist.assert_not_awaited()
+    persist.assert_awaited_once_with("sess-1", USER_ID, "ollama", "qwen3")
 
 
 @pytest.mark.asyncio
@@ -164,7 +164,7 @@ async def test_resending_the_current_pick_in_flight_is_fine(persist):
         _request(llm_endpoint_id="ollama", llm_endpoint_model="qwen3"),
         turn_in_flight=True,
     )
-    persist.assert_not_awaited()
+    persist.assert_awaited_once_with("sess-1", USER_ID, "ollama", "qwen3")
 
 
 @pytest.mark.asyncio

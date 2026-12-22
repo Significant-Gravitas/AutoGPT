@@ -2864,6 +2864,13 @@ async def _apply_llm_endpoint(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         endpoint_id = endpoint.id
         if (endpoint_id, model) == (meta.llm_endpoint_id, meta.llm_endpoint_model):
+            # The database can already name this pair while Redis still holds
+            # the previous one, if both the cache write and the eviction failed.
+            # A retry that loaded the database copy must rewrite the cache.
+            if not await update_session_llm_endpoint(
+                session.session_id, user_id, endpoint_id, model
+            ):
+                raise HTTPException(status_code=404, detail="Session not found")
             return
         if turn_in_flight:
             raise HTTPException(

@@ -281,7 +281,7 @@ def _arguments(raw: object, name: str) -> dict[str, Any] | None:
     """
     if isinstance(raw, dict):
         return raw
-    if not raw:
+    if raw is None or raw == "":
         return {}
     if not isinstance(raw, (str, bytes, bytearray)):
         logger.warning("Model sent unparseable arguments for tool %r", name)
@@ -365,6 +365,7 @@ class _PendingCall:
         self.id = ""
         self.name = ""
         self.arguments = ""
+        self.arguments_invalid = False
 
 
 class StreamTranslator:
@@ -431,7 +432,9 @@ class StreamTranslator:
         truncated = False
         for call in self._calls.values():
             name = self._names.inbound(call.name)
-            arguments = _arguments(call.arguments, name)
+            arguments = (
+                None if call.arguments_invalid else _arguments(call.arguments, name)
+            )
             if arguments is None:
                 truncated = True
             else:
@@ -485,7 +488,13 @@ class StreamTranslator:
         pending.id = call.get("id") or pending.id
         function = call.get("function") or {}
         pending.name += function.get("name") or ""
-        pending.arguments += function.get("arguments") or ""
+        fragment = function.get("arguments")
+        if fragment is None or fragment == "":
+            return
+        if not isinstance(fragment, str):
+            pending.arguments_invalid = True
+            return
+        pending.arguments += fragment
 
     def _text(self, text: str) -> list[bytes]:
         events: list[bytes] = []

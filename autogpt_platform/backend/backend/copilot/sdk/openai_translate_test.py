@@ -507,6 +507,59 @@ class TestStream:
         with pytest.raises(EndpointStreamError):
             t.finish()
 
+    def test_non_text_argument_fragments_are_refused(self):
+        for fragment in (0, 12):
+            t = StreamTranslator(model="m", names=ToolNames())
+            t.start()
+            t.feed(
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "a",
+                                        "function": {
+                                            "name": "A",
+                                            "arguments": fragment,
+                                        },
+                                    }
+                                ]
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                }
+            )
+            with pytest.raises(EndpointStreamError):
+                t.finish()
+
+    def test_non_text_argument_fragments_keep_a_length_finish(self):
+        t = StreamTranslator(model="m", names=ToolNames())
+        t.start()
+        t.feed(
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "a",
+                                    "function": {"name": "A", "arguments": 0},
+                                }
+                            ]
+                        },
+                        "finish_reason": "length",
+                    }
+                ]
+            }
+        )
+        events = _events(t.finish())
+        delta = next(e for e in events if e[0] == "message_delta")
+        assert delta[1]["delta"]["stop_reason"] == "max_tokens"
+
     def test_empty_stream_emits_one_empty_text_block(self):
         events = self._run([{"choices": [{"delta": {}, "finish_reason": "stop"}]}])
         assert [e[0] for e in events].count("content_block_start") == 1
@@ -534,4 +587,5 @@ def test_non_text_tool_arguments_are_refused():
     assert _arguments('{"cmd": "ls"}', "Bash") == {"cmd": "ls"}
     assert _arguments("", "Bash") == {}
     assert _arguments(12, "Bash") is None
+    assert _arguments(0, "Bash") is None
     assert _arguments(["ls"], "Bash") is None

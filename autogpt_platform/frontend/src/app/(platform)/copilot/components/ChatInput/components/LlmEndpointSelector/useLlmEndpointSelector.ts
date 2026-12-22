@@ -1,9 +1,17 @@
 import {
+  getGetV2GetSessionQueryKey,
   useGetV2GetSession,
   useGetV2ListChatLlmEndpoints,
   useGetV2ListChatTransports,
 } from "@/app/api/__generated__/endpoints/chat/chat";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect } from "react";
+import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
 import { resolveCopilotLLMAuthSelection } from "../../../../helpers/copilotLlmAuth";
 import { useCopilotUIStore } from "../../../../store";
 import {
@@ -23,24 +31,50 @@ import {
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
 
 export function useLlmEndpointSelector(sessionId: string | null) {
+  const tenantScope = useCopilotTenantScope();
+  const orgReady = useOrgTeamStore((state) => state.isLoaded);
+  const scopeReady = orgReady || tenantScope.organizationId !== null;
   const endpointsQuery = useGetV2ListChatLlmEndpoints({
-    query: { staleTime: FIVE_MINUTES_MS, retry: false },
+    query: {
+      staleTime: FIVE_MINUTES_MS,
+      retry: false,
+      enabled: scopeReady,
+    },
   });
   // Same query the page already runs, so this reads its cache.
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
     query: {
-      enabled: !!sessionId,
+      enabled: !!sessionId && scopeReady,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetSessionQueryKey(sessionId ?? ""),
+        tenantScope.organizationId,
+        tenantScope.teamId,
+      ),
       refetchOnMount: false,
       refetchOnWindowFocus: false,
     },
+    request: getTenantRequestInit(
+      tenantScope.organizationId,
+      tenantScope.teamId,
+      scopeReady,
+    ),
   });
   const choice = useLlmEndpointChoice(sessionId);
   const choose = useLlmEndpointStore((state) => state.choose);
   const discard = useLlmEndpointStore((state) => state.discard);
   const newChatAuth = useCopilotUIStore((s) => s.copilotLlmAuth);
   // Same query the page runs to create the chat (it shares the cache).
+  const transportsScope = useOrgConnectionScope(
+    "transports",
+    tenantScope.organizationId,
+  );
   const transportQuery = useGetV2ListChatTransports({
-    query: { enabled: !sessionId, refetchOnWindowFocus: false },
+    request: transportsScope.request,
+    query: {
+      queryKey: transportsScope.queryKey,
+      enabled: transportsScope.ready && !sessionId,
+      refetchOnWindowFocus: false,
+    },
   });
 
   const endpoints =
