@@ -17,6 +17,7 @@ import logging
 from prisma.models import CreditTransaction
 
 from backend.data.db import execute_raw_with_schema
+from backend.data.stripe_client import stripe_dict
 from backend.data.top_up_payment import (
     ATTEMPT_ID_METADATA,
     NOT_CHARGED_METADATA,
@@ -36,7 +37,7 @@ async def close_unactivated_top_up(top_up: UnactivatedTopUp, closed_by: str) -> 
     names. False when it was activated first: then it is no longer inactive,
     which this checks again after waiting for the activation."""
     payment_intent_id = str(top_up.payment_intent.id)
-    metadata = top_up.payment_intent.get("metadata") or {}
+    metadata = stripe_dict(top_up.payment_intent.metadata)
     named_key = metadata.get(TRANSACTION_KEY_METADATA)
     closed = await execute_raw_with_schema(
         """

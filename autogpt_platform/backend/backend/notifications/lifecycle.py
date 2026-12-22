@@ -40,7 +40,8 @@ from backend.data.notifications import (
     SubscriptionResumedData,
     SubscriptionWelcomeData,
 )
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_billing_period import billing_period
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.user import BillingEmailRecipient
 from backend.notifications.audience_enrichment import billing_country
 from backend.notifications.consent import audience_change_allowed
@@ -106,14 +107,14 @@ async def send_welcome_for_session(session_id: str) -> None:
     Raises on failure so the consumer retries; `on_checkout_completed` is
     idempotent via the `welcomeEmailSentAt` claim.
     """
-    session = dict(
+    session = stripe_dict(
         await stripe_call(stripe.checkout.Session.retrieve_async, session_id)
     )
     subscription_id = session.get("subscription")
     if not subscription_id:
         logger.info(f"Checkout {session_id} has no subscription; nothing to welcome")
         return
-    subscription = dict(
+    subscription = stripe_dict(
         await stripe_call(stripe.Subscription.retrieve_async, str(subscription_id))
     )
     await on_checkout_completed(session, subscription)
@@ -152,7 +153,7 @@ async def on_checkout_completed(session: dict, subscription: dict) -> None:
                 data=SubscriptionWelcomeData(
                     user_name=_greeting_name(user),
                     plan=plan,
-                    renews_label=format_date(subscription.get("current_period_end")),
+                    renews_label=format_date(billing_period(subscription).end),
                     experts_enabled=True,
                 ),
             )
@@ -192,7 +193,9 @@ async def on_payment_failed(invoice: dict, *, attempted_at: int | None = None) -
         sub_id = _invoice_subscription_id(invoice)
         if not sub_id:
             return
-        subscription = await stripe_call(stripe.Subscription.retrieve_async, sub_id)
+        subscription = stripe_dict(
+            await stripe_call(stripe.Subscription.retrieve_async, sub_id)
+        )
         status = subscription.get("status")
         if status not in ("past_due", "unpaid"):
             return
@@ -281,7 +284,7 @@ async def on_subscription_updated(subscription: dict, previous: dict) -> None:
         return
 
     sub_id = str(subscription.get("id") or "")
-    period_end = subscription.get("current_period_end")
+    period_end = billing_period(subscription).end
     plan = await plan_from_subscription(subscription)
 
     # The cancellation episode, not the billing period: cancel → resume →

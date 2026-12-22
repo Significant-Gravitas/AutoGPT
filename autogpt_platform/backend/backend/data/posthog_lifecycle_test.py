@@ -98,10 +98,13 @@ def sub(
 def coupon(
     *, percent_off: float | None = None, amount_off: int | None = None, **discount
 ) -> dict:
-    """A Stripe discount object, as ``data.discounts`` expands it."""
+    """A Stripe discount object, as ``LIST_EXPAND`` expands it."""
     return {
         "object": "discount",
-        "coupon": {"percent_off": percent_off, "amount_off": amount_off},
+        "source": {
+            "type": "coupon",
+            "coupon": {"percent_off": percent_off, "amount_off": amount_off},
+        },
         "end": None,
         **discount,
     }
@@ -794,6 +797,16 @@ def test_an_unexpanded_discount_is_not_read_as_a_coupon():
     # A list call without the expansion returns discount IDs only.
     result = snapshot(subs=[sub(discounts=["di_1"])])
     assert result.subscription_status == "subscribed"
+    # Nor is one whose coupon alone was left as an ID.
+    named = {"object": "discount", "source": {"type": "coupon", "coupon": "free"}}
+    result = snapshot(subs=[sub(discounts=[named])])
+    assert result.subscription_status == "subscribed"
+
+
+def test_a_discount_from_before_clover_still_reads_its_coupon():
+    discount = {"object": "discount", "coupon": {"percent_off": 100}, "end": None}
+    free = snapshot(subs=[sub(discounts=[discount])])
+    assert free.subscription_status == "signed"
 
 
 def test_a_fully_discounted_subscription_neither_cancels_nor_ends():

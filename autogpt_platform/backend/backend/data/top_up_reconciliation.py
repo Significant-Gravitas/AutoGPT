@@ -27,6 +27,7 @@ from prisma.models import CreditTransaction, User
 from pydantic import BaseModel
 
 from backend.data.credit import UserCredit
+from backend.data.stripe_client import stripe_dict
 from backend.data.top_up_candidates import (
     GRACE_MINUTES,
     WINDOW_DAYS,
@@ -257,7 +258,7 @@ async def _reconcile_transaction(
         PostHogEvent.TOPUP_COMPLETED,
         {
             "amount_credits": transaction.amount,
-            "top_up_type": payment.metadata.get(TOP_UP_TYPE_METADATA),
+            "top_up_type": stripe_dict(payment.metadata).get(TOP_UP_TYPE_METADATA),
             "amount_cents": payment.amount,
             "currency": payment.currency,
             "reconciled": True,

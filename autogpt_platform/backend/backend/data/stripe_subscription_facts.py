@@ -1,10 +1,11 @@
 """The fields of a Stripe subscription the lifecycle mapping reads.
 
-Read from a subscription list call with ``data.discounts``,
-``data.customer`` and ``data.latest_invoice`` expanded (``LIST_EXPAND``), so a
-coupon on the subscription or on the customer, and a first invoice that
-charged nothing, are visible without a call per subscription. Without the
-expansion a discount is only an ID, and is not read as a coupon.
+Read from a subscription list call with the discounts' coupons, the customer
+and the latest invoice expanded (``LIST_EXPAND``), so a coupon on the
+subscription, and a first invoice that charged nothing, are visible without a
+call per subscription. A coupon on the customer is too deep to expand there;
+``stripe_customer_coupon`` reads it. Without the expansion a discount or its
+coupon is only an ID, and is not read as a coupon.
 """
 
 from collections.abc import Mapping, Sequence
@@ -14,7 +15,7 @@ from typing import Any
 from pydantic import BaseModel, Field, model_validator
 
 # Pass as ``expand=`` to ``stripe.Subscription.list``.
-LIST_EXPAND = ["data.discounts", "data.customer", "data.latest_invoice"]
+LIST_EXPAND = ["data.discounts.source.coupon", "data.customer", "data.latest_invoice"]
 
 _EPOCH = datetime.min.replace(tzinfo=UTC)
 
@@ -37,9 +38,12 @@ class DiscountFacts(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _from_stripe(cls, data: Any) -> Any:
-        if not isinstance(data, Mapping) or "coupon" not in data:
+        if not isinstance(data, Mapping) or not {"coupon", "source"} & data.keys():
             return data
-        coupon = data.get("coupon") or {}
+        # On the discount itself before 2025-09-30.clover, under its source since.
+        coupon = data.get("coupon") or (data.get("source") or {}).get("coupon")
+        if not isinstance(coupon, Mapping):
+            coupon = {}
         return {
             "percent_off": coupon.get("percent_off"),
             "amount_off": coupon.get("amount_off"),
@@ -57,8 +61,8 @@ class DiscountFacts(BaseModel):
 
 
 class StripeSubscriptionFacts(BaseModel):
-    """Validates straight from a Stripe object or dict; Stripe's unix
-    timestamps become UTC datetimes."""
+    """Validates straight from a subscription's fields (``stripe_dict``);
+    Stripe's unix timestamps become UTC datetimes."""
 
     id: str
     customer: str | None = None

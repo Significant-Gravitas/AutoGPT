@@ -22,7 +22,7 @@ from backend.data.notifications import (
     SubscriptionPlan,
     TrialUpdateData,
 )
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 from backend.data.subscription_trial import TrialState
 from backend.notifications.dedupe import claim_once, is_claimed, release_claim
 from backend.notifications.lifecycle_plan import currency_symbol, format_amount
@@ -105,7 +105,7 @@ async def notify_trial(
     metadata = subscription.get("metadata") or {}
     if not metadata.get("trial_enrollment_id"):
         return False
-    current = dict(
+    current = stripe_dict(
         await stripe_call(stripe.Subscription.retrieve_async, subscription["id"])
     )
     user_id = (current.get("metadata") or {}).get("user_id")
@@ -219,7 +219,9 @@ async def on_trial_invoice(invoice: dict, *, paid: bool) -> bool:
     sub_id = _invoice_subscription_id(invoice)
     if not sub_id:
         return False
-    subscription = dict(await stripe_call(stripe.Subscription.retrieve_async, sub_id))
+    subscription = stripe_dict(
+        await stripe_call(stripe.Subscription.retrieve_async, sub_id)
+    )
     if not (subscription.get("metadata") or {}).get("trial_enrollment_id"):
         return False
     await sync_subscription_from_stripe(subscription)
@@ -248,7 +250,7 @@ async def trial_notice_disposition(
     trial = await credit_db().get_subscription_trial(user_id)
     if trial is None or trial.subscription_id is None:
         return "obsolete"
-    current = dict(
+    current = stripe_dict(
         await stripe_call(stripe.Subscription.retrieve_async, trial.subscription_id)
     )
     if (

@@ -17,6 +17,7 @@ from backend.api.features.subscription_routes_test import (
     TEST_USER_ID,
 )
 from backend.data import subscription_trial_conversion as conversion
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_trial import TrialState
 
 pytest_plugins = ("backend.data.subscription_trial_fixtures",)
@@ -89,7 +90,8 @@ def trial_conversion(
         },
     }
     converted = stripe.Subscription.construct_from(
-        {**live, "status": "active", "cancel_at_period_end": False}, "test-key"
+        {**stripe_dict(live), "status": "active", "cancel_at_period_end": False},
+        "test-key",
     )
 
     def recorded(name: str, result: object = None) -> AsyncMock:
@@ -233,7 +235,9 @@ def test_update_subscription_tier_cancel_pending_trial_converts_its_own_plan(
         trial_end="now",
         payment_behavior="error_if_incomplete",
     )
-    trial_conversion.sync.assert_awaited_once_with(dict(trial_conversion.converted))
+    trial_conversion.sync.assert_awaited_once_with(
+        stripe_dict(trial_conversion.converted)
+    )
     trial_conversion.modify_for_tier.assert_not_awaited()
     trial_conversion.checkout.assert_not_awaited()
     track_checkout_started.assert_not_awaited()

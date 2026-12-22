@@ -15,7 +15,7 @@ from typing import Any
 import stripe
 
 from backend.data.credit import _invoice_subscription_id
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.stripe_invoice_payments import payment_failure
 from backend.notifications.lifecycle_plan import tier_and_cycle_from_subscription
 from backend.util.posthog_events import PostHogEvent
@@ -76,7 +76,7 @@ async def _renewed_plan(invoice: dict) -> dict[str, Any]:
         return {}
     try:
         subscription = await stripe_call(stripe.Subscription.retrieve_async, sub_id)
-        tier, cycle = await tier_and_cycle_from_subscription(dict(subscription))
+        tier, cycle = await tier_and_cycle_from_subscription(stripe_dict(subscription))
     except Exception:
         logger.warning(
             f"Could not read the plan invoice {invoice.get('id')} renews",

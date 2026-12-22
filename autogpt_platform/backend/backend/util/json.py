@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from enum import Enum
 from threading import Lock
-from typing import Any, Type, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Type, TypeVar, overload
 
 import jsonschema
 import jsonschema.exceptions
@@ -24,6 +24,9 @@ from referencing import Registry
 
 from .truncate import truncate
 from .type import type_match
+
+if TYPE_CHECKING:
+    from stripe import StripeObject
 
 logger = logging.getLogger(__name__)
 
@@ -102,14 +105,27 @@ def dumps(
 
 
 def to_dict(data: Any, **kwargs: Any) -> Any:
-    """`jsonable_encoder` that also turns numpy scalars into plain Python values."""
-    # A numpy value can only exist once numpy is imported, so this never imports it.
+    """`jsonable_encoder` that also turns numpy scalars and Stripe objects into
+    plain Python values."""
+    encoders: dict[Any, Any] = {}
+    # Either value can only exist once its library is imported, so this never
+    # imports one.
     if numpy := sys.modules.get("numpy"):
+        encoders[numpy.generic] = numpy.generic.item
+    # Without this a Stripe object is encoded by its attributes, which hold the
+    # API key it was fetched with.
+    if stripe := sys.modules.get("stripe"):
+        encoders[stripe.StripeObject] = _stripe_object_to_dict
+    if encoders:
         kwargs["custom_encoder"] = {
             **(kwargs.get("custom_encoder") or {}),
-            numpy.generic: numpy.generic.item,
+            **encoders,
         }
     return jsonable_encoder(data, **kwargs)
+
+
+def _stripe_object_to_dict(obj: "StripeObject") -> dict[str, Any]:
+    return obj.to_dict(for_json=True)
 
 
 def _to_jsonable(obj: Any) -> Any:

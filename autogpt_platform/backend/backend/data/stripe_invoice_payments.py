@@ -15,7 +15,7 @@ from typing import Any
 import stripe
 from pydantic import BaseModel
 
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +61,16 @@ async def paid_by_stripe_collection(invoice: dict) -> bool | None:
     payments = _payments(invoice)
     if payments is None:
         return None
-    return any(
-        payment.get("status") == "paid"
-        and _payment_source(payment).get("type") in _COLLECTED_PAYMENT_TYPES
-        for payment in payments
-    )
+    return _stripe_collected(payments)
+
+
+def paid_outside_stripe(invoice: dict) -> bool:
+    """Whether the paid invoice, as given, says it was marked paid out of band.
+    One that does not say (from basil on, without its payments) is not."""
+    if "paid_out_of_band" in invoice:
+        return bool(invoice["paid_out_of_band"])
+    payments = _payments(invoice)
+    return bool(payments) and not _stripe_collected(payments)
 
 
 async def payment_in_progress(invoice: dict) -> bool:
@@ -85,7 +90,7 @@ async def payment_in_progress(invoice: dict) -> bool:
         payment_intent = await stripe_call(
             stripe.PaymentIntent.retrieve_async, payment_intent_id
         )
-        if payment_intent.get("status") == "processing":
+        if stripe_dict(payment_intent).get("status") == "processing":
             return True
     return False
 
@@ -100,7 +105,7 @@ async def payment_failure(invoice: dict) -> PaymentFailure | None:
             payment_intent_id,
             expand=["latest_charge", "payment_method"],
         )
-        if failure := _failure_of(payment_intent):
+        if failure := _failure_of(stripe_dict(payment_intent)):
             return failure
     return None
 
@@ -172,8 +177,8 @@ def _failure_of(payment_intent: dict) -> PaymentFailure | None:
 async def _retrieve_with_payments(invoice_id: str) -> dict:
     """The invoice at the SDK's version, with its payments where that has them."""
     if stripe.api_version < _BASIL:
-        return dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
-    return dict(
+        return stripe_dict(await stripe_call(stripe.Invoice.retrieve_async, invoice_id))
+    return stripe_dict(
         await stripe_call(
             stripe.Invoice.retrieve_async, invoice_id, expand=["payments"]
         )
@@ -184,6 +189,14 @@ def _payments(invoice: dict) -> list[dict] | None:
     """``invoice.payments`` when the invoice carries it (basil or later, expanded)."""
     payments = invoice.get("payments")
     return payments.get("data") if payments else None
+
+
+def _stripe_collected(payments: list[dict]) -> bool:
+    return any(
+        payment.get("status") == "paid"
+        and _payment_source(payment).get("type") in _COLLECTED_PAYMENT_TYPES
+        for payment in payments
+    )
 
 
 def _payment_source(payment: dict) -> dict:

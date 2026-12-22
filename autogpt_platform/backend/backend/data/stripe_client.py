@@ -22,8 +22,8 @@ recorded as ``timeout`` and logged at error level so it is never silent.
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import ParamSpec, TypeVar
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from typing import Any, ParamSpec, TypeVar
 
 import stripe
 
@@ -104,6 +104,21 @@ async def stripe_list_items(
             DEFAULT_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds,
             page.next_page_async,
         )
+
+
+def stripe_dict(
+    value: stripe.StripeObject | Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """A Stripe object as the plain nested dict its JSON was; {} for None.
+
+    A ``StripeObject`` is not a dict: it has no ``.get``, ``dict()`` refuses it
+    and pydantic can't validate it. Decimals stay the strings Stripe sent.
+    """
+    if value is None:
+        return {}
+    if isinstance(value, stripe.StripeObject):
+        return value.to_dict(for_json=True)
+    return dict(value)
 
 
 async def _call(

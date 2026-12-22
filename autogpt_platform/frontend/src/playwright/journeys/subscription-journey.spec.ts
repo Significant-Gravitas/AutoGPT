@@ -3,6 +3,7 @@ import {
   checkoutSessionID,
   customerStripeEvents,
   endSubscriptionPeriod,
+  periodEndOf,
   requireFakeStripe,
   type StripeInvoice,
   stripeObject,
@@ -51,7 +52,7 @@ test.describe("subscription journey", () => {
 
     await cancelInBillingPortal(page);
     // Pro until the period ends, and the page says when that is.
-    const ends = await shortDate(page, subscription.current_period_end);
+    const ends = await shortDate(page, periodEndOf(subscription));
     await expectPlan(page, {
       label: "Pro",
       badge: "Cancellation scheduled",
@@ -95,7 +96,7 @@ test.describe("subscription journey", () => {
     const stripeCursor = await stripeRequestCursor();
     const { customer, subscription } = await buyPro(page);
     await cancelInBillingPortal(page);
-    const periodEnd = await shortDate(page, subscription.current_period_end);
+    const periodEnd = await shortDate(page, periodEndOf(subscription));
     await expectPlan(page, {
       label: "Pro",
       badge: "Cancellation scheduled",
@@ -119,7 +120,7 @@ test.describe("subscription journey", () => {
     const renewed = await endSubscriptionPeriod(subscription.id);
     expect(renewed.subscription.status).toBe("active");
     await page.reload();
-    const next = renewed.subscription.current_period_end;
+    const next = periodEndOf(renewed.subscription);
     await expectPlan(page, {
       label: "Pro",
       badge: "Active",
@@ -169,12 +170,12 @@ test.describe("subscription journey", () => {
     expect(await changePlan(page, "NO_TIER")).toMatchObject({
       tier: "PRO",
       pending_tier: "NO_TIER",
-      current_period_end: subscription.current_period_end,
+      current_period_end: periodEndOf(subscription),
     });
     const inStripe = await stripeObject<StripeSubscription>(subscription.id);
     expect(inStripe.cancel_at_period_end, "set to cancel in Stripe").toBe(true);
     await page.reload();
-    const periodEnd = await shortDate(page, subscription.current_period_end);
+    const periodEnd = await shortDate(page, periodEndOf(subscription));
     await expectPlan(page, {
       label: "Pro",
       badge: "Cancellation scheduled",
@@ -261,7 +262,7 @@ async function buyPro(page: Page) {
     PRO_PRICE_ID,
   ]);
   // On the plan, as the page shows it and as Stripe has it.
-  const renews = await shortDate(page, subscription.current_period_end);
+  const renews = await shortDate(page, periodEndOf(subscription));
   await expectPlan(page, {
     label: "Pro",
     badge: "Active",
@@ -271,7 +272,7 @@ async function buyPro(page: Page) {
     tier: "PRO",
     monthly_cost: 2300,
     has_active_stripe_subscription: true,
-    current_period_end: subscription.current_period_end,
+    current_period_end: periodEndOf(subscription),
   });
   return { customer: session.customer, subscription };
 }

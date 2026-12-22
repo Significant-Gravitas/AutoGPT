@@ -20,7 +20,6 @@ from backend.data.subscription_activation_models import (
     ActivationUnavailable,
     PaidActivationResult,
 )
-from backend.data.subscription_trial_conversion import PENDING_UPDATE_API_VERSION
 
 pytest_plugins = ("backend.data.subscription_trial_fixtures",)
 
@@ -68,7 +67,6 @@ async def test_confirm_persists_intent_before_idempotent_existing_subscription_u
             "payment_behavior": "pending_if_incomplete",
             "metadata": {"pro_activation_attempt_id": attempt.id},
             "idempotency_key": f"pro-activation:{attempt.id}",
-            "stripe_version": PENDING_UPDATE_API_VERSION,
         }
 
     boundaries.stripe_call.side_effect = stripe_update
