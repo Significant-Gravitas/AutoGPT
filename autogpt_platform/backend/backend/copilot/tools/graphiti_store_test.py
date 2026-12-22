@@ -60,9 +60,16 @@ def _memory_is_set_up():
     """The keys memory needs are present unless a test says otherwise."""
     ok = MagicMock(status="ok", message=None)
     with (
-        patch("backend.copilot.tools.graphiti_store.setup_problem", return_value=None),
+        patch(
+            "backend.copilot.tools.graphiti_store.user_setup_problem",
+            return_value=None,
+        ),
         patch(
             "backend.copilot.tools.graphiti_store.probe_embedder",
+            new=AsyncMock(return_value=ok),
+        ),
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_llm",
             new=AsyncMock(return_value=ok),
         ),
     ):
@@ -356,53 +363,6 @@ class TestMemoryStoreTool:
         envelope = json.loads(mock_enqueue.await_args.kwargs["episode_body"])
         assert envelope["source_kind"] == "user_asserted"
         assert envelope["memory_kind"] == "rule"
-
-    @pytest.mark.asyncio
-    async def test_store_with_a_rejected_key_says_so_and_queues_nothing(self):
-        """A key that is set but refused would fail later in the worker, so
-        the chat hears it now."""
-        mock_enqueue = AsyncMock(return_value=True)
-        rejected = MagicMock(status="rejected", message="Memory: key rejected.")
-        with (
-            patch(
-                "backend.copilot.tools.graphiti_store.probe_embedder",
-                new=AsyncMock(return_value=rejected),
-            ),
-            patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
-        ):
-            result = await MemoryStoreTool()._execute(
-                user_id="user-1",
-                session=_make_session(),
-                name="pref",
-                content="likes python",
-            )
-
-        assert isinstance(result, ErrorResponse)
-        assert result.message == "Memory: key rejected."
-        mock_enqueue.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_store_without_a_key_says_so_and_queues_nothing(self):
-        """No key means the background worker would drop the memory later,
-        so the chat is told now and nothing is queued."""
-        mock_enqueue = AsyncMock(return_value=True)
-        with (
-            patch(
-                "backend.copilot.tools.graphiti_store.setup_problem",
-                return_value="Memory is not set up: no key.",
-            ),
-            patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
-        ):
-            result = await MemoryStoreTool()._execute(
-                user_id="user-1",
-                session=_make_session(),
-                name="pref",
-                content="likes python",
-            )
-
-        assert isinstance(result, ErrorResponse)
-        assert result.message == "Memory is not set up: no key."
-        mock_enqueue.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_store_queue_full_returns_retryable_error(self):

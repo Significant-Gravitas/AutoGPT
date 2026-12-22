@@ -57,7 +57,7 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
       </Text>
       {health.healthy ? (
         <Text variant="body-sm" tone="accent">
-          The database and embeddings answered, and an extraction key is set.
+          The database, embeddings, and fact extraction all answered.
         </Text>
       ) : (
         <ul className="mt-1 space-y-1">

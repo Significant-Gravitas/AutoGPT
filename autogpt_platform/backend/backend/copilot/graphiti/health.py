@@ -8,24 +8,29 @@ facts. With no key, or a key the provider rejects, every call fails with an
 "temporarily unavailable", and a stored memory only failed later in a
 background worker, so nothing showed that memory was broken.
 
-This module names the cause in words an operator can act on:
+This module names the cause in words an operator can act on, and a
+shorter line the chat can show:
 
 - ``embedder_setup_problem`` / ``llm_setup_problem``: a key is missing. A
-  config check, no network.
+  config check, no network. A custom or local server may need no key.
 - ``is_rejected_key``: whether a raised exception is a provider refusing
   the key.
-- ``failure_message``: the message a tool gives the chat for any failure.
+- ``failure_message``: the operator line for logs and the admin card.
+- ``user_failure_message``: the line a memory tool gives the chat.
 - ``log_ingest_failure``: one clear, rate-limited error line for the
   background worker.
-- ``probe_embedder``: one tiny real embedding, cached, for diagnostics.
+- ``probe_embedder`` / ``probe_llm``: one tiny real request, cached and
+  shared by concurrent callers, for diagnostics and save.
 """
 
 import asyncio
 import logging
-import time
+from time import monotonic
 from typing import Literal
 
 import openai
+
+from backend.util.clients import OPENROUTER_BASE_URL
 
 from .config import graphiti_config
 
@@ -45,20 +50,24 @@ LLM_KEY_HINT = (
 MISSING_EMBEDDER_KEY = (
     "Memory is not set up: there is no API key for the embeddings model, so "
     f"nothing can be saved or searched. Set {EMBEDDER_KEY_HINT} and restart "
-    "the copilot executor, or point GRAPHITI_EMBEDDER_BASE_URL at a local "
-    "embeddings server."
+    "the process that runs memory, or point GRAPHITI_EMBEDDER_BASE_URL at a "
+    "local embeddings server."
 )
 MISSING_LLM_KEY = (
     "Memory is not set up: there is no API key for the model that extracts "
-    f"facts from saved memories. Set {LLM_KEY_HINT} and restart the copilot "
-    "executor."
+    f"facts from saved memories. Set {LLM_KEY_HINT} and restart the process "
+    "that runs memory."
 )
 REJECTED_KEY = (
     "Memory is not working: the AI provider rejected the API key (401). "
-    f"Check {EMBEDDER_KEY_HINT} and {LLM_KEY_HINT}, then restart the copilot "
-    "executor."
+    f"Check {EMBEDDER_KEY_HINT} and {LLM_KEY_HINT}, then restart the process "
+    "that runs memory."
 )
 GENERIC_UNAVAILABLE = "Memory is temporarily unavailable."
+USER_NOT_SET_UP = "Memory isn't set up. Ask whoever runs this instance to finish setup."
+USER_KEY_REJECTED = (
+    "Memory isn't working. Ask whoever runs this instance to check the keys."
+)
 
 # How long a repeated failure stays quiet in the logs.
 _LOG_INTERVAL_SECONDS = 600.0
@@ -84,8 +93,14 @@ def embedder_setup_problem() -> str | None:
 
 
 def llm_setup_problem() -> str | None:
-    """Why fact extraction cannot work, or None."""
+    """Why fact extraction cannot work, or None.
+
+    A missing key only matters when extraction talks to OpenRouter
+    directly: a custom or local server may not need one.
+    """
     if graphiti_config.resolve_llm_api_key():
+        return None
+    if graphiti_config.resolve_llm_base_url() != OPENROUTER_BASE_URL:
         return None
     return MISSING_LLM_KEY
 
@@ -109,13 +124,30 @@ def is_rejected_key(exc: BaseException) -> bool:
 
 
 def failure_message(exc: BaseException | None = None) -> str:
-    """The message for a failed memory call: the config problem if there is
-    one, a rejected key if ``exc`` is one, else the generic line."""
+    """The operator message for a failed memory call: the config problem if
+    there is one, a rejected key if ``exc`` is one, else the generic line."""
     problem = setup_problem()
     if problem is not None:
         return problem
     if exc is not None and is_rejected_key(exc):
         return REJECTED_KEY
+    return GENERIC_UNAVAILABLE
+
+
+def user_setup_problem() -> str | None:
+    """The chat line when memory is not set up, or None."""
+    if setup_problem() is None:
+        return None
+    return USER_NOT_SET_UP
+
+
+def user_failure_message(exc: BaseException | None = None) -> str:
+    """The chat line for a failed memory call. Setting names stay in logs
+    and on the admin card."""
+    if setup_problem() is not None:
+        return USER_NOT_SET_UP
+    if exc is not None and is_rejected_key(exc):
+        return USER_KEY_REJECTED
     return GENERIC_UNAVAILABLE
 
 
@@ -136,7 +168,7 @@ def log_ingest_failure(exc: BaseException) -> None:
     Other failures are left to the caller's own warning.
     """
     message = failure_message(exc)
-    if message == GENERIC_UNAVAILABLE or _quiet(message, time.monotonic()):
+    if message == GENERIC_UNAVAILABLE or _quiet(message, monotonic()):
         return
     logger.error("Memory ingestion is failing: %s", message)
 
@@ -144,7 +176,7 @@ def log_ingest_failure(exc: BaseException) -> None:
 def log_startup_problem() -> None:
     """Log a missing key once when the process that runs memory starts."""
     problem = setup_problem()
-    if problem is not None and not _quiet(problem, time.monotonic()):
+    if problem is not None and not _quiet(problem, monotonic()):
         logger.error("Memory will not work: %s", problem)
 
 
@@ -158,26 +190,70 @@ class ProbeResult:
 
 
 _probe_cache: ProbeResult | None = None
+_llm_probe_cache: ProbeResult | None = None
+_probe_lock: asyncio.Lock | None = None
+_llm_probe_lock: asyncio.Lock | None = None
+
+
+def _embedder_lock() -> asyncio.Lock:
+    global _probe_lock
+    if _probe_lock is None:
+        _probe_lock = asyncio.Lock()
+    return _probe_lock
+
+
+def _llm_lock() -> asyncio.Lock:
+    global _llm_probe_lock
+    if _llm_probe_lock is None:
+        _llm_probe_lock = asyncio.Lock()
+    return _llm_probe_lock
+
+
+def _cached(cache: ProbeResult | None, now: float) -> ProbeResult | None:
+    if cache is not None and now - cache.checked_at < _PROBE_TTL_SECONDS:
+        return cache
+    return None
 
 
 async def probe_embedder() -> ProbeResult:
     """Embed a few words with the configured embedder, to see that it works.
 
     Costs one tiny embedding request; the result is reused for a minute.
-    Never raises.
+    Concurrent callers share one in-flight request. Never raises.
     """
     global _probe_cache
-    now = time.monotonic()
-    cached = _probe_cache
-    if cached is not None and now - cached.checked_at < _PROBE_TTL_SECONDS:
+    cached = _cached(_probe_cache, monotonic())
+    if cached is not None:
         return cached
+    async with _embedder_lock():
+        cached = _cached(_probe_cache, monotonic())
+        if cached is not None:
+            return cached
+        result = await _run_embedder_probe(monotonic())
+        _probe_cache = result
+        return result
 
-    result = await _run_probe(now)
-    _probe_cache = result
-    return result
+
+async def probe_llm() -> ProbeResult:
+    """Ask the extraction model for one token, to see that the key works.
+
+    Costs one tiny completion; the result is reused for a minute.
+    Concurrent callers share one in-flight request. Never raises.
+    """
+    global _llm_probe_cache
+    cached = _cached(_llm_probe_cache, monotonic())
+    if cached is not None:
+        return cached
+    async with _llm_lock():
+        cached = _cached(_llm_probe_cache, monotonic())
+        if cached is not None:
+            return cached
+        result = await _run_llm_probe(monotonic())
+        _llm_probe_cache = result
+        return result
 
 
-async def _run_probe(now: float) -> ProbeResult:
+async def _run_embedder_probe(now: float) -> ProbeResult:
     problem = embedder_setup_problem()
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
@@ -204,6 +280,42 @@ async def _run_probe(now: float) -> ProbeResult:
         return ProbeResult(
             "unreachable",
             "The embeddings service did not answer a test request "
+            f"({type(exc).__name__}).",
+            now,
+        )
+    finally:
+        if client is not None:
+            await client.close()
+
+
+async def _run_llm_probe(now: float) -> ProbeResult:
+    problem = llm_setup_problem()
+    if problem is not None:
+        return ProbeResult("missing_key", problem, now)
+    client: openai.AsyncOpenAI | None = None
+    try:
+        client = openai.AsyncOpenAI(
+            api_key=graphiti_config.resolve_llm_api_key() or "not-needed",
+            base_url=graphiti_config.resolve_llm_base_url(),
+            timeout=_PROBE_TIMEOUT_SECONDS,
+            max_retries=0,
+        )
+        await asyncio.wait_for(
+            client.chat.completions.create(
+                model=graphiti_config.llm_model,
+                messages=[{"role": "user", "content": "memory health check"}],
+                max_tokens=1,
+            ),
+            timeout=_PROBE_TIMEOUT_SECONDS + 2,
+        )
+        return ProbeResult("ok", None, now)
+    except openai.AuthenticationError:
+        return ProbeResult("rejected", REJECTED_KEY, now)
+    except Exception as exc:
+        logger.warning("Memory extraction probe failed: %s", type(exc).__name__)
+        return ProbeResult(
+            "unreachable",
+            "The extraction service did not answer a test request "
             f"({type(exc).__name__}).",
             now,
         )
@@ -240,6 +352,9 @@ async def probe_database() -> str | None:
 
 
 def reset_for_tests() -> None:
-    global _probe_cache
+    global _probe_cache, _llm_probe_cache, _probe_lock, _llm_probe_lock
     _probe_cache = None
+    _llm_probe_cache = None
+    _probe_lock = None
+    _llm_probe_lock = None
     _last_logged.clear()

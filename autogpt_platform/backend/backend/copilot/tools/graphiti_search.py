@@ -8,7 +8,7 @@ from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EpisodicNode
 
 from backend.copilot.graphiti.client import get_graphiti_client
-from backend.copilot.graphiti.health import failure_message
+from backend.copilot.graphiti.health import user_failure_message
 from backend.copilot.graphiti.lifecycle import (
     active_shared_search_filter,
     filter_active_shared_edges,
@@ -211,7 +211,7 @@ class MemorySearchTool(BaseTool):
 
         if not any_ok:
             return ErrorResponse(
-                message=failure_message(last_error),
+                message=user_failure_message(last_error),
                 session_id=session.session_id,
             )
 

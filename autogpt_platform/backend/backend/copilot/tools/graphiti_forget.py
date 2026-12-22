@@ -18,7 +18,7 @@ from typing import Any
 
 from graphiti_core.edges import EntityEdge
 
-from backend.copilot.graphiti.health import failure_message
+from backend.copilot.graphiti.health import user_failure_message
 from backend.copilot.graphiti.memory_model import (
     ForgetResult,
     MemoryForgetFailure,
@@ -198,7 +198,7 @@ class MemoryForgetSearchTool(BaseTool):
                 "Memory forget search failed for user %s", user_id[:12], exc_info=True
             )
             return ErrorResponse(
-                message=failure_message(exc),
+                message=user_failure_message(exc),
                 session_id=session.session_id,
             )
 

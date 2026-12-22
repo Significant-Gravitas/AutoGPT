@@ -1298,10 +1298,13 @@ class TestMemoryHealth:
 
     def _get(self, *, database=None, embedder=None, llm=None):
         embedder = embedder or self._probe("ok")
+        extractor = llm if llm is not None else self._probe("ok")
+        if isinstance(extractor, str):
+            extractor = self._probe("missing_key", extractor)
         with (
             patch(f"{_MOCK_MODULE}.probe_database", AsyncMock(return_value=database)),
             patch(f"{_MOCK_MODULE}.probe_embedder", AsyncMock(return_value=embedder)),
-            patch(f"{_MOCK_MODULE}.llm_setup_problem", return_value=llm),
+            patch(f"{_MOCK_MODULE}.probe_llm", AsyncMock(return_value=extractor)),
         ):
             return client.get("/admin/memory/health")
 

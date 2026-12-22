@@ -378,10 +378,7 @@ describe("DiagnosticsContent", () => {
   it("shows memory as healthy when every check passes", () => {
     renderContent();
     expect(screen.getByText("Memory: healthy")).toBeDefined();
-    expect(
-      screen.getByText(/an extraction key is set/),
-    ).toBeDefined();
-    expect(screen.queryByText(/fact extraction all answered/)).toBeNull();
+    expect(screen.getByText(/fact extraction all answered/)).toBeDefined();
   });
 
   it("names what is wrong when memory is not working", () => {
@@ -404,7 +401,9 @@ describe("DiagnosticsContent", () => {
 
   it("clicking Refresh also re-checks memory", () => {
     const refetchMemory = vi.fn();
-    renderContent({ memory: loaded(healthyMemory, { refetch: refetchMemory }) });
+    renderContent({
+      memory: loaded(healthyMemory, { refetch: refetchMemory }),
+    });
     fireEvent.click(screen.getByText("Refresh"));
     expect(refetchMemory).toHaveBeenCalled();
   });

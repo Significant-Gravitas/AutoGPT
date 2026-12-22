@@ -190,7 +190,8 @@ async def test_search_with_a_rejected_key_names_the_key() -> None:
     ):
         result = await MemorySearchTool()._execute("user-1", session, query="x")
 
-    assert "rejected the API key" in result.message
+    assert "Ask whoever runs this instance" in result.message
+    assert "OPENAI_API_KEY" not in result.message
 
 
 @pytest.mark.asyncio
@@ -206,7 +207,9 @@ async def test_search_without_a_key_says_it_is_not_set_up() -> None:
     ):
         result = await MemorySearchTool()._execute("user-1", session, query="x")
 
-    assert result.message == "Memory is not set up: no key."
+    assert result.message == (
+        "Memory isn't set up. Ask whoever runs this instance to finish setup."
+    )
 
 
 @pytest.mark.asyncio

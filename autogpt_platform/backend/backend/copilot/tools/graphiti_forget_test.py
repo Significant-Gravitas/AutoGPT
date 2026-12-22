@@ -132,7 +132,9 @@ class TestForgetSearchWithoutAKey:
                 "user-abc", session, query="atlas"
             )
 
-        assert response.message == "Memory is not set up: no key."
+        assert response.message == (
+            "Memory isn't set up. Ask whoever runs this instance to finish setup."
+        )
 
 
 class TestForgetSearchCandidates:

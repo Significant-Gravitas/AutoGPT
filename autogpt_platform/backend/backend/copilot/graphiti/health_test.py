@@ -1,5 +1,6 @@
 """Tests for the memory health checks (``health.py``)."""
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,6 +9,7 @@ import openai
 import pytest
 
 from backend.copilot.graphiti import health
+from backend.util.clients import OPENROUTER_BASE_URL
 
 
 @pytest.fixture(autouse=True)
@@ -22,13 +24,17 @@ def _config(
     embedder_key: str = "",
     embedder_url: str | None = None,
     llm_key: str = "llm-key",
+    llm_url: str = OPENROUTER_BASE_URL,
     model: str = "text-embedding-3-small",
+    llm_model: str = "openai/gpt-4o-mini",
 ) -> MagicMock:
     cfg = MagicMock()
     cfg.resolve_embedder_api_key.return_value = embedder_key
     cfg.resolve_embedder_base_url.return_value = embedder_url
     cfg.resolve_llm_api_key.return_value = llm_key
+    cfg.resolve_llm_base_url.return_value = llm_url
     cfg.embedder_model = model
+    cfg.llm_model = llm_model
     return cfg
 
 
@@ -63,9 +69,24 @@ class TestSetupProblem:
             assert health.llm_setup_problem() == health.MISSING_LLM_KEY
             assert health.setup_problem() == health.MISSING_LLM_KEY
 
-    def test_the_messages_name_the_setting_to_change(self):
+    def test_a_local_extraction_server_needs_no_key(self):
+        cfg = _config(embedder_key="k", llm_key="", llm_url="http://localhost:11434/v1")
+        with patch.object(health, "graphiti_config", cfg):
+            assert health.llm_setup_problem() is None
+            assert health.setup_problem() is None
+
+    def test_the_operator_messages_name_the_setting_to_change(self):
         assert "OPENAI_API_KEY" in health.MISSING_EMBEDDER_KEY
         assert "OPEN_ROUTER_API_KEY" in health.MISSING_LLM_KEY
+        assert "copilot" not in health.MISSING_EMBEDDER_KEY
+        assert "copilot" not in health.MISSING_LLM_KEY
+        assert "copilot" not in health.REJECTED_KEY
+
+    def test_the_chat_messages_hide_setting_names(self):
+        assert "OPENAI_API_KEY" not in health.USER_NOT_SET_UP
+        assert "GRAPHITI_" not in health.USER_NOT_SET_UP
+        assert "copilot" not in health.USER_NOT_SET_UP
+        assert "OPENAI_API_KEY" not in health.USER_KEY_REJECTED
 
 
 class TestRejectedKey:
@@ -121,7 +142,7 @@ class TestLogging:
     def test_it_logs_again_after_the_interval(self, caplog):
         with (
             patch.object(health, "graphiti_config", _config()),
-            patch.object(health.time, "monotonic", side_effect=[0.0, 1000.0]),
+            patch.object(health, "monotonic", side_effect=[0.0, 1000.0]),
             caplog.at_level(logging.ERROR, logger=health.logger.name),
         ):
             health.log_ingest_failure(RuntimeError("x"))
@@ -157,6 +178,7 @@ class TestLogging:
 def _openai_client(create: AsyncMock) -> MagicMock:
     client = MagicMock()
     client.embeddings.create = create
+    client.chat.completions.create = create
     client.close = AsyncMock()
     return client
 
@@ -241,6 +263,99 @@ class TestProbeEmbedder:
             second = await health.probe_embedder()
         assert first is second
         create.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_callers_share_one_request(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_create(**_kwargs):
+            started.set()
+            await release.wait()
+            return object()
+
+        create = AsyncMock(side_effect=slow_create)
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            first = asyncio.create_task(health.probe_embedder())
+            await started.wait()
+            second = asyncio.create_task(health.probe_embedder())
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.gather(first, second)
+        assert results[0] is results[1]
+        create.assert_awaited_once()
+
+
+class TestProbeLlm:
+    @pytest.mark.asyncio
+    async def test_a_rejected_extraction_key_is_reported(self):
+        client = _openai_client(AsyncMock(side_effect=_rejected()))
+        with (
+            patch.object(
+                health, "graphiti_config", _config(embedder_key="k", llm_key="bad")
+            ),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+        ):
+            result = await health.probe_llm()
+        assert result.status == "rejected"
+        assert result.message == health.REJECTED_KEY
+
+    @pytest.mark.asyncio
+    async def test_a_working_extraction_key_is_ok(self):
+        create = AsyncMock(return_value=object())
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            result = await health.probe_llm()
+        assert (result.status, result.message) == ("ok", None)
+        create.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_extraction_callers_share_one_request(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_create(**_kwargs):
+            started.set()
+            await release.wait()
+            return object()
+
+        create = AsyncMock(side_effect=slow_create)
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            first = asyncio.create_task(health.probe_llm())
+            await started.wait()
+            second = asyncio.create_task(health.probe_llm())
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.gather(first, second)
+        assert results[0] is results[1]
+        create.assert_awaited_once()
+
+
+class TestUserFailureMessage:
+    def test_setup_problem_hides_setting_names(self):
+        with patch.object(health, "graphiti_config", _config()):
+            assert health.user_failure_message(RuntimeError("x")) == (
+                health.USER_NOT_SET_UP
+            )
+            assert health.user_setup_problem() == health.USER_NOT_SET_UP
+
+    def test_a_rejected_key_hides_setting_names(self):
+        with patch.object(health, "graphiti_config", _config(embedder_key="k")):
+            assert health.user_failure_message(_rejected()) == health.USER_KEY_REJECTED
 
 
 class TestProbeDatabase:

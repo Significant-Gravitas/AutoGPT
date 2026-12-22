@@ -40,9 +40,9 @@ from backend.copilot.dream.schemas import DreamPassResult
 from backend.copilot.dream.store import read_dream_pass, read_user_passes
 from backend.copilot.graphiti.falkordb_driver import open_driver
 from backend.copilot.graphiti.health import (
-    llm_setup_problem,
     probe_database,
     probe_embedder,
+    probe_llm,
 )
 from backend.copilot.graphiti.recall import live_fact_predicate
 from backend.copilot.graphiti.scope import MemoryScope
@@ -422,8 +422,8 @@ async def get_memory_health() -> MemoryHealthResponse:
     The keys are read from this process's settings; the copilot executor
     that runs memory is configured from the same environment.
     """
-    database_problem, embedder = await asyncio.gather(
-        probe_database(), probe_embedder()
+    database_problem, embedder, extractor = await asyncio.gather(
+        probe_database(), probe_embedder(), probe_llm()
     )
     checks = [
         MemoryHealthCheck(
@@ -438,8 +438,8 @@ async def get_memory_health() -> MemoryHealthResponse:
         ),
         MemoryHealthCheck(
             name="Fact extraction",
-            ok=llm_setup_problem() is None,
-            message=llm_setup_problem(),
+            ok=extractor.status == "ok",
+            message=extractor.message,
         ),
     ]
     return MemoryHealthResponse(healthy=all(c.ok for c in checks), checks=checks)
@@ -1466,7 +1466,7 @@ async def rebuild_communities(
         raise HTTPException(
             status_code=500,
             detail=(
-                f"Community rebuild scheduling failed: " f"{type(exc).__name__}: {exc}"
+                f"Community rebuild scheduling failed: {type(exc).__name__}: {exc}"
             ),
         )
 
