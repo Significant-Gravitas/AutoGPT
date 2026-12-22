@@ -10,7 +10,9 @@ from typing import AsyncIterator
 import prisma.models
 import pytest
 import pytest_asyncio
+from prisma.enums import OwnerType, ResourceVisibility
 
+from backend.api.features.library._add_to_library import library_scope_key
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import team_db
 from backend.data.execution import (
@@ -24,9 +26,11 @@ from backend.util.test import SpinTestServer
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_deleted_private_teams_agents_and_runs_stay_with_their_authors(
+async def test_a_deleted_private_teams_agents_and_runs_stay_in_it(
     people: tuple[str, str, str],
 ):
+    """They keep their team, so the delete widens them to no one, their
+    author included: a team's rows are reached only through the team."""
     author, teammate, outsider = people
     org = await orgs_db.create_org("Team Delete", f"td-{uuid.uuid4().hex[:12]}", author)
     for user_id in (teammate, outsider):
@@ -41,6 +45,19 @@ async def test_a_deleted_private_teams_agents_and_runs_stay_with_their_authors(
         organization_id=org.id,
         team_id=team.id,
     )
+    # A run is only created for a workflow in a library. New work in a team
+    # belongs to the team, so the entry is the team's, not its author's.
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "organizationId": org.id,
+            "teamId": team.id,
+            "scopeKey": library_scope_key(org.id, team.id),
+        }
+    )
     run = await create_graph_execution(
         graph_id=graph.id,
         graph_version=graph.version,
@@ -50,6 +67,11 @@ async def test_a_deleted_private_teams_agents_and_runs_stay_with_their_authors(
         organization_id=org.id,
         team_id=team.id,
     )
+    # Shared with the team, so the teammate reaches it through the team alone:
+    # a run nobody shared is its author's only.
+    await prisma.models.AgentGraphExecution.prisma().update(
+        where={"id": run.id}, data={"visibility": ResourceVisibility.TEAM}
+    )
 
     assert await _sees(teammate, org.id, graph.id, run.id) == (True, True)
     assert await _sees(outsider, org.id, graph.id, run.id) == (False, False)
@@ -58,7 +80,7 @@ async def test_a_deleted_private_teams_agents_and_runs_stay_with_their_authors(
 
     assert await _sees(outsider, org.id, graph.id, run.id) == (False, False)
     assert await _team_id_of(graph.id) == team.id
-    assert await _sees(author, org.id, graph.id, run.id) == (True, True)
+    assert await _sees(author, org.id, graph.id, run.id) == (False, False)
     # Shared through membership only, which the delete ends.
     assert await _sees(teammate, org.id, graph.id, run.id) == (False, False)
     # A membership written while the delete ran (a racing join) grants nothing.
@@ -82,9 +104,17 @@ async def people(server: SpinTestServer) -> AsyncIterator[tuple[str, str, str]]:
         memberships = await prisma.models.OrgMember.prisma().find_many(
             where={"userId": {"in": users}}
         )
+        orgs = [m.orgId for m in memberships]
         await prisma.models.User.prisma().delete_many(where={"id": {"in": users}})
+        # A team's workflows and entries have no person to go with.
+        await prisma.models.LibraryAgent.prisma().delete_many(
+            where={"organizationId": {"in": orgs}}
+        )
+        await prisma.models.AgentGraph.prisma().delete_many(
+            where={"organizationId": {"in": orgs}}
+        )
         await prisma.models.Organization.prisma().delete_many(
-            where={"id": {"in": [m.orgId for m in memberships]}}
+            where={"id": {"in": orgs}}
         )
 
 

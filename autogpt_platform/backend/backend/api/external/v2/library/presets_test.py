@@ -378,6 +378,8 @@ async def test_setting_up_a_trigger_stores_its_config_beside_the_agent_s_inputs(
         id="graph-1",
         version=1,
         webhook_input_node=Mock(id=TRIGGER_NODE),
+        # The key's owner owns the workflow in the scope the trigger lands in.
+        user_id=USER_ID,
         organization_id=ORG,
         team_id=None,
     )
@@ -422,6 +424,17 @@ async def test_setting_up_a_trigger_stores_its_config_beside_the_agent_s_inputs(
             webhook=True, inputs=kwargs["preset"].inputs
         ),
     )
+
+    # The key may still create in its scope, and nothing else is attaching
+    # to the workflow: the barriers' own tests cover their database side.
+    @asynccontextmanager
+    async def unlocked(*_args, **_kwargs):
+        yield
+
+    triggers_module = "backend.api.features.library.triggers"
+    mocker.patch(f"{triggers_module}.refuse_without_access", AsyncMock())
+    mocker.patch(f"{triggers_module}.checked_writes", unlocked)
+    mocker.patch(f"{triggers_module}.agent_graph_attachment_barrier", unlocked)
 
     created = await presets.setup_trigger(
         request=AgentTriggerSetupRequest(
@@ -804,9 +817,9 @@ async def test_new_inputs_on_a_trigger_without_credentials_move_it_to_its_new_we
         return_value=(Mock(id="hook-2"), None),
     )
     attach = mocker.patch(
-        "backend.api.features.library.db.set_preset_webhook",
+        "backend.api.features.library.db.replace_preset_webhook",
         new_callable=AsyncMock,
-        return_value=_trigger(),
+        return_value=(_trigger(), "hook-1"),
     )
     prune = mocker.patch(
         "backend.api.features.library.triggers._prune_dangling_webhook",
@@ -819,7 +832,7 @@ async def test_new_inputs_on_a_trigger_without_credentials_move_it_to_its_new_we
         auth=_key(RUNNER),
     )
 
-    attach.assert_awaited_once_with(USER_ID, "p-1", "hook-2")
+    attach.assert_awaited_once_with(USER_ID, "p-1", "hook-2", ORG, None, False)
     prune.assert_awaited_once_with(USER_ID, "hook-1")
 
 
@@ -882,9 +895,9 @@ async def test_new_credentials_alone_move_a_trigger_keeping_its_secret_settings(
         return_value=(Mock(id="hook-2"), None),
     )
     mocker.patch(
-        "backend.api.features.library.db.set_preset_webhook",
+        "backend.api.features.library.db.replace_preset_webhook",
         new_callable=AsyncMock,
-        return_value=_trigger(),
+        return_value=(_trigger(), "hook-1"),
     )
     mocker.patch(
         "backend.api.features.library.triggers._prune_dangling_webhook",

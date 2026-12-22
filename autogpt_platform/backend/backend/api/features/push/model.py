@@ -39,3 +39,12 @@ class MobilePushDeviceRemoveRequest(pydantic.BaseModel):
 
 class VapidPublicKeyResponse(pydantic.BaseModel):
     public_key: str
+
+
+class WebPresenceReport(pydantic.BaseModel):
+    """A web tab saying it is in use, or that it no longer is."""
+
+    tab_id: str = pydantic.Field(
+        min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    active: bool
