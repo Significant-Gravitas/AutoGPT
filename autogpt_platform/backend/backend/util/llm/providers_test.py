@@ -801,6 +801,8 @@ class TestSmallCallNativeReasoning:
                 {"type": "between_tools"},
             ),
             ("claude-sonnet-5-5", NO_REASONING_MAX_TOKENS + 1, None),
+            # Rejects ``between_tools``; it gets low effort and a floor instead.
+            ("claude-sonnet-5-6", 16, None),
             # Runs without thinking unless asked, so it is sent nothing.
             ("claude-sonnet-4-6", 16, None),
         ],
@@ -901,6 +903,40 @@ class TestSmallCallNativeReasoning:
         assert kwargs["max_tokens"] == 16
         assert kwargs.get("thinking") == thinking
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("ceiling", "cap"), [(288, 288), (100_000, SMALL_CALL_REASONING_FLOOR)]
+    )
+    async def test_the_anthropic_floor_stays_inside_the_window(
+        self, ceiling: int, cap: int
+    ):
+        async_create = AsyncMock(
+            return_value=SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="true")],
+                usage=SimpleNamespace(
+                    input_tokens=10,
+                    output_tokens=1,
+                    cache_read_input_tokens=0,
+                    cache_creation_input_tokens=0,
+                ),
+                stop_reason="end_turn",
+            )
+        )
+        with patch(
+            "backend.util.llm.providers.anthropic.AsyncAnthropic",
+            return_value=SimpleNamespace(messages=SimpleNamespace(create=async_create)),
+        ):
+            await call_provider(
+                provider="anthropic",
+                model="claude-sonnet-5-6",
+                api_key="sk-test",
+                messages=[_msg("user", "true or false?")],
+                max_tokens=16,
+                max_tokens_ceiling=ceiling,
+            )
+
+        assert async_create.call_args.kwargs["max_tokens"] == cap
+
 
 def _wire_body(model: str, controls: dict) -> bytes:
     if model.startswith("claude"):
@@ -942,6 +978,17 @@ class TestSmallCallWireRequest:
                 },
             ),
             ("anthropic", "claude-sonnet-5-5", {"thinking": {"type": "between_tools"}}),
+            *(
+                (
+                    "anthropic",
+                    model,
+                    {
+                        "max_tokens": SMALL_CALL_REASONING_FLOOR,
+                        "output_config": {"effort": "low"},
+                    },
+                )
+                for model in ("claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6")
+            ),
         ],
     )
     async def test_the_request_body_on_the_wire(
@@ -1081,6 +1128,24 @@ class TestSmallCallReasoning:
     ):
         expected = {"reasoning": {"enabled": False}} if off else {}
         assert small_call_reasoning(model, max_tokens) == (expected, max_tokens)
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-opus-5.6",
+            "anthropic/claude-sonnet-5.6",
+            "anthropic/claude-sonnet-5.6:nitro",
+        ],
+    )
+    def test_a_claude_that_always_thinks_gets_low_effort_and_the_floor(
+        self, model: str
+    ):
+        low = {"reasoning": {"effort": "low"}}
+        assert small_call_reasoning(model, 16) == (low, SMALL_CALL_REASONING_FLOOR)
+        assert small_call_reasoning(model, 16, 288) == (low, 288)
+        above = NO_REASONING_MAX_TOKENS + 1
+        assert small_call_reasoning(model, above) == ({}, above)
 
     @pytest.mark.parametrize(
         ("max_tokens", "expected"),
@@ -3700,6 +3765,10 @@ class TestForcedToolChoiceCapability:
             "anthropic/claude-opus-5.5",
             "anthropic.claude-opus-5-5",
             "claude-opus-5-5-20261015",
+            "claude-opus-5-6",
+            "anthropic/claude-opus-5.6",
+            "claude-sonnet-5-6",
+            "anthropic/claude-sonnet-5.6",
             "claude-sonnet-5-5",
             "anthropic/claude-sonnet-5.5",
             "anthropic.claude-sonnet-5-5",
