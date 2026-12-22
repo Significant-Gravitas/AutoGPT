@@ -17,6 +17,7 @@ expert and a missing one answer the same way.
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -546,7 +547,10 @@ async def stale_in_flight(user_id: str, expert_id: str, *, now: datetime) -> lis
 
 
 async def list_due_idle_instructions(
-    now: datetime | None = None, after_id: str | None = None
+    now: datetime | None = None,
+    after_id: str | None = None,
+    *,
+    deadline: float | None = None,
 ) -> DueIdlePage:
     """Idle instructions that should run now, across all owners.
 
@@ -589,57 +593,65 @@ async def list_due_idle_instructions(
             **paging,
         )
         for row in rows:
-            expert = row.Expert
-            if expert is None or expert.ownerUserId != row.userId:
-                # The row's owner is not the expert's owner: never run it.
-                continue
-            last_activity, busy = await expert_activity(
-                row.userId,
-                row.expertId,
-                now=now,
-                floor=expert.createdAt,
-                count_automation=row.countAutomationActivity,
-                exclude_session_id=row.lastRunSessionId,
-            )
-            if not is_due(
-                now=now,
-                idle_minutes=row.idleMinutes,
-                cooldown_minutes=row.cooldownMinutes,
-                paused=False,
-                busy=busy,
-                last_activity_at=last_activity,
-                last_run_at=row.lastRunAt,
-                active_days=list(row.activeDays or []),
-                active_start_minute=row.activeStartMinute,
-                active_end_minute=row.activeEndMinute,
-                active_timezone=row.activeTimezone,
-            ):
-                continue
-            workflow = row.Workflow
-            stale = await stale_in_flight(row.userId, row.expertId, now=now)
-            due.append(
-                DueIdleInstruction(
-                    id=row.id,
-                    user_id=row.userId,
-                    expert_id=row.expertId,
-                    prompt=row.prompt,
-                    workflow_name=_workflow_name(workflow) if workflow else None,
-                    workflow_library_agent_id=(
-                        workflow.libraryAgentId if workflow else None
-                    ),
-                    idle_minutes=row.idleMinutes,
-                    observed_last_run_at=row.lastRunAt,
-                    observed_updated_at=row.updatedAt,
-                    observed_workflow_id=row.workflowId,
-                    stale_in_flight_session_ids=stale,
-                    organization_id=expert.organizationId,
-                )
-            )
+            if deadline is not None and monotonic() >= deadline:
+                # Resume after the last row this pass finished judging.
+                return DueIdlePage(due=due, next_after_id=cursor)
+            item = await _due_instruction(row, now)
+            if item is not None:
+                due.append(item)
+            cursor = row.id
         if len(rows) < _SWEEP_PAGE:
             return DueIdlePage(due=due)
         cursor = rows[-1].id
         next_after_id = cursor
     return DueIdlePage(due=due, next_after_id=next_after_id)
+
+
+async def _due_instruction(row, now: datetime) -> DueIdleInstruction | None:
+    """The due run for one listed row, or None when it should not start."""
+    expert = row.Expert
+    if expert is None or expert.ownerUserId != row.userId:
+        # The row's owner is not the expert's owner: never run it.
+        return None
+    last_activity, busy = await expert_activity(
+        row.userId,
+        row.expertId,
+        now=now,
+        floor=expert.createdAt,
+        count_automation=row.countAutomationActivity,
+        exclude_session_id=row.lastRunSessionId,
+    )
+    if not is_due(
+        now=now,
+        idle_minutes=row.idleMinutes,
+        cooldown_minutes=row.cooldownMinutes,
+        paused=False,
+        busy=busy,
+        last_activity_at=last_activity,
+        last_run_at=row.lastRunAt,
+        active_days=list(row.activeDays or []),
+        active_start_minute=row.activeStartMinute,
+        active_end_minute=row.activeEndMinute,
+        active_timezone=row.activeTimezone,
+    ):
+        return None
+    workflow = row.Workflow
+    return DueIdleInstruction(
+        id=row.id,
+        user_id=row.userId,
+        expert_id=row.expertId,
+        prompt=row.prompt,
+        workflow_name=_workflow_name(workflow) if workflow else None,
+        workflow_library_agent_id=workflow.libraryAgentId if workflow else None,
+        idle_minutes=row.idleMinutes,
+        observed_last_run_at=row.lastRunAt,
+        observed_updated_at=row.updatedAt,
+        observed_workflow_id=row.workflowId,
+        stale_in_flight_session_ids=await stale_in_flight(
+            row.userId, row.expertId, now=now
+        ),
+        organization_id=expert.organizationId,
+    )
 
 
 async def claim_idle_instruction(

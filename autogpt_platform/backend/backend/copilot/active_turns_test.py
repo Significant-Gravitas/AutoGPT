@@ -235,6 +235,10 @@ async def test_an_idle_admit_refuses_when_the_expert_is_busy() -> None:
             "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
             held,
         ),
+        patch(
+            "backend.api.features.experts.idle_admit_lock.admission_lock_still_held",
+            AsyncMock(return_value=True),
+        ),
         patch("backend.data.db_accessors.experts_db", return_value=experts),
     ):
         with pytest.raises(SessionNotIdle):
@@ -263,6 +267,68 @@ async def test_an_owner_admit_refuses_when_the_expert_lock_times_out() -> None:
         patch(
             "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
             not_held,
+        ),
+    ):
+        with pytest.raises(ExpertAdmitLockTimeout, match="starting another turn"):
+            async with acquire_turn_slot(
+                "user-1",
+                "session-a",
+                expert_id="expert-1",
+            ):
+                pass
+    db.admit_chat_session_turn.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_owner_admit_refuses_when_the_expert_is_busy() -> None:
+    db = _mock_db()
+    experts = MagicMock()
+    experts.expert_is_busy = AsyncMock(return_value=True)
+
+    @asynccontextmanager
+    async def held(*_args, **_kwargs):
+        yield True
+
+    with (
+        patch.object(active_turns, "chat_db", return_value=db),
+        patch(
+            "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
+            held,
+        ),
+        patch(
+            "backend.api.features.experts.idle_admit_lock.admission_lock_still_held",
+            AsyncMock(return_value=True),
+        ),
+        patch("backend.data.db_accessors.experts_db", return_value=experts),
+    ):
+        with pytest.raises(ExpertAdmitLockTimeout, match="starting another turn"):
+            async with acquire_turn_slot(
+                "user-1",
+                "session-a",
+                expert_id="expert-1",
+            ):
+                pass
+    db.admit_chat_session_turn.assert_not_awaited()
+    experts.expert_is_busy.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_admit_stops_when_the_expert_lock_is_lost() -> None:
+    db = _mock_db()
+
+    @asynccontextmanager
+    async def held(*_args, **_kwargs):
+        yield True
+
+    with (
+        patch.object(active_turns, "chat_db", return_value=db),
+        patch(
+            "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
+            held,
+        ),
+        patch(
+            "backend.api.features.experts.idle_admit_lock.admission_lock_still_held",
+            AsyncMock(return_value=False),
         ),
     ):
         with pytest.raises(ExpertAdmitLockTimeout, match="starting another turn"):
@@ -306,6 +372,10 @@ async def test_an_idle_admit_refuses_when_the_quiet_interval_has_reset() -> None
             patch(
                 "backend.api.features.experts.idle_admit_lock.expert_admission_lock",
                 held,
+            ),
+            patch(
+                "backend.api.features.experts.idle_admit_lock.admission_lock_still_held",
+                AsyncMock(return_value=True),
             ),
             patch("backend.data.db_accessors.experts_db", return_value=experts),
         ):

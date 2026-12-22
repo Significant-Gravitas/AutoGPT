@@ -7,6 +7,7 @@ is visible by then, and an idle admit that won the lock finishes marking its
 chat running before the owner admit proceeds.
 """
 
+import asyncio
 import logging
 from asyncio import sleep
 from collections.abc import AsyncIterator
@@ -45,6 +46,9 @@ class IdleDueSnapshot(BaseModel):
 
 _idle_due_snapshot: ContextVar[IdleDueSnapshot | None] = ContextVar(
     "idle_due_snapshot", default=None
+)
+_held_admission_lock: ContextVar[AsyncClusterLock | None] = ContextVar(
+    "held_admission_lock", default=None
 )
 
 
@@ -86,7 +90,36 @@ async def expert_admission_lock(
                 )
                 break
             await sleep(_POLL_SECONDS)
-        yield held
+        token = _held_admission_lock.set(lock if held else None)
+        renew = asyncio.create_task(_renew_admission_lock(lock)) if held else None
+        try:
+            yield held
+        finally:
+            _held_admission_lock.reset(token)
+            if renew is not None:
+                renew.cancel()
+                try:
+                    await renew
+                except asyncio.CancelledError:
+                    pass
     finally:
         if held:
             await lock.release()
+
+
+async def admission_lock_still_held() -> bool:
+    """Whether this task still owns the expert admission lock it took."""
+    lock = _held_admission_lock.get()
+    if lock is None:
+        return False
+    return await lock.refresh()
+
+
+async def _renew_admission_lock(lock: AsyncClusterLock) -> None:
+    """Keep the lease alive for as long as admission holds the lock."""
+    interval = max(_LOCK_TTL_SECONDS / 3, 1)
+    while True:
+        await sleep(interval)
+        if not await lock.refresh():
+            logger.warning("Expert admission lock %s was lost", lock.key)
+            return

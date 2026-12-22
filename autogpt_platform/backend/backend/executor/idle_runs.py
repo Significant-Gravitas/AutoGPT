@@ -23,6 +23,7 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Literal
 
 from backend.api.features.experts import scheduling as experts_scheduling
@@ -46,7 +47,7 @@ from backend.copilot.executor.utils import (
     TurnPublishUnconfirmed,
     schedule_turn,
 )
-from backend.copilot.model import create_chat_session
+from backend.copilot.model import create_chat_session, delete_chat_session
 from backend.copilot.permissions import CopilotPermissions, routine_disabled_tools
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.turn_queue import turn_refusal
@@ -210,6 +211,7 @@ async def _dispatch_claimed_run(
         if session.expert_id is None:
             # The expert went away between the checks and the chat: run
             # nothing in Otto's scope in its place.
+            await _discard_unpublished_chat(session, due)
             await release(SKIP_UNAVAILABLE)
             return "skipped"
         await _schedule_idle_turn(due, session, mark_publishing)
@@ -217,6 +219,7 @@ async def _dispatch_claimed_run(
         # The sweep's deadline. A claim whose turn was never published goes
         # back, so the run is tried again rather than lost.
         if not publishing:
+            await _discard_unpublished_chat(session, due)
             await _release_after_cancel(release, due)
         raise
     except TurnPublishUnconfirmed:
@@ -230,9 +233,11 @@ async def _dispatch_claimed_run(
         await _remember_session(db, due, session)
         return "unconfirmed"
     except (ConcurrentTurnLimitError, SessionNotIdle):
+        await _discard_unpublished_chat(session, due)
         await release(SKIP_BUSY)
         return "skipped"
     except (ExpertPrivateTenancyNotFoundError, ExpertNotFoundError):
+        await _discard_unpublished_chat(session, due)
         await release(SKIP_UNAVAILABLE)
         return "skipped"
     except Exception:
@@ -240,6 +245,7 @@ async def _dispatch_claimed_run(
             f"Idle run for expert {due.expert_id[:12]} failed to start",
             exc_info=True,
         )
+        await _discard_unpublished_chat(session, due)
         await release("The run could not start.")
         return "failed"
     # The turn is on its way: from here nothing may take the claim back.
@@ -290,6 +296,20 @@ async def _schedule_idle_turn(due: DueIdleInstruction, session, on_publishing) -
         reset_idle_due_snapshot(snapshot)
 
 
+async def _discard_unpublished_chat(session, due: DueIdleInstruction) -> None:
+    """Drop a chat that never received a turn, so it is not later activity."""
+    if session is None:
+        return
+    try:
+        await delete_chat_session(session.session_id, due.user_id)
+    except Exception:
+        logger.warning(
+            f"Idle run for expert {due.expert_id[:12]}: could not delete chat "
+            f"{session.session_id[:12]}",
+            exc_info=True,
+        )
+
+
 async def _remember_session(db, due: DueIdleInstruction, session) -> None:
     """Link the owner's view to the chat the run started in. The run is already
     dispatched, so a failure here is logged and nothing more."""
@@ -327,8 +347,13 @@ async def run_idle_sweep(now: datetime | None = None) -> dict[str, int]:
     global _resume_after_id
     now = now or datetime.now(timezone.utc)
     counts: dict[str, int] = {}
+    # Stop listing before the scheduler's 55-second cancel, so the cursor can
+    # move past rows this pass already judged.
+    deadline = monotonic() + 50
     while True:
-        page = await experts_db().list_due_idle_instructions(now, _resume_after_id)
+        page = await experts_db().list_due_idle_instructions(
+            now, _resume_after_id, deadline=deadline
+        )
         for due in page.due:
             try:
                 outcome = await start_idle_run(due, now=now)
@@ -339,7 +364,11 @@ async def run_idle_sweep(now: datetime | None = None) -> dict[str, int]:
                 )
                 outcome = "failed"
             counts[outcome] = counts.get(outcome, 0) + 1
-        # Moved only once the page has been run, so a cancelled pass reads it again.
+            # A cancel during the next run leaves this one behind the cursor.
+            _resume_after_id = due.id
+        # Moved once the page has been run, including rows that were not due.
         _resume_after_id = page.next_after_id
         if page.next_after_id is None:
+            return counts
+        if monotonic() >= deadline:
             return counts

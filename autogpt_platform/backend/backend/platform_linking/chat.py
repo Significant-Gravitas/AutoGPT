@@ -12,6 +12,7 @@ from backend.api.org_rollout import (
 )
 from backend.copilot.active_turns import (
     ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
     TurnSlot,
     acquire_turn_slot,
     get_inflight_turn_limit,
@@ -706,6 +707,13 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
                     )
             except ConcurrentTurnLimitError as exc:
                 return _busy_handle(owner_user_id, inflight_cap, used=exc.used)
+            except ExpertAdmitLockTimeout as exc:
+                return ChatTurnHandle(
+                    session_id="",
+                    turn_id="",
+                    user_id=owner_user_id,
+                    denial=TurnDenial(reason="unavailable", message=str(exc)),
+                )
             except ScopedWriteRefused as refused:
                 # The check above passed, and the access went before the
                 # message was written: answered as that check would have.

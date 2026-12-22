@@ -83,9 +83,15 @@ def started():
             f"{_M}.create_chat_session", AsyncMock(return_value=_session())
         ) as create,
         patch(f"{_M}.schedule_turn", schedule),
+        patch(f"{_M}.delete_chat_session", AsyncMock(return_value=True)) as delete,
     ):
         yield SimpleNamespace(
-            db=db, budget=budget, schedule=schedule, refusal=refusal, create=create
+            db=db,
+            budget=budget,
+            schedule=schedule,
+            refusal=refusal,
+            create=create,
+            delete=delete,
         )
 
 
@@ -214,6 +220,7 @@ async def test_a_busy_expert_at_start_time_is_skipped(started):
     )
     started.db.record_idle_skip.assert_not_awaited()
     started.db.record_idle_run_session.assert_not_awaited()
+    started.delete.assert_awaited_once()
 
 
 async def test_a_turn_that_started_after_the_list_was_read_blocks_the_run(started):
@@ -405,3 +412,28 @@ async def test_a_sweep_that_runs_out_of_time_resumes_after_the_last_page(monkeyp
     reads = [c.args[1] for c in db.list_due_idle_instructions.await_args_list]
     assert reads == [None, "cursor-1", "cursor-1"]
     assert idle_runs._resume_after_id is None
+
+
+async def test_a_cancelled_sweep_resumes_after_the_last_finished_run(monkeypatch):
+    monkeypatch.setattr(idle_runs, "_resume_after_id", None)
+    db = _db(
+        list_due_idle_instructions=AsyncMock(
+            return_value=DueIdlePage(
+                due=[_due(id="a"), _due(id="b")], next_after_id="cursor-1"
+            )
+        )
+    )
+
+    async def fake_start(due, *, now):
+        if due.id == "b":
+            raise asyncio.CancelledError()
+        return "started"
+
+    with (
+        patch(f"{_M}.experts_db", return_value=db),
+        patch(f"{_M}.start_idle_run", side_effect=fake_start),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await idle_runs.run_idle_sweep(NOW)
+
+    assert idle_runs._resume_after_id == "a"
