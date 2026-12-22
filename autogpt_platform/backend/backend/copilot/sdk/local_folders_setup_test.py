@@ -364,3 +364,37 @@ async def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
     )
     assert restored.startswith("<folder_update>")
     assert "(no additional folders)" in restored
+
+
+@pytest.mark.asyncio
+async def test_a_windowed_chat_still_names_the_starting_folders():
+    from backend.copilot.local_executor import build_local_pc_env_context
+    from backend.copilot.model import ChatMessage
+
+    session = _session("f1")
+    env = build_local_pc_env_context(
+        platform="linux", arch="x86_64", allowed_root="/work/one"
+    )
+    session.messages = [ChatMessage(role="user", content="later follow-up")]
+    shim = _shim("/work/one")
+    shim.add_folder_shim("f1", _shim("/work/f1"))
+    first = ChatMessage(
+        role="user", content=f"<env_context>\n{env}\n</env_context>\nhi"
+    )
+
+    with patch(
+        "backend.copilot.sdk.service.chat_db",
+        return_value=type(
+            "DB",
+            (),
+            {
+                "get_first_user_message_in_session": AsyncMock(return_value=first),
+            },
+        )(),
+    ):
+        query = await service._maybe_prepend_folder_update(
+            session, True, shim, "next", "user-1", force=True
+        )
+
+    assert query.startswith("<folder_update>")
+    assert "additional_folder: /work/f1" in query

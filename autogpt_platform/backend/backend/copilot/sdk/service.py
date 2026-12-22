@@ -54,6 +54,7 @@ from backend.api.features.local_executor.consent import is_computer_use_approved
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import (
     build_folder_update_notice,
+    folder_roots_from_first_message,
     build_local_pc_env_context,
 )
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
@@ -5544,8 +5545,8 @@ async def _maybe_prepend_folder_update(
         return query_message
     if query_message.startswith("<folder_update>"):
         return query_message
-    first_user = next((m for m in session.messages if m.role == "user"), None)
-    if first_user is None:
+    baseline = await _folder_baseline_message(session)
+    if baseline is None:
         return query_message
     current = [
         folder.allowed_root
@@ -5553,12 +5554,38 @@ async def _maybe_prepend_folder_update(
         if folder.allowed_root
     ]
     notice = build_folder_update_notice(
-        first_user.content,
+        baseline,
         current,
         session.metadata.folder_notice_roots,
         force=force,
     )
     return notice + query_message
+
+
+async def _folder_baseline_message(session: ChatSession) -> str | None:
+    """The chat's first user message, which carries the starting folders.
+
+    A long chat loads only its latest messages, so the first user row in
+    that window is not the message whose ``<env_context>`` named them.
+    """
+    first_user = next((m for m in session.messages if m.role == "user"), None)
+    if (
+        first_user is not None
+        and folder_roots_from_first_message(first_user.content) is not None
+    ):
+        return first_user.content
+    try:
+        stored = await chat_db().get_first_user_message_in_session(session.session_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not read the first message for the folder notice",
+            session.session_id[:12],
+            exc_info=True,
+        )
+        return first_user.content if first_user is not None else None
+    if stored is not None:
+        return stored.content
+    return first_user.content if first_user is not None else None
 
 
 async def _commit_folder_notice(

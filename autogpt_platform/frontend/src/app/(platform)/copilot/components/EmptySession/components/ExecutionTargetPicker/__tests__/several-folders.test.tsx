@@ -1,7 +1,7 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { server } from "@/mocks/mock-server";
 import { Key, storage } from "@/services/storage/local-storage";
-import { act, render, screen } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -203,8 +203,19 @@ describe("ExecutionTargetPicker with several folders", () => {
       useCopilotUIStore.getState().setNewChatExecutionTarget({ ...FIRST });
     });
 
-    await user.click(
-      await screen.findByRole("button", { name: "Use This Folder" }),
+    const useFolder = await screen.findByRole("button", {
+      name: "Use This Folder",
+    });
+    await waitFor(() =>
+      expect((useFolder as HTMLButtonElement).disabled).toBe(false),
+    );
+    await user.click(useFolder);
+    await waitFor(() =>
+      expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject(
+        {
+          directoryRef: "docs-ref",
+        },
+      ),
     );
 
     const target = useCopilotUIStore.getState().newChatExecutionTarget;
