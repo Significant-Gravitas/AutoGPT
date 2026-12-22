@@ -29,9 +29,14 @@ def _issue_labels_url(issue_url: str) -> str:
 
     GitHub serves labels only under `issues/{number}`, also for pull requests.
     A query, fragment or anything after the number is dropped.
+    Raises ValueError for any other URL.
     """
     url = urlparse(issue_url.strip())
-    path = re.sub(r"/(?:pulls?|issues)/(\d+)(/.*)?$", r"/issues/\1", url.path)
+    path, found = re.subn(
+        r"(/[^/]+/[^/]+)/(?:pulls?|issues)/(\d+)(/.*)?$", r"\1/issues/\2", url.path
+    )
+    if not found:
+        raise ValueError(f"Not a GitHub issue or pull request URL: {issue_url}")
     return url._replace(path=path + "/labels", query="", fragment="").geturl()
 
 
@@ -789,6 +794,10 @@ class GithubRemoveLabelBlock(Block):
     async def remove_label(
         credentials: GithubCredentials, issue_url: str, label: str
     ) -> str:
+        # "." and ".." survive quote() and are resolved as path segments, so the
+        # request would hit the labels collection and remove every label.
+        if label in (".", ".."):
+            raise ValueError(f"Invalid label name: {label!r}")
         api = get_api(credentials)
         label_url = f"{_issue_labels_url(issue_url)}/{quote(label, safe='')}"
         await api.delete(label_url)

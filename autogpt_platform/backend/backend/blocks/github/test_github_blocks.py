@@ -1706,3 +1706,35 @@ def test_remove_label_encodes_the_label_name(label, encoded):
 
     _, sent = _via_requests(call, [{}])
     assert [url for _, url, _ in sent] == [f"{_LABELS}/{encoded}"]
+
+
+def test_label_url_keeps_an_owner_named_pull():
+    url = issues._issue_labels_url("https://github.com/pull/123/issues/7")
+    assert url == "https://github.com/pull/123/issues/7/labels"
+
+
+@pytest.mark.parametrize(
+    "issue_url",
+    [
+        "https://github.com/owner/repo",
+        "https://github.com/owner/repo/issues",
+        "https://github.com/owner/repo/issues/7x",
+    ],
+)
+def test_label_url_rejects_other_urls(issue_url):
+    with pytest.raises(ValueError, match="issue or pull request URL"):
+        issues._issue_labels_url(issue_url)
+
+
+@pytest.mark.parametrize("label", [".", ".."])
+def test_remove_label_rejects_dot_segments(label):
+    sent = []
+
+    async def call():
+        with pytest.raises(ValueError, match="label"):
+            await issues.GithubRemoveLabelBlock.remove_label(
+                TEST_CREDENTIALS, "https://github.com/owner/repo/issues/7", label
+            )
+
+    _, sent = _via_requests(call, [{}])
+    assert sent == []
