@@ -51,8 +51,12 @@ async def claim_background_execution(
     try:
         if background_timeout(entry) == 0:
             raise TimeoutError(BACKGROUND_TIMEOUT_MESSAGE)
-        await reopen_closed_tree(entry.envelope, user_id=entry.user_id)
-        await readmit_turn(entry.envelope, user_id=entry.user_id)
+        await reopen_closed_tree(
+            entry.envelope, user_id=entry.user_id, org_id=entry.organization_id
+        )
+        await readmit_turn(
+            entry.envelope, user_id=entry.user_id, org_id=entry.organization_id
+        )
     except Exception as error:
         message = str(error) or type(error).__name__
         try:

@@ -26,23 +26,7 @@ from backend.api.features.search.embeddings import (
     get_embedding_stats,
     store_content_embedding,
 )
-
-
-async def _first_db_call(coro_factory):
-    """Run the test's first DB call, retrying once on a transient
-    ``Event loop is closed``.
-
-    Same pattern as conftest's ``_create_user_with_loop_retry``: fire-and-forget
-    background tasks elsewhere can leave the Prisma pool bound to a now-closed
-    test function loop; the first session-loop DB call after that surfaces as
-    ``RuntimeError: Event loop is closed`` and the pool re-establishes on retry.
-    """
-    try:
-        return await coro_factory()
-    except RuntimeError as e:
-        if "Event loop is closed" not in str(e):
-            raise
-        return await coro_factory()
+from backend.util.test import retry_once_on_closed_loop
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -50,8 +34,10 @@ async def test_store_agent_handler_real_db(server):
     """Test StoreAgentHandler with real database queries."""
     handler = StoreAgentHandler()
 
-    # Get stats from real DB
-    stats = await _first_db_call(handler.get_stats)
+    # Get stats from real DB. Only the first DB call needs the guard — see
+    # retry_once_on_closed_loop for why, and for the teardown fix that will
+    # let it go away.
+    stats = await retry_once_on_closed_loop(handler.get_stats)
 
     # Stats should have correct structure
     assert "total" in stats
@@ -175,7 +161,7 @@ async def test_documentation_stats_ignore_embeddings_of_removed_pages(tmp_path, 
 
     handler = DocumentationHandler()
     try:
-        await _first_db_call(lambda: store(content_ids[0]))
+        await retry_once_on_closed_loop(lambda: store(content_ids[0]))
         await store(content_ids[1])
         with patch.object(handler, "_get_docs_root", return_value=docs_root):
             stats = await handler.get_stats()

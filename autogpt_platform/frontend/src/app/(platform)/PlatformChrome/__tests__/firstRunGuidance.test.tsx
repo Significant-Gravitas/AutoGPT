@@ -102,6 +102,10 @@ function renderInApp(children: ReactNode) {
 function Home() {
   return (
     <EmptySession
+      createTeamId={null}
+      onCreateTeamChange={() => {}}
+      isTeamContextReady
+      canSelectCreateTeam={false}
       isCreatingSession={false}
       onCreateSession={() => {}}
       onSend={vi.fn()}

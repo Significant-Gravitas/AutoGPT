@@ -72,6 +72,41 @@ describe("handleStreamError", () => {
     expect(onReconnect).not.toHaveBeenCalled();
   });
 
+  it("says why a send was refused while another reply runs, only for a caller that gives it back", () => {
+    const reason = "Otto is still answering someone else in this chat.";
+    const refused = Object.assign(
+      new Error(JSON.stringify({ detail: reason })),
+      {
+        status: 409,
+      },
+    );
+    const onConflict = vi.fn();
+    handleStreamError({
+      error: refused,
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      onConflict,
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(onConflict).toHaveBeenCalledOnce();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Message not sent",
+        description: reason,
+      }),
+    );
+
+    // A kickoff has no message to give back, and keeps its old path.
+    mockToast.mockClear();
+    handleStreamError({
+      error: refused,
+      onRateLimit: vi.fn(),
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
   it("routes rate-limit messages (case-insensitive 'usage limit') to onRateLimit", () => {
     const onRateLimit = vi.fn();
     const onReconnect = vi.fn();

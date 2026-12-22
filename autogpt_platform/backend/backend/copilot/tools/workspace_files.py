@@ -42,6 +42,7 @@ from backend.copilot.tools.workdir import (
     validate_ephemeral_path,
 )
 from backend.data.activity_event import ActivityEventDraft
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_folder import WorkspaceFolder
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
 from backend.util.sandbox_output import read_sandbox_file
@@ -1172,6 +1173,10 @@ class WriteWorkspaceFileTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
     def activity_event(
         self,
         session: ChatSession,
@@ -1273,7 +1278,7 @@ class WriteWorkspaceFileTool(BaseTool):
         # such a file, never one of the user's own.
         replace_hidden = session.external_caller and not overwrite
         try:
-            manager = await get_workspace_manager(user_id, session_id)
+            manager = await get_workspace_manager(user_id, session_id, access="create")
             rec = await manager.write_file(
                 content=content_bytes,
                 filename=filename,
@@ -1421,6 +1426,10 @@ class DeleteWorkspaceFileTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
     def activity_event(
         self,
         session: ChatSession,
@@ -1461,7 +1470,7 @@ class DeleteWorkspaceFileTool(BaseTool):
             return ErrorResponse(message=_SKILLS_REGISTRY_ERROR, session_id=session_id)
 
         try:
-            manager = await get_workspace_manager(user_id, session_id)
+            manager = await get_workspace_manager(user_id, session_id, access="create")
             resolved = await _resolve_file(manager, file_id, path, session_id)
             if isinstance(resolved, ErrorResponse):
                 return resolved

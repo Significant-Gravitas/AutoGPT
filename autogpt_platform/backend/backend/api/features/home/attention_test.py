@@ -302,7 +302,9 @@ def test_review_link_prefers_the_copilot_session() -> None:
         credits_balance=None,
     )
 
-    assert items[0].primary_action.href == "/copilot?sessionId=session%201"
+    assert items[0].primary_action.href == (
+        "/copilot?organizationId=__personal__&teamId=__org_home__&sessionId=session+1"
+    )
 
 
 def test_review_link_falls_back_to_the_library_run_then_the_library() -> None:
@@ -320,7 +322,8 @@ def test_review_link_falls_back_to_the_library_run_then_the_library() -> None:
 
     hrefs = {item.id: item.primary_action.href for item in items}
     assert hrefs["approval-with-agent"] == (
-        "/library/agents/library-agent?activeTab=runs&activeItem=graph-execution"
+        "/library/agents/library-agent?organizationId=__personal__"
+        "&teamId=__org_home__&activeTab=runs&activeItem=graph-execution"
     )
     assert hrefs["approval-bare"] == "/library"
 
@@ -381,7 +384,9 @@ def test_pending_question_becomes_an_item_linking_back_to_the_chat() -> None:
     assert items[0].id == "question-sess-1"
     assert items[0].title == "Otto has a question"
     assert items[0].description == "Monday or Friday?"
-    assert items[0].primary_action.href == "/copilot?sessionId=sess-1"
+    assert items[0].primary_action.href == (
+        "/copilot?organizationId=__personal__&teamId=__org_home__&sessionId=sess-1"
+    )
 
 
 def test_answered_question_leaves_nothing_behind() -> None:
@@ -528,7 +533,9 @@ def test_an_experts_chat_review_names_the_expert() -> None:
     assert item.title == "Gmail Send"
     assert item.description == "Issa is waiting for your approval."
     assert item.expert is not None and item.expert.name == "Issa"
-    assert item.primary_action.href == "/copilot?sessionId=abc"
+    assert item.primary_action.href == (
+        "/copilot?organizationId=__personal__&teamId=__org_home__&sessionId=abc"
+    )
 
 
 def test_a_workflow_review_without_a_name_still_says_workflow() -> None:
@@ -582,7 +589,9 @@ def test_a_held_call_reads_as_its_card_on_home() -> None:
     assert item.preview == "Color: blue"
     assert item.primary_action is not None
     assert item.primary_action.label == "Open chat"
-    assert item.primary_action.href == "/copilot?sessionId=s1"
+    assert item.primary_action.href == (
+        "/copilot?organizationId=__personal__&teamId=__org_home__&sessionId=s1"
+    )
 
 
 @pytest.mark.parametrize(

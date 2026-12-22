@@ -21,6 +21,8 @@ import {
   clearTempFlowId,
   getTempFlowId,
 } from "@/services/builder-draft/draft-service";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useBuilderTenantScope } from "./useBuilderTenantScope";
 import {
   describeSaveError,
   markInvalidFields,
@@ -35,6 +37,9 @@ export type SaveGraphOptions = {
   showToast?: boolean;
   onSuccess?: (graph: GraphModel) => void;
   onError?: (error: any) => void;
+  // Team to own a newly created agent (org-home when null). Only applied on
+  // the create-new path — updating an existing graph never re-parents it.
+  teamId?: string | null;
 };
 
 /** Needs useFlow mounted, which fills the loadedGraph that saves wait for. */
@@ -42,8 +47,10 @@ export const useSaveGraph = ({
   showToast = true,
   onSuccess,
   onError,
+  teamId = null,
 }: SaveGraphOptions) => {
   const { toast } = useToast();
+  const tenantScope = useBuilderTenantScope();
 
   const [{ flowID, flowVersion }, setQueryStates] = useQueryStates({
     flowID: parseAsString,
@@ -59,6 +66,7 @@ export const useSaveGraph = ({
 
   const { mutateAsync: createNewGraph, isPending: isCreating } =
     usePostV1CreateNewGraph({
+      request: getTenantRequestInit(tenantScope.organizationId, teamId),
       mutation: {
         onSuccess: async (response) => {
           const data = response.data as GraphModel;
@@ -110,6 +118,10 @@ export const useSaveGraph = ({
           }
         },
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+      ),
     });
 
   const persistGraph = useCallback(
