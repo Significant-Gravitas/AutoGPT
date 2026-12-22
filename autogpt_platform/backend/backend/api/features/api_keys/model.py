@@ -40,7 +40,16 @@ class CreateAPIKeyRequest(pydantic.BaseModel):
     description: Optional[str] = pydantic.Field(
         default=None, max_length=MAX_DESCRIPTION_LENGTH
     )
-    team_id: Optional[str] = pydantic.Field(default=None, max_length=MAX_ID_LENGTH)
+    team_id: Optional[str] = pydantic.Field(
+        default=None,
+        max_length=MAX_ID_LENGTH,
+        description=(
+            "Restrict the key to a single team: it may only access that team's "
+            "resources. Must be a team in the caller's org that the caller is an "
+            "active member of. Omit to use the active team from the request "
+            "context; with no active team the key is org-wide."
+        ),
+    )
 
 
 class CreateAPIKeyResponse(pydantic.BaseModel):

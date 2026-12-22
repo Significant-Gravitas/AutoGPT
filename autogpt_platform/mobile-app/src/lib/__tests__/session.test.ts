@@ -1,5 +1,6 @@
 import * as Notifications from "expo-notifications";
 
+import { readDraft, saveDraft } from "@/features/chat/drafts";
 import { endSession } from "@/lib/auth/nativeSession";
 import { signOut } from "@/lib/session";
 
@@ -17,6 +18,16 @@ jest.mock("@/lib/sharedFiles", () => ({ clearSharedFiles: jest.fn() }));
 jest.mock("@/lib/queryPersist", () => ({
   PERSIST_MAX_AGE_MS: 1000,
   queryPersister: { removeClient: jest.fn(async () => undefined) },
+}));
+
+const mockStored = new Map<string, string>();
+jest.mock("expo-sqlite/kv-store", () => ({
+  __esModule: true,
+  default: {
+    getItemSync: (key: string) => mockStored.get(key) ?? null,
+    setItemSync: (key: string, value: string) => mockStored.set(key, value),
+    removeItemSync: (key: string) => mockStored.delete(key),
+  },
 }));
 
 const notifications = jest.mocked(Notifications);
@@ -46,4 +57,15 @@ it("does not wait for the notifications to clear", async () => {
   notifications.dismissAllNotificationsAsync.mockReturnValueOnce(new Promise(() => {}));
 
   await expect(signOut()).resolves.toBeUndefined();
+});
+
+it("forgets every chat's draft on sign-out, on the phone too", async () => {
+  saveDraft("chat-1", "Half a thought");
+  mockStored.set("autogpt.chatDrafts", JSON.stringify({ "chat-2": "Saved earlier" }));
+
+  await signOut();
+
+  expect(readDraft("chat-1")).toBe("");
+  expect(readDraft("chat-2")).toBe("");
+  expect(mockStored.has("autogpt.chatDrafts")).toBe(false);
 });

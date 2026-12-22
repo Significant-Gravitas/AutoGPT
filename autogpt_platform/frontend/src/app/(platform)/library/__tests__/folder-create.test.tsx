@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { getGetV2ListLibraryFoldersMockHandler } from "@/app/api/__generated__/endpoints/folders/folders.msw";
 import { getGetV1ListAllExecutionsMockHandler } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import {
@@ -10,6 +10,7 @@ import {
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   fireEvent,
   render,
@@ -37,6 +38,25 @@ const GENERIC = "Failed to create folder. Please try again.";
 const AT_THE_CAP =
   "You can have at most 1,000 folders. Delete the ones you no longer need to make room.";
 const TAKEN = "A folder with this name already exists in this location";
+
+// The dialog creates nothing until the person's organization has loaded, as
+// it has in any signed-in session.
+beforeEach(() => {
+  useOrgTeamStore.setState({
+    activeOrgID: "org-1",
+    orgs: [
+      {
+        id: "org-1",
+        name: "Personal",
+        slug: "personal",
+        avatarUrl: null,
+        isPersonal: true,
+        memberCount: 1,
+      },
+    ],
+    isLoaded: true,
+  });
+});
 
 // The bodies api/utils/exceptions.py sends for a refused create.
 function refusal(status: number, detail: string, hint: string) {

@@ -27,6 +27,7 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.chat import routes as chat_routes
 from backend.api.features.chat.routes import CancelSessionResponse, delete_session
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot import db as copilot_db
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
@@ -36,6 +37,7 @@ from backend.copilot.model import (
 )
 from backend.copilot.turn_queue import count_inflight_turns
 from backend.data.db_accessors import chat_db
+from backend.data.user import get_or_create_user
 from backend.util.background import _background_tasks
 from backend.util.test import SpinTestServer
 
@@ -58,7 +60,7 @@ async def test_deleting_a_busy_chat_stops_its_turn_and_keeps_the_count(
     """``unconfirmed``: the stop completed the turn without the executor's
     word, so it may still be writing to the chat. ``new-turn``: a turn was
     admitted meanwhile and holds the slot. Either way the delete is refused."""
-    chat = await create_chat_session(user_id, dry_run=False)
+    chat = await _new_chat(user_id)
     assert await chat_db().update_chat_session_status(
         session_id=chat.session_id,
         expect_status=CHAT_STATUS_IDLE,
@@ -78,21 +80,17 @@ async def test_deleting_a_busy_chat_stops_its_turn_and_keeps_the_count(
         return CancelSessionResponse(cancelled=True, reason=reason)
 
     stop_task = mocker.patch.object(
-        chat_routes, "cancel_session_task", side_effect=stop_turn
+        chat_routes, "_cancel_session_task_live", side_effect=stop_turn
     )
     _no_sandbox(mocker)
 
     if stop == "confirmed":
-        response = await delete_session(
-            chat.session_id, user_id, await _ctx_for(chat.session_id, user_id)
-        )
+        response = await delete_session(chat.session_id, user_id, await _ctx(user_id))
         assert response.status_code == 204
         await _cleanups_of(chat.session_id)
     else:
         with pytest.raises(HTTPException) as refused:
-            await delete_session(
-                chat.session_id, user_id, await _ctx_for(chat.session_id, user_id)
-            )
+            await delete_session(chat.session_id, user_id, await _ctx(user_id))
         assert refused.value.status_code == 409
 
     stop_task.assert_awaited_once_with(chat.session_id, user_id)
@@ -104,13 +102,11 @@ async def test_deleting_a_busy_chat_stops_its_turn_and_keeps_the_count(
 async def test_deleting_an_idle_chat_stops_nothing(
     user_id: str, mocker: MockerFixture
 ) -> None:
-    chat = await create_chat_session(user_id, dry_run=False)
-    stop = mocker.patch.object(chat_routes, "cancel_session_task")
+    chat = await _new_chat(user_id)
+    stop = mocker.patch.object(chat_routes, "_cancel_session_task_live")
     _no_sandbox(mocker)
 
-    response = await delete_session(
-        chat.session_id, user_id, await _ctx_for(chat.session_id, user_id)
-    )
+    response = await delete_session(chat.session_id, user_id, await _ctx(user_id))
     await _cleanups_of(chat.session_id)
 
     assert response.status_code == 204
@@ -162,7 +158,7 @@ async def test_a_turn_ending_during_its_chats_delete_still_revokes_its_shares(
 @pytest_asyncio.fixture(loop_scope="session")
 async def user_id(server: SpinTestServer) -> AsyncIterator[str]:
     user_id = str(uuid4())
-    await User.prisma().create(data={"id": user_id, "email": f"{user_id}@example.com"})
+    await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
     try:
         yield user_id
     finally:
@@ -206,9 +202,13 @@ async def _share(session_id: str) -> str:
 
 
 async def _execution_shared_through(session_id: str, user_id: str) -> str:
-    graph = await AgentGraph.prisma().create(data={"userId": user_id})
+    chat = await ChatSession.prisma().find_unique_or_raise(where={"id": session_id})
+    graph = await AgentGraph.prisma().create(
+        data={"userId": user_id, "organizationId": chat.organizationId}
+    )
     execution = await AgentGraphExecution.prisma().create(
         data={
+            "organizationId": chat.organizationId,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "userId": user_id,
@@ -239,19 +239,21 @@ def _no_sandbox(mocker: MockerFixture) -> None:
     )
 
 
-async def _ctx_for(session_id: str, user_id: str) -> RequestContext:
-    """The owner's context in the organization the chat is stored under: a
-    chat created without one is stored under the owner's personal org."""
-    row = await ChatSession.prisma().find_unique(where={"id": session_id})
-    assert row is not None and row.organizationId
-    return _ctx(user_id, row.organizationId)
+async def _new_chat(user_id: str):
+    """A chat in the user's personal team, where their requests act."""
+    org_id, team_id = await get_user_default_team(user_id)
+    return await create_chat_session(
+        user_id, dry_run=False, organization_id=org_id, team_id=team_id
+    )
 
 
-def _ctx(user_id: str, org_id: str | None = None) -> RequestContext:
+async def _ctx(user_id: str) -> RequestContext:
+    org_id, team_id = await get_user_default_team(user_id)
+    assert org_id is not None
     return RequestContext(
         user_id=user_id,
-        org_id=org_id or str(uuid4()),
-        team_id=None,
+        org_id=org_id,
+        team_id=team_id,
         is_org_owner=True,
         is_org_admin=True,
         is_org_billing_manager=False,

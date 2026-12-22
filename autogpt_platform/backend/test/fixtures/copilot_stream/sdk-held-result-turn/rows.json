@@ -15,7 +15,8 @@
     "llm_auth_provider": null,
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   },
   {
     "id": "row-1",
@@ -42,7 +43,8 @@
     "llm_auth_provider": null,
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   },
   {
     "id": "row-2",
@@ -60,7 +62,8 @@
     "llm_auth_provider": null,
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   },
   {
     "id": "row-3",
@@ -78,7 +81,8 @@
     "llm_auth_provider": null,
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   },
   {
     "id": "row-4",
@@ -98,7 +102,8 @@
     "session_id": "drift-session",
     "metadata": {
       "held_calls_answered": true
-    }
+    },
+    "author_user_id": null
   },
   {
     "id": "row-5",
@@ -123,7 +128,8 @@
         "tool_name": "run_capability",
         "tool_call_id": "sdk-0a1b2c3d4e5f"
       }
-    }
+    },
+    "author_user_id": null
   },
   {
     "id": "row-6",
@@ -141,6 +147,7 @@
     "llm_auth_provider": "platform",
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   }
 ]

@@ -3,15 +3,18 @@
 The executor runs Prisma-less, so writes go through the DatabaseManager
 RPC clients, mirroring cost_tracking. Every helper swallows its own
 failures: recording the work must never disrupt the execution that
-produced it.
+produced it. Each event carries an id minted once, so a client's resend
+after a lost answer records it once.
 """
 
 import logging
+import uuid
 from typing import TYPE_CHECKING, cast
 
 from backend.blocks._base import Block, BlockSchema
 from backend.blocks.llm import LLM_PROVIDER_NAMES
 from backend.data.activity_event import ActivityEventDraft
+from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.data.execution import (
     ExecutionStatus,
     GraphExecutionEntry,
@@ -62,6 +65,7 @@ async def log_node_integration_activity(
                     node_exec_id=node_exec.node_exec_id,
                     object_id=node_exec.block_id,
                 ),
+                event_id=str(uuid.uuid4()),
             )
     except Exception:
         logger.warning(
@@ -77,7 +81,9 @@ def handle_run_completed(
     exec_meta: GraphExecutionMeta,
     exec_stats: GraphExecutionStats,
 ) -> None:
-    """Record the run's terminal event, carrying the AI summary when present."""
+    """Record the run's terminal event, carrying the AI summary when present.
+    Best effort, except for a refusal (`LiveResourceAccessRevoked`: the run's
+    user lost access where it ran), which is passed on to the caller."""
     try:
         if exec_meta.status not in (ExecutionStatus.COMPLETED, ExecutionStatus.FAILED):
             return
@@ -96,7 +102,10 @@ def handle_run_completed(
                 graph_exec_id=graph_exec.graph_exec_id,
                 data={"graph_id": graph_exec.graph_id},
             ),
+            event_id=str(uuid.uuid4()),
         )
+    except LiveResourceAccessRevoked:
+        raise
     except Exception:
         logger.warning(
             "Failed to log run completion for %s",

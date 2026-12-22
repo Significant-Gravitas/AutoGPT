@@ -2131,7 +2131,7 @@ async def test_skipped_dump_with_detected_tools_builds_tool_aware_plan(
     personalization_admission.assert_awaited_once_with(USER_ID)
 
     # While background work is in flight, /plan reports pending with skipped_dump=True.
-    pending = await plan_service.get_plan(USER_ID)
+    pending = await plan_service.get_plan(USER_ID, organization_id="test-org")
     assert pending.ready is False
     assert pending.skipped_dump is True
 
@@ -2147,7 +2147,7 @@ async def test_skipped_dump_with_detected_tools_builds_tool_aware_plan(
     assert dumps.row.status == BrainDumpStatus.completed
 
     # /plan serves the LLM-generated tool-aware tasks with skipped_dump=True and heard=None.
-    ready = await plan_service.get_plan(USER_ID)
+    ready = await plan_service.get_plan(USER_ID, organization_id="test-org")
     assert ready.ready is True
     assert ready.source == "llm"
     assert ready.skipped_dump is True

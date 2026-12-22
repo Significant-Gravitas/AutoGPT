@@ -13,6 +13,7 @@ import {
   getRunStatus as readStatusBadge,
   waitForAgentPageLoad,
 } from "../pages/library.page";
+import { addThumbnail } from "../utils/thumbnails";
 import { clickUntilOpen } from "../utils/waits";
 
 // The marketplace journey's steps: the agent each test builds, and what its
@@ -226,11 +227,10 @@ export async function submitInPublishDialog(
 
   await dialog.getByRole("button", { name: /Thumbnails/ }).click();
   const uploaded = page.waitForResponse(isMediaUpload);
-  await dialog.locator("#image-upload").setInputFiles(THUMBNAIL);
+  await addThumbnail(page, dialog, THUMBNAIL);
   const upload = await uploaded;
   expect(upload.ok(), `uploading the thumbnail: ${upload.status()}`).toBe(true);
   const thumbnailURL = (await upload.json()) as string;
-  await expect(dialog.getByTestId("thumbnail-remove-0")).toBeVisible();
 
   await dialog.getByRole("button", { name: /Experience details/ }).click();
   await dialog.getByLabel("Description").fill(listing.description);

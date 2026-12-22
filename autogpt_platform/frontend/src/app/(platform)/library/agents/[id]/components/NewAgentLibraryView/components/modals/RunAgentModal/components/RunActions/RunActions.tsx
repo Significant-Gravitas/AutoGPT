@@ -11,6 +11,8 @@ interface Props {
   isExecuting?: boolean;
   isSettingUpTrigger?: boolean;
   isRunReady?: boolean;
+  /** The organization can't run anything now: its plan has ended. */
+  isBlocked?: boolean;
   scheduleButton?: React.ReactNode;
 }
 
@@ -21,6 +23,7 @@ export function RunActions({
   isExecuting = false,
   isSettingUpTrigger = false,
   isRunReady = true,
+  isBlocked = false,
   scheduleButton,
 }: Props) {
   const isTrigger =
@@ -35,7 +38,7 @@ export function RunActions({
           variant="ghost"
           tone="quiet-warning"
           onClick={onSimulate}
-          disabled={isExecuting || isSettingUpTrigger}
+          disabled={isExecuting || isSettingUpTrigger || isBlocked}
           loading={isExecuting}
         >
           <Icon icon={FlaskConicalIcon} size={16} />
@@ -47,7 +50,9 @@ export function RunActions({
         <Button
           variant="primary"
           onClick={onRun}
-          disabled={!isRunReady || isExecuting || isSettingUpTrigger}
+          disabled={
+            !isRunReady || isExecuting || isSettingUpTrigger || isBlocked
+          }
           loading={isExecuting || isSettingUpTrigger}
         >
           {isTrigger ? "Set up Trigger" : "Start Task"}

@@ -16,6 +16,7 @@ from backend.copilot.tools.models import (
 )
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.tenancy_urls import builder_path, library_agent_path
 
 from .blocks import get_blocks_as_dicts
 from .core import get_library_agents_by_ids, save_agent_to_library
@@ -53,6 +54,8 @@ def _error_text(error: Exception, external_caller: bool) -> str:
 async def fetch_library_agents(
     user_id: str | None,
     library_agent_ids: list[str],
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Fetch library agents by IDs for AgentExecutorBlock validation.
 
@@ -64,6 +67,8 @@ async def fetch_library_agents(
         agents = await get_library_agents_by_ids(
             user_id=user_id,
             agent_ids=library_agent_ids,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         return cast(list[dict[str, Any]], agents)
     except Exception as e:
@@ -281,8 +286,17 @@ async def fix_validate_and_save(
             agent_name=created_graph.name,
             graph_version=created_graph.version,
             library_agent_id=library_agent.id,
-            library_agent_link=f"/library/agents/{library_agent.id}",
-            agent_page_link=f"/build?flowID={created_graph.id}",
+            library_agent_link=library_agent_path(
+                library_agent.id,
+                library_agent.organization_id,
+                library_agent.team_id,
+            ),
+            agent_page_link=builder_path(
+                created_graph.id,
+                created_graph.version,
+                library_agent.organization_id,
+                library_agent.team_id,
+            ),
             session_id=session_id,
         )
     except Exception as e:

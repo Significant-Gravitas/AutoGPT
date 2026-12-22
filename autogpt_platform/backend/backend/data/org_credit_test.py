@@ -3,10 +3,12 @@
 Tests the atomic spend/top-up logic, edge cases, and error paths.
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.data import org_credit
 from backend.data.org_credit import (
     OrgCreditModel,
     assign_seat,
@@ -18,6 +20,13 @@ from backend.data.org_credit import (
     unassign_seat,
 )
 from backend.util.exceptions import InsufficientBalanceError
+
+
+@pytest.fixture(autouse=True)
+def credits_enabled(mocker):
+    """The ledger is only read and written with credits on; off, the org ledger
+    is never touched (``billing_disabled_test``)."""
+    mocker.patch.object(org_credit.settings.config, "enable_credit", True)
 
 
 @pytest.fixture(autouse=True)
@@ -63,18 +72,21 @@ class TestGetOrgCredits:
 class TestSpendOrgCredits:
     @pytest.mark.asyncio
     async def test_spend_success_returns_remaining(self, mock_prisma):
-        # query_raw returns RETURNING data with new balance
+        # The debit and its ledger row are one statement, which returns the
+        # balance it left.
         mock_prisma.query_raw = AsyncMock(return_value=[{"balance": 900}])
 
-        result = await spend_org_credits("org-1", "user-1", 100)
+        result = await spend_org_credits(
+            "org-1", "user-1", 100, transaction_key="charge-1"
+        )
+
         assert result == 900
-        mock_prisma.orgcredittransaction.create.assert_called_once()
-        # Verify transaction data is correct
-        tx_data = mock_prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["orgId"] == "org-1"
-        assert tx_data["initiatedByUserId"] == "user-1"
-        assert tx_data["amount"] == -100
-        assert tx_data["runningBalance"] == 900
+        mock_prisma.query_raw.assert_awaited_once()
+        statement, *params = mock_prisma.query_raw.call_args.args
+        assert 'WHERE "orgId" = $2 AND "balance" >= $1' in statement
+        assert 'INSERT INTO "OrgCreditTransaction"' in statement
+        assert params == [100, "org-1", "charge-1", "user-1", None, None]
+        mock_prisma.orgcredittransaction.create.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_spend_insufficient_balance_raises(self, mock_prisma):
@@ -104,9 +116,12 @@ class TestSpendOrgCredits:
         mock_prisma.query_raw = AsyncMock(return_value=[{"balance": 1005}])
 
         result = await spend_org_credits("org-1", "user-1", -5)
+
         assert result == 1005
-        tx_data = mock_prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["amount"] == 5
+        statement, *params = mock_prisma.query_raw.call_args.args
+        assert 'ON CONFLICT ("orgId")' in statement
+        assert 'INSERT INTO "OrgCreditTransaction"' in statement
+        assert params[:2] == [-5, "org-1"]
 
     @pytest.mark.asyncio
     async def test_spend_records_workspace_attribution(self, mock_prisma):
@@ -116,9 +131,12 @@ class TestSpendOrgCredits:
             "org-1", "user-1", 200, team_id="ws-1", metadata={"block": "llm"}
         )
 
-        tx_data = mock_prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["teamId"] == "ws-1"
-        assert tx_data["amount"] == -200
+        _, amount, _, _, _, team_id, metadata = mock_prisma.query_raw.call_args.args
+        assert (amount, team_id, json.loads(metadata)) == (
+            200,
+            "ws-1",
+            {"block": "llm"},
+        )
 
 
 class TestTopUpOrgCredits:

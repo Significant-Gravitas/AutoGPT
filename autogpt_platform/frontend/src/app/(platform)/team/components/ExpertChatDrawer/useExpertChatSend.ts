@@ -14,6 +14,7 @@ import * as Sentry from "@sentry/nextjs";
 import type { ChatStatus } from "ai";
 import { useRef, useState } from "react";
 import { useNextCommit } from "./useNextCommit";
+import type { UploadTenantScope } from "@/lib/direct-upload";
 
 interface Args {
   sessionId: string | null;
@@ -22,6 +23,7 @@ interface Args {
   isFinishProbing: boolean;
   sendMessage: (message: SendInput) => Promise<void>;
   stop: () => Promise<unknown>;
+  getScope: (sessionId: string) => UploadTenantScope | undefined;
 }
 
 /**
@@ -38,6 +40,7 @@ export function useExpertChatSend({
   isFinishProbing,
   sendMessage,
   stop,
+  getScope,
 }: Args) {
   const [heldMessage, setHeldMessage] = useState<OutgoingMessage | null>(null);
   const sessionIdRef = useRef(sessionId);
@@ -112,11 +115,18 @@ export function useExpertChatSend({
    * while it reconnects without saying so to its caller.
    */
   function send(targetSessionId: string, message: OutgoingMessage) {
+    const scope = getScope(targetSessionId);
+    if (message.files.length > 0 && !scope) {
+      return Promise.reject(
+        new Error("The chat is still loading. Please try again."),
+      );
+    }
     const stopCount = stopCountRef.current;
     const sent = sendWithAttachments({
       sessionId: targetSessionId,
       message,
       sendMessage: latestSendMessage,
+      scope,
       waitUntilReady: hasAttachments(message)
         ? async () =>
             isStillShown(targetSessionId, message) &&

@@ -211,6 +211,9 @@ async def _store_blank_update(
             "version": latest.version + 1,
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
+            # In its listing's and workflow's org and team, as every version is.
+            "organizationId": latest.organizationId,
+            "teamId": latest.teamId,
             "name": graph_id,
             "subHeading": latest.subHeading,
             "description": description,

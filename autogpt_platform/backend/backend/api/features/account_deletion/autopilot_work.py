@@ -64,7 +64,9 @@ async def unlink_chat_platforms(user_id: str) -> None:
     )
 
 
-async def cancel_autopilot_turns(user_id: str) -> None:
+async def cancel_autopilot_turns(
+    user_id: str, session_ids: set[str] | None = None
+) -> None:
     """Dequeue the user's queued AutoPilot turns, then cancel the running ones.
 
     Queued turns go first because a running turn's end promotes the user's
@@ -74,11 +76,15 @@ async def cancel_autopilot_turns(user_id: str) -> None:
     running one is cancelled here as well. Best effort and never raises;
     bounded by STEP_TIMEOUT_SECONDS per call for the queue and
     TURN_STOP_WAIT_SECONDS in all for the running turns.
+
+    With *session_ids*, only the turns of those chats: a member leaving one
+    organization keeps the turns of their chats elsewhere.
     """
-    await _dequeue_turns(user_id)
+    await _dequeue_turns(user_id, session_ids)
     try:
         await asyncio.wait_for(
-            _cancel_until_none_run(user_id), timeout=TURN_STOP_WAIT_SECONDS
+            _cancel_until_none_run(user_id, session_ids),
+            timeout=TURN_STOP_WAIT_SECONDS,
         )
     except TimeoutError:
         logger.warning(
@@ -90,7 +96,7 @@ async def cancel_autopilot_turns(user_id: str) -> None:
         log_step_failure("list running AutoPilot turns", user_id, e)
 
 
-async def _dequeue_turns(user_id: str) -> None:
+async def _dequeue_turns(user_id: str, session_ids: set[str] | None) -> None:
     queued = await attempt_step(
         "list queued AutoPilot turns", user_id, list_queued_sessions(user_id)
     )
@@ -102,16 +108,17 @@ async def _dequeue_turns(user_id: str) -> None:
                 cancel_queued_turn(user_id=user_id, session_id=chat.session_id),
             )
             for chat in queued or []
+            if session_ids is None or chat.session_id in session_ids
         )
     )
 
 
-async def _cancel_until_none_run(user_id: str) -> None:
+async def _cancel_until_none_run(user_id: str, session_ids: set[str] | None) -> None:
     """Cancel each running turn once, including any that starts meanwhile
     (a promoted queued turn, or one a still-running agent starts), until the
-    user has none running."""
+    user has none running (in *session_ids*, when given)."""
     cancelled: set[str] = set()
-    while running := await get_running_session_ids(user_id):
+    while running := _among(await get_running_session_ids(user_id), session_ids):
         await asyncio.gather(
             *(
                 attempt_step(
@@ -124,3 +131,7 @@ async def _cancel_until_none_run(user_id: str) -> None:
         )
         cancelled |= running
         await asyncio.sleep(TURN_STOP_POLL_SECONDS)
+
+
+def _among(running: set[str], session_ids: set[str] | None) -> set[str]:
+    return running if session_ids is None else running & session_ids

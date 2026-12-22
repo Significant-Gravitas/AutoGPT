@@ -41,7 +41,7 @@ JOURNEY_SCRIPTS = (
     Path(__file__).resolve().parents[2]
     / "frontend/src/playwright/journeys/model-scripts"
 )
-SONNET = "anthropic/claude-sonnet-5-5"
+SONNET = "anthropic/claude-sonnet-5-6"
 
 LOOKUP = {
     "title": "Haiku lookup",
