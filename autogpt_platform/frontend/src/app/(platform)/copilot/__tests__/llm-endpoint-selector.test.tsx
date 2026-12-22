@@ -5,6 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   createStreamHold,
@@ -15,6 +16,7 @@ import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetInterviewSessions } from "../components/ChatMessagesContainer/InterviewSurfaceContext";
 import { resetCopilotChatRegistry } from "../copilotChatRegistry";
 import { useLlmEndpointStore } from "../llmEndpointStore";
 import { useCopilotUIStore } from "../store";
@@ -54,6 +56,8 @@ const ENDPOINTS = [
 ];
 
 beforeEach(() => {
+  // A new chat is created in the active organization, so one must be loaded.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   server.use(
     http.get(/\/api\/proxy\/api\/home(?:\?.*)?$/, () =>
       HttpResponse.json(makeDashboard([])),
@@ -63,6 +67,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetCopilotChatRegistry();
+  forgetInterviewSessions();
   useLlmEndpointStore.setState({ choices: {} });
   focusManager.setFocused(undefined);
 });
@@ -364,6 +369,48 @@ describe("LLM endpoint selector", { timeout: 15_000 }, () => {
 
     await waitFor(() => expect(bodies).toHaveLength(1), { timeout: 5000 });
     expect(bodies[0]).not.toHaveProperty("llm_endpoint_id");
+  });
+
+  it("hides endpoint picks on an onboarding interview", async () => {
+    useEndpoints();
+
+    renderHost({
+      sessionOverride: {
+        metadata: {
+          dry_run: false,
+          kind: "onboarding_interview",
+        },
+      },
+    });
+    await waitFor(() =>
+      expect(screen.getByLabelText(/chat message input/i)).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+
+    expect(screen.queryByRole("button", { name: /model source/i })).toBeNull();
+  });
+
+  it("keeps Default on an interview that already has an endpoint", async () => {
+    useEndpoints();
+
+    renderHost({
+      sessionOverride: {
+        metadata: {
+          dry_run: false,
+          kind: "onboarding_interview",
+          llm_endpoint_id: "ollama",
+          llm_endpoint_model: "qwen2.5",
+        },
+      },
+    });
+    const user = userEvent.setup();
+    await user.click(await findPickerButton(/model source: office ollama/i));
+    expect(
+      await screen.findByRole("menuitemradio", { name: "Default" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("menuitemradio", { name: "qwen2.5" })).toBeNull();
   });
 
   it("is shown on a Local PC chat, where the backend translates", async () => {

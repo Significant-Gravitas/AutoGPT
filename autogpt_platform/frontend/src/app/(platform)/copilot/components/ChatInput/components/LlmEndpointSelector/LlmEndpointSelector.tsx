@@ -46,9 +46,7 @@ export function LlmEndpointSelector({ sessionId, disabled = false }: Props) {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
-        <DropdownMenuLabel className="text-caption font-medium text-foreground-tertiary">
-          Model for this chat
-        </DropdownMenuLabel>
+        <DropdownMenuLabel>Model for this chat</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={value} onValueChange={selectValue}>
           <DropdownMenuRadioItem value={DEFAULT_ENDPOINT_VALUE}>
             <span className="font-medium text-foreground-strong">Default</span>
@@ -56,9 +54,7 @@ export function LlmEndpointSelector({ sessionId, disabled = false }: Props) {
           {endpoints.map((endpoint) => (
             <div key={endpoint.id}>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-caption font-medium text-foreground-tertiary">
-                {endpoint.name}
-              </DropdownMenuLabel>
+              <DropdownMenuLabel>{endpoint.name}</DropdownMenuLabel>
               {endpoint.models.map((model) => (
                 <DropdownMenuRadioItem
                   key={model}

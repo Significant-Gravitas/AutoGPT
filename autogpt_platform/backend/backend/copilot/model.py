@@ -1135,27 +1135,45 @@ async def get_chat_session(
     except Exception as e:
         logger.warning(f"Unexpected cache error for session {session_id}: {e}")
 
-    # Fall back to database
+    # Fall back to database. Hold the session lock while filling the cache so
+    # a concurrent endpoint change cannot finish and then be overwritten by
+    # this read's older copy.
     logger.debug(f"Session {session_id} not in cache, checking database")
-    session = await _get_session_from_db(session_id)
+    async with _get_session_lock(session_id) as locked:
+        if locked:
+            try:
+                cached = await _get_session_from_cache(session_id)
+            except Exception:
+                cached = None
+            if cached and (
+                user_id is None
+                or await may_read_chat(cached, user_id, participants=participants)
+            ):
+                if participants:
+                    await refresh_multiplayer(cached)
+                return cached
+            if cached and not participants:
+                return None
 
-    if session is None:
-        logger.warning(f"Session {session_id} not found in cache or database")
-        return None
+        session = await _get_session_from_db(session_id)
 
-    if user_id is not None and not await may_read_chat(
-        session, user_id, participants=participants
-    ):
-        return None
+        if session is None:
+            logger.warning(f"Session {session_id} not found in cache or database")
+            return None
 
-    # Cache the session from DB
-    try:
-        await cache_chat_session(session)
-        logger.info(f"Cached session {session_id} from database")
-    except Exception as e:
-        logger.warning(f"Failed to cache session {session_id}: {e}")
+        if user_id is not None and not await may_read_chat(
+            session, user_id, participants=participants
+        ):
+            return None
 
-    return session
+        if locked:
+            try:
+                await cache_chat_session(session)
+                logger.info(f"Cached session {session_id} from database")
+            except Exception as e:
+                logger.warning(f"Failed to cache session {session_id}: {e}")
+
+        return session
 
 
 async def get_chat_session_metadata(
@@ -1210,8 +1228,7 @@ async def may_read_chat(
         ):
             return True
     logger.warning(
-        f"Session {session.session_id} user id mismatch: "
-        f"{session.user_id} != {user_id}"
+        f"Session {session.session_id} user id mismatch: {session.user_id} != {user_id}"
     )
     return False
 

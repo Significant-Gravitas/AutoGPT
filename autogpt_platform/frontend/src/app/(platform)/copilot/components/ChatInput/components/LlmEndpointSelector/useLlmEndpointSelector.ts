@@ -11,6 +11,10 @@ import {
   useLlmEndpointStore,
 } from "../../../../llmEndpointStore";
 import {
+  isOnboardingInterviewSession,
+  isRememberedInterviewSession,
+} from "../../../../components/ChatMessagesContainer/InterviewSurfaceContext";
+import {
   currentEndpointValue,
   describeEndpointValue,
   fromEndpointValue,
@@ -61,13 +65,18 @@ export function useLlmEndpointSelector(sessionId: string | null) {
     newChatTransports,
     newChatAuth,
   );
+  const isInterview =
+    !!sessionId &&
+    (isOnboardingInterviewSession(metadata) ||
+      isRememberedInterviewSession(sessionId));
   const isUnsupportedChat = sessionId
-    ? (metadata?.llm_auth_provider ?? "platform") !== "platform"
+    ? (metadata?.llm_auth_provider ?? "platform") !== "platform" || isInterview
     : newChatConnection !== null &&
       newChatConnection.authProvider !== "platform";
 
   // A pick staged for a connection that cannot use it would be sent, and
   // refused, on every attempt, with the picker gone and no way to undo it.
+  // Interviews refuse a new endpoint the same way.
   useEffect(() => {
     if (isUnsupportedChat && choice?.endpointId) discard(sessionId);
   }, [isUnsupportedChat, choice?.endpointId, sessionId, discard]);
@@ -83,6 +92,7 @@ export function useLlmEndpointSelector(sessionId: string | null) {
 
   function selectValue(next: string) {
     if (next === value) return;
+    if (isInterview && next !== "") return;
     choose(sessionId, fromEndpointValue(next));
   }
 
@@ -91,9 +101,10 @@ export function useLlmEndpointSelector(sessionId: string | null) {
   const hasEndpointToLeave = value !== "" || !!metadata?.llm_endpoint_id;
 
   return {
-    endpoints,
-    isVisible:
-      (endpoints.length > 0 || hasEndpointToLeave) && !isUnsupportedChat,
+    endpoints: isInterview ? [] : endpoints,
+    isVisible: isInterview
+      ? hasEndpointToLeave
+      : (endpoints.length > 0 || hasEndpointToLeave) && !isUnsupportedChat,
     value,
     label: describeEndpointValue(value, endpoints),
     isDefault: value === "",
