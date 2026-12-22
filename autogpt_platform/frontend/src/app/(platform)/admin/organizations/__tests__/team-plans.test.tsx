@@ -339,7 +339,9 @@ describe("Team plans", () => {
     );
 
     expect(lastDay).toHaveProperty("value", "");
-    expect(within(dialog).getByText("No end date")).toBeDefined();
+    expect(document.activeElement).toBe(
+      within(dialog).getByText("No end date"),
+    );
     expect(
       within(dialog).queryByRole("button", { name: "Remove end date" }),
     ).toBeNull();

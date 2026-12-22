@@ -7,7 +7,8 @@ import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { FormEvent } from "react";
+import { FormEvent, useRef } from "react";
+import { flushSync } from "react-dom";
 import {
   MAX_SEATS,
   NOTE_MAX_LENGTH,
@@ -125,7 +126,9 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         type="date"
         size="small"
         textSize="body-lg"
-        hint={<EndDateHint dialog={dialog} />}
+        hint={
+          <EndDateHint endDate={form.endDate} onClear={dialog.clearEndDate} />
+        }
         placeholder="No end date"
         value={form.endDate}
         onChange={(event) => update({ endDate: event.target.value })}
@@ -158,20 +161,31 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
 }
 
 interface EndDateHintProps {
-  dialog: ReturnType<typeof useSetPlanDialog>;
+  endDate: string;
+  onClear: () => void;
 }
 
 // iOS fills an empty date field with today the moment it's tapped, and has
 // no way to empty it again; a plan whose last day is today stops tomorrow.
-function EndDateHint({ dialog }: EndDateHintProps) {
-  if (!dialog.form.endDate) return "No end date";
+function EndDateHint({ endDate, onClear }: EndDateHintProps) {
+  const emptyRef = useRef<HTMLSpanElement>(null);
+
+  // The button goes once the date does, so focus moves to the text that
+  // replaces it. Focusing the field could open the iOS picker, which fills
+  // the date in again.
+  function handleClear() {
+    flushSync(onClear);
+    emptyRef.current?.focus();
+  }
+
+  if (!endDate)
+    return (
+      <span ref={emptyRef} tabIndex={-1}>
+        No end date
+      </span>
+    );
   return (
-    <Button
-      type="button"
-      variant="link"
-      size="inline-xs"
-      onClick={dialog.clearEndDate}
-    >
+    <Button type="button" variant="link" size="inline-xs" onClick={handleClear}>
       Remove end date
     </Button>
   );
