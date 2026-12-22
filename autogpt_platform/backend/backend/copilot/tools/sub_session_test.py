@@ -849,8 +849,15 @@ class TestGetSubSessionResult:
         """wait_for_result (the name run_sub_session and delegate_to_expert
         use) is honoured instead of silently ignored; wait_if_running wins
         when both are given; the default stays 60; the cap still applies."""
-        sub = MagicMock(user_id="alice", expert_id=None, messages=[])
+        sub = MagicMock(
+            user_id="alice",
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            messages=[],
+        )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.handed_off_from_expert_id = None
 
         async def fake_get(_sid):
             return sub
@@ -930,6 +937,7 @@ class TestGetSubSessionResult:
         assert r.progress.last_messages == [
             {"role": "user", "content": "look into Nova"}
         ]
+        assert "Nothing wakes this chat" in (r.message or "")
         assert forgotten not in r.model_dump_json()
         assert "memory_context" not in r.model_dump_json()
         # The stored message is left as it is; the backfill cleans storage.
