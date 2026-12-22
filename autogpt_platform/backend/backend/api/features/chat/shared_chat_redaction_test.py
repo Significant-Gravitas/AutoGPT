@@ -9,7 +9,7 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -62,11 +62,10 @@ def _token_response(items: int) -> dict[str, Any]:
 
 async def _stored_preview(output: dict[str, Any], *, digest: bool) -> str:
     """What copilot/tools/base.py stores for a result too large to keep inline."""
-    db = AsyncMock()
-    db.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="ws-1"))
-    with (
-        patch("backend.copilot.tools.base.workspace_db", return_value=db),
-        patch("backend.copilot.tools.base.WorkspaceManager", return_value=AsyncMock()),
+    # The chat's own workspace manager, scoped to its organization and team.
+    with patch(
+        "backend.copilot.tools.base.get_workspace_manager",
+        AsyncMock(return_value=AsyncMock()),
     ):
         return await _persist_and_summarize(
             json.dumps(output), "owner-1", SESSION_ID, "call", digest
@@ -154,6 +153,7 @@ def _shared_session(rows: list[PrismaChatMessage]) -> PrismaChatSession:
         chatStatus="idle",
         isPinned=False,
         isShared=True,
+        isMultiplayer=False,
         shareToken=SHARE_TOKEN,
         sharedAt=CREATED,
         # Newest first, the order the page query reads them in.

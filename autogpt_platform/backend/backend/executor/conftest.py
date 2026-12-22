@@ -9,23 +9,18 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _bypass_paywall(mocker):
-    """Make every executor test treat the user as paid by default.
+    """Make every executor test treat the user as entitled by default.
 
-    ``add_graph_execution`` now raises ``UserPaywalledError`` for NO_TIER
-    users when ``ENABLE_PLATFORM_PAYMENT`` is on. Tests in this module
-    pass synthetic user_ids that don't have a Supabase row, so the tier
-    lookup either fails or returns NO_TIER and trips the gate. Bypass it
-    here so the executor tests can exercise their own logic without
-    concerning themselves with paywall state. Tests that specifically
-    exercise the paywall live in ``backend/data/entitlement_test.py``.
+    ``add_graph_execution`` raises ``UserPaywalledError`` when the
+    entitlement check refuses the user in the run's org. Tests in this module
+    pass synthetic user_ids and orgs with no rows behind them, so the lookup
+    would fail or refuse. Tests of the check itself live beside
+    ``backend/data/entitlement.py``.
     """
-    # Patch the *bound* name in executor.utils (where the gate fires).
-    # ``utils.py`` does ``from backend.data.entitlement import is_user_paywalled``
-    # at import time, so patching ``backend.data.entitlement.is_user_paywalled``
-    # alone does not affect the call site here.
+    # Patch the *bound* name in executor.utils, where the gate fires.
     mocker.patch(
-        "backend.executor.utils.is_user_paywalled",
-        new=mocker.AsyncMock(return_value=False),
+        "backend.executor.utils.require_entitlement",
+        new=mocker.AsyncMock(return_value=None),
     )
 
 
@@ -42,6 +37,41 @@ def _no_bans(mocker):
         mocker.patch(
             f"{module}.is_user_refused", new=mocker.AsyncMock(return_value=False)
         )
+
+
+@pytest.fixture(autouse=True)
+def _no_ended_org_plans(mocker):
+    """No organization's plan has ended unless a test says so. Without this
+    the lookup goes to a plan cache and DatabaseManager these tests don't run,
+    and waits out its retries."""
+    for module in ("backend.executor.scheduler", "backend.copilot.turn_queue"):
+        mocker.patch(
+            f"{module}.org_plan_has_ended", new=mocker.AsyncMock(return_value=False)
+        )
+
+
+@pytest.fixture(autouse=True)
+def _organizations_on_for_schedules(mocker):
+    """A schedule's firing may start its run, a workflow's or an Otto turn's,
+    unless a test says otherwise.
+    Without this the start gate (`backend.api.org_rollout.background_start_refusal`)
+    looks the owner up through a DatabaseManager these tests don't run, and
+    waits out its retries. The gate's own tests are beside it, in
+    ``backend/api/org_rollout_background_*test.py``."""
+    mocker.patch(
+        "backend.executor.scheduler.background_start_refusal",
+        new=mocker.AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _creators_may_still_schedule(mocker):
+    """A new schedule's creator may still run workflows where it is made,
+    unless a test says otherwise. Without this the check made just before
+    its job is written (`backend.executor.scheduler._require_creator_may_run_it`)
+    asks a DatabaseManager these tests don't run. Its own tests are in
+    ``scheduler_creator_check_test.py``."""
+    mocker.patch("backend.executor.scheduler._require_creator_may_run_it")
 
 
 @pytest.fixture(autouse=True)
@@ -86,9 +116,12 @@ def _turn_owners_belong_to_their_org(mocker):
     """Treat a scheduled copilot turn's owner as a member of the org/team it was
     scheduled in. Tests of an owner who has left override the returned mock."""
     orgs = mocker.MagicMock()
-    orgs.is_active_member = mocker.AsyncMock(return_value=True)
-    orgs.resolve_default_tenancy = mocker.AsyncMock(return_value=(None, None))
-    mocker.patch("backend.executor.scheduler.orgs_db", return_value=orgs)
+    orgs.has_live_resource_access = mocker.AsyncMock(return_value=True)
+    orgs.get_user_default_team = mocker.AsyncMock(return_value=(None, None))
+    mocker.patch(
+        "backend.executor.scheduler.get_database_manager_async_client",
+        return_value=orgs,
+    )
     return orgs
 
 

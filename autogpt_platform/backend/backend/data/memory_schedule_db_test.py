@@ -21,6 +21,7 @@ from prisma.enums import MemoryScopeScheduleState
 
 from backend.api.features.experts import experts_db
 from backend.api.features.experts import scheduling as expert_scheduling
+from backend.api.features.experts.tenancy import resolve_expert_creation_scope
 from backend.copilot.dream import registry, scope_crons, scope_jobs, scope_reconcile
 from backend.copilot.dream.registry_fakes_test import FakeScheduler
 from backend.copilot.dream.scheduling import SKILL_LEARNING_JOB_PREFIX, dream_system_job
@@ -214,6 +215,9 @@ async def _make_expert(prefix: str) -> tuple[str, MemoryScope]:
     await prisma.models.User.prisma().create(
         data={"id": user_id, "email": f"{user_id}@example.invalid", "timezone": "UTC"}
     )
+    # Saved where a hire saves it: the owner's personal organization and
+    # default team.
+    organization_id, team_id = await resolve_expert_creation_scope(user_id)
     expert = await prisma.models.Expert.prisma().create(
         data={
             "ownerUserId": user_id,
@@ -221,6 +225,8 @@ async def _make_expert(prefix: str) -> tuple[str, MemoryScope]:
             "role": "test",
             "identity": "test",
             "weeklyBudget": 10,
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     return user_id, MemoryScope.for_expert(user_id, expert.id)

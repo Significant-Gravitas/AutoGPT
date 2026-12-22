@@ -264,8 +264,14 @@ async def test_an_approval_from_a_muted_experts_chat_stays_quiet(
 async def test_a_workflow_review_asks_about_the_expert_its_run_was_for(
     mocker, alerts, sent, mutes
 ):
+    # A run's review lives where the run does, in an organization and team.
     run = review_alerts._QueueEnd(
-        nodeExecId="review-1", createdAt=NOW, graphExecId="run-1"
+        nodeExecId="review-1",
+        createdAt=NOW,
+        graphExecId="run-1",
+        organizationId="org-1",
+        teamId="team-1",
+        graphVersion=1,
     )
     mocker.patch.object(
         review_alerts.PendingHumanReview,
@@ -279,6 +285,9 @@ async def test_a_workflow_review_asks_about_the_expert_its_run_was_for(
     )
     mocker.patch.object(
         review_alerts, "get_graph_metadata", AsyncMock(return_value=None)
+    )
+    mocker.patch.object(
+        review_alerts, "get_library_agent_id_by_graph_id", AsyncMock(return_value=None)
     )
     mutes.is_graph_execution_muted.return_value = True
 

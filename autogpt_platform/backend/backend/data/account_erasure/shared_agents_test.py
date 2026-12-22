@@ -1,6 +1,8 @@
 """Agents other accounts still use are handed to the "deleted user" account
 with their listings, in one transaction, instead of deleted; a dry run only
-counts, and an account with none never creates the placeholder."""
+counts, and an account with none never creates the placeholder. Who takes the
+agents that stay in an org is in `account_erasure_db_test.py`, against the
+database's tenancy triggers."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -29,7 +31,12 @@ def db(monkeypatch):
     async def transaction(timeout):
         yield tx
 
-    kept = SimpleNamespace(id="listing-1", slug="weather", owningOrgId="org-of-user")
+    kept = SimpleNamespace(
+        id="listing-1",
+        slug="weather",
+        owningOrgId="org-of-user",
+        agentGraphId="graph-published",
+    )
 
     async def find_many(where, order=None):
         # No other member published in the account's orgs.
@@ -44,6 +51,7 @@ def db(monkeypatch):
     )
     execute = AsyncMock(return_value=3)
     hand_over = AsyncMock(return_value=3)
+    leave = AsyncMock(return_value=2)
     ensure = AsyncMock(return_value="profile-of-placeholder")
     clear = MagicMock()
     monkeypatch.setattr(shared_agents, "transaction", transaction)
@@ -51,6 +59,7 @@ def db(monkeypatch):
     monkeypatch.setattr(shared_agents, "Profile", profiles)
     monkeypatch.setattr(shared_agents, "execute_raw_with_schema", execute)
     monkeypatch.setattr(shared_agents, "hand_over_graphs", hand_over)
+    monkeypatch.setattr(shared_agents, "move_graphs_out_of_orgs", leave)
     monkeypatch.setattr(shared_agents, "ensure_deleted_user", ensure)
     monkeypatch.setattr(
         shared_agents,
@@ -58,16 +67,18 @@ def db(monkeypatch):
         AsyncMock(return_value=("placeholder-org", "placeholder-team")),
     )
     monkeypatch.setattr(shared_agents, "clear_store_caches", clear)
-    monkeypatch.setattr(
-        shared_agents,
-        "query_raw_with_schema",
-        AsyncMock(return_value=[{"n": 2}]),
-    )
+
+    async def query(sql, *_args, **_kwargs):
+        # None of these agents is in an org someone else keeps.
+        return [] if sql is shared_agents._GRAPHS_IN_ORGS else [{"n": 2}]
+
+    monkeypatch.setattr(shared_agents, "query_raw_with_schema", query)
     return SimpleNamespace(
         tx=tx,
         listings=listings,
         execute=execute,
         hand_over=hand_over,
+        leave=leave,
         ensure=ensure,
         clear=clear,
     )
@@ -137,6 +148,17 @@ async def test_agents_and_listings_go_to_the_placeholder_in_one_transaction(db):
     db.ensure.assert_awaited_once_with(db.tx)
     for call in db.execute.await_args_list:
         assert call.kwargs["client"] is db.tx
+    # What others use leaves the orgs that go with the account, to the
+    # placeholder's own org (graph.move_graphs_out_of_orgs).
+    db.leave.assert_awaited_once_with(
+        SUBJECT.shared_graph_ids,
+        from_user_id=USER_ID,
+        leaving=SUBJECT.sole_org_ids,
+        to_user_id=DELETED_USER_ID,
+        to_organization_id="placeholder-org",
+        to_team_id="placeholder-team",
+        tx=db.tx,
+    )
     # Only this account's rows, only the shared ones (graph.hand_over_graphs).
     db.hand_over.assert_awaited_once_with(
         SUBJECT.shared_graph_ids,

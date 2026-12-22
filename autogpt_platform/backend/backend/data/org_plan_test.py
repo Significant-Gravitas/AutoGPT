@@ -6,6 +6,7 @@ import pytest
 from prisma.models import OrganizationSubscription
 
 from backend.copilot.rate_limit import SubscriptionTier
+from backend.data import org_plan
 from backend.data.org_plan import OrgPlan, OrgPlanSnapshot, plan_from_row
 
 NOW = datetime.now(timezone.utc)
@@ -23,6 +24,13 @@ def _plan(**changes) -> OrgPlan:
     return OrgPlan(**(fields | changes))
 
 
+@pytest.fixture
+def no_grace_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default: a plan stops counting at its end date, whatever grace days
+    (``ORG_PLAN_GRACE_DAYS``) the installation running the tests sets."""
+    monkeypatch.setattr(org_plan.settings.config, "org_plan_grace_days", 0)
+
+
 @pytest.mark.parametrize(
     "plan, counts",
     [
@@ -35,7 +43,9 @@ def _plan(**changes) -> OrgPlan:
     ],
     ids=["open-ended", "ends-later", "ended", "canceled", "trial", "no-tier"],
 )
-def test_a_plan_counts_while_active_and_before_its_end(plan: OrgPlan, counts: bool):
+def test_a_plan_counts_while_active_and_before_its_end(
+    no_grace_days: None, plan: OrgPlan, counts: bool
+):
     assert plan.counts(NOW) is counts
 
 

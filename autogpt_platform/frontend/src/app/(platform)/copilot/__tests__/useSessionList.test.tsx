@@ -9,6 +9,7 @@ import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  getSessionListCacheKey,
   SESSION_LIST_QUERY_KEY,
   SESSION_LIST_REFETCH_INTERVAL_MS,
   useSessionList,
@@ -17,6 +18,8 @@ import {
 // The app's query client marks data fresh for 60 s (`lib/react-query`), which
 // is what decides whether a window focus refetches the older pages.
 const APP_STALE_TIME_MS = 60_000;
+// The shared setup leaves no organization active, with the context loaded.
+const LIST_CACHE_KEY = getSessionListCacheKey(null, null, true);
 
 let listed: { id: string; title: string }[] = [];
 let listRequests: string[] = [];
@@ -86,9 +89,8 @@ describe("useSessionList — older pages", () => {
     });
     await waitFor(() => expect(result.current.sessions).toHaveLength(75));
     await settle();
-    const loadedAt = client.getQueryState(
-      SESSION_LIST_QUERY_KEY,
-    )?.dataUpdatedAt;
+    const loadedAt = client.getQueryState(LIST_CACHE_KEY)?.dataUpdatedAt;
+    expect(loadedAt).toBeDefined();
 
     await act(async () => {
       vi.advanceTimersByTime(SESSION_LIST_REFETCH_INTERVAL_MS);
@@ -96,9 +98,7 @@ describe("useSessionList — older pages", () => {
     await waitFor(() => expect(listRequests.at(-1)).toBe("0"));
     await settle();
     // Patching page 0 must not mark the pages it never fetched as fresh.
-    expect(client.getQueryState(SESSION_LIST_QUERY_KEY)?.dataUpdatedAt).toBe(
-      loadedAt,
-    );
+    expect(client.getQueryState(LIST_CACHE_KEY)?.dataUpdatedAt).toBe(loadedAt);
 
     // An older chat is renamed; page 0 is unchanged, so the poll alone
     // would never pick it up.

@@ -8,14 +8,19 @@ Setting one up or rewording it stays a conversation with the expert (the
 import logging
 from typing import Any
 
-from autogpt_libs.auth import get_user_id, requires_user
-from fastapi import APIRouter, Depends, HTTPException, Response, Security
+from autogpt_libs.auth import (
+    RequestContext,
+    get_request_context,
+    get_user_id,
+    requires_user,
+)
+from fastapi import APIRouter, HTTPException, Response, Security
 
 from backend.api.features.experts import experts_db
 from backend.api.features.experts import routines as routines_db
 from backend.api.features.experts.models import ExpertRoutine
+from backend.api.features.experts.tenancy import expert_paid_for
 from backend.copilot.scheduled_chats.run_log import RoutineRun, list_routine_runs
-from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
 
 logger = logging.getLogger(__name__)
@@ -41,18 +46,24 @@ async def list_expert_routines(
 
 @router.post(
     "/{routine_id}/enable",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="enable_expert_routine",
     responses={
         **_NOT_FOUND,
+        402: {"description": "The plan of the organization the expert is in"},
         400: {"description": "It can't run as it stands, e.g. a past time"},
         409: {"description": "It has questions to answer first, in chat"},
     },
 )
 async def enable_expert_routine(
-    expert_id: str, routine_id: str, user_id: str = Security(get_user_id)
+    expert_id: str,
+    routine_id: str,
+    user_id: str = Security(get_user_id),
+    ctx: RequestContext = Security(get_request_context),
 ) -> ExpertRoutine:
-    """Switch a routine back on as it was last set up."""
+    """Switch a routine back on as it was last set up. The plan of the
+    organization the expert was hired into decides, whichever one the request
+    names."""
+    await expert_paid_for(user_id, expert_id, ctx)
     try:
         return await routines_db.enable_routine(user_id, expert_id, routine_id)
     except RoutineNotFoundError:

@@ -109,7 +109,12 @@ def _seed_reviews(mocker, numbers: list[int]) -> None:
 
 
 def _review(number: int):
-    return review_alerts._QueueEnd(nodeExecId=f"review-{number}", createdAt=NOW)
+    return review_alerts._QueueEnd(
+        nodeExecId=f"review-{number}",
+        createdAt=NOW,
+        organizationId="org-1",
+        teamId="team-1",
+    )
 
 
 def _first_by(rows: list, order):
@@ -138,7 +143,9 @@ async def test_a_waiting_approval_reaches_the_phone_once(mocker, alerts, sent):
     assert user_id == USER
     assert message.kind == "approval" and message.category == "needs_you"
     assert message.title == "Otto is waiting on your review"
-    assert message.href == f"/copilot?sessionId={SESSION}"
+    assert message.href == (
+        f"/copilot?organizationId=org-1&teamId=team-1&sessionId={SESSION}"
+    )
     assert message.collapse_id == f"awaiting_review:chat:{SESSION}"
     assert message.badge == 1
 

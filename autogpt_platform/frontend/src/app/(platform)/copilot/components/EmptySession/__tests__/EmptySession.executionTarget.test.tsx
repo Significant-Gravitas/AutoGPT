@@ -64,6 +64,10 @@ vi.mock("@/components/ui/text-generate-effect", () => ({
 }));
 
 const props = {
+  createTeamId: null,
+  onCreateTeamChange: vi.fn(),
+  isTeamContextReady: true,
+  canSelectCreateTeam: false,
   isCreatingSession: false,
   onCreateSession: vi.fn(),
   onSend: vi.fn(),

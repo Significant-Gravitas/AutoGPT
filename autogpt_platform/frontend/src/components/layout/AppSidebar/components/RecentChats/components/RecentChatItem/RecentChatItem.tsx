@@ -35,19 +35,14 @@ import {
   PinIcon,
   PinOffIcon,
   Share03Icon,
+  UserMultipleIcon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { getHomeSessionHref } from "@/services/org-team/builder";
+import type { RecentChatSession } from "../../useRecentChats";
 import { isKey } from "@/lib/keyboard";
 
-interface Session {
-  id: string;
-  title?: string | null;
-  source_platform?: string | null;
-  is_processing?: boolean | null;
-  is_pinned?: boolean | null;
-  created_at?: string | null;
-  updated_at: string;
-}
+type Session = RecentChatSession;
 
 // Hovering a chat this long shows its full title and date.
 const DETAILS_DELAY = 500;
@@ -77,10 +72,10 @@ interface Props {
   onPin: (id: string, isPinned: boolean) => void;
   onRename: (id: string, title: string | null | undefined) => void;
   onExport: (id: string, title: string | null | undefined) => void;
-  onShare: (id: string) => void;
+  onShare: (session: Session) => void;
   isLearningEnabled: boolean;
   onExcludeFromLearning: (id: string) => void;
-  onDelete: (id: string, title: string | null | undefined) => void;
+  onDelete: (session: Session) => void;
 }
 
 // Rendered inside the <Link>, so useLinkStatus reports that link's pending
@@ -100,7 +95,8 @@ function ChatLinkLoader() {
 }
 
 // Memoised: the list hands every row the same shared callbacks (taking the
-// session id), so a list refetch only re-renders rows whose session changed.
+// session or its id), so a list refetch only re-renders rows whose session
+// changed.
 export const RecentChatItem = memo(function RecentChatItem({
   session,
   isActive,
@@ -170,7 +166,13 @@ export const RecentChatItem = memo(function RecentChatItem({
       variant="chat"
       className="max-md:h-11"
     >
-      <Link href={`/home?sessionId=${session.id}`}>
+      <Link
+        href={getHomeSessionHref(
+          session.id,
+          session.organization_id ?? null,
+          session.team_id ?? null,
+        )}
+      >
         {session.is_processing ? (
           <LoadingSpinner
             size="small"
@@ -181,6 +183,14 @@ export const RecentChatItem = memo(function RecentChatItem({
           <ChatOriginIcon sourcePlatform={session.source_platform} />
         ) : null}
         <OverflowText value={title} overflow="fade" tooltip={false} inherit />
+        {session.is_multiplayer && (
+          <Icon
+            icon={UserMultipleIcon}
+            role="img"
+            aria-label="Shared with other people"
+            tone="muted"
+          />
+        )}
         <ChatLinkLoader />
       </Link>
     </SidebarMenuButton>
@@ -248,7 +258,7 @@ export const RecentChatItem = memo(function RecentChatItem({
             )}
             {isExporting ? "Exporting…" : "Export chat"}
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => onShare(session.id)}>
+          <DropdownMenuItem onClick={() => onShare(session)}>
             <Icon icon={Share03Icon} className="mr-2 h-4 w-4" />
             Share chat
           </DropdownMenuItem>
@@ -259,7 +269,7 @@ export const RecentChatItem = memo(function RecentChatItem({
             </DropdownMenuItem>
           )}
           <DropdownMenuItem
-            onClick={() => onDelete(session.id, session.title)}
+            onClick={() => onDelete(session)}
             disabled={isDeleting}
             tone="error-strong"
           >

@@ -34,6 +34,12 @@ ACCOUNT_BANNED_DETAIL = {
     "message": "This account has been banned.",
 }
 
+# A request in an organization the caller can no longer act in: the frontend
+# opens their personal organization on these exact words
+# (`lost-organization.ts`), and the paid-feature check refuses with them too.
+NOT_AN_ACTIVE_MEMBER_DETAIL = "User is not an active member of this organization"
+ORGANIZATION_DELETED_DETAIL = "This organization has been deleted"
+
 logger = logging.getLogger(__name__)
 
 # Recently settled self-heals, id -> monotonic expiry: a confirmed row for the
@@ -466,9 +472,18 @@ async def get_request_context(
       2. Read X-Org-Id header; fall back to the user's personal org; fail if none.
       3. Validate that the user has an ACTIVE OrgMember row for that org.
       4. Read X-Team-Id header (optional). If set, validate that the
-         workspace belongs to the org AND the user has an TeamMember
-         row. On failure, silently fall back to None (org-home).
+         workspace belongs to the org AND the user has an active TeamMember
+         row. Fail closed when the requested workspace is unusable; silently
+         widening an explicit team scope to org-home would make create calls
+         land in a broader tenancy than the caller selected. Without it, a
+         personal org acts in its default team, where its rows live.
       5. Populate all role flags and return a RequestContext.
+
+    Steps 3 and 4 come from one read: the membership, with its org, and that
+    org's team the request names (else its default team) with the caller's
+    membership in it. The context carries what it read about the org and the
+    team (``org_is_personal``, ``team_is_default``), so the checks after it
+    don't read them again.
     """
     from backend.data.db import prisma  # deferred -- only needed at runtime
 
@@ -480,6 +495,8 @@ async def get_request_context(
 
     # --- 2. org_id ------------------------------------------------------------
     org_id = request.headers.get(ORG_HEADER_NAME, "").strip() or None
+    team_id: str | None = request.headers.get(TEAM_HEADER_NAME, "").strip() or None
+    include = _membership_include(user_id, team_id)
     org_member = None
 
     if org_id is None:
@@ -493,7 +510,7 @@ async def get_request_context(
                 "isOwner": True,
                 "Org": {"isPersonal": True, "deletedAt": None},
             },
-            include={"Org": True},
+            include=include,
             order={"createdAt": "asc"},
         )
         if personal_org is not None:
@@ -542,21 +559,15 @@ async def get_request_context(
             where={
                 "orgId_userId": {"orgId": org_id, "userId": user_id},
             },
-            include={"Org": True},
+            include=include,
         )
     if org_member is None or org_member.status != "ACTIVE":
-        raise fastapi.HTTPException(
-            status_code=403,
-            detail="User is not an active member of this organization",
-        )
+        raise fastapi.HTTPException(status_code=403, detail=NOT_AN_ACTIVE_MEMBER_DETAIL)
     # A soft-deleted org must not remain usable as request context —
     # delete_org keeps the row (deletedAt set) but memberships with it
     # no longer grant access.
     if org_member.Org is not None and org_member.Org.deletedAt is not None:
-        raise fastapi.HTTPException(
-            status_code=403,
-            detail="This organization has been deleted",
-        )
+        raise fastapi.HTTPException(status_code=403, detail=ORGANIZATION_DELETED_DETAIL)
 
     is_org_owner = org_member.isOwner
     is_org_admin = org_member.isAdmin
@@ -564,50 +575,112 @@ async def get_request_context(
     seat_status = "ACTIVE"  # validated above; seat assignment checked separately
 
     # --- 4. team_id (optional) -------------------------------------------
-    team_id: str | None = request.headers.get(TEAM_HEADER_NAME, "").strip() or None
-    is_team_admin = False
-    is_team_billing_manager = False
-
-    if team_id is not None:
-        # Validate workspace belongs to org AND user has a membership row
-        ws_member = await prisma.teammember.find_unique(
-            where={
-                "teamId_userId": {
-                    "teamId": team_id,
-                    "userId": user_id,
-                },
-            },
-            include={"Team": True},
+    org_is_personal = bool(org_member.Org is not None and org_member.Org.isPersonal)
+    team, team_member = _context_team(org_member.Org, team_id, org_is_personal)
+    if team_id is not None and team_member is None:
+        # The named team isn't a live team of this org with the caller an
+        # active member of it.
+        logger.warning(
+            f"Workspace {team_id} not valid in org {org_id} for the "
+            "requesting user (user:<redacted>); rejecting explicit team scope"
         )
-        if (
-            ws_member is None
-            or ws_member.status != "ACTIVE"
-            or ws_member.Team is None
-            or ws_member.Team.orgId != org_id
-            or ws_member.Team.archivedAt is not None
-        ):
-            logger.debug(
-                "Workspace %s not valid for user %s in org %s; falling back to org-home",
-                team_id,
-                user_id,
-                org_id,
-            )
-            team_id = None
-        else:
-            is_team_admin = ws_member.isAdmin
-            is_team_billing_manager = ws_member.isBillingManager
+        raise fastapi.HTTPException(
+            status_code=403,
+            detail="User is not an active member of this workspace",
+        )
 
     # --- 5. build context -----------------------------------------------------
     return RequestContext(
         user_id=user_id,
         org_id=org_id,
-        team_id=team_id,
+        team_id=team.id if team is not None else None,
         is_org_owner=is_org_owner,
         is_org_admin=is_org_admin,
         is_org_billing_manager=is_org_billing_manager,
-        is_team_admin=is_team_admin,
-        is_team_billing_manager=is_team_billing_manager,
+        is_team_admin=team_member is not None and team_member.isAdmin,
+        is_team_billing_manager=(
+            team_member is not None and team_member.isBillingManager
+        ),
         seat_status=seat_status,
+        org_is_personal=org_is_personal,
+        team_is_default=bool(team is not None and team.isDefault),
+    )
+
+
+def _membership_include(user_id: str, team_id: str | None) -> dict:
+    """What `get_request_context` reads with the caller's membership, in the
+    same round trip: its org, and that org's live team the request names, else
+    its live default teams, each with the caller's active membership in it."""
+    teams = (
+        {"id": team_id, "archivedAt": None}
+        if team_id is not None
+        else {"isDefault": True, "archivedAt": None}
+    )
+    return {
+        "Org": {
+            "include": {
+                "Teams": {
+                    "where": teams,
+                    "include": {
+                        "Members": {"where": {"userId": user_id, "status": "ACTIVE"}}
+                    },
+                }
+            }
+        }
+    }
+
+
+def _context_team(org, team_id: str | None, org_is_personal: bool):
+    """The team a request acts in and the caller's membership in it, from what
+    `_membership_include` read: the team it names when the caller is an
+    active member of it; without one, in a personal org, the default team the
+    caller is an active member of, where its rows live; else none.
+
+    Each team read holds the caller's membership in it or none. Of several,
+    the first by `_default_team_rank` decides, as in
+    `default_team_membership`."""
+    teams = (org.Teams or []) if org is not None else []
+    # Whether the org is personal is only known once it is read, so a team
+    # org's default teams are read too and dropped here: no extra round trip.
+    if team_id is None and not org_is_personal:
+        return None, None
+    joined = [(team, team.Members[0]) for team in teams if team.Members]
+    if not joined:
+        return None, None
+    return min(joined, key=lambda pair: _default_team_rank(pair[0]))
+
+
+def _default_team_rank(team) -> tuple:
+    """Where a default team stands among its org's: the one made first, then
+    by id. The database puts a personal org's rows in the first, and
+    `get_user_default_team` reads it, so every pick of it ranks this way."""
+    return (team.createdAt, team.id)
+
+
+async def default_team_membership(user_id: str, org_id: str):
+    """The caller's live membership in a personal organization's default team.
+
+    A personal organization keeps its work in that one team (the database
+    moves rows written at its org-home there), so a request that names no team
+    acts in it. Without a live membership the request stays at org-home.
+    `get_request_context` picks it from what it reads with the org membership
+    (`_context_team`); both rank several by `_default_team_rank`. The
+    backend's hand-built test contexts read it here.
+    """
+    from backend.data.db import prisma  # deferred -- only needed at runtime
+
+    memberships = await prisma.teammember.find_many(
+        where={
+            "userId": user_id,
+            "status": "ACTIVE",
+            "Team": {"orgId": org_id, "isDefault": True, "archivedAt": None},
+        },
+        include={"Team": True},
+    )
+    return min(
+        (membership for membership in memberships if membership.Team is not None),
+        key=lambda membership: _default_team_rank(membership.Team),
+        default=None,
     )
 
 
@@ -687,9 +760,8 @@ def requires_resource_permission(
     an org's workflows, runs, library or marketplace submissions.
 
     In org-home context the user must hold *org_action*; in a team context,
-    *team_action* in that team as well. The matrix gives billing managers none
-    of the resource actions, so a membership whose only role is billing
-    manager is refused with 403.
+    *team_action* in that team as well. Every member may do there what a plain
+    member may, whatever other role they hold (the matrix in ``permissions``).
 
     Example::
 

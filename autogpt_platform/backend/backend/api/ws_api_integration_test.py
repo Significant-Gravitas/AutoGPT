@@ -7,7 +7,7 @@ import asyncio
 import json
 from contextlib import aclosing
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -20,9 +20,9 @@ from backend.api.conn_manager import (
     _notification_bus_channel,
     event_bus_channel,
 )
-from backend.api.conn_manager_integration_test import _graph_event_payload
+from backend.api.conn_manager_integration_test import _graph_event_payload, _meta
 from backend.api.ws_api import websocket_router
-from backend.data.execution import graph_all_channel
+from backend.data.execution import GraphExecutionMeta, graph_all_channel
 from backend.data.sharded_pubsub import ShardedSubscription
 from backend.util.testing import is_tcp_port_reachable
 
@@ -151,11 +151,18 @@ def _deadlines_on_demand(monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Timeou
     return deadlines
 
 
+def _personal_runs(graph_id: str) -> dict[str, Any]:
+    """A subscribe to a graph's runs outside any organization or team."""
+    return {"graph_id": graph_id, "organization_id": None, "team_id": None}
+
+
 def _serve(
     browser: _Browser, user_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> asyncio.Task:
-    """The real router and ConnectionManager, past authentication and the
-    per-message account checks, which read the database."""
+    """The real router and ConnectionManager, past authentication, the
+    per-message account checks and each event's run lookup, which read the
+    database. A run ``exec-<graph>`` is the user's, in no organization or
+    team."""
     monkeypatch.setattr(
         "backend.api.ws_api.authenticate_websocket", AsyncMock(return_value=user_id)
     )
@@ -164,6 +171,14 @@ def _serve(
     )
     monkeypatch.setattr(
         "backend.api.ws_api.is_user_account_closed", AsyncMock(return_value=False)
+    )
+
+    async def personal_run(*, user_id: str, execution_id: str) -> GraphExecutionMeta:
+        return _meta(user_id, execution_id.removeprefix("exec-"), execution_id)
+
+    monkeypatch.setattr(
+        "backend.api.conn_manager.execution_db",
+        lambda: MagicMock(get_graph_execution_meta=personal_run),
     )
     return asyncio.create_task(websocket_router(browser.websocket, ConnectionManager()))
 
@@ -187,7 +202,10 @@ async def test_a_subscribe_redis_did_not_confirm_in_time_names_itself_to_be_sent
     def publish(graph_id: str, marker: str) -> int:
         """The number of subscriptions Redis delivered it to."""
         payload = _graph_event_payload(
-            user_id=user_id, graph_id=graph_id, graph_exec_id="e", marker=marker
+            user_id=user_id,
+            graph_id=graph_id,
+            graph_exec_id=f"exec-{graph_id}",
+            marker=marker,
         )
         return cluster.spublish(_runs_channel(user_id, graph_id), payload.decode())
 
@@ -195,10 +213,10 @@ async def test_a_subscribe_redis_did_not_confirm_in_time_names_itself_to_be_sent
     router = _serve(browser, user_id, monkeypatch)
     try:
         async with asyncio.timeout(_HANG_SECONDS):
-            browser.send("subscribe_graph_executions", {"graph_id": steady})
+            browser.send("subscribe_graph_executions", _personal_runs(steady))
             assert (await browser.next_reply())["success"] is True
             deadlines = _deadlines_on_demand(monkeypatch)
-            browser.send("subscribe_graph_executions", {"graph_id": flaky})
+            browser.send("subscribe_graph_executions", _personal_runs(flaky))
             # Redis has confirmed it, but the stream hasn't read that yet:
             # the bound passes now, however slow the runner.
             await held.wait()
@@ -223,7 +241,7 @@ async def test_a_subscribe_redis_did_not_confirm_in_time_names_itself_to_be_sent
 
         assert failure.get("request") == {
             "method": "subscribe_graph_executions",
-            "data": {"graph_id": flaky},
+            "data": _personal_runs(flaky),
         }, failure
         assert failure.get("retryable") is True, failure
 

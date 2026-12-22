@@ -175,7 +175,7 @@ def owned(mocker: pytest_mock.MockFixture) -> dict[str, ParsedSkill]:
         si.skill_registry,
         "read_skill_for_load",
         AsyncMock(
-            side_effect=lambda user_id, expert_id, name, scope: (
+            side_effect=lambda user_id, expert_id, name, scope, **kwargs: (
                 None,
                 si.skill_registry.render_skill_markdown(skills[name]).encode(),
             )
@@ -387,3 +387,41 @@ async def test_unmatched_command_reads_no_skill_bodies(owned, name):
     owned["fix-issue"] = _skill()
     assert await resolve_invocable_skill("user", None, name, "session") is None
     si.skill_registry.read_skill_for_load.assert_not_awaited()
+
+
+@pytest.mark.parametrize("organization_id", [None, "org-business"])
+async def test_command_load_keeps_saved_org_through_history_and_package(
+    owned, mocker, organization_id
+):
+    owned["fix-issue"] = _skill()
+    found = await resolve_invocable_skill(
+        "user", None, "fix-issue", "saved-chat", organization_id=organization_id
+    )
+    assert found is not None
+    for method in [
+        si.resolve_skill_scope,
+        si.list_user_skills,
+        si.skill_registry.read_skill_for_load,
+        si.skill_registry.resolve_loaded_skill_version,
+        si.skill_registry.record_skill_loaded,
+    ]:
+        assert method.await_args.kwargs["organization_id"] == organization_id
+    assert (
+        si.skill_registry.materialise_skill_package.await_args.kwargs["session_id"]
+        == "saved-chat"
+    )
+
+
+async def test_private_command_never_loads_a_personal_only_skill(mocker):
+    mocker.patch.object(si, "resolve_skill_scope", AsyncMock(return_value=None))
+    listing = mocker.patch.object(si, "list_user_skills", AsyncMock(return_value=[]))
+    mocker.patch.object(si, "get_default_skill_with_body", return_value=None)
+    read = mocker.patch.object(si.skill_registry, "read_skill_for_load", AsyncMock())
+    assert (
+        await resolve_invocable_skill(
+            "user", None, "personal-only", "business-chat", organization_id="business"
+        )
+        is None
+    )
+    listing.assert_awaited_once_with("user", None, None, organization_id="business")
+    read.assert_not_awaited()
