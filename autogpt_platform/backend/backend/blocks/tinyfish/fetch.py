@@ -55,8 +55,9 @@ class TinyFishFetchBlock(Block):
             "description and text"
         )
         page: dict[str, Any] = SchemaField(description="Each fetched page, one by one")
-        text: str = SchemaField(
-            description="The content of each fetched page, one by one"
+        text: str | dict[str, Any] = SchemaField(
+            description="The content of each fetched page, one by one: a string, "
+            "or a document tree when the format is json"
         )
         failed: list[dict[str, Any]] = SchemaField(
             description="URLs that could not be read, with the reason "

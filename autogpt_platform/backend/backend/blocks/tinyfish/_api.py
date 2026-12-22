@@ -51,7 +51,7 @@ async def run_agent(credentials: APIKeyCredentials, body: dict[str, Any]) -> Any
         f"{TINYFISH_AGENT_URL}/v1/automation/run",
         AGENT_TIMEOUT_SECONDS,
         json=body,
-        # A retry would start a second, separately billed run.
+        # A retry would start a second run.
         retry_max_attempts=1,
     )
 
@@ -76,8 +76,7 @@ async def _call(
             response = await requests.request(
                 method,
                 url,
-                # Requests re-sends extra_headers on every hop and only strips
-                # Authorization/Cookie, so a redirect would leak X-API-Key.
+                # These endpoints don't redirect; treat one as an error.
                 allow_redirects=False,
                 timeout=ClientTimeout(total=timeout_seconds),
                 **kwargs,

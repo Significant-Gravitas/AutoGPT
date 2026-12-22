@@ -7,7 +7,7 @@ layout:
 
 # TinyFish Fetch
 <!-- MANUAL: file_description -->
-Read web pages as clean Markdown, HTML or JSON with [TinyFish](https://www.tinyfish.ai) Fetch, including pages that need JavaScript. Connect your own TinyFish API key (create one at agent.tinyfish.ai/api-keys) and select it on the block; the platform's shared key can't run it. Fetch is free within a daily allowance per key.
+Read web pages as clean Markdown, HTML or JSON with [TinyFish](https://www.tinyfish.ai) Fetch, including pages that need JavaScript. Connect your own TinyFish API key (create one at agent.tinyfish.ai/api-keys) and select it on the block; the platform's shared key can't run it.
 <!-- END MANUAL -->
 
 ## TinyFish Fetch
@@ -36,7 +36,7 @@ The block sends `POST https://api.fetch.tinyfish.ai` with up to 10 URLs, authent
 | error | Error message if the operation failed | str |
 | pages | Each fetched page with url, final_url, title, description and text | List[Dict[str, Any]] |
 | page | Each fetched page, one by one | Dict[str, Any] |
-| text | The content of each fetched page, one by one | str |
+| text | The content of each fetched page, one by one: a string, or a document tree when the format is json | str \| Dict[str, Any] |
 | failed | URLs that could not be read, with the reason (e.g. page_not_found, bot_blocked, timeout) | List[Dict[str, Any]] |
 
 ### Possible use case

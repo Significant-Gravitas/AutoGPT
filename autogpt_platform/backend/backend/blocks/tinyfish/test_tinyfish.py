@@ -18,6 +18,7 @@ from backend.blocks.tinyfish._test import (
 from backend.blocks.tinyfish.agent import TinyFishWebAgentBlock
 from backend.blocks.tinyfish.fetch import TinyFishFetchBlock
 from backend.blocks.tinyfish.search import TinyFishSearchBlock
+from backend.data.execution import ExecutionContext
 
 
 class Recorder:
@@ -155,6 +156,43 @@ async def test_fetch_passes_format_and_link_options():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "fetch_format, text",
+    [
+        ("markdown", "# MCP Integration"),
+        ("html", "<h1>MCP Integration</h1>"),
+        (
+            "json",
+            {
+                "type": "document",
+                "children": [{"type": "paragraph", "text": "MCP Integration"}],
+            },
+        ),
+        # A CSV URL returns raw text whatever the format.
+        ("json", "name,price"),
+    ],
+)
+async def test_fetch_text_passes_output_validation_in_every_format(fetch_format, text):
+    page = {**FETCH_RESULT, "format": fetch_format, "text": text}
+    block = TinyFishFetchBlock()
+    setattr(block, "call_fetch", Recorder({"results": [page], "errors": []}))
+    # execute() validates every output against the schema; run() doesn't.
+    outputs = [
+        output
+        async for output in block.execute(
+            {
+                "credentials": TEST_CREDENTIALS_INPUT,
+                "urls": [FETCH_RESULT["url"]],
+                "format": fetch_format,
+            },
+            execution_context=ExecutionContext(),
+            credentials=TEST_CREDENTIALS,
+        )
+    ]
+    assert ("text", text) in outputs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "urls, message",
     [
         ([" "], "At least one URL is required"),
@@ -248,7 +286,6 @@ async def test_search_request_goes_to_the_search_host_with_the_key(monkeypatch):
     sent = FakeRequests.sent
     assert (sent["method"], sent["url"]) == ("GET", "https://api.search.tinyfish.ai/")
     assert sent["kwargs"]["params"] == {"query": "q"}
-    # The key travels in X-API-Key, which redirects would carry to any host.
     assert sent["kwargs"]["allow_redirects"] is False
     assert sent["init"]["extra_headers"] == {"X-API-Key": "mock-tinyfish-api-key"}
     assert sent["init"]["trusted_origins"] == ["https://api.search.tinyfish.ai"]
@@ -265,7 +302,7 @@ async def test_fetch_and_agent_requests_go_to_their_hosts(monkeypatch):
     FakeRequests.response = ok(AGENT_RESPONSE)
     await _api.run_agent(TEST_CREDENTIALS, {"url": "u", "goal": "g"})
     assert FakeRequests.sent["url"] == "https://agent.tinyfish.ai/v1/automation/run"
-    # A retry would start a second, separately billed run.
+    # A retry would start a second run.
     assert FakeRequests.sent["init"]["retry_max_attempts"] == 1
 
 

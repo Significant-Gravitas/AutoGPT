@@ -1,15 +1,13 @@
 """Shared provider and credential configuration for TinyFish blocks."""
 
-from backend.sdk import APIKeyCredentials, BlockCostType, ProviderBuilder, SecretStr
+from backend.sdk import APIKeyCredentials, ProviderBuilder, SecretStr
 
-# TinyFish Search and Fetch are free within a daily allowance per API key;
-# web agent runs are billed to the TinyFish account per step. 1 credit per
-# run is the smallest whole charge.
+# Users connect their own key: tinyfish isn't in RUNNABLE_SDK_DEFAULT_PROVIDERS,
+# so a platform "tinyfish-default" key is refused.
 tinyfish = (
     ProviderBuilder("tinyfish")
     .with_description("Web search, page fetching and browser automation for AI agents")
     .with_api_key("TINYFISH_API_KEY", "TinyFish API Key")
-    .with_base_cost(1, BlockCostType.RUN)
     .build()
 )
 

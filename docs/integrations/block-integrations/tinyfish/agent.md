@@ -7,7 +7,7 @@ layout:
 
 # TinyFish Agent
 <!-- MANUAL: file_description -->
-Run [TinyFish](https://www.tinyfish.ai) web agents: give a starting URL and a goal in plain language, and the agent works through the site in a cloud browser. Connect your own TinyFish API key (create one at agent.tinyfish.ai/api-keys) and select it on the block; the platform's shared key can't run it. Agent runs are billed to the TinyFish account per step.
+Run [TinyFish](https://www.tinyfish.ai) web agents: give a starting URL and a goal in plain language, and the agent works through the site in a cloud browser. Connect your own TinyFish API key (create one at agent.tinyfish.ai/api-keys) and select it on the block; the platform's shared key can't run it.
 <!-- END MANUAL -->
 
 ## TinyFish Web Agent
@@ -17,7 +17,7 @@ Give a TinyFish web agent a starting URL and a goal; it works through the site i
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block sends `POST https://agent.tinyfish.ai/v1/automation/run` with the starting URL, the goal and the browser profile, authenticated with the `X-API-Key` header, and waits for the run to finish (up to 10 minutes). `stealth` uses an anti-detection browser for sites with bot protection, and `proxy_country` routes the browser through a proxy in that country. The block does not retry, since a retry would start a second billed run. When the run completes it outputs the agent's `result`, the `run_id` and the number of steps; a run that ends with any other status raises a block error with TinyFish's message. A goal can click through, fill in and submit forms on the target site, so the block is treated as having external effects.
+The block sends `POST https://agent.tinyfish.ai/v1/automation/run` with the starting URL, the goal and the browser profile, authenticated with the `X-API-Key` header, and waits for the run to finish (up to 10 minutes). `stealth` uses an anti-detection browser for sites with bot protection, and `proxy_country` routes the browser through a proxy in that country. The block does not retry, since a retry would start a second run. When the run completes it outputs the agent's `result`, the `run_id` and the number of steps; a run that ends with any other status raises a block error with TinyFish's message. A goal can click through, fill in and submit forms on the target site, so the block is treated as having external effects.
 <!-- END MANUAL -->
 
 ### Inputs
