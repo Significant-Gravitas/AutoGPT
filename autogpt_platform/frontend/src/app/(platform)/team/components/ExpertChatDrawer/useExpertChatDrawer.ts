@@ -35,6 +35,7 @@ import type { UIDataTypes, UIMessage, UITools } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { textMessage, type ChatTarget } from "./helpers";
 import { recoverUnsentMessage, useExpertChatSend } from "./useExpertChatSend";
+import type { UploadTenantScope } from "@/lib/direct-upload";
 
 type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
@@ -87,6 +88,7 @@ export function useExpertChatDrawer({
   const expertId = target?.expertId ?? null;
   const userId = useAuthStore((state) => state.user?.id) ?? null;
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const sessionScopes = useRef(new Map<string, UploadTenantScope>());
   const [isCreating, setIsCreating] = useState(false);
   const [skipLatest, setSkipLatest] = useState(false);
   const [suppressOnboarding, setSuppressOnboarding] = useState(!!seedPrompt);
@@ -181,24 +183,47 @@ export function useExpertChatDrawer({
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
     query: {
       enabled: !!sessionId,
-      staleTime: Infinity,
-      refetchOnWindowFocus: false,
-      refetchOnMount: true,
+      // Another tab (or a turn that finished while this chat was closed) may
+      // have saved messages this cache has never seen, so a cached thread is
+      // never trusted: it shows at once, then catches up on open, on regaining
+      // focus and on reconnecting.
+      staleTime: 0,
+      refetchOnMount: "always",
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
     },
   });
-  const hasActiveStream =
+  const activeStream =
     sessionQuery.data?.status === 200
-      ? !!sessionQuery.data.data.active_stream
-      : false;
+      ? sessionQuery.data.data.active_stream
+      : null;
+  const hasActiveStream = !!activeStream;
+  // A turn the backend started without a user row (Keep going, a switch to
+  // building mode) is told apart from the answer above it only by when it
+  // started. Without that, the two draw one bubble, and resuming the turn
+  // removes the answer with it.
+  const activeStreamStartedAt = activeStream?.started_at ?? null;
+  if (sessionQuery.data?.status === 200 && sessionId) {
+    sessionScopes.current.set(sessionId, {
+      organizationId: sessionQuery.data.data.organization_id ?? null,
+      teamId: sessionQuery.data.data.team_id ?? null,
+    });
+  }
 
-  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
+  // The stats carry each saved turn's own duration, so a turn this tab did
+  // not stream is not labelled with the time of the last one it did.
+  const hydrated = useMemo(() => {
     if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
     return convertChatSessionMessagesToUiMessages(
       sessionId,
       sessionQuery.data.data.messages ?? [],
-      { isComplete: !hasActiveStream },
-    ).messages as UiMessages;
-  }, [sessionQuery.data, sessionId, hasActiveStream]);
+      {
+        isComplete: !hasActiveStream,
+        activeTurnStartedAt: activeStreamStartedAt,
+      },
+    );
+  }, [sessionQuery.data, sessionId, hasActiveStream, activeStreamStartedAt]);
+  const hydratedMessages = hydrated?.messages as UiMessages | undefined;
 
   const {
     messages,
@@ -210,9 +235,14 @@ export function useExpertChatDrawer({
     isReconnecting,
     isFinishProbing,
   } = useCopilotStream({
+    sessionTenantScope: sessionId
+      ? sessionScopes.current.get(sessionId)
+      : undefined,
     userId,
     sessionId,
     hydratedMessages,
+    activeTurnStartMessageId: hydrated?.activeTurnStartId ?? null,
+    activeTurnStartedAt: activeStreamStartedAt,
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,
@@ -224,6 +254,7 @@ export function useExpertChatDrawer({
     isFinishProbing,
     sendMessage,
     stop: stopStream,
+    getScope: (id) => sessionScopes.current.get(id),
   });
 
   const hasAssistantReply = messages.some(
@@ -282,6 +313,9 @@ export function useExpertChatDrawer({
   }, [pendingOnboarding.sessionId, sessionId]);
 
   const { queuedMessages, queueMessage } = useCopilotPendingChips({
+    sessionTenantScope: sessionId
+      ? sessionScopes.current.get(sessionId)
+      : undefined,
     sessionId,
     status,
     messages,
@@ -438,6 +472,10 @@ export function useExpertChatDrawer({
       if (response.status !== 200) {
         throw new Error("Failed to create expert chat session");
       }
+      sessionScopes.current.set(response.data.id, {
+        organizationId: response.data.organization_id ?? null,
+        teamId: response.data.team_id ?? null,
+      });
       pendingPromptRef.current = firstMessage;
       setSuppressOnboarding(true);
       setSessionId(response.data.id);
@@ -487,7 +525,9 @@ export function useExpertChatDrawer({
     const isInFlight = status === "streaming" || status === "submitted";
     if (isInFlight) {
       try {
-        await queueFollowUpMessage(sessionId, message.text);
+        const scope = sessionScopes.current.get(sessionId);
+        if (!scope) throw new Error("Conversation scope is not ready");
+        await queueFollowUpMessage(sessionId, message.text, scope);
         queueMessage(message.text);
       } catch (err) {
         if (
@@ -557,6 +597,7 @@ export function useExpertChatDrawer({
     sessionId,
     startNewThread,
     messages,
+    turnStats: hydrated?.stats,
     status,
     error,
     stop,

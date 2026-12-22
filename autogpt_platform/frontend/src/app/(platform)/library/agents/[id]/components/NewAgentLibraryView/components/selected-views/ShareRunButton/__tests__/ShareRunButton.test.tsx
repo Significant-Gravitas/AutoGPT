@@ -39,6 +39,8 @@ async function openShareDialog() {
   render(
     <ShareRunButton
       graphId="graph-1"
+      organizationId={null}
+      teamId={null}
       executionId="run-1"
       isShared
       shareToken={SHARE_TOKEN}

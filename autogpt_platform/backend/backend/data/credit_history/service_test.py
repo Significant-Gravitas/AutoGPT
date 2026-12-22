@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -7,13 +8,19 @@ from prisma._raw_query import deserialize_raw_results
 from prisma.enums import CreditTransactionType
 from pydantic import ValidationError
 
-from backend.data.credit_history.cursor import cursor_scope, decode_cursor
+from backend.data.credit_history.cursor import (
+    ORGANIZATION_CURSOR,
+    cursor_scope,
+    decode_cursor,
+    encode_cursor,
+)
 from backend.data.credit_history.service import (
     _HistoryRow,
     _to_item,
     get_credit_history,
 )
 from backend.data.model import CreditHistoryCharge, CreditTransactionItem
+from backend.data.spend_view import SpendView
 
 
 def history_row(
@@ -22,6 +29,8 @@ def history_row(
     return _HistoryRow(
         id=key,
         transaction_key=key,
+        page_key=key,
+        has_details=True,
         amount=-50,
         transaction_time=datetime(2026, 9, 4, tzinfo=timezone.utc),
         usage_start_time=datetime(2026, 9, 3, tzinfo=timezone.utc),
@@ -49,6 +58,32 @@ def history_row(
     )
 
 
+# The places of a page's position in the query (`queries.history_query`).
+AFTER = (
+    r"\(transaction_time, page_key\)\s+< \(\(\$(\d+)::timestamptz "
+    r"AT TIME ZONE 'UTC'\), \$(\d+)::text\)"
+)
+
+
+def _bound(call, pattern: str) -> list[object]:
+    """What the query a mocked read ran binds where *pattern*'s places stand."""
+    sql, *arguments = call.args
+    places = [int(n) for found in re.finditer(pattern, sql) for n in found.groups()]
+    assert places, f"no place matches {pattern!r}"
+    return [arguments[place - 1] for place in places]
+
+
+# Alpha's admin and Beta's billing manager: their own charges and Alpha's in
+# detail, Beta's money only.
+TEAM_ADMIN = SpendView(
+    user_id="viewer",
+    organization_id="org-1",
+    kind="teams",
+    team_ids=["team-a", "team-b"],
+    detail_team_ids=["team-a"],
+)
+
+
 @pytest.mark.asyncio
 async def test_page_cursor_preserves_snapshot_and_exact_position(monkeypatch):
     query = AsyncMock(
@@ -71,26 +106,31 @@ async def test_page_cursor_preserves_snapshot_and_exact_position(monkeypatch):
     second = await get_credit_history(
         "user", transaction_count_limit=1, cursor=first.next_cursor
     )
-    args = query.call_args.args
-    assert args[1] == "user"
-    assert args[2] == position.snapshot_at
-    assert args[4] == position.transaction_time
-    assert args[5] == position.group_id
-    assert args[7] == 2
+    call = query.call_args
+    assert _bound(call, r'"userId" = \$(\d+)::text') == ["user"]
+    assert _bound(call, r'"createdAt" <= \(\$(\d+)::timestamptz') == [
+        position.snapshot_at
+    ]
+    assert _bound(call, AFTER) == [position.transaction_time, position.group_id]
+    assert _bound(call, r"LIMIT \$(\d+)::int") == [2]
     assert second.next_cursor is None
     assert second.snapshot_at == first.snapshot_at
-    assert enrichment.call_args.kwargs == {"user_id": "user", "organization_id": None}
+    assert enrichment.call_args.kwargs == {
+        "user_id": "user",
+        "organization_id": None,
+        "names_everywhere": False,
+    }
 
 
 @pytest.mark.asyncio
 async def test_org_uses_same_query_contract_and_scope(monkeypatch):
     query = AsyncMock(return_value=[history_row("execution:run-1")])
+    enrichment = AsyncMock(side_effect=lambda items, **kwargs: items)
     monkeypatch.setattr(
         "backend.data.credit_history.service.query_raw_with_schema", query
     )
     monkeypatch.setattr(
-        "backend.data.credit_history.service.enrich_credit_history",
-        AsyncMock(side_effect=lambda items, **kwargs: items),
+        "backend.data.credit_history.service.enrich_credit_history", enrichment
     )
     ceiling = datetime(2026, 9, 5, 12, tzinfo=timezone(timedelta(hours=2)))
     result = await get_credit_history(
@@ -98,14 +138,173 @@ async def test_org_uses_same_query_contract_and_scope(monkeypatch):
         organization_id="org-1",
         transaction_type="USAGE",
         transaction_time_ceiling=ceiling,
+        spend_view=TEAM_ADMIN,
     )
-    args = query.call_args.args
-    assert '"OrgCreditTransaction"' in args[0]
-    assert '"orgId" = $1' in args[0]
-    assert args[1] == "org-1"
-    assert args[3] == "USAGE"
-    assert args[6] == datetime(2026, 9, 5, 10, tzinfo=timezone.utc)
+    call = query.call_args
+    assert '"OrgCreditTransaction"' in call.args[0]
+    assert _bound(call, r'"orgId" = \$(\d+)::text') == ["org-1"]
+    assert _bound(call, r"type::text = \$(\d+)::text") == ["USAGE"]
+    assert _bound(call, r"transaction_time < \(\$(\d+)::timestamptz") == [
+        datetime(2026, 9, 5, 10, tzinfo=timezone.utc)
+    ]
+    # The reader's view picks the rows (their own and their teams') and which
+    # of them they see in detail (`queries_test` pins every place).
+    assert _bound(
+        call, r'AND \("initiatedByUserId" = \$(\d+)::text OR "teamId" = ANY\(\$(\d+)'
+    ) == ["viewer", ["team-a", "team-b"]]
+    assert _bound(call, r"ANY\(\$(\d+)::text\[\]\), FALSE\) AS detailed") == [
+        ["team-a"]
+    ]
     assert result.transactions[0].user_id == "viewer"
+    assert result.view == "teams"
+    # What each charge was for, as the reader sees it in the view's organization.
+    assert enrichment.call_args.kwargs["organization_id"] == "org-1"
+
+
+@pytest.mark.asyncio
+async def test_an_orgs_history_is_refused_without_its_readers_view(monkeypatch):
+    query = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.query_raw_with_schema", query
+    )
+    other_org = TEAM_ADMIN.model_copy(update={"organization_id": "org-2"})
+    for view in (None, other_org):
+        with pytest.raises(ValueError, match="reader's view"):
+            await get_credit_history("viewer", organization_id="org-1", spend_view=view)
+    # Nor shown as seen from another organization than the view's.
+    with pytest.raises(ValueError, match="reader's view"):
+        await get_credit_history(
+            "viewer",
+            organization_id="org-1",
+            viewer_organization_id="org-2",
+            spend_view=TEAM_ADMIN,
+        )
+    query.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_charge_without_details_keeps_its_money_and_nothing_it_was_for(
+    monkeypatch,
+):
+    hidden = history_row("execution:run-secret", "run-secret").model_copy(
+        update={
+            "page_key": "5f3a",
+            "has_details": False,
+            "initiated_by_user_id": "colleague",
+            "team_id": "team-a",
+        }
+    )
+    hidden.charges[0].block_name = "AITextGeneratorBlock"
+    hidden.charges[0].node_execution_id = "node-secret"
+    shown = history_row("execution:run-mine", "run-mine").model_copy(
+        update={"initiated_by_user_id": "viewer", "team_id": "team-a"}
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.query_raw_with_schema",
+        AsyncMock(return_value=[hidden, shown]),
+    )
+    enrichment = AsyncMock(
+        side_effect=lambda items, **kwargs: [
+            item.model_copy(update={"agent_name": "Weekly notes"}) for item in items
+        ]
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.enrich_credit_history", enrichment
+    )
+    monkeypatch.setattr(
+        "backend.data.org_people.person_names",
+        AsyncMock(return_value={"colleague": "Alex", "viewer": "Sam"}),
+    )
+    monkeypatch.setattr(
+        "backend.data.org_people.team_names",
+        AsyncMock(return_value={"team-a": "Alpha"}),
+    )
+
+    page = await get_credit_history(
+        "viewer", organization_id="org-1", spend_view=TEAM_ADMIN
+    )
+
+    withheld, mine = page.transactions
+    # Only the charge they see in detail is enriched with what it was for.
+    (enriched,) = enrichment.await_args.args[0]
+    assert enriched.usage_execution_id == "run-mine"
+    assert mine.description == "Weekly notes" and not mine.details_hidden
+    assert (mine.initiated_by_name, mine.initiated_by_you) == ("Sam", True)
+    assert withheld.details_hidden
+    assert (withheld.initiated_by_name, withheld.team_name) == ("Alex", "Alpha")
+    assert not withheld.initiated_by_you
+    assert (withheld.amount, withheld.usage_charge_amount) == (-50, -100)
+    assert withheld.description == "Workflow run"
+    assert withheld.id == withheld.transaction_key == "charge:5f3a"
+    dumped = withheld.model_dump_json()
+    for secret in ("run-secret", "graph-1", "AITextGeneratorBlock", "node-secret"):
+        assert secret not in dumped
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_doesnt_say_its_reader_sees_details_is_withheld(
+    monkeypatch,
+):
+    """Withheld unless the query says otherwise: one that left the column out
+    would show nothing it was for."""
+    # An organization's page key is a hash of the group's id.
+    unsaid = _HistoryRow.model_validate(
+        history_row("execution:run-unsaid", "run-unsaid").model_dump(
+            exclude={"has_details"}
+        )
+        | {"page_key": "5f3a"}
+    )
+    enrichment = AsyncMock(side_effect=lambda items, **kwargs: items)
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.query_raw_with_schema",
+        AsyncMock(return_value=[unsaid]),
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.enrich_credit_history", enrichment
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.name_people_and_teams",
+        AsyncMock(side_effect=lambda items, *args: items),
+    )
+
+    page = await get_credit_history(
+        "viewer", organization_id="org-1", spend_view=TEAM_ADMIN
+    )
+
+    (item,) = page.transactions
+    assert item.details_hidden
+    assert "run-unsaid" not in item.model_dump_json()
+    assert enrichment.await_args.args[0] == []
+
+
+@pytest.mark.asyncio
+async def test_each_enriched_charge_goes_back_to_its_own_row(monkeypatch):
+    """Whatever order enrichment answers in."""
+    first, second = history_row("execution:run-1", "run-1"), history_row(
+        "execution:run-2", "run-2"
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.query_raw_with_schema",
+        AsyncMock(return_value=[first, second]),
+    )
+
+    async def enrich_in_reverse(items, **kwargs):
+        return [
+            item.model_copy(update={"agent_name": f"Workflow of {item.id}"})
+            for item in reversed(items)
+        ]
+
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.enrich_credit_history",
+        enrich_in_reverse,
+    )
+
+    page = await get_credit_history("user")
+
+    assert [(item.id, item.agent_name) for item in page.transactions] == [
+        ("execution:run-1", "Workflow of execution:run-1"),
+        ("execution:run-2", "Workflow of execution:run-2"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -123,15 +322,82 @@ async def test_viewer_context_does_not_switch_the_wallet(monkeypatch):
     page = await get_credit_history(
         "user", transaction_count_limit=1, viewer_organization_id="current-context"
     )
-    args = query.call_args.args
-    assert '"CreditTransaction"' in args[0]
-    assert '"userId" = $1' in args[0]
-    assert args[1] == "user"
+    call = query.call_args
+    assert '"CreditTransaction"' in call.args[0]
+    assert _bound(call, r'"userId" = \$(\d+)::text') == ["user"]
     enrichment.assert_awaited_once_with(
-        page.transactions, user_id="user", organization_id="current-context"
+        page.transactions,
+        user_id="user",
+        organization_id="current-context",
+        names_everywhere=False,
     )
     assert page.next_cursor
     decode_cursor(page.next_cursor, cursor_scope("user", None, None))
+
+
+@pytest.mark.asyncio
+async def test_a_personal_wallet_binds_no_readers_view(monkeypatch):
+    """Its owner's alone: a view passed along with it picks nothing, and its
+    query has no place for one."""
+    query = AsyncMock(return_value=[history_row("execution:run-1")])
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.query_raw_with_schema", query
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.enrich_credit_history",
+        AsyncMock(side_effect=lambda items, **kwargs: items),
+    )
+
+    page = await get_credit_history("viewer", spend_view=TEAM_ADMIN)
+
+    sql, *arguments = query.call_args.args
+    assert '"CreditTransaction"' in sql
+    # Its owner, the snapshot and the page size: nothing of a reader's.
+    assert len(arguments) == 3
+    assert "$4" not in sql
+    assert page.view is None
+
+
+@pytest.mark.asyncio
+async def test_an_org_cursor_from_before_its_pages_were_hashed_is_refused(
+    monkeypatch,
+):
+    """It holds a group's own id where the page keys are now hashes of them,
+    so it would skip or repeat the charges sharing its time."""
+    query = AsyncMock(
+        return_value=[history_row("execution:run-2"), history_row("execution:run-1")]
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.query_raw_with_schema", query
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.enrich_credit_history",
+        AsyncMock(side_effect=lambda items, **kwargs: items),
+    )
+    monkeypatch.setattr(
+        "backend.data.credit_history.service.name_people_and_teams",
+        AsyncMock(side_effect=lambda items, *args: items),
+    )
+
+    async def read(**params):
+        return await get_credit_history(
+            "viewer", organization_id="org-1", spend_view=TEAM_ADMIN, **params
+        )
+
+    page = await read(transaction_count_limit=1)
+    assert page.next_cursor
+    position = decode_cursor(
+        page.next_cursor, cursor_scope("viewer", "org-1", None), ORGANIZATION_CURSOR
+    )
+    old = encode_cursor(
+        position.model_copy(update={"version": 1, "group_id": "execution:run-2"})
+    )
+    with pytest.raises(ValueError, match="Invalid credit history cursor"):
+        await read(cursor=old)
+    query.assert_awaited_once()
+    # Its pages go on from the cursor it gave.
+    await read(cursor=page.next_cursor)
+    assert _bound(query.call_args, AFTER)[1] == position.group_id
 
 
 @pytest.mark.asyncio

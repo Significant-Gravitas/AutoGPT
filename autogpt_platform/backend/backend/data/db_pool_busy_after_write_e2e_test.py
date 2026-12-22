@@ -11,11 +11,13 @@ model or raw, in a transaction or not; and a write still on its way when
 another query of the same call finds the pool busy.
 
 The bad order is forced, one step at a time, through steps the test takes with
-the service. Two reads of a table the test holds locked take two of the pool's
-three connections. The call writes and stops. A third read takes the last
-connection, or the call's own write holds it, waiting on a lock the test holds
-too; the database shows each of them waiting on the test. Only then does the
-test let the call go, so its read waits out the pool."""
+the service. Reads of a table the test holds locked take the connections the
+call won't need: two of the pool's three, or one for `create_graph_in_library`,
+a checked write on this branch, whose barrier holds a connection beside the
+transaction its graph is written in. The call writes and stops. Another read
+takes the last connection, or the call's own write holds it, waiting on a lock
+the test holds too; the database shows each of them waiting on the test. Only
+then does the test let the call go, so its read waits out the pool."""
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Coroutine
@@ -90,7 +92,9 @@ async def test_a_call_that_wrote_then_finds_the_pool_busy_is_sent_once(
 ):
     """`create_graph_in_library` commits its graph, then waits out the pool
     for its next query. That is the call's answer, an error, from its one
-    send: one graph, never a second."""
+    send: one graph, never a second. On this branch it is a checked write:
+    the scope's barrier holds a connection of its own, which the workflow's
+    attachment lock shares, beside the transaction its graph is written in."""
     user_id = await _a_user()
     try:
         (small_pool_manager / "armed").touch()
@@ -99,6 +103,7 @@ async def test_a_call_that_wrote_then_finds_the_pool_busy_is_sent_once(
             "create_graph_in_library",
             lambda client: client.create_graph_in_library(_a_graph(), user_id),
             "committed",
+            call_connections=2,
         )
         graphs = await AgentGraph.prisma().count(where={"userId": user_id})
     finally:
@@ -167,26 +172,30 @@ async def _held_call(
     step: str,
     *,
     write_held: bool = False,
+    call_connections: int = 1,
 ) -> dict[str, Any]:
     """Send a call (*send*, of *method*) with the pool held from its *step*
-    on: two held reads take two connections, and at *step* the last one is
-    taken (`_take_the_last_connection`); then the call goes on, and its next
-    query waits out the pool. What the call came to (`_came_to`)."""
+    on: held reads take every connection but the *call_connections* the call
+    holds at once until *step*, and at *step*, with one of them given back,
+    the last one is taken (`_take_the_last_connection`); then the call goes
+    on, and its next query waits out the pool. What the call came to
+    (`_came_to`)."""
     counted = attempts(_SERVICE, method)
     timed_out = await _pool_timeouts()
     client = get_service_client(SmallPoolDatabaseManagerClient, request_retry=True)
     tasks: list[asyncio.Task[Any]] = []
+    held = POOL - call_connections
     try:
         async with db.transaction(timeout=timedelta(seconds=2 * HELD_SECONDS)) as tx:
             await _lock(tx, HELD_TABLE, "ACCESS EXCLUSIVE")
             if write_held:
                 await _lock(tx, WRITTEN_TABLE, "SHARE")
-            tasks += [asyncio.create_task(client.held_read()) for _ in range(POOL - 1)]
-            await until(_waiting(HELD_TABLE, POOL - 1), "two reads holding two")
+            tasks += [asyncio.create_task(client.held_read()) for _ in range(held)]
+            await until(_waiting(HELD_TABLE, held), "the reads holding theirs")
             call = asyncio.create_task(send(client))
             tasks.append(call)
             await until(_created(steps / f"{step}.arrived"), f"the call at {step}")
-            await _take_the_last_connection(client, tasks, write_held)
+            await _take_the_last_connection(client, tasks, write_held, held)
             (steps / f"{step}.go").touch()
 
             async def waited_out_or_ended() -> bool:
@@ -204,11 +213,11 @@ async def _held_call(
 
 
 async def _take_the_last_connection(
-    client: Any, tasks: list[asyncio.Task[Any]], write_held: bool
+    client: Any, tasks: list[asyncio.Task[Any]], write_held: bool, held: int
 ) -> None:
     """The pool's last connection taken: by the call's own write, waiting on
-    the test's lock of the written table (*write_held*), or by a third held
-    read, added to *tasks*."""
+    the test's lock of the written table (*write_held*), or by one more held
+    read beside the *held* ones, added to *tasks*."""
     if write_held:
         await until(
             _waiting(WRITTEN_TABLE, 1, "UPDATE"),
@@ -216,7 +225,7 @@ async def _take_the_last_connection(
         )
         return
     tasks.append(asyncio.create_task(client.held_read()))
-    await until(_waiting(HELD_TABLE, POOL), "a third read holding the last")
+    await until(_waiting(HELD_TABLE, held + 1), "a read holding the last")
 
 
 async def _came_to(

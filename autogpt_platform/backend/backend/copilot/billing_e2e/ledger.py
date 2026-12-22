@@ -79,6 +79,8 @@ class PlatformLedger:
         self.tree: list[TreeCharge] = []
         self.cost_log: list[CostLogRow] = []
         self.debits: list[CreditDebit] = []
+        # The balance each keyed debit left, as the ledger records it.
+        self.left_by_key: dict[str, int] = {}
         self.balance = 0
         self.drain: PlannedDrain | None = None
 
@@ -115,8 +117,16 @@ class PlatformLedger:
         return balance
 
     async def spend_credits(
-        self, *, user_id: str, cost: int, metadata: UsageTransactionMetadata
+        self,
+        *,
+        user_id: str,
+        cost: int,
+        metadata: UsageTransactionMetadata,
+        transaction_key: str | None = None,
     ) -> int:
+        if transaction_key in self.left_by_key:
+            # Sent again: the ledger has this debit, so it isn't made twice.
+            return self.left_by_key[transaction_key]
         if cost > self.balance:
             # Refused whole, as the credit model refuses a debit it can't cover.
             raise InsufficientBalanceError(
@@ -128,6 +138,8 @@ class PlatformLedger:
                 turn=self.turn, user_id=user_id, credits=cost, metadata=metadata
             )
         )
+        if transaction_key is not None:
+            self.left_by_key[transaction_key] = self.balance
         return self.balance
 
     async def settle(self) -> None:

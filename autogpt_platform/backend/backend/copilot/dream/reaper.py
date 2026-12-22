@@ -113,6 +113,7 @@ from pydantic import BaseModel
 from backend.copilot.config import ChatConfig
 from backend.copilot.graphiti.provenance_pending import sweep_pending
 from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.graphiti.scope_resolution import scope_for_key
 from backend.data import redis_client
 from backend.data.dream_pass_models import OPEN_STATUSES, DreamPassRecord
 
@@ -405,7 +406,7 @@ async def _reap(row: DreamPassRecord, done: dict[str, ReapOutcome]) -> None:
     scope: MemoryScope | None = None
     hold: str | None = None
     try:
-        scope = MemoryScope.build(row.user_id, row.expert_id)
+        scope = await scope_for_key(row.user_id, row.expert_id, row.scope_key)
         if row.status not in OPEN_STATUSES:
             done[row.id] = await _finish_cleanup(row, scope)
             return

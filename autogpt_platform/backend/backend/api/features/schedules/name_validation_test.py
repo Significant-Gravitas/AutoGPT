@@ -1,6 +1,7 @@
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from autogpt_libs.auth import get_request_context
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -17,7 +18,8 @@ def test_blank_or_overlong_schedule_name_is_rejected_before_dispatch(name: str):
     app.include_router(routes.router)
     app.dependency_overrides[routes.requires_user] = lambda: None
     app.dependency_overrides[routes.get_user_id] = lambda: "user-1"
-    app.dependency_overrides[routes.get_request_context] = lambda: Mock(
+    # The scope check reads the request context.
+    app.dependency_overrides[get_request_context] = lambda: Mock(
         org_id=None, team_id=None
     )
     with (

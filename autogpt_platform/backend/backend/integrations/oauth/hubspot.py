@@ -25,9 +25,14 @@ class HubSpotOAuthHandler(BaseOAuthHandler):
 
     Notes:
     - Access tokens expire after 30 minutes; the refresh token is long-lived.
-    - Every scope ticked in the app's Auth settings is required, and HubSpot shows
-      an error page if the authorize URL leaves one out. The login URL therefore
-      always asks for the full default set, plus anything a block adds.
+    - HubSpot builds the consent and the grant from the app's own scope settings
+      (measured on developer platform 2026.09): it grants every `requiredScopes`
+      entry even when the authorize URL leaves it out, a
+      `conditionallyRequiredScopes` entry only when the URL asks for it, and
+      drops, without an error, any URL scope the app doesn't list. The login URL
+      asks for the default set plus the block's scopes, and the credential keeps
+      the scopes HubSpot granted: an app without the deal scopes still signs in,
+      with a credential the deal blocks refuse.
     - The date-versioned endpoints take every token and secret in the form body,
       never the URL. The v1 endpoints, which put tokens in the path, are retired
       on 2027-02-16. Revoking deletes the refresh token; access tokens already
@@ -35,8 +40,8 @@ class HubSpotOAuthHandler(BaseOAuthHandler):
     """
 
     PROVIDER_NAME = ProviderName.HUBSPOT
-    # What the HubSpot blocks call: the contacts and companies CRM objects, and
-    # email engagements, which HubSpot accepts under the contacts scopes.
+    # What the HubSpot blocks call: contacts, companies, deals and their pipelines,
+    # and email engagements, which HubSpot accepts under the contacts scopes.
     # `oauth` is added to every HubSpot app and so must be requested.
     DEFAULT_SCOPES: ClassVar[list[str]] = [
         "oauth",
@@ -44,6 +49,8 @@ class HubSpotOAuthHandler(BaseOAuthHandler):
         "crm.objects.contacts.write",
         "crm.objects.companies.read",
         "crm.objects.companies.write",
+        "crm.objects.deals.read",
+        "crm.objects.deals.write",
     ]
 
     AUTHORIZE_URL = "https://app.hubspot.com/oauth/authorize"
