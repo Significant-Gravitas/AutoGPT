@@ -13,7 +13,7 @@ import stripe
 from pydantic import BaseModel
 
 from backend.data.stripe_billing_period import billing_period
-from backend.data.stripe_client import stripe_dict
+from backend.data.stripe_object import stripe_dict
 from backend.data.versioned_cache import VersionedCache
 
 SUBSCRIPTION_LOOKUP_TTL_SECONDS = 15
