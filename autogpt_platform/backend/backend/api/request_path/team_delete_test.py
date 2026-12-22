@@ -137,7 +137,7 @@ async def test_deleting_a_team_that_holds_work_keeps_the_work_and_answers(
         assert archived.archivedAt is not None
         assert still_held == {table: [team] for table in held}
         assert default_team.status_code == 400, default_team.text
-        assert "default" in default_team.json()["detail"]
+        assert default_team.json()["detail"] == "Cannot delete the default workspace"
         # The team row itself can't go while it holds them; the route never
         # asks the database to delete it.
         with pytest.raises(PrismaError, match="violates foreign key constraint"):
