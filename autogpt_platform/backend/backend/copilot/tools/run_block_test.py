@@ -28,6 +28,17 @@ from .run_block import RunBlockTool
 _TEST_USER_ID = "test-user-run-block"
 
 
+@pytest.fixture(autouse=True)
+def _no_stored_credentials():
+    """No test seeds a credential; unstubbed, this lookup is an RPC to a database
+    manager that only an earlier test's ``server`` fixture starts."""
+    with patch(
+        "backend.copilot.tools.helpers.credentials_for_gaps",
+        AsyncMock(return_value=[]),
+    ):
+        yield
+
+
 def make_mock_block(
     block_id: str, name: str, block_type: BlockType, disabled: bool = False
 ):

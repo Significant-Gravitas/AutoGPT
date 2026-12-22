@@ -49,6 +49,11 @@ async def test_run_block_emits_name_before_execution_or_setup(
             "backend.copilot.tools.helpers.resolve_block_credentials",
             new=AsyncMock(side_effect=resolve_credentials),
         ),
+        # The setup card reads the user's credentials over the database manager.
+        patch(
+            "backend.copilot.tools.helpers.credentials_for_gaps",
+            new=AsyncMock(return_value=[]),
+        ),
         patch(
             "backend.copilot.tools.helpers.expand_file_refs_in_args",
             new=AsyncMock(side_effect=lambda data, *args, **kwargs: data),
