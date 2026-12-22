@@ -42,6 +42,7 @@ export function useArtifactsPage({
   const organizationId = useOrgTeamStore((state) => state.activeOrgID);
   const teamId = useOrgTeamStore((state) => state.activeTeamID);
   const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const isLeaving = useOrgTeamStore((state) => state.leavingPath !== null);
 
   // The open folder lives in the URL so a reload, a shared link and the back
   // button land in it. Only a settled folders query can prove an id is gone,
@@ -68,14 +69,14 @@ export function useArtifactsPage({
 
   const currentSearch = searchParams.toString();
   useEffect(() => {
-    if (!isStaleFolder) return;
+    if (!isStaleFolder || isLeaving) return;
     const survivingAncestor = [...ancestorIdsRef.current]
       .reverse()
       .find((id) => folders.some((folder) => folder.id === id));
     router.replace(
       folderHref(pathname, currentSearch, survivingAncestor ?? null),
     );
-  }, [isStaleFolder, pathname, currentSearch, router, folders]);
+  }, [isStaleFolder, isLeaving, pathname, currentSearch, router, folders]);
 
   const debouncedSearch = useDebouncedValue(
     searchTerm.trim(),

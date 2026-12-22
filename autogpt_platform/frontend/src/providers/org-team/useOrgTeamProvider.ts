@@ -14,6 +14,7 @@ import {
 } from "@/services/org-team/store";
 import { useEffect, useRef, useState } from "react";
 import { useMemberTeams } from "./useMemberTeams";
+import { usePageChange } from "./usePageChange";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
 import {
   chooseOrg,
@@ -272,6 +273,7 @@ export function useOrgTeamProvider() {
       !isUserLoading,
   });
   useResetOnScopeSwitch();
+  usePageChange();
 
   return {
     showWorkspaceError:

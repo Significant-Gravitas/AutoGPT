@@ -76,6 +76,7 @@ export function useLibraryAgentList({
   const teams = useOrgTeamStore((s) => s.teams);
   const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const areTeamsLoaded = useOrgTeamStore((s) => s.isLoaded);
+  const isLeaving = useOrgTeamStore((s) => s.leavingPath !== null);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const [storedFolderScope, setSelectedFolderScope] = useState<{
     organizationId: string | null;
@@ -100,13 +101,13 @@ export function useLibraryAgentList({
   const selectedFolderId = isFolderScopeUnavailable ? null : requestedFolderId;
 
   useEffect(() => {
-    if (isFolderScopeUnavailable) {
+    if (isFolderScopeUnavailable && !isLeaving) {
       setSelectedFolderScope(null);
       setEditingFolder(null);
       setDeletingFolder(null);
       onFolderSelect(null);
     }
-  }, [isFolderScopeUnavailable, onFolderSelect]);
+  }, [isFolderScopeUnavailable, isLeaving, onFolderSelect]);
 
   const agentParams = {
     page: 1,

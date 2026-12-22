@@ -57,6 +57,40 @@ vi.mock("nuqs/adapters/next/app", () => ({
   NuqsAdapter: ({ children }: { children: ReactNode }) => children,
 }));
 
+// The page open, which a test moves on as the router would once a navigation
+// lands.
+const page = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  return {
+    pathname: "/library",
+    asked: [] as string[],
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    goTo(pathname: string) {
+      page.pathname = pathname;
+      window.history.replaceState({}, "", pathname);
+      listeners.forEach((listener) => listener());
+    },
+  };
+});
+vi.mock("next/navigation", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useRouter: () => ({
+      replace: (href: string) => void page.asked.push(href),
+      push: vi.fn(),
+      prefetch: vi.fn(),
+      refresh: vi.fn(),
+    }),
+    usePathname: () =>
+      useSyncExternalStore(page.subscribe, () => page.pathname),
+    useSearchParams: () => new URLSearchParams("sort=updatedAt"),
+    useParams: () => ({}),
+  };
+});
+
 const PERSONAL = {
   id: "personal-1",
   name: "Sam",
@@ -199,6 +233,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "");
   vi.stubEnv("NEXT_PUBLIC_PW_TEST", "false");
+  page.asked = [];
+  page.goTo("/library");
   sent = [];
   orgs = [PERSONAL, TEAM];
   flags = { flags: { SHOW_ORG_SETTINGS: true }, configured: true };
@@ -329,6 +365,48 @@ describe("switching to a team once the page has been open a while", () => {
   });
 });
 
+describe("switching from the Library, before Home has opened", () => {
+  function askedByThePage() {
+    return sent.filter((request) =>
+      request.path.startsWith("/api/library/agents"),
+    );
+  }
+
+  beforeEach(async () => {
+    await openApp();
+    await until(() => expect(screen.getByText("My own report")).toBeDefined());
+    teamsTakeMs = 4_000;
+    sent = [];
+    await pickTeam();
+  });
+
+  it("asks for nothing the page being left lists until Home opens, then once in the team", async () => {
+    await pass(2_000);
+
+    expect(page.asked).toEqual(["/home"]);
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM.id);
+    expect(screen.queryByText("My own report")).toBeNull();
+    // In either organization: one asked in the old one would be thrown away.
+    expect(askedByThePage()).toEqual([]);
+
+    act(() => page.goTo("/home"));
+    await until(() => expect(screen.getByText("Team report")).toBeDefined());
+
+    // Without waiting for the teams.
+    expect(useOrgTeamStore.getState().isLoaded).toBe(false);
+    expect(askedByThePage()).toEqual([
+      { path: "/api/library/agents", org: TEAM.id, team: null },
+    ]);
+  });
+
+  it("asks once the teams have loaded if Home takes longer", async () => {
+    await pass(teamsTakeMs);
+
+    await until(() => expect(screen.getByText("Team report")).toBeDefined());
+    expect(page.pathname).toBe("/library");
+  });
+});
+
 describe("joining a team", () => {
   it("enters it, though organizations were off for the account until now", async () => {
     orgs = [PERSONAL];
@@ -370,11 +448,13 @@ describe("an open still waiting for the flags", () => {
 
   afterEach(() => {
     stopWatching();
-    window.history.replaceState({}, "", "/");
   });
 
-  it("is dropped when the person goes to another page", async () => {
-    window.history.pushState({}, "", "/marketplace");
+  it.each([
+    { where: "goes to another page", then: [] },
+    { where: "goes to another page and back", then: ["/library"] },
+  ])("is dropped when the person $where", async ({ then }) => {
+    for (const path of ["/marketplace", ...then]) act(() => page.goTo(path));
     await pass(LATE_MS);
 
     expect(opened).not.toContain(TEAM.id);
@@ -403,6 +483,24 @@ describe("creating a team", () => {
       dialog.getByRole("button", { name: "Create organization" }),
     );
   }
+
+  it("confirms the creation at once, before the organization opens", async () => {
+    orgs = [PERSONAL];
+    await openApp();
+    teamsTakeMs = 4_000;
+
+    await createTeam();
+    await until(() =>
+      expect(screen.getByText('Organization "Acme" created')).toBeDefined(),
+    );
+    expect(screen.queryByText("You're working in it now.")).toBeNull();
+
+    act(() => page.goTo("/home"));
+    await until(() =>
+      expect(screen.getByText("You're working in it now.")).toBeDefined(),
+    );
+    expect(screen.getAllByText('Organization "Acme" created')).toHaveLength(1);
+  });
 
   it("only confirms the creation when the organization closes again", async () => {
     orgs = [PERSONAL];

@@ -22,6 +22,21 @@ export function resetScopedQueries() {
 }
 
 /**
+ * Empties everything loaded so far, flags aside, and asks for nothing: a
+ * switch calls it at once, so no frame shows the last organization's data in
+ * the next, and the provider's reset asks again once the page names the new
+ * one. A request sent before then would go out for the old one.
+ */
+export function emptyScopedQueries() {
+  getQueryClient()
+    .getQueryCache()
+    .findAll({
+      predicate: (query) => query.queryKey[0] !== FLAG_QUERIES.queryKey[0],
+    })
+    .forEach((query) => query.reset());
+}
+
+/**
  * Whether the server's last answer has organizations off for the account, read
  * as every screen reads it.
  * False while it hasn't answered: not knowing is not off.

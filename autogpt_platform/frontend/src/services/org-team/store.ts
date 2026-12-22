@@ -43,6 +43,10 @@ interface OrgTeamState {
   // before it opened is left, so requests may name it, though its teams are
   // still loading. Read it through `isWorkspaceOpen`.
   isOrgOpen: boolean;
+  // The page a switch is leaving for Home, until another page opens. It must
+  // not load the new organization's data, which would hold up Home's own
+  // scripts, nor write to the URL, which would cancel the navigation.
+  leavingPath: string | null;
   // Goes up each time an organization gives way to another (or is closed),
   // never as the first one opens: what rebuilds the parts of the app that
   // belong to one organization.
@@ -55,7 +59,11 @@ interface OrgTeamState {
   // go out with no organization until it is, then it opens.
   awaitingPersonalOrg: boolean;
 
-  setActiveOrg(orgID: string): void;
+  // `leavingPath`: the page a switch leaves for Home, if it isn't Home.
+  setActiveOrg(orgID: string, leavingPath?: string | null): void;
+  // `pathname` is the page now open: a switch that was leaving another has
+  // left it.
+  arriveAt(pathname: string | null): void;
   setActiveTeam(teamID: string | null): void;
   setOrgs(orgs: Org[]): void;
   setTeams(teams: Team[]): void;
@@ -122,6 +130,7 @@ function openScope(
     lastSentTeamUse: null,
     isLoaded: false,
     isOrgOpen: false,
+    leavingPath: null,
     switchCount: countSwitch(state, orgID),
     awaitingPersonalOrg: false,
   };
@@ -139,14 +148,22 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
   lastSentTeamUse: null,
   isLoaded: false,
   isOrgOpen: false,
+  leavingPath: null,
   switchCount: 0,
   personalOrgID: null,
   awaitingPersonalOrg: false,
 
-  setActiveOrg(orgID: string) {
+  setActiveOrg(orgID: string, leavingPath: string | null = null) {
     storage.set(Key.ACTIVE_ORG, orgID);
-    set((state) => openScope(state, orgID));
+    set((state) => ({ ...openScope(state, orgID), leavingPath }));
     storage.clean(Key.ACTIVE_TEAM);
+  },
+
+  arriveAt(pathname: string | null) {
+    const { leavingPath } = get();
+    if (leavingPath !== null && leavingPath !== pathname) {
+      set({ leavingPath: null });
+    }
   },
 
   setActiveTeam(teamID: string | null) {
@@ -268,6 +285,7 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       lastSentTeamUse: null,
       isLoaded: false,
       isOrgOpen: false,
+      leavingPath: null,
       personalOrgID: null,
       awaitingPersonalOrg: false,
     });
@@ -291,6 +309,7 @@ interface OpenWorkspace {
   activeTeamID: string | null;
   isLoaded: boolean;
   isOrgOpen: boolean;
+  leavingPath: string | null;
 }
 
 /**
@@ -298,8 +317,12 @@ interface OpenWorkspace {
  * open, without waiting for its teams. It opens at its home, with no team
  * active: the saved team is never read back. One made active before the teams
  * load waits for them, in case the person isn't in it. What lists or picks
- * teams waits for `isLoaded`.
+ * teams waits for `isLoaded`. On a switch it waits for Home too, or for the
+ * teams if Home takes longer: the page being left has no use for the answers.
  */
 export function isWorkspaceOpen(state: OpenWorkspace): boolean {
-  return state.isLoaded || (state.isOrgOpen && state.activeTeamID === null);
+  if (state.isLoaded) return true;
+  return (
+    state.isOrgOpen && state.activeTeamID === null && state.leavingPath === null
+  );
 }

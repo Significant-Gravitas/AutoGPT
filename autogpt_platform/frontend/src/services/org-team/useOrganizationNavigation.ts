@@ -3,8 +3,8 @@ import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useRouter } from "next/navigation";
 import {
   areOrganizationsOff,
+  emptyScopedQueries,
   refreshFlags,
-  resetScopedQueries,
 } from "./scoped-queries";
 import { useOrgTeamStore } from "./store";
 import { whenOrganizationOpens } from "./when-organization-opens";
@@ -12,6 +12,13 @@ import { whenOrganizationOpens } from "./when-organization-opens";
 // The last open anyone asked for, from whichever screen: an earlier one still
 // waiting gives way to it.
 let latestOpen: symbol | null = null;
+
+const HOME_PATH = "/home";
+
+/** The person went to another page: an open still waiting is dropped. */
+export function dropPendingOpen() {
+  latestOpen = null;
+}
 
 export function useOrganizationNavigation() {
   const router = useRouter();
@@ -33,9 +40,13 @@ export function useOrganizationNavigation() {
     chat.setInitialPrompt(null);
     chat.resetArtifactPanel();
     useCopilotUIStore.setState({ copilotLlmAuth: null });
-    useOrgTeamStore.getState().setActiveOrg(organizationId);
-    resetScopedQueries();
-    router.replace("/home");
+    const { activeOrgID, setActiveOrg } = useOrgTeamStore.getState();
+    if (activeOrgID !== organizationId) {
+      const { pathname } = window.location;
+      setActiveOrg(organizationId, pathname === HOME_PATH ? null : pathname);
+      emptyScopedQueries();
+    }
+    router.replace(HOME_PATH);
 
     await refreshed;
     if (areOrganizationsOff()) return false;
@@ -46,14 +57,12 @@ export function useOrganizationNavigation() {
 }
 
 // Answers whether this open is still what the person wants: they have asked
-// for no other, are on the same page and are still signed in.
+// for no other, haven't left the page (`dropPendingOpen`) and are still
+// signed in.
 function startOpen() {
   const open = Symbol();
   latestOpen = open;
-  const { pathname } = window.location;
   const userID = useAuthStore.getState().user?.id;
   return () =>
-    latestOpen === open &&
-    window.location.pathname === pathname &&
-    useAuthStore.getState().user?.id === userID;
+    latestOpen === open && useAuthStore.getState().user?.id === userID;
 }

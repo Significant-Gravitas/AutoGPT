@@ -53,10 +53,12 @@ export function useServerFlag(key: string): FlagSourceResult {
             2 ** (state.dataUpdateCount + state.errorUpdateCount - 1),
           FLAGS_STALE_MS,
         ),
+      // The flag alone, so a new answer with the same value re-renders nobody.
+      select: (response) => readFlag(response, key),
     },
   });
 
-  return readFlag(data, key);
+  return data ?? readFlag(undefined, key);
 }
 
 // Only with analytics consent does a signed-out visitor get their own bucket;
