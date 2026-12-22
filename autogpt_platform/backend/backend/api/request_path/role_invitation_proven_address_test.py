@@ -84,3 +84,8 @@ async def test_an_admin_invitation_waits_for_the_address_to_be_proved(
         "after": 200,
         "their place": ("ACTIVE", True),
     }
+    # The refusal says the way round, for an account that can't verify its
+    # address: an install that doesn't verify addresses has such accounts.
+    assert "invite you as a member and then give you the role" in (
+        refused.json()["detail"]
+    )

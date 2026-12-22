@@ -639,11 +639,37 @@ async def delete_preset_with_webhook_cleanup(
 ) -> None:
     """Delete a preset and prune its webhook if it becomes dangling.
 
-    Shared by the ``DELETE /presets/{id}`` route and the copilot ``delete_preset``
-    tool. Detaches the webhook from the preset and deletes the preset under
-    the barrier (`checked_writes`), then prunes the webhook (deregisters with
-    the provider + deletes) if no other trigger references it, once the
-    barrier has let go.
+    For the copilot ``delete_preset`` tool: the preset is deleted under the
+    barrier (`delete_preset_detaching_webhook`), then its webhook is pruned
+    (deregistered with the provider + deleted) if no other trigger references
+    it, once the barrier has let go. The ``DELETE /presets/{id}`` routes, which
+    hold a barrier of their own around the delete, prune after it.
+
+    Raises:
+        NotFoundError: if the preset doesn't exist for this user.
+    """
+    detached = await delete_preset_detaching_webhook(
+        user_id=user_id,
+        preset_id=preset_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        enforce_team_scope=enforce_team_scope,
+    )
+    await prune_detached_webhook(user_id, detached)
+
+
+async def delete_preset_detaching_webhook(
+    *,
+    user_id: str,
+    preset_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_team_scope: bool = False,
+) -> str | None:
+    """Detach the preset's webhook and delete the preset under the barrier
+    (`checked_writes`): the webhook it was attached to, for the caller to
+    prune (`prune_detached_webhook`) once it holds no barrier of its own,
+    since pruning calls the provider.
 
     A delete that fails after the webhook was detached still prunes it: the
     preset no longer references it, so nothing else would.
@@ -667,10 +693,10 @@ async def delete_preset_with_webhook_cleanup(
             )
             if not preset:
                 if answering_a_resend():
-                    return
+                    return None
                 raise NotFoundError(f"Preset #{preset_id} not found")
             async with agent_graph_attachment_barrier(preset.graph_id):
-                detached = await _delete_preset_locked(
+                return await _delete_preset_locked(
                     user_id=user_id,
                     preset_id=preset_id,
                     organization_id=organization_id,
@@ -682,8 +708,13 @@ async def delete_preset_with_webhook_cleanup(
         for webhook_id in detached_before_failing:
             await _prune_dangling_webhook(user_id, webhook_id)
         raise
-    if detached:
-        await _prune_dangling_webhook(user_id, detached)
+
+
+async def prune_detached_webhook(user_id: str, webhook_id: str | None) -> None:
+    """Prune *webhook_id*, the webhook a preset's delete detached
+    (`delete_preset_detaching_webhook`), if nothing references it any more."""
+    if webhook_id:
+        await _prune_dangling_webhook(user_id, webhook_id)
 
 
 async def _delete_preset_locked(

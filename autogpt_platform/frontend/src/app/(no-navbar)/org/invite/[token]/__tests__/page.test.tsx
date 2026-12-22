@@ -33,6 +33,19 @@ const DETAILS: InvitationDetailsResponse = {
   expires_at: new Date("2026-12-20T00:00:00Z"),
 };
 
+const ANOTHER_ACCOUNTS_VIEW: InvitationDetailsResponse = {
+  org_id: null,
+  org_name: "Acme Inc",
+  invited_by: null,
+  email: "s•••@example.com",
+  email_matches: false,
+  status: null,
+  is_member: false,
+  is_admin: null,
+  is_billing_manager: null,
+  expires_at: null,
+};
+
 const ACME: OrgResponse = {
   id: "org-acme",
   name: "Acme Inc",
@@ -232,33 +245,46 @@ describe("OrgInvitePage", () => {
     expect(useOrgTeamStore.getState().activeOrgID).toBe("org-personal");
   });
 
-  it("keeps the invitation on screen with the server's reason when Accept is refused", async () => {
-    answerDetails(detailsWith({}));
-    const refusal =
-      "All 3 seats on this organization's plan are taken by members and pending invitations. Ask AutoGPT to add seats, or revoke a pending invitation.";
-    server.use(
-      http.post(ACCEPT_PATH, () =>
-        HttpResponse.json({ detail: refusal }, { status: 409 }),
-      ),
-    );
+  it.each([
+    {
+      reason: "no free seat",
+      status: 409,
+      refusal:
+        "All 3 seats on this organization's plan are taken by members and pending invitations. Ask AutoGPT to add seats, or revoke a pending invitation.",
+    },
+    {
+      reason: "an admin role on an address that isn't verified",
+      status: 403,
+      refusal:
+        "Verify your email address to accept an invitation that makes you an admin or billing manager, or ask whoever invited you to invite you as a member and then give you the role.",
+    },
+  ])(
+    "keeps the invitation on screen with the server's reason when Accept is refused for $reason",
+    async ({ status, refusal }) => {
+      answerDetails(detailsWith({}));
+      server.use(
+        http.post(ACCEPT_PATH, () =>
+          HttpResponse.json({ detail: refusal }, { status }),
+        ),
+      );
 
-    render(<OrgInvitePage />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Accept invitation" }),
-    );
+      render(<OrgInvitePage />);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Accept invitation" }),
+      );
 
-    expect((await screen.findByRole("alert")).textContent).toBe(refusal);
-    expect(
-      screen.getByRole("heading", { name: "Join Acme Inc" }),
-    ).toBeDefined();
-    expect(mockReplace).not.toHaveBeenCalled();
-  });
+      expect((await screen.findByRole("alert")).textContent).toBe(refusal);
+      expect(
+        screen.getByRole("heading", { name: "Join Acme Inc" }),
+      ).toBeDefined();
+      expect(mockReplace).not.toHaveBeenCalled();
+    },
+  );
 
   it("tells another account where the invitation went, and lets it switch", async () => {
     signIn("bob@other.test");
-    answerDetails(
-      detailsWith({ email: "s•••@example.com", email_matches: false }),
-    );
+    // All the server tells an account the invitation wasn't sent to.
+    answerDetails(detailsWith(ANOTHER_ACCOUNTS_VIEW));
     mockLogOut.mockResolvedValue(undefined);
 
     render(<OrgInvitePage />);
@@ -270,7 +296,12 @@ describe("OrgInvitePage", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "Jane Doe invited s•••@example.com to join Acme Inc, and you're signed in as bob@other.test.",
+        "An invitation to join Acme Inc was sent to s•••@example.com, and you're signed in as bob@other.test.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "To open it, sign in with the address it was sent to, or create an account with that address.",
       ),
     ).toBeDefined();
     expect(
@@ -287,45 +318,6 @@ describe("OrgInvitePage", () => {
     );
     expect(mockLogOut).toHaveBeenCalled();
   });
-
-  it.each([
-    [
-      "expired",
-      "It has also expired, so ask Jane Doe to send a new one to that address.",
-    ],
-    [
-      "revoked",
-      "It has also been withdrawn or declined, so it can no longer be accepted.",
-    ],
-    [
-      "accepted",
-      "It has already been accepted. If that was you, sign in with that address to open the organization.",
-    ],
-  ] as const)(
-    "tells another account an invitation that is %s went elsewhere, and lets it switch",
-    async (status, advice) => {
-      signIn("bob@other.test");
-      answerDetails(
-        detailsWith({
-          status,
-          email: "s•••@example.com",
-          email_matches: false,
-        }),
-      );
-
-      render(<OrgInvitePage />);
-
-      expect(
-        await screen.findByRole("heading", {
-          name: "This invitation is for another account",
-        }),
-      ).toBeDefined();
-      expect(screen.getByText(advice)).toBeDefined();
-      expect(
-        screen.getByRole("button", { name: "Sign in with another account" }),
-      ).toBeDefined();
-    },
-  );
 
   it("offers a member their organization instead of an invitation to it", async () => {
     answerDetails(detailsWith({ status: "accepted", is_member: true }));
