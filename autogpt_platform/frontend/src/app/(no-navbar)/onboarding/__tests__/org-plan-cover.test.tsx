@@ -20,6 +20,7 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
   fireEvent,
+  cleanup,
   render,
   screen,
   waitFor,
@@ -182,7 +183,13 @@ const COMPANY_ORG = "company-org";
 // Someone with no plan of their own, and the organization whose plan covers
 // them, as their personal organization's answer names it. Their personal
 // organization is the one this browser has open.
-function serveAccount({ covered }: { covered: boolean }) {
+function serveAccount({
+  covered,
+  teamPlanWaiting = false,
+}: {
+  covered: boolean;
+  teamPlanWaiting?: boolean;
+}) {
   server.use(
     getGetSubscriptionStatusMockHandler200(
       getGetSubscriptionStatusResponseMock200({
@@ -198,6 +205,7 @@ function serveAccount({ covered }: { covered: boolean }) {
           id: PERSONAL_ORG,
           is_personal: true,
           covering_org_id: covered ? COMPANY_ORG : null,
+          team_plan_waiting: teamPlanWaiting,
         }),
       ),
     ),
@@ -312,6 +320,51 @@ describe("onboarding for someone a team organization's plan covers", () => {
 
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
     expect(completedSteps).toContain(OnboardingStep.ONBOARDING_COMPLETE);
+    expect(shownPlanSteps).toEqual([]);
+  });
+
+  it("asks a buyer whose team plan waits to create their organization, before any step and never to pay", async () => {
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Your team plan is ready" }),
+    ).toBeDefined();
+    expect(screen.queryByTestId("step-team")).toBeNull();
+    let created: unknown = null;
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        created = await request.json();
+        serveAccount({ covered: true });
+        return HttpResponse.json({
+          id: COMPANY_ORG,
+          name: "Acme",
+          slug: "acme",
+          avatar_url: null,
+          description: null,
+          is_personal: false,
+          member_count: 1,
+          created_at: "2026-12-22T10:00:00Z",
+        });
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create your organization" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Acme" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() => expect(created).toMatchObject({ name: "Acme" }));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+    // Home sends them back to onboarding, now in the covered organization.
+    cleanup();
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
     expect(shownPlanSteps).toEqual([]);
   });
 

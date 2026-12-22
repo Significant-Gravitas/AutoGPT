@@ -69,6 +69,16 @@ async def enable_for_owner_grant(tx: Prisma, org_id: str, owner_id: str) -> bool
     return True
 
 
+async def enable_for_owner(
+    tx: Prisma, org_id: str, owner_id: str, admin_id: str, note: str | None
+) -> None:
+    """Switch on a team organization an admin set up for *owner_id*; one that
+    is on already stays as it was."""
+    row = await _enable(tx, org_id, admin_id, owner_id, note)
+    if row is not None:
+        await _audit(tx, admin_id, row, True)
+
+
 async def set_owned_orgs(
     tx: Prisma, owner_id: str, admin_id: str, on: bool, note: str | None
 ) -> list[str]:

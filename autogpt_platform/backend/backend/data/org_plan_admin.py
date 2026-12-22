@@ -38,13 +38,14 @@ CREDIT_AUDIT_ENTITY = "OrgCreditGrant"
 SALES_PLAN_CODE = "sales"
 
 
-class OrgPlanInput(BaseModel):
+class OrgPlanTerms(BaseModel):
+    """What was sold: the plan without its status."""
+
     tier: SubscriptionTier
     seats: int = Field(ge=1, le=100_000)
     ends_at: datetime | None = Field(
         default=None, description="When the plan stops counting; none runs on."
     )
-    status: PlanStatus = "active"
     note: str | None = Field(default=None, max_length=500)
 
     @field_validator("tier")
@@ -55,6 +56,10 @@ class OrgPlanInput(BaseModel):
                 f"A plan gives one of {', '.join(t.value for t in PLAN_TIERS)}"
             )
         return tier
+
+
+class OrgPlanInput(OrgPlanTerms):
+    status: PlanStatus = "active"
 
 
 class OrgCreditGrantResult(BaseModel):
@@ -70,6 +75,20 @@ async def set_org_plan(
 ) -> OrgPlanSummary:
     """Create or replace a team organization's plan."""
     await _team_org(org_id)
+    async with transaction() as tx:
+        await write_org_plan(tx, org_id, admin_user_id, plan)
+    forget_org_plan(org_id)
+    logger.info(
+        f"Admin {admin_user_id} set the plan of org {org_id}: {plan.model_dump()}"
+    )
+    return await org_plan_summary(org_id)
+
+
+async def write_org_plan(
+    tx: Prisma, org_id: str, admin_user_id: str, plan: OrgPlanInput
+) -> None:
+    """:func:`set_org_plan`'s writes, for a caller whose transaction also does
+    more. The caller forgets the cached plan once it commits."""
     fields: dict[str, Any] = {
         "planCode": SALES_PLAN_CODE,
         "planTier": plan.tier.value,
@@ -78,20 +97,16 @@ async def set_org_plan(
         "status": plan.status,
         "note": (plan.note or "").strip() or None,
     }
-    async with transaction() as tx:
-        before, after = await _write_plan(tx, org_id, fields)
-        await _audit(
-            tx,
-            admin_user_id,
-            org_id,
-            entity=PLAN_AUDIT_ENTITY,
-            action="org_plan.set",
-            before=_plan_json(before),
-            after=_plan_json(after),
-        )
-    forget_org_plan(org_id)
-    logger.info(f"Admin {admin_user_id} set the plan of org {org_id}: {fields}")
-    return await org_plan_summary(org_id)
+    before, after = await _write_plan(tx, org_id, fields)
+    await _audit(
+        tx,
+        admin_user_id,
+        org_id,
+        entity=PLAN_AUDIT_ENTITY,
+        action="org_plan.set",
+        before=_plan_json(before),
+        after=_plan_json(after),
+    )
 
 
 async def grant_org_credits(
@@ -99,28 +114,46 @@ async def grant_org_credits(
 ) -> OrgCreditGrantResult:
     """Add *amount* credits to a team organization's wallet, once per reference."""
     await _team_org(org_id)
+    async with transaction() as tx:
+        result = await add_org_credits(
+            tx, org_id, admin_user_id, amount, reference, note
+        )
+    if result.granted:
+        logger.info(
+            f"Admin {admin_user_id} added {amount} credits to org {org_id} "
+            f"({result.reference})"
+        )
+    return result
+
+
+async def add_org_credits(
+    tx: Prisma,
+    org_id: str,
+    admin_user_id: str,
+    amount: int,
+    reference: str,
+    note: str | None,
+) -> OrgCreditGrantResult:
+    """:func:`grant_org_credits`'s writes, for a caller whose transaction also
+    does more."""
     reference = reference.strip()
     metadata = {"reason": note or "Team plan credits", "reference": reference}
-    async with transaction() as tx:
-        balance = await _grant_once(tx, org_id, admin_user_id, amount, metadata)
-        if balance is None:
-            return OrgCreditGrantResult(
-                org_id=org_id,
-                reference=reference,
-                granted=False,
-                balance=await _lock_balance(tx, org_id),
-            )
-        await _audit(
-            tx,
-            admin_user_id,
-            org_id,
-            entity=CREDIT_AUDIT_ENTITY,
-            action="org_credits.grant",
-            before=None,
-            after={**metadata, "amount": amount, "balance": balance},
+    balance = await _grant_once(tx, org_id, admin_user_id, amount, metadata)
+    if balance is None:
+        return OrgCreditGrantResult(
+            org_id=org_id,
+            reference=reference,
+            granted=False,
+            balance=await _lock_balance(tx, org_id),
         )
-    logger.info(
-        f"Admin {admin_user_id} added {amount} credits to org {org_id} ({reference})"
+    await _audit(
+        tx,
+        admin_user_id,
+        org_id,
+        entity=CREDIT_AUDIT_ENTITY,
+        action="org_credits.grant",
+        before=None,
+        after={**metadata, "amount": amount, "balance": balance},
     )
     return OrgCreditGrantResult(
         org_id=org_id, reference=reference, granted=True, balance=balance

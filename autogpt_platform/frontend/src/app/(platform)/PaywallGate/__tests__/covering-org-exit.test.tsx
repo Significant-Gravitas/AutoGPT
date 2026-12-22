@@ -110,7 +110,7 @@ const COMPANY_ORG = {
   memberCount: 12,
 };
 
-function covering(orgID: string | null) {
+function covering(orgID: string | null, teamPlanWaiting = false) {
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
     http.get("*/api/orgs/default", () =>
@@ -119,6 +119,7 @@ function covering(orgID: string | null) {
           id: PERSONAL_ORG.id,
           is_personal: true,
           covering_org_id: orgID,
+          team_plan_waiting: teamPlanWaiting,
         }),
       ),
     ),
@@ -194,6 +195,20 @@ describe("Choose your plan, in the personal organization of someone a company's 
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
   });
 
+  it("offers a buyer whose team plan waits to create their organization", async () => {
+    covering(null, true);
+    render(<PaywallGate>protected</PaywallGate>);
+
+    expect(
+      await screen.findByText(
+        "Your team plan is paid for. Create your organization to start using it.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getAllByRole("button", { name: "Create organization" }).length,
+    ).toBeGreaterThan(0);
+  });
+
   it("says nothing of a company to someone no company's plan covers", async () => {
     covering(null);
     render(<PaywallGate>protected</PaywallGate>);
@@ -205,5 +220,6 @@ describe("Choose your plan, in the personal organization of someone a company's 
       expect(screen.queryByText(/plan covers your work there/)).toBeNull(),
     );
     expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    expect(screen.queryByText(/team plan is paid for/)).toBeNull();
   });
 });

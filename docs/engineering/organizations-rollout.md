@@ -40,7 +40,53 @@ A transfer of ownership changes nobody's answer.
 ## Testing or selling a team plan
 
 A team plan is sold, not bought in the product: sales invoices the customer,
-then an AutoGPT admin sets the plan up.
+then an AutoGPT admin sets the plan up, in one step.
+
+### Set up a customer
+
+**Admin → Organization Access → Set up a customer** (`/api/admin/org-customer-setups`)
+takes the buyer's email, tier, seats, and optionally a last day, credits with
+their payment reference, a note and an organization name. It works before or
+after the buyer signs up, and they never hold an organization without its plan:
+
+- **Without a name,** they get organization access when they sign in, and the
+  organization they create (or convert from their personal one) starts with its
+  plan, seats and credits, in the same transaction. Until then onboarding and
+  the paywall ask them to create it rather than to buy a personal plan
+  (`team_plan_waiting` in `GET /api/orgs/default`).
+- **With a name,** the organization is made for them, ready the first time they
+  sign in.
+- **An account that owns one team organization without a plan** gets everything
+  on that one, named or not. A plan already there, ended or canceled ones
+  included, is never touched: the form refuses and points to **Team plans**,
+  unless it names another organization. It also refuses an account that owns
+  several without a plan.
+
+What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
+on the page with what it waits for. An admin can change or cancel it; canceling
+takes back the access it gave, so nobody can create an organization that has no
+plan. Applying or canceling deletes the row, so a setup applies once and no
+address is kept after it. The applying code locks the account, then the row
+(`backend/data/org_customer_setup.py`).
+
+- **Proof of the address.** A setup is applied only to an account that has
+  proved the address is its own, the rule for an invitation that makes someone
+  an admin: a verified auth identity, or a Google sign-in. An installation that
+  doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
+  password sign-up as "Email not verified" and gives it nothing. Someone there
+  signs in with Google, or an admin cancels the setup and uses the steps below
+  on the account.
+- **When it is applied.** `POST /api/auth/user`, which every sign-in calls once
+  the account and its personal organization exist. A failure there is logged,
+  leaves the setup whole and never fails the sign-in; the next sign-in tries
+  again. Saving or changing a setup also tries at once.
+- **A last day that passed while it waited** gives nothing: the page says so,
+  and an admin changes it or cancels.
+
+### By hand
+
+For an account that needs something else, such as access without a plan or a
+change to a running plan:
 
 1. Turn organizations on for the buyer's account on **Admin → Organization
    Access**, with a note such as the invoice. Only an account with its own grant

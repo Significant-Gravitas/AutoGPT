@@ -42,6 +42,7 @@ def tx(mocker):
     client.organization.find_first = AsyncMock(return_value=None)
     client.organizationalias.find_unique = AsyncMock(return_value=None)
     mocker.patch.object(orgs_db, "prisma", client)
+    mocker.patch.object(orgs_db, "setup_to_take", AsyncMock(return_value=None))
     return tx
 
 

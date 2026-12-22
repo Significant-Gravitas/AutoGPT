@@ -117,6 +117,7 @@ export function useOnboardingLayout({
     order,
   });
   return {
+    teamPlanWaiting: covering.teamPlanWaiting,
     steps,
     preparingStep: steps.preparing as Step,
     totalSteps: steps.preparing - 1,

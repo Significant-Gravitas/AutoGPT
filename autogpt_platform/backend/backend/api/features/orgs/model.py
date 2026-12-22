@@ -141,6 +141,13 @@ class DefaultOrgResponse(OrgResponse):
             "than that paywall. Null otherwise, and with organizations off."
         ),
     )
+    team_plan_waiting: bool = Field(
+        default=False,
+        description=(
+            "AutoGPT set up a team plan for the caller, which starts when they "
+            "create their team organization. The paywall offers that first."
+        ),
+    )
 
 
 class OrgMemberResponse(BaseModel):
@@ -212,12 +219,17 @@ class CreateInvitationRequest(BaseModel):
     def _normalize_email(cls, email: str) -> str:
         # One address, stored lowercase: it goes to the email provider's To
         # field as it is, and the invitee's pending list matches it exactly.
-        email = email.strip().lower()
-        if not email:
-            raise ValueError("email must not be blank")
-        if not _one_address(email):
-            raise ValueError("email must be one email address")
-        return email
+        return one_email_address(email)
+
+
+def one_email_address(email: str) -> str:
+    """*email* trimmed and lowercased, refused unless it is one address."""
+    email = email.strip().lower()
+    if not email:
+        raise ValueError("email must not be blank")
+    if not _one_address(email):
+        raise ValueError("email must be one email address")
+    return email
 
 
 def _one_address(email: str) -> bool:

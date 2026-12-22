@@ -219,14 +219,7 @@ async def grant_org_access(
             where={"userId": user_id}
         )
         if existing is None:
-            await OrgAccessGrant.prisma(tx).create(
-                data={
-                    "userId": user_id,
-                    "grantedByUserId": admin_user_id,
-                    "note": clean_note,
-                }
-            )
-            await _audit(tx, admin_user_id, user_id, "grant", clean_note)
+            await add_grant(tx, user_id, admin_user_id, clean_note)
         kept_note = clean_note if existing is None else existing.note
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, True, kept_note
@@ -247,9 +240,7 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
-        deleted = await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id})
-        if deleted:
-            await _audit(tx, admin_user_id, user_id, "revoke", None)
+        await remove_grant(tx, user_id, admin_user_id)
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, False, None
         )
@@ -257,6 +248,27 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
     await organization_access.forget_members_best_effort(switched)
     logger.info(f"Admin {admin_user_id} disabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
+
+
+async def add_grant(
+    tx: Prisma, user_id: str, admin_user_id: str, note: str | None
+) -> bool:
+    """Give *user_id* a grant of its own, leaving the organizations it owns as
+    they are; False when it had one, which keeps its note."""
+    if await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id}):
+        return False
+    await OrgAccessGrant.prisma(tx).create(
+        data={"userId": user_id, "grantedByUserId": admin_user_id, "note": note}
+    )
+    await _audit(tx, admin_user_id, user_id, "grant", note)
+    return True
+
+
+async def remove_grant(tx: Prisma, user_id: str, admin_user_id: str) -> None:
+    """Take *user_id*'s own grant back, if it has one, leaving the
+    organizations it owns as they are."""
+    if await OrgAccessGrant.prisma(tx).delete_many(where={"userId": user_id}):
+        await _audit(tx, admin_user_id, user_id, "revoke", None)
 
 
 async def find_user_id_by_email(email: str) -> str | None:

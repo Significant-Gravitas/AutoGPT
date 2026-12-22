@@ -3189,6 +3189,145 @@
         }
       }
     },
+    "/api/admin/org-customer-setups": {
+      "get": {
+        "tags": ["admin", "admin"],
+        "summary": "List waiting customer setups",
+        "description": "The setups not applied yet, newest first, with what each waits for.\nAdmin-only.",
+        "operationId": "getAdminList waiting customer setups",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PendingCustomerSetup"
+                  },
+                  "type": "array",
+                  "title": "Response Getadminlist Waiting Customer Setups"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["admin", "admin"],
+        "summary": "Set up a customer",
+        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. Admin-only.",
+        "operationId": "postAdminSet up a customer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NewCustomerSetup" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerSetupResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/admin/org-customer-setups/{setup_id}": {
+      "delete": {
+        "tags": ["admin", "admin"],
+        "summary": "Cancel a waiting customer setup",
+        "description": "Remove a setup that isn't applied yet, and the organization access it\ngave. Admin-only.",
+        "operationId": "deleteAdminCancel a waiting customer setup",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "setup_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Setup Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["admin", "admin"],
+        "summary": "Change a waiting customer setup",
+        "description": "Replace everything but the email of a setup that isn't applied yet.\nAdmin-only.",
+        "operationId": "putAdminChange a waiting customer setup",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "setup_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Setup Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CustomerSetupTerms" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerSetupResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/org-plans/orgs": {
       "get": {
         "tags": ["admin", "admin"],
@@ -28596,6 +28735,88 @@
         ],
         "title": "CreditTransactionsExportResponse"
       },
+      "CustomerSetupResult": {
+        "properties": {
+          "organization": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrgPlanSummary" },
+              { "type": "null" }
+            ]
+          },
+          "organization_created": {
+            "type": "boolean",
+            "title": "Organization Created",
+            "default": false
+          },
+          "pending": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/PendingCustomerSetup" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "CustomerSetupResult",
+        "description": "Exactly one of the two: where the setup went, or the setup that waits."
+      },
+      "CustomerSetupTerms": {
+        "properties": {
+          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "seats": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Seats"
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At",
+            "description": "When the plan stops counting; none runs on."
+          },
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              { "type": "null" }
+            ],
+            "title": "Credits",
+            "description": "Credits to add (100 = $1)."
+          },
+          "credit_reference": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200 },
+              { "type": "null" }
+            ],
+            "title": "Credit Reference",
+            "description": "The payment the credits are for; one reference adds once."
+          },
+          "organization_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Name",
+            "description": "Create the organization for them; none waits for them to."
+          }
+        },
+        "type": "object",
+        "required": ["tier", "seats"],
+        "title": "CustomerSetupTerms",
+        "description": "What a setup gives the customer's team organization."
+      },
       "DecisionRequest": {
         "properties": {
           "action": {
@@ -28690,6 +28911,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Covering Org Id",
             "description": "The team organization whose plan covers the caller, the one they joined most recently if several do, when their personal organization would ask them for a plan (none of their own, payments on). A device with no workspace saved opens it rather than that paywall. Null otherwise, and with organizations off."
+          },
+          "team_plan_waiting": {
+            "type": "boolean",
+            "title": "Team Plan Waiting",
+            "description": "AutoGPT set up a team plan for the caller, which starts when they create their team organization. The paywall offers that first.",
+            "default": false
           }
         },
         "type": "object",
@@ -36939,6 +37166,69 @@
         "title": "NeedLoginResponse",
         "description": "Response when login is needed."
       },
+      "NewCustomerSetup": {
+        "properties": {
+          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "seats": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Seats"
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At",
+            "description": "When the plan stops counting; none runs on."
+          },
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              { "type": "null" }
+            ],
+            "title": "Credits",
+            "description": "Credits to add (100 = $1)."
+          },
+          "credit_reference": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200 },
+              { "type": "null" }
+            ],
+            "title": "Credit Reference",
+            "description": "The payment the credits are for; one reference adds once."
+          },
+          "organization_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Name",
+            "description": "Create the organization for them; none waits for them to."
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": ["tier", "seats", "email"],
+        "title": "NewCustomerSetup"
+      },
       "NightlyBatchResult": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
@@ -37921,18 +38211,18 @@
             "title": "Ends At",
             "description": "When the plan stops counting; none runs on."
           },
-          "status": {
-            "type": "string",
-            "enum": ["active", "canceled"],
-            "title": "Status",
-            "default": "active"
-          },
           "note": {
             "anyOf": [
               { "type": "string", "maxLength": 500 },
               { "type": "null" }
             ],
             "title": "Note"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["active", "canceled"],
+            "title": "Status",
+            "default": "active"
           }
         },
         "type": "object",
@@ -38327,6 +38617,68 @@
         "required": ["messages", "count"],
         "title": "PeekPendingMessagesResponse",
         "description": "Response for the pending-message peek (GET) endpoint.\n\nReturns a read-only view of the pending buffer — messages are NOT\nconsumed.  The frontend uses this to restore the queued-message\nindicator after a page refresh and to decide when to clear it once\na turn has ended."
+      },
+      "PendingCustomerSetup": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "email": { "type": "string", "title": "Email" },
+          "state": {
+            "type": "string",
+            "enum": [
+              "no_account",
+              "email_not_verified",
+              "next_sign_in",
+              "organization",
+              "ended"
+            ],
+            "title": "State"
+          },
+          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "seats": { "type": "integer", "title": "Seats" },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          },
+          "credits": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Credits"
+          },
+          "credit_reference": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Credit Reference"
+          },
+          "organization_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Name"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "state",
+          "tier",
+          "seats",
+          "ends_at",
+          "note",
+          "credits",
+          "credit_reference",
+          "organization_name",
+          "created_at"
+        ],
+        "title": "PendingCustomerSetup"
       },
       "PendingExpertOnboarding": {
         "properties": {

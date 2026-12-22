@@ -17,6 +17,7 @@ import { DeleteAccountButton } from "./components/DeleteAccountButton/DeleteAcco
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
 import { PaywallPlanChoices } from "./components/PaywallPlanChoices";
 import { PaywallHeader } from "./components/PaywallHeader";
+import { TeamPlanNotice } from "./components/TeamPlanNotice";
 import { usePaywallModal } from "./usePaywallModal";
 
 export function PaywallModal() {
@@ -90,6 +91,7 @@ export function PaywallModal() {
             <>
               <PaywallHeader />
               <CoveringOrgNotice />
+              <TeamPlanNotice />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
 
               <div className="relative mt-2 w-full">

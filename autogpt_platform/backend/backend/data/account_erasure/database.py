@@ -90,6 +90,7 @@ def planned_deletions(subject: Subject) -> list[Deletion]:
     return [
         *_by_user(subject.user_id, _BEFORE_ORGS),
         *_invitation_deletions(subject),
+        _customer_setup_deletion(subject),
         *_by_user(subject.user_id, _BEFORE_ACCOUNT),
         _verification_deletion(subject),
         *_by_user(subject.user_id, _LAST),
@@ -184,6 +185,22 @@ def _invitation_deletions(subject: Subject) -> list[Deletion]:
             ("team_invitations", "TeamInvite"),
         )
     ]
+
+
+def _customer_setup_deletion(subject: Subject) -> Deletion:
+    """A team plan an admin set up for this account that still waits for it,
+    by the account that claimed it or by the email it was saved under."""
+    condition = '"claimedByUserId" = $1'
+    args: list[SqlArg] = [subject.user_id]
+    if subject.email:
+        condition += ' OR LOWER("email") = LOWER($2)'
+        args.append(subject.email)
+    return Deletion(
+        label="org_customer_setups",
+        table="OrgCustomerSetup",
+        condition=condition,
+        args=args,
+    )
 
 
 def _verification_deletion(subject: Subject) -> Deletion:

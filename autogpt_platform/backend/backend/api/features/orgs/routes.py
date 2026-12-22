@@ -25,6 +25,7 @@ from backend.api.live_auth import (
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data import org_spend
 from backend.data.entitlement import covering_org_to_open
+from backend.data.org_customer_setup import plan_waits_for_org
 from backend.data.spend_view import SpendView
 from backend.data.tenancy import live_org_context_barrier, live_org_permission_barrier
 from backend.util.settings import Settings
@@ -139,7 +140,24 @@ async def get_default_org(
         default_team=default_team,
         can_create_organization=can_create,
         covering_org_id=covering,
+        # Only someone about to meet the paywall is told, so nobody else's
+        # page load asks.
+        team_plan_waiting=(
+            can_create and covering is None and await _team_plan_waiting(user_id)
+        ),
     )
+
+
+async def _team_plan_waiting(user_id: str) -> bool:
+    """No, when it can't be read: the paywall then shows as it always did."""
+    try:
+        return await plan_waits_for_org(user_id)
+    except Exception:
+        logger.warning(
+            f"Could not read whether a plan waits for user {user_id[:8]}",
+            exc_info=True,
+        )
+        return False
 
 
 async def _covering_org_id(user_id: str, personal_org_id: str) -> str | None:

@@ -7,6 +7,7 @@ import { LoadingSetup } from "./components/LoadingSetup/LoadingSetup";
 import { ProgressBar } from "./components/ProgressBar";
 import { ProgressError } from "./components/ProgressError";
 import { StepIndicator } from "./components/StepIndicator";
+import { TeamPlanStart } from "./components/TeamPlanStart";
 import { WizardPlaceholder } from "./components/WizardPlaceholder";
 import { orderedSteps } from "./progress";
 import { AccessStep } from "./steps/AccessStep/AccessStep";
@@ -23,6 +24,7 @@ import { useOnboardingPage } from "./useOnboardingPage";
 
 export default function OnboardingPage() {
   const {
+    teamPlanWaiting,
     currentStep,
     isLoading,
     handlePreparingComplete,
@@ -45,6 +47,7 @@ export default function OnboardingPage() {
   const isStepBusy = useOnboardingWizardStore((s) => s.isStepBusy);
   const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
+  if (teamPlanWaiting) return <TeamPlanStart />;
   if (isLoading && paidConfirmation.error)
     return (
       <ErrorCard

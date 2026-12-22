@@ -104,6 +104,17 @@ def test_invitations_match_the_email_only_when_it_is_known():
     assert "$2" not in without["org_invitations"].condition
 
 
+def test_a_waiting_customer_setup_goes_by_account_and_by_email():
+    with_email = {d.label: d for d in database.planned_deletions(SUBJECT)}
+    without = {
+        d.label: d
+        for d in database.planned_deletions(SUBJECT.model_copy(update={"email": None}))
+    }
+    assert with_email["org_customer_setups"].args == [USER_ID, "sam@example.com"]
+    assert without["org_customer_setups"].args == [USER_ID]
+    assert "$2" not in without["org_customer_setups"].condition
+
+
 def test_auth_verifications_match_the_email_only_when_it_is_known():
     """Reset links store the user ID as the value; the sign-up and
     verification email cooldowns name the address in the identifier."""
