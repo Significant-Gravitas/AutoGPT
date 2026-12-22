@@ -9,13 +9,13 @@ until it does one or the other.
 
 import fastapi.testclient
 import pytest
-from autogpt_libs.auth import requires_admin_user
+from autogpt_libs.auth import get_request_context, requires_admin_user
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 
 from backend.api.rest_api import app
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 
 # These check in the handler, because whether the request does paid work
 # depends on its input: a chat's model route (the platform needs a plan, a
@@ -474,12 +474,17 @@ def test_the_open_lists_name_only_routes_that_exist():
 def test_an_account_without_a_plan_gets_402_from_a_closed_route(
     call: str, mock_jwt_user, paywalled_user, mocker
 ):
+    # Restored, not cleared: this is the real app, and the session-scoped
+    # SpinTestServer fixture keeps its own get_user_id override on it.
+    previous = dict(app.dependency_overrides)
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     try:
         method, path = call.split(" ", 1)
         response = fastapi.testclient.TestClient(app).request(method, path)
     finally:
         app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
 
     assert response.status_code == 402, response.text
     assert "subscription is required" in response.json()["detail"]

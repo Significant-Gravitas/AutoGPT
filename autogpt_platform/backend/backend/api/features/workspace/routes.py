@@ -29,11 +29,9 @@ from backend.copilot.db import (
     get_chat_session_expert_ids,
     get_chat_session_sources,
 )
-from backend.copilot.rate_limit import (
-    enforce_payment_paywall,
-    get_workspace_storage_limit_bytes,
-)
 from backend.copilot.tools.skills import invalidate_skills_index_for_path
+from backend.data.entitlement import enforce_payment_paywall
+from backend.data.entitlement_limits import get_workspace_storage_limit_bytes
 from backend.data.skill_capacity import SkillLimitError
 from backend.data.workspace import (
     WorkspaceFile,

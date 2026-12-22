@@ -62,7 +62,7 @@ from backend.api.features.onboarding_dump.plan_models import (
 )
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
 from backend.copilot.onboarding_interview import find_onboarding_interview_session
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.onboarding_interview_takes import TakeMode, confirm_take_profile
 from backend.util.exceptions import NotFoundError
 

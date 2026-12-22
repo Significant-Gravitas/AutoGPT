@@ -52,9 +52,11 @@ client = fastapi.testclient.TestClient(app)
 
 @pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
+    from autogpt_libs.auth.dependencies import get_request_context
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     app.dependency_overrides[get_chat_link_org_id] = lambda: "test-org"
     yield
     app.dependency_overrides.clear()

@@ -35,7 +35,7 @@ from backend.data.cookie_consent import (
     get_cookie_marketing_consent,
     record_cookie_consent,
 )
-from backend.data.user import get_or_create_user
+from backend.data.user import get_or_create_user, mark_signup_reported
 from backend.util.test import SpinTestServer
 
 T = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
@@ -80,7 +80,7 @@ async def test_every_sign_in_sends_the_stored_answer_again(
     # One `$set` per sign-in, of the answer the account holds after it, so a
     # sign-in puts right one PostHog dropped earlier.
     account = Account()
-    await get_or_create_user(account.payload())
+    await _signed_up_before(account)
     accepted = {"marketing": True, "answered_at": T.isoformat()}
     declined = {"marketing": False, "answered_at": (T + timedelta(hours=1)).isoformat()}
 
@@ -98,7 +98,7 @@ async def test_a_signed_in_browser_reports_each_change_once(
     server: SpinTestServer, client: httpx.AsyncClient, fake_posthog: str
 ):
     account = Account()
-    await get_or_create_user(account.payload())
+    await _signed_up_before(account)
     accepted = {"marketing": True, "answered_at": T.isoformat()}
     # A decline without a time, as the legacy `0` cookie gives: given now.
     declined = {"marketing": False, "answered_at": None}
@@ -122,7 +122,7 @@ async def test_an_accept_dated_ahead_of_the_server_never_undoes_a_decline(
     # time can't be ordered against another browser's decline, so the same
     # accept reported again later must not replace it.
     account = Account()
-    await get_or_create_user(account.payload())
+    await _signed_up_before(account)
     ahead = datetime.now(timezone.utc) + timedelta(hours=1)
     accepted_ahead = {"marketing": True, "answered_at": ahead.isoformat()}
     declined = {"marketing": False, "answered_at": None}
@@ -145,7 +145,7 @@ async def test_a_decline_dated_before_the_stored_accept_still_withdraws_it(
     # A browser whose clock runs behind dates a newer decline before the
     # accept another browser gave. The withdrawal must not be lost to it.
     account = Account()
-    await get_or_create_user(account.payload())
+    await _signed_up_before(account)
     accepted = {"marketing": True, "answered_at": T.isoformat()}
     declined_behind = {
         "marketing": False,
@@ -174,7 +174,7 @@ async def test_a_report_that_cant_be_settled_is_refused_to_be_sent_again(
     # nothing is recorded. The browser is told so, and sends it again with
     # its next answer or page, rather than taking it as kept.
     account = Account()
-    await get_or_create_user(account.payload())
+    await _signed_up_before(account)
     await record_cookie_consent(
         account.user_id, CookieConsentReport(marketing=True, answered_at=T)
     )
@@ -199,7 +199,7 @@ async def test_an_entry_goes_on_when_the_answer_cant_be_stored(
 ):
     account = Account()
     if existing:
-        await get_or_create_user(account.payload())
+        await _signed_up_before(account)
     monkeypatch.setattr(cookie_consent, "execute_raw_with_schema", _refused_write)
     accepted = {"marketing": True, "answered_at": T.isoformat()}
 
@@ -228,7 +228,7 @@ async def test_a_sign_in_whose_answer_cant_be_stored_sends_the_stored_one(
     failed_write: str,
 ):
     account = Account()
-    await get_or_create_user(account.payload())
+    await _signed_up_before(account)
     await record_cookie_consent(
         account.user_id, CookieConsentReport(marketing=False, answered_at=T)
     )
@@ -254,8 +254,8 @@ async def test_an_admin_acting_as_the_user_records_nothing(
 ):
     user = Account()
     admin = Account(role="admin")
-    await get_or_create_user(user.payload())
-    await get_or_create_user(admin.payload())
+    await _signed_up_before(user)
+    await _signed_up_before(admin)
     report = {"marketing": True, "answered_at": datetime.now(timezone.utc).isoformat()}
     acting = {"X-Act-As-User-Id": user.user_id}
 
@@ -271,6 +271,14 @@ async def test_an_admin_acting_as_the_user_records_nothing(
     for account in (user, admin):
         assert _marketing_consents(received(fake_posthog, account.user_id)) == []
         assert await get_cookie_marketing_consent(account.user_id) is None
+
+
+async def _signed_up_before(account: Account) -> None:
+    """An account that signed up before the test: its row and personal
+    organization, and its sign-up reported then (``User.signupReported``), so
+    its next `POST /api/auth/user` is a sign-in."""
+    await get_or_create_user(account.payload())
+    await mark_signup_reported(account.user_id)
 
 
 async def _refused_write(*args, **kwargs) -> int:

@@ -27,7 +27,8 @@ from backend.copilot.at_reset import (
 from backend.copilot.at_reset_lock import at_reset_job_lock
 from backend.copilot.continuation import RESUMED_AT_RESET_NOTE, as_model_prompt
 from backend.copilot.model import ChatSessionInfo
-from backend.copilot.rate_limit import RateLimitUnavailable, enforce_payment_paywall
+from backend.copilot.rate_limit import RateLimitUnavailable
+from backend.data.entitlement import enforce_payment_paywall
 from backend.executor.scheduler import CopilotTurnJobInfo, SchedulerClient
 from backend.util.clients import get_scheduler_client
 
