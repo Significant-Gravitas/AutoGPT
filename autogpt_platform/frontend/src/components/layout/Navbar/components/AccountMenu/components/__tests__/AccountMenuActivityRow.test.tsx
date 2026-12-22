@@ -86,6 +86,9 @@ afterEach(() => {
 });
 
 const GRAPH_ID = "graph-1";
+// Activity names a run, and takes a live update for it, by its workflow's
+// graph, organization and team, so every run and workflow here share one.
+const SCOPE = { organization_id: "org-1", team_id: null };
 
 function run(
   id: string,
@@ -98,6 +101,7 @@ function run(
   ].includes(status as "RUNNING" | "QUEUED");
   return {
     ...getGetV1ListAllExecutionsResponseMock()[0],
+    ...SCOPE,
     id,
     graph_id: graphID,
     status,
@@ -114,6 +118,7 @@ function serveActivity(
 ) {
   const agents = Object.entries(workflows).map(([graphID, name]) => ({
     ...getGetV2ListLibraryAgentsResponseMock().agents[0],
+    ...SCOPE,
     id: `agent-${graphID}`,
     graph_id: graphID,
     name,

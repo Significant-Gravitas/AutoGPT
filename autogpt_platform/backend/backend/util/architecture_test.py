@@ -1431,6 +1431,9 @@ _ADMITS = "decides the ledger when the work is admitted"
 _PINNED = "org from the ledger decided at admission"
 _GATES = "balance gate before the work is admitted"
 _OUTSIDE_RUN = "billing route or balance read outside any run"
+# A block run directly is charged in the request that admits it, before the
+# block starts, from the one context the route builds there and runs it under.
+_CHARGED_AT_ADMISSION = "charged at admission, from the context the run runs under"
 _ORG_LEDGER_CALL_SITES: dict[str, tuple[int, str]] = {
     **{
         f"{module} {function} get_credit_model": (1, _OUTSIDE_RUN)
@@ -1461,6 +1464,9 @@ _ORG_LEDGER_CALL_SITES: dict[str, tuple[int, str]] = {
     "copilot/credit_billing.py _balance get_org_credits": (1, _PINNED),
     "copilot/credit_billing.py _debit spend_org_credits": (1, _PINNED),
     "copilot/credit_billing.py bill_to_credits get_personal_org_owner": (1, _ADMITS),
+    # Otto's block run: its debit, settlement and refund, all on the wallet
+    # execute_block decides once (`_bills_own_wallet`, `billed_org_id`).
+    "copilot/tools/helpers.py _spend_on_run_wallet spend_org_credits": (1, _PINNED),
     "executor/billing.py charge_reconciled_usage get_personal_org_owner": (
         1,
         "picks the low-balance alert only, after the charge has landed",
@@ -1476,6 +1482,10 @@ _ORG_LEDGER_CALL_SITES: dict[str, tuple[int, str]] = {
         _PINNED,
     ),
     "executor/utils.py _bills_own_wallet get_personal_org_owner": (1, _ADMITS),
+    "executor/utils.py charge_for_direct_block_execution spend_org_credits": (
+        1,
+        _CHARGED_AT_ADMISSION,
+    ),
 }
 
 

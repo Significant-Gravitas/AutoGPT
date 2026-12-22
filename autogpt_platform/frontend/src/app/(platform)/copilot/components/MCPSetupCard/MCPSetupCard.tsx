@@ -1,6 +1,7 @@
 "use client";
 
-import { useListExpertCredentials } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
+import { useListExpertCredentials } from "@/services/experts/scoped-queries";
 import { useGetV1ListCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import {
   postV2DiscoverAvailableToolsOnAnMcpServer,
@@ -35,6 +36,7 @@ import { ContentMessage } from "../ToolAccordion/AccordionContent";
 import { ChainActionsContext } from "../ToolChain/chainActions";
 import { CredentialRejectionNotice } from "../CredentialRejectionNotice/CredentialRejectionNotice";
 import { coerceExpertGrant } from "../SetupRequirementsCard/helpers";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -46,12 +48,19 @@ interface Props {
   retryInstruction?: string;
 }
 
-async function storeManualToken(serverUrl: string, token: string) {
+async function storeManualToken(
+  serverUrl: string,
+  token: string,
+  request: RequestInit,
+) {
   // Probe before storing so a rejected credential never shows as Connected.
-  const probe = await postV2DiscoverAvailableToolsOnAnMcpServer({
-    server_url: serverUrl,
-    auth_token: token,
-  });
+  const probe = await postV2DiscoverAvailableToolsOnAnMcpServer(
+    {
+      server_url: serverUrl,
+      auth_token: token,
+    },
+    request,
+  );
   if (probe.status !== 200) {
     const probeDetail =
       probe.data && typeof probe.data === "object" && "detail" in probe.data
@@ -64,10 +73,13 @@ async function storeManualToken(serverUrl: string, token: string) {
     );
   }
 
-  const res = await postV2StoreABearerTokenForAnMcpServer({
-    server_url: serverUrl,
-    token,
-  });
+  const res = await postV2StoreABearerTokenForAnMcpServer(
+    {
+      server_url: serverUrl,
+      token,
+    },
+    request,
+  );
   if (!(res.status >= 200 && res.status < 300)) {
     const detail =
       res.data && typeof res.data === "object" && "detail" in res.data
@@ -129,12 +141,20 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
   // Connect successfully in this component, ``localConnected`` stays
   // true even if the live-cred query is briefly stale.
   const normalizedServer = normalizeMcpUrl(serverUrl);
+  const tenantScope = useCopilotTenantScope();
+  const credentialsScope = useOrgConnectionScope(
+    "credentials",
+    tenantScope.organizationId,
+  );
   const {
     data: liveCredsRes,
     isFetchedAfterMount: liveCredsFetched,
     isError: liveCredsError,
   } = useGetV1ListCredentials({
+    request: credentialsScope.request,
     query: {
+      queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready,
       select: (res) => (res.status === 200 ? res.data : null),
       // No staleTime — when this card mounts (e.g. immediately after the
       // backend's ``invalidate_mcp_credential`` deleted a stale row),
@@ -163,12 +183,17 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
     data: expertGrants,
     isFetchedAfterMount: expertGrantsFetched,
     isError: expertGrantsError,
-  } = useListExpertCredentials(expertGrant?.expertId ?? "", {
-    query: {
-      enabled: Boolean(expertGrant),
-      select: (res) => okData(res) ?? [],
+  } = useListExpertCredentials(
+    expertGrant?.expertId ?? "",
+    {
+      query: {
+        enabled: Boolean(expertGrant),
+        select: (res) => okData(res) ?? [],
+      },
     },
-  });
+    undefined,
+    { organizationId: tenantScope.organizationId, teamId: tenantScope.teamId },
+  );
   const grantedIds = expertGrant
     ? new Set((expertGrants ?? []).map((grant) => grant.credential_id))
     : null;
@@ -258,6 +283,7 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
         queryClient,
         expertGrant.expertId,
         credentialId,
+        credentialsScope.request,
       ).finally(() => {
         grantInFlight.current = false;
         setGranting(false);
@@ -304,6 +330,7 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
       const credential = await connectMCPOAuth({
         serverURL: serverUrl,
         signal,
+        request: credentialsScope.request,
         exchange,
       });
       signal.throwIfAborted();
@@ -358,7 +385,11 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
     setError(null);
     setGrantError(null);
     try {
-      const credentialId = await storeManualToken(serverUrl, token);
+      const credentialId = await storeManualToken(
+        serverUrl,
+        token,
+        credentialsScope.request,
+      );
       // Only clear the force-disconnect override AFTER the API confirms
       // the token was stored.  Clearing it before the await would let
       // ``liveHasCred=true`` (from an existing stale cred) re-render the

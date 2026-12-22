@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 import pytest_asyncio
+from autogpt_libs.auth import RequestContext, get_request_context
 from prisma.enums import AgentExecutionStatus, ReviewStatus
 from prisma.models import (
     AgentGraph,
@@ -47,6 +48,7 @@ from backend.data.human_review import (
     has_pending_reviews_for_graph_exec,
 )
 from backend.data.redis_client import get_redis_async
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.exceptions import BlockExecutionError
 from backend.util.feature_flag import Flag
 
@@ -59,15 +61,34 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def client(server, mock_jwt_user) -> AsyncGenerator[httpx.AsyncClient, None]:
+async def client(
+    server, mock_jwt_user, setup_test_user
+) -> AsyncGenerator[httpx.AsyncClient, None]:
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    # The runs and chats here are stored in the user's personal org and its
+    # default team, where the web app acts with organizations off, and a
+    # review is answered only from the organization and team its rows
+    # belong to.
+    organization_id, team_id = await tenancy_for_new_row(mock_jwt_user["user_id"], None)
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=mock_jwt_user["user_id"],
+        org_id=organization_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as http_client:
         yield http_client
     app.dependency_overrides.pop(get_jwt_payload, None)
+    app.dependency_overrides.pop(get_request_context, None)
 
 
 @pytest.fixture
@@ -104,6 +125,8 @@ class _Run:
     async def create(
         self, status: AgentExecutionStatus = AgentExecutionStatus.REVIEW
     ) -> "_Run":
+        # Where the user's new rows go: their personal org's default team.
+        organization_id, team_id = await tenancy_for_new_row(self.user_id, None)
         await AgentGraph.prisma().create(
             data={
                 "id": self.graph_id,
@@ -112,6 +135,8 @@ class _Run:
                 "description": "",
                 "userId": self.user_id,
                 "isActive": True,
+                "organizationId": organization_id,
+                "teamId": team_id,
             }
         )
         await AgentNode.prisma().create(
@@ -131,6 +156,8 @@ class _Run:
                 "executionStatus": status,
                 "triggerSource": "copilot",
                 "triggerRef": self.chat_id,
+                "organizationId": organization_id,
+                "teamId": team_id,
             }
         )
         await AgentNodeExecution.prisma().create(

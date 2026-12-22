@@ -199,7 +199,10 @@ async def _execute(
 
     run = MagicMock(side_effect=_run)
     processor = ExecutionProcessor()
-    processor.creds_manager = MagicMock(get=AsyncMock(return_value=stored))
+    # A run scopes the manager to its organization; that returns the stub.
+    creds_manager = MagicMock(get=AsyncMock(return_value=stored))
+    creds_manager.scoped = MagicMock(return_value=creds_manager)
+    processor.creds_manager = creds_manager
     stats = NodeExecutionStats()
     db_client = MagicMock(
         upsert_execution_output=AsyncMock(),

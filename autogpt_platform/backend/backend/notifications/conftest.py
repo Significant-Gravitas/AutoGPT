@@ -13,13 +13,18 @@ a module that reaches past the RPC fails its test rather than passing it.
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from prisma.enums import BriefingFrequency, SubscriptionTier
+from prisma.enums import (
+    BriefingFrequency,
+    NotificationType,
+    SubmissionStatus,
+    SubscriptionTier,
+)
 
 from backend.data.alerts import MaturedAlertPage
-from backend.data.notifications import NotificationPreference
+from backend.data.notifications import NotificationPreference, NotificationScope
 from backend.data.product_mail_audience import ProductMailStanding
 from backend.notifications import notifications as delivery
 from backend.notifications import trial as trial_notices
@@ -75,11 +80,18 @@ def make_db_client(**overrides) -> SimpleNamespace:
             return_value=MaturedAlertPage(user_ids=[], exhausted=True)
         ),
         get_pending_alert_conditions=AsyncMock(return_value=[]),
+        get_pending_alert_condition_scopes=AsyncMock(return_value=[]),
+        get_briefing_alert_condition_scopes=AsyncMock(return_value=[]),
+        resolve_alert_conditions_for_scopes=AsyncMock(),
         count_alerts_sent_since=AsyncMock(return_value=0),
-        mark_alert_conditions_sent=AsyncMock(),
+        finalize_alert_delivery=AsyncMock(),
+        finalize_briefing_delivery=AsyncMock(),
+        get_alert_condition_source_graph_ids=AsyncMock(return_value=[]),
+        alert_condition_sources_are_live=AsyncMock(return_value=True),
+        get_stale_alert_condition_ids=AsyncMock(return_value=[]),
+        resolve_alert_conditions_by_ids=AsyncMock(),
         mark_alert_conditions_deferred=AsyncMock(),
         get_briefing_alert_conditions=AsyncMock(return_value=[]),
-        mark_alert_conditions_briefed=AsyncMock(),
         raise_alert_condition=AsyncMock(),
         resolve_alert_condition=AsyncMock(return_value=True),
         # Briefing assembly
@@ -87,14 +99,36 @@ def make_db_client(**overrides) -> SimpleNamespace:
         get_top_scored_runs=AsyncMock(return_value=[]),
         count_active_agents=AsyncMock(return_value=0),
         get_briefing_credit_balance=AsyncMock(return_value=0.0),
+        get_briefing_resource_scopes=AsyncMock(return_value=[]),
         get_briefing_candidates=AsyncMock(return_value=[]),
         get_briefing_candidate=AsyncMock(return_value=None),
-        set_last_briefing_at=AsyncMock(),
         get_graph_execution=AsyncMock(return_value=None),
+        # A verdict's reviewed source, still the revision it was raised for
+        get_verdict_notification_source_graph_id=AsyncMock(return_value="graph-1"),
+        is_verdict_notification_source_live=AsyncMock(return_value=True),
     )
     for name, value in overrides.items():
         setattr(client, name, value)
     return client
+
+
+def user_event(notification_type: NotificationType, **fields) -> SimpleNamespace:
+    """A queued user notification as the consumer parses it: a personal one
+    (no organization's access gates it) and, for a verdict, the reviewed
+    revision it was raised for."""
+    event = SimpleNamespace(
+        id="event-1",
+        type=notification_type,
+        user_id="user-1",
+        data=MagicMock(),
+        authorization_scopes=[NotificationScope()],
+        source_store_listing_version_id="version-1",
+        expected_store_listing_status=SubmissionStatus.APPROVED,
+        expected_store_listing_reviewed_at=NOW,
+    )
+    for name, value in fields.items():
+        setattr(event, name, value)
+    return event
 
 
 @pytest.fixture
