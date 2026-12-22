@@ -1,3 +1,4 @@
+import { getGetV2GetLibraryAgentResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { server } from "@/mocks/mock-server";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -25,6 +26,13 @@ const STORED_INPUTS = {
   _node_input_mask_abc123: { repo: "owner/repo" },
 };
 
+// A personal library entry: its views read the graph and scope from it.
+const AGENT = getGetV2GetLibraryAgentResponseMock({
+  graph_id: "graph-1",
+  organization_id: null,
+  team_id: null,
+});
+
 function wrapper({ children }: { children: ReactNode }) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -34,8 +42,7 @@ function wrapper({ children }: { children: ReactNode }) {
 
 function renderTemplateView() {
   return renderHook(
-    () =>
-      useSelectedTemplateView({ templateId: "preset-1", graphId: "graph-1" }),
+    () => useSelectedTemplateView({ templateId: "preset-1", agent: AGENT }),
     { wrapper },
   );
 }

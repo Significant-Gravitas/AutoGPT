@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from backend.data.redis_client import get_redis_async
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 from .local_pc_relay_backlog import (
     acknowledge_stream_entry,
@@ -25,8 +26,14 @@ from .local_pc_relay_presence import (
     register_presence,
 )
 from .local_pc_relay_protocol import (
+    MAX_REAUTH_BYTES,
+    MAX_WAITING_REAUTHS,
+    REAUTH,
+    REAUTH_CHECK_SECONDS,
     SHIM_RESPONSE_TYPES,
     TOKEN_RECHECK,
+    ReauthHandler,
+    ReauthRejected,
     RelayConnectionReplaced,
     RelayPresence,
     RelayWebSocket,
@@ -129,6 +136,7 @@ class RedisShimRelay:
         client_id: str,
         connection_id: str | None = None,
         on_token_recheck: Callable[[], None] | None = None,
+        on_reauth: ReauthHandler | None = None,
     ) -> None:
         presence, previous = await self._register_presence(
             session_id,
@@ -156,6 +164,7 @@ class RedisShimRelay:
             key = stream_key(session_id, presence.connection_id, "requests")
             cursor = "0-0"
             while True:
+                raise_a_dropped_cancel()
                 if not await self.is_current(presence):
                     raise RelayConnectionReplaced
                 result = await redis.xread(
@@ -188,15 +197,86 @@ class RedisShimRelay:
                 response_router.remove_request(message["id"])
                 raise
 
+        # REAUTH frames the reader handed over, for pump_reauths to check one
+        # at a time: a check takes up to REAUTH_CHECK_SECONDS, and responses
+        # held behind it could reach their workers after those stopped waiting.
+        reauths: asyncio.Queue[tuple[str, str | None]] = asyncio.Queue(
+            MAX_WAITING_REAUTHS
+        )
+
+        async def answer_reauth(
+            message_id: str, token: str | None
+        ) -> ReauthRejected | None:
+            """Answer a REAUTH with ACK, or with ERROR and return the refusal.
+
+            It is answered here and goes no further: it is no response to a
+            request, and its token is a secret that must not be routed,
+            stored or logged."""
+            try:
+                if on_reauth is None or token is None:
+                    raise ReauthRejected("Re-authentication is not supported here.")
+                # Not wait_for, which on 3.11 can drop the cancel of the
+                # connection's cleanup as the check finishes.
+                async with asyncio.timeout(REAUTH_CHECK_SECONDS):
+                    expires_at = await on_reauth(token)
+            except ReauthRejected as rejected:
+                refusal = rejected
+            except Exception:
+                # A check that failed or ran out of time says nothing about
+                # the token, so the companion sends it again shortly.
+                logger.warning(
+                    "[LocalPC] Could not check a re-authentication token",
+                    exc_info=True,
+                )
+                refusal = ReauthRejected(
+                    "The platform could not check the new token; try again shortly.",
+                    retryable=True,
+                )
+            else:
+                await send_to_shim(_reauth_ack(message_id, expires_at))
+                return None
+            await send_to_shim(_reauth_error(message_id, refusal))
+            return refusal
+
+        async def pump_reauths() -> None:
+            # One at a time: each check may swap the token the connection is
+            # held to.
+            this = asyncio.current_task()
+            while True:
+                # A cancel lost inside a check (anyio's connect drops one)
+                # would leave this waiting on the queue, and cleanup on it.
+                if this is not None and this.cancelling():
+                    raise asyncio.CancelledError()
+                refusal = await answer_reauth(*await reauths.get())
+                if refusal is not None and refusal.close_code is not None:
+                    # Held to what a new connection would be, this one may
+                    # not go on: closed the way such a connection is refused.
+                    await websocket.close(code=refusal.close_code, reason=str(refusal))
+                    return
+
         async def pump_responses() -> None:
             async for raw in websocket.iter_text():
-                message = validate_envelope(raw, SHIM_RESPONSE_TYPES)
-                await response_router.route(raw, message)
+                reauth = _reauth_request(raw)
+                if reauth is None:
+                    message = validate_envelope(raw, SHIM_RESPONSE_TYPES)
+                    await response_router.route(raw, message)
+                    continue
+                try:
+                    reauths.put_nowait(reauth)
+                except asyncio.QueueFull:
+                    # More than the companion ever has out: not looked at.
+                    busy = ReauthRejected(
+                        "The platform is still checking an earlier token; "
+                        "try again shortly.",
+                        retryable=True,
+                    )
+                    await send_to_shim(_reauth_error(reauth[0], busy))
 
         async def pump_control() -> None:
             key = stream_key(session_id, presence.connection_id, "control")
             cursor = "0-0"
             while True:
+                raise_a_dropped_cancel()
                 result = await redis.xread(
                     streams={key: cursor}, block=POLL_BLOCK_MS, count=10
                 )
@@ -222,6 +302,7 @@ class RedisShimRelay:
 
         async def heartbeat() -> None:
             while True:
+                raise_a_dropped_cancel()
                 await asyncio.sleep(_HEARTBEAT_SECONDS)
                 if not await self._refresh_presence(presence):
                     raise RelayConnectionReplaced
@@ -229,6 +310,7 @@ class RedisShimRelay:
         tasks = {
             asyncio.create_task(pump_requests()),
             asyncio.create_task(pump_responses()),
+            asyncio.create_task(pump_reauths()),
             asyncio.create_task(pump_control()),
             asyncio.create_task(heartbeat()),
         }
@@ -296,3 +378,53 @@ def get_local_pc_relay() -> RedisShimRelay:
     if _relay is None:
         _relay = RedisShimRelay()
     return _relay
+
+
+def _reauth_request(raw: str) -> tuple[str, str | None] | None:
+    """The id and token of a REAUTH frame, or None for any other frame. The
+    token is None when the frame carries none that could be one."""
+    if len(raw) > MAX_REAUTH_BYTES or f'"{REAUTH}"' not in raw:
+        return None
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get("type") != REAUTH:
+        return None
+    message_id = message.get("id")
+    if not isinstance(message_id, str) or not message_id:
+        raise ValueError("Local executor envelope must have a non-empty string id")
+    payload = message.get("payload")
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    return message_id, token if isinstance(token, str) and token else None
+
+
+def _reauth_ack(message_id: str, expires_at: int) -> str:
+    """The ACK taking a REAUTH's token, with when that token runs out."""
+    return json.dumps(
+        {
+            "type": "ACK",
+            "id": message_id,
+            "ts": time.time(),
+            "payload": {"ok": True, "access_token_expires_at": expires_at},
+        }
+    )
+
+
+def _reauth_error(message_id: str, refusal: ReauthRejected) -> str:
+    """The ERROR answering a REAUTH that was refused. ``INTERNAL_ERROR`` when
+    the token could not be checked, so the companion sends it again shortly;
+    ``AUTH_FAILED`` otherwise. Fatal when the connection is closed next; if
+    not, it stays up on its old token until that expires."""
+    return json.dumps(
+        {
+            "type": "ERROR",
+            "id": message_id,
+            "ts": time.time(),
+            "payload": {
+                "code": "INTERNAL_ERROR" if refusal.retryable else "AUTH_FAILED",
+                "message": str(refusal),
+                "fatal": refusal.close_code is not None,
+            },
+        }
+    )

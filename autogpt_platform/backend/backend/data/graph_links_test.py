@@ -32,10 +32,12 @@ def _graph_row(nodes: list[AgentNode]) -> AgentGraph:
         name="Links",
         description="",
         userId="owner",
+        ownerType="USER",
         isActive=True,
         createdAt=datetime.now(timezone.utc),
         visibility=ResourceVisibility.PRIVATE,
         Nodes=nodes,
+        organizationId="org-1",
     )
 
 

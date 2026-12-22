@@ -263,9 +263,9 @@ async def test_an_account_without_a_plan_can_delete_itself(
 ):
     """NO_TIER and paywalled: the route is never behind the payment paywall."""
     await _update(account, {"stripeCustomerId": None})
+    # The paywall and the executor's entitlement gate both read it here.
     paywalled = AsyncMock(return_value=True)
     mocker.patch("backend.copilot.rate_limit.is_user_paywalled", new=paywalled)
-    mocker.patch("backend.executor.utils.is_user_paywalled", new=paywalled)
 
     response = await api.post(DELETE, json=account.confirm())
 
