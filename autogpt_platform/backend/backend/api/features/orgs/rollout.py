@@ -98,6 +98,12 @@ async def own_org_access_granted(user_id: str) -> bool:
     return await has_own_org_access(user_id)
 
 
+def organizations_forced_off() -> bool:
+    """The installation keeps organizations off for everyone, whatever an
+    admin gave an account."""
+    return _env_flag_override(Flag.SHOW_ORG_SETTINGS) is False
+
+
 async def _flag_on(user_id: str) -> bool:
     """The rollout flag, on only when PostHog answered for this account (or an
     env override decided)."""

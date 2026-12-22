@@ -2,11 +2,12 @@ import {
   getGetAdminListOrganizationAccessQueryKey,
   getGetAdminListWaitingCustomerSetupsQueryKey,
 } from "@/app/api/__generated__/endpoints/admin/admin";
+import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
-import type { CustomerSetupTerms } from "@/app/api/__generated__/models/customerSetupTerms";
 import { OrgPlanInputStatus } from "@/app/api/__generated__/models/orgPlanInputStatus";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
+import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import type { SubscriptionTier } from "@/app/api/__generated__/models/subscriptionTier";
 import type { QueryClient } from "@tanstack/react-query";
 import { getPlanName, pluralize } from "../../../users/helpers";
@@ -79,7 +80,7 @@ export function getReferenceProblem(form: SetupForm) {
   return "Enter the credits this payment is for, or clear the reference.";
 }
 
-export function toSetupTerms(form: SetupForm): CustomerSetupTerms | null {
+export function toSetupTerms(form: SetupForm): ChangedCustomerSetup | null {
   const plan = toPlanInput(toPlanForm(form));
   if (!plan) return null;
   const hasCredits = !!form.credits.trim() || !!form.reference.trim();
@@ -104,7 +105,7 @@ interface StateView {
 
 export function describeState(setup: PendingCustomerSetup): StateView {
   const gets = setup.organization_name
-    ? `${setup.organization_name} is created for them`
+    ? `${setup.organization_name} is set up for them`
     : "they can create their organization, and it starts with this plan";
   switch (setup.state) {
     case PendingCustomerSetupState.no_account:
@@ -131,6 +132,13 @@ export function describeState(setup: PendingCustomerSetup): StateView {
         variant: "info",
         detail:
           "Organizations are on for them. The one they create starts with this plan.",
+      };
+    case PendingCustomerSetupState.account_unavailable:
+      return {
+        label: "Account closed or banned",
+        variant: "warning",
+        detail:
+          "Nothing is given while it is. Erasing a closed account removes this setup too.",
       };
     default:
       return {
@@ -164,9 +172,7 @@ export function describeResult(result: CustomerSetupResult, email: string) {
   if (organization) {
     return {
       title: `${organization.name} is ready for ${email}`,
-      description: result.organization_created
-        ? "It was created with its plan, seats and credits."
-        : "They already owned it without a plan, so the plan, seats and credits went there.",
+      description: describeApplied(result),
     };
   }
   return {
@@ -175,9 +181,29 @@ export function describeResult(result: CustomerSetupResult, email: string) {
   };
 }
 
+function describeApplied(result: CustomerSetupResult) {
+  if (result.credits_skipped) {
+    return "It has its plan and seats. No credits were added: this payment reference was already used there.";
+  }
+  return result.organization_created
+    ? "It was created with its plan, seats and credits."
+    : "They had already created it without a plan, so the plan, seats and credits went there.";
+}
+
+export function describeChoice({ without_plan, named }: SetupChoice) {
+  const [first, ...others] = without_plan;
+  const theirs = others.length
+    ? `${without_plan.join(", ")}, which have no plan`
+    : `${first}, which has no plan`;
+  const question = named
+    ? `Is this for ${others.length ? "one of them" : "that one"}, or for a new organization called ${named}?`
+    : "Which one is this for?";
+  return `They already created ${theirs}. ${question} Nothing is saved yet.`;
+}
+
 export function refreshSetups(queryClient: QueryClient) {
   void queryClient.invalidateQueries({
-    queryKey: getGetAdminListWaitingCustomerSetupsQueryKey(),
+    queryKey: getGetAdminListWaitingCustomerSetupsQueryKey().slice(0, 1),
   });
   void queryClient.invalidateQueries({
     queryKey: getGetAdminListOrganizationAccessQueryKey().slice(0, 1),

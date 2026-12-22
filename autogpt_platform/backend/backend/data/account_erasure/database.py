@@ -26,6 +26,7 @@ from backend.data.account_erasure.ledger import count_unscrubbed, scrub_ledger
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.skills_cache import delete_skills_cache
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.proven_email import PROVEN_EMAILS
 from backend.data.user import _invalidate_user_caches
 
 # Executions hold most of an active account's rows (node executions and their
@@ -188,18 +189,19 @@ def _invitation_deletions(subject: Subject) -> list[Deletion]:
 
 
 def _customer_setup_deletion(subject: Subject) -> Deletion:
-    """A team plan an admin set up for this account that still waits for it,
-    by the account that claimed it or by the email it was saved under."""
-    condition = '"claimedByUserId" = $1'
-    args: list[SqlArg] = [subject.user_id]
-    if subject.email:
-        condition += ' OR LOWER("email") = LOWER($2)'
-        args.append(subject.email)
+    """A team plan an admin set up for this account that still waits for it:
+    one it claimed, or one saved under the address it proved is its own. One
+    under an address it never proved is someone else's and stays. Runs while
+    the account and its sign-in identity, which say so, are still there."""
     return Deletion(
         label="org_customer_setups",
         table="OrgCustomerSetup",
-        condition=condition,
-        args=args,
+        condition=(
+            '"claimedByUserId" = $1 OR "email" IN (SELECT proven.email FROM ('
+            + PROVEN_EMAILS
+            + ' AND account."id" = $1) proven)'
+        ),
+        args=[subject.user_id],
     )
 
 

@@ -3195,39 +3195,82 @@
         "summary": "List waiting customer setups",
         "description": "The setups not applied yet, newest first, with what each waits for.\nAdmin-only.",
         "operationId": "getAdminList waiting customer setups",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 320 },
+                { "type": "null" }
+              ],
+              "title": "Search"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/PendingCustomerSetup"
-                  },
-                  "type": "array",
-                  "title": "Response Getadminlist Waiting Customer Setups"
+                  "$ref": "#/components/schemas/PendingCustomerSetupPage"
                 }
               }
             }
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
           }
-        },
-        "security": [{ "HTTPBearerJWT": [] }]
+        }
       },
       "post": {
         "tags": ["admin", "admin"],
         "summary": "Set up a customer",
-        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. Admin-only.",
+        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. When the account created team\norganizations without a plan and the request doesn't say it is for one of\nthem, nothing is saved and the answer is the choice to make. Admin-only.",
         "operationId": "postAdminSet up a customer",
+        "security": [{ "HTTPBearerJWT": [] }],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": { "$ref": "#/components/schemas/NewCustomerSetup" }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -3249,8 +3292,7 @@
               }
             }
           }
-        },
-        "security": [{ "HTTPBearerJWT": [] }]
+        }
       }
     },
     "/api/admin/org-customer-setups/{setup_id}": {
@@ -3301,7 +3343,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/CustomerSetupTerms" }
+              "schema": { "$ref": "#/components/schemas/ChangedCustomerSetup" }
             }
           }
         },
@@ -26271,6 +26313,69 @@
         "title": "ChangeSessionConnectionRequest",
         "description": "The connection the rest of this chat should run on."
       },
+      "ChangedCustomerSetup": {
+        "properties": {
+          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "seats": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Seats"
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At",
+            "description": "When the plan stops counting; none runs on."
+          },
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              { "type": "null" }
+            ],
+            "title": "Credits",
+            "description": "Credits to add (100 = $1)."
+          },
+          "credit_reference": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200 },
+              { "type": "null" }
+            ],
+            "title": "Credit Reference",
+            "description": "The payment the credits are for; one reference adds once."
+          },
+          "organization_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Name",
+            "description": "The organization this is for, created for them unless they have it. None: the one they have without a plan, or the next they create."
+          },
+          "create_another": {
+            "type": "boolean",
+            "title": "Create Another",
+            "description": "Create the named organization although the account already created another that has no plan: the admin was asked, and chose.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["tier", "seats"],
+        "title": "ChangedCustomerSetup"
+      },
       "ChangelogEntry": {
         "properties": {
           "version": { "type": "string", "title": "Version" },
@@ -28748,74 +28853,28 @@
             "title": "Organization Created",
             "default": false
           },
+          "credits_skipped": {
+            "type": "boolean",
+            "title": "Credits Skipped",
+            "description": "The organization had this payment reference's credits already.",
+            "default": false
+          },
           "pending": {
             "anyOf": [
               { "$ref": "#/components/schemas/PendingCustomerSetup" },
+              { "type": "null" }
+            ]
+          },
+          "choice": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SetupChoice" },
               { "type": "null" }
             ]
           }
         },
         "type": "object",
         "title": "CustomerSetupResult",
-        "description": "Exactly one of the two: where the setup went, or the setup that waits."
-      },
-      "CustomerSetupTerms": {
-        "properties": {
-          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
-          "seats": {
-            "type": "integer",
-            "maximum": 100000.0,
-            "minimum": 1.0,
-            "title": "Seats"
-          },
-          "ends_at": {
-            "anyOf": [
-              { "type": "string", "format": "date-time" },
-              { "type": "null" }
-            ],
-            "title": "Ends At",
-            "description": "When the plan stops counting; none runs on."
-          },
-          "note": {
-            "anyOf": [
-              { "type": "string", "maxLength": 500 },
-              { "type": "null" }
-            ],
-            "title": "Note"
-          },
-          "credits": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 100000000.0,
-                "exclusiveMinimum": 0.0
-              },
-              { "type": "null" }
-            ],
-            "title": "Credits",
-            "description": "Credits to add (100 = $1)."
-          },
-          "credit_reference": {
-            "anyOf": [
-              { "type": "string", "maxLength": 200 },
-              { "type": "null" }
-            ],
-            "title": "Credit Reference",
-            "description": "The payment the credits are for; one reference adds once."
-          },
-          "organization_name": {
-            "anyOf": [
-              { "type": "string", "maxLength": 100 },
-              { "type": "null" }
-            ],
-            "title": "Organization Name",
-            "description": "Create the organization for them; none waits for them to."
-          }
-        },
-        "type": "object",
-        "required": ["tier", "seats"],
-        "title": "CustomerSetupTerms",
-        "description": "What a setup gives the customer's team organization."
+        "description": "Exactly one of: where the setup went, the setup that waits, or the\nchoice to make first, with nothing saved."
       },
       "DecisionRequest": {
         "properties": {
@@ -37216,7 +37275,13 @@
               { "type": "null" }
             ],
             "title": "Organization Name",
-            "description": "Create the organization for them; none waits for them to."
+            "description": "The organization this is for, created for them unless they have it. None: the one they have without a plan, or the next they create."
+          },
+          "create_another": {
+            "type": "boolean",
+            "title": "Create Another",
+            "description": "Create the named organization although the account already created another that has no plan: the admin was asked, and chose.",
+            "default": false
           },
           "email": {
             "type": "string",
@@ -38629,6 +38694,7 @@
               "email_not_verified",
               "next_sign_in",
               "organization",
+              "account_unavailable",
               "ended"
             ],
             "title": "State"
@@ -38679,6 +38745,21 @@
           "created_at"
         ],
         "title": "PendingCustomerSetup"
+      },
+      "PendingCustomerSetupPage": {
+        "properties": {
+          "setups": {
+            "items": { "$ref": "#/components/schemas/PendingCustomerSetup" },
+            "type": "array",
+            "title": "Setups"
+          },
+          "total": { "type": "integer", "title": "Total" },
+          "page": { "type": "integer", "title": "Page" },
+          "page_size": { "type": "integer", "title": "Page Size" }
+        },
+        "type": "object",
+        "required": ["setups", "total", "page", "page_size"],
+        "title": "PendingCustomerSetupPage"
       },
       "PendingExpertOnboarding": {
         "properties": {
@@ -42399,6 +42480,23 @@
         "type": "object",
         "required": ["user_id", "tier"],
         "title": "SetUserTierRequest"
+      },
+      "SetupChoice": {
+        "properties": {
+          "without_plan": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Without Plan"
+          },
+          "named": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Named"
+          }
+        },
+        "type": "object",
+        "required": ["without_plan", "named"],
+        "title": "SetupChoice",
+        "description": "The account created team organizations that have no plan, and the setup\ndoesn't say it is for one of them. The admin saves it again, naming one of\nthem, or with ``create_another``."
       },
       "SetupInfo": {
         "properties": {

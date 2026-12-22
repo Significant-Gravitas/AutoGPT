@@ -27,7 +27,7 @@ from backend.data.db import (
     transaction,
 )
 from backend.data.org_credit import forget_personal_org_owner
-from backend.data.org_customer_setup import fill_new_org, setup_to_take
+from backend.data.org_customer_setup import fill_new_org
 from backend.data.org_migration import (
     _sanitize_slug,
     _soft_delete_blocking_orphan,
@@ -531,9 +531,6 @@ async def create_org(
     if existing_alias:
         raise ValueError(f"Slug '{slug}' is already in use as an alias")
 
-    # Read first: the proof of their address is cached and read outside the
-    # transaction, which then finds the setup again under its locks.
-    takes_setup = await setup_to_take(user_id) is not None
     # One transaction: a failure partway must not leave an org without its
     # default workspace, owner membership, profile, seat, or balance row, nor
     # without the plan and credits an admin set up for its buyer.
@@ -543,8 +540,7 @@ async def create_org(
         # A granted creator's organization passes access on to its members
         # and invitees, whoever owns it later.
         await enable_for_owner_grant(tx, org.id, user_id)
-        if takes_setup:
-            await fill_new_org(tx, org.id, user_id)
+        await fill_new_org(tx, org.id, user_id)
 
     return OrgResponse.from_db(org, member_count=1)
 
@@ -788,7 +784,6 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     slug_base = f"{_sanitize_slug(org.slug)}-personal-1"
     user = await prisma.user.find_unique(where={"id": user_id})
     display_name = user.name if user and user.name else org.name
-    takes_setup = await setup_to_take(user_id) is not None
 
     await _create_personal_org_for_user(
         user_id=user_id,
@@ -796,7 +791,7 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
         display_name=display_name,
         replaces_org_id=org_id,
         check_first=lambda tx: _check_conversion(tx, org_id, user_id),
-        on_converted=lambda tx: _becomes_company(tx, org_id, user_id, takes_setup),
+        on_converted=lambda tx: _becomes_company(tx, org_id, user_id),
     )
     # New runs bill the team org's balance now, not after the cached minute,
     # and its own plan, not its owner's, decides what its members may use.
@@ -831,19 +826,16 @@ async def _check_conversion(tx: Prisma, org_id: str, user_id: str) -> None:
         await lock_live_team_scope(tx, team_id)
 
 
-async def _becomes_company(
-    tx: Prisma, org_id: str, user_id: str, takes_setup: bool
-) -> None:
+async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
     """What the conversion writes with the flip. A granted owner's access
-    passes on, as a new team org's would, and with *takes_setup* so does the
-    plan an admin set up for them. The default team becomes General,
+    passes on, as a new team org's would, and so does the plan an admin set
+    up for them. The default team becomes General,
     and everyone active in the organization is in it with their organization
     role (`general_team`), as a personal organization's members from before
     that rule may not be: two statements, however many members there are.
     `_check_conversion` took their locks."""
     await enable_for_owner_grant(tx, org_id, user_id)
-    if takes_setup:
-        await fill_new_org(tx, org_id, user_id)
+    await fill_new_org(tx, org_id, user_id)
     await general_team.name_default_team_general(tx, org_id)
     member_ids = await _active_member_ids(tx, org_id)
     await general_team.add_to_default_teams(tx, org_id, member_ids)

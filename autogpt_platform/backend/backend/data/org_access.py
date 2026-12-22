@@ -21,7 +21,7 @@ from typing import Literal
 
 import prisma.types
 from prisma import Prisma
-from prisma.models import AuditLog, OrgAccessGrant, User
+from prisma.models import AuditLog, OrgAccessGrant, OrgCustomerSetup, User
 from pydantic import BaseModel, computed_field
 
 from backend.data import organization_access
@@ -220,6 +220,11 @@ async def grant_org_access(
         )
         if existing is None:
             await add_grant(tx, user_id, admin_user_id, clean_note)
+        # Theirs by an admin's own decision now, so canceling a customer setup
+        # that gave it first no longer takes it back.
+        await OrgCustomerSetup.prisma(tx).update_many(
+            where={"claimedByUserId": user_id}, data={"gaveAccess": False}
+        )
         kept_note = clean_note if existing is None else existing.note
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, True, kept_note

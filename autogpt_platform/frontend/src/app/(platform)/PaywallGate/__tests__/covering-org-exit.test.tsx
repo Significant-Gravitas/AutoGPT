@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -199,13 +200,13 @@ describe("Choose your plan, in the personal organization of someone a company's 
     covering(null, true);
     render(<PaywallGate>protected</PaywallGate>);
 
+    const notice = await screen.findByText(
+      "Your team plan is ready. Create your organization to start using it.",
+    );
     expect(
-      await screen.findByText(
-        "Your team plan is paid for. Create your organization to start using it.",
-      ),
-    ).toBeDefined();
-    expect(
-      screen.getAllByRole("button", { name: "Create organization" }).length,
+      within(notice.parentElement!).getAllByRole("button", {
+        name: "Create organization",
+      }).length,
     ).toBeGreaterThan(0);
   });
 
@@ -220,6 +221,6 @@ describe("Choose your plan, in the personal organization of someone a company's 
       expect(screen.queryByText(/plan covers your work there/)).toBeNull(),
     );
     expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
-    expect(screen.queryByText(/team plan is paid for/)).toBeNull();
+    expect(screen.queryByText(/team plan is ready/)).toBeNull();
   });
 });

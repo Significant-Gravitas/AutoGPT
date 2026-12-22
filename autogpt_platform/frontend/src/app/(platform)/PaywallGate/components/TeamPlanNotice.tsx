@@ -16,7 +16,7 @@ export function TeamPlanNotice() {
   return (
     <div className="flex w-full flex-col items-center gap-3 rounded-xl border border-border-base bg-surface-muted px-4 py-3 text-center md:flex-row md:justify-between md:text-left">
       <Text variant="body" tone="body">
-        Your team plan is paid for. Create your organization to start using it.
+        Your team plan is ready. Create your organization to start using it.
       </Text>
       <Button
         variant="primary"

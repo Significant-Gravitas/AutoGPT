@@ -6,6 +6,7 @@ import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import type { FormEvent } from "react";
 import { CustomerSetupFields } from "../CustomerSetupFields/CustomerSetupFields";
+import { OrganizationChoice } from "../OrganizationChoice";
 import { useChangeSetupDialog } from "./useChangeSetupDialog";
 
 interface Props {
@@ -45,6 +46,14 @@ export function ChangeSetupDialog({ setup }: Props) {
             <Alert variant="error">
               <AlertDescription>{dialog.error}</AlertDescription>
             </Alert>
+          ) : null}
+          {dialog.choice ? (
+            <OrganizationChoice
+              choice={dialog.choice}
+              isSaving={dialog.isSaving}
+              onUse={dialog.saveFor}
+              onCreate={dialog.saveAnother}
+            />
           ) : null}
           <Dialog.Footer>
             <Button

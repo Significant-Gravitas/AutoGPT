@@ -11,26 +11,31 @@ transaction, so they never hold an organization without its plan:
 - or when they sign in, which gives them organization access and, when the
   setup names an organization, creates it (``orgs/customer_setup.py``).
 
-A setup carries paid value, so only an account that has proved the address is
-its own takes it (:func:`setup_to_take`): the rule for an invitation that
-makes someone an admin. It is applied once: the row is locked while it is
-applied, and deleted in the same transaction. No row means nothing waits, and
-no email is kept after that. The ``AuditLog`` rows of each step name the setup
-and the account by id, never by email.
+A setup applies only to the address an account signs in with and has proved is
+its own (``proven_email``), the rule for an invitation that makes someone an
+admin. It is applied once: the row is locked while it is applied, and deleted
+in the same transaction. No row means nothing waits, and no email is kept
+after that. The ``AuditLog`` rows of each step name the setup and the account
+by id, never by email.
+
+One that names an organization only ever goes on an organization of that name.
+One whose last day has passed gives nothing (:func:`has_ended`): it waits for
+an admin to change or cancel it.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import timezone
 from typing import Any
 
 import prisma.types
 from prisma import Prisma
-from prisma.models import AuditLog, OrgCustomerSetup
-from pydantic import Field, model_validator
+from prisma.models import AuditLog, Organization, OrgCustomerSetup
+from pydantic import BaseModel, Field, model_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db import query_raw_with_schema
 from backend.data.org_access import add_grant
+from backend.data.org_plan import end_has_passed
 from backend.data.org_plan_admin import (
     OrgPlanInput,
     OrgPlanTerms,
@@ -38,7 +43,7 @@ from backend.data.org_plan_admin import (
     write_org_plan,
 )
 from backend.data.organization_access import enable_for_owner
-from backend.data.user import get_user_email_verification
+from backend.data.proven_email import PROVEN_EMAILS
 from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_NAME_LENGTH
 
@@ -61,11 +66,16 @@ class CustomerSetupTerms(OrgPlanTerms):
     organization_name: str | None = Field(
         default=None,
         max_length=MAX_NAME_LENGTH,
-        description="Create the organization for them; none waits for them to.",
+        description=(
+            "The organization this is for, created for them unless they have it. "
+            "None: the one they have without a plan, or the next they create."
+        ),
     )
 
     @model_validator(mode="after")
     def _whole(self) -> "CustomerSetupTerms":
+        if self.ends_at is not None and self.ends_at.tzinfo is None:
+            self.ends_at = self.ends_at.replace(tzinfo=timezone.utc)
         self.note = (self.note or "").strip() or None
         self.credit_reference = (self.credit_reference or "").strip() or None
         self.organization_name = (self.organization_name or "").strip() or None
@@ -85,23 +95,27 @@ class CustomerSetupTerms(OrgPlanTerms):
         }
 
 
+class AppliedSetup(BaseModel):
+    org_id: str
+    # False when it went on an organization they already had.
+    created: bool
+    # That organization already had the credits of this payment reference.
+    credits_skipped: bool = False
+
+
 async def setup_to_take(user_id: str) -> OrgCustomerSetup | None:
     """The setup waiting for *user_id*: for the address they have proved is
-    theirs, or one they claimed already. Without the proof, anyone who signed
-    up with a buyer's address could take what the buyer paid for."""
+    theirs, or one they claimed already. What is done with it is decided again
+    under the locks (:func:`lock_setup`)."""
     rows = await query_raw_with_schema(_SETUP_OF_USER, user_id)
     if not rows:
         return None
-    setup = await OrgCustomerSetup.prisma().find_unique(where={"id": rows[0]["id"]})
-    if setup is None or setup.claimedByUserId is not None:
-        return setup
-    return setup if await get_user_email_verification(user_id) else None
+    return await OrgCustomerSetup.prisma().find_unique(where={"id": rows[0]["id"]})
 
 
 async def lock_setup(tx: Prisma, user_id: str) -> OrgCustomerSetup | None:
-    """The setup waiting for *user_id*, held until *tx* ends, or None once it
-    was applied or canceled. After the account's own lock
-    (``lock_account_orgs``), and only for one :func:`setup_to_take` found."""
+    """The setup waiting for *user_id*, held until *tx* ends, or None when none
+    does (any more). After the account's own lock (``lock_account_orgs``)."""
     rows = await query_raw_with_schema(
         _SETUP_OF_USER + " FOR UPDATE", user_id, client=tx
     )
@@ -112,12 +126,16 @@ async def lock_setup(tx: Prisma, user_id: str) -> OrgCustomerSetup | None:
 
 async def fill_new_org(tx: Prisma, org_id: str, user_id: str) -> bool:
     """Put the setup waiting for *user_id* on the team organization *tx* just
-    made for them; False when none waits any more."""
+    made for them; False when none waits, or it isn't meant for this one."""
     setup = await lock_setup(tx, user_id)
-    if setup is None:
+    if setup is None or has_ended(setup):
         return False
+    if setup.organizationName is not None:
+        org = await Organization.prisma(tx).find_unique_or_raise(where={"id": org_id})
+        if not same_name(org.name, setup.organizationName):
+            return False
     await claim_setup(tx, setup, user_id)
-    await apply_setup(tx, setup, org_id, user_id)
+    await apply_setup(tx, setup, org_id, user_id, created=True)
     return True
 
 
@@ -135,10 +153,11 @@ async def claim_setup(tx: Prisma, setup: OrgCustomerSetup, user_id: str) -> None
 
 
 async def apply_setup(
-    tx: Prisma, setup: OrgCustomerSetup, org_id: str, user_id: str
+    tx: Prisma, setup: OrgCustomerSetup, org_id: str, user_id: str, *, created: bool
 ) -> None:
     """Put all of *setup*, held by :func:`lock_setup`, on *org_id*, and remove
-    it, so it is never applied again."""
+    it, so it is never applied again. Its audit entry tells the admin how it
+    went (:func:`applied_setup`)."""
     admin_id = setup.setByUserId
     await write_org_plan(
         tx,
@@ -151,23 +170,50 @@ async def apply_setup(
             note=setup.note,
         ),
     )
+    credits_skipped = False
     if setup.credits is not None and setup.creditReference is not None:
-        await add_org_credits(
+        granted = await add_org_credits(
             tx, org_id, admin_id, setup.credits, setup.creditReference, setup.note
         )
+        credits_skipped = not granted.granted
     await enable_for_owner(tx, org_id, user_id, admin_id, setup.note)
     await OrgCustomerSetup.prisma(tx).delete(where={"id": setup.id})
-    await audit(tx, admin_id, setup.id, "apply", {"user_id": user_id}, org_id)
+    how = {"created": created, "credits_skipped": credits_skipped}
+    await audit(tx, admin_id, setup.id, "apply", {"user_id": user_id, **how}, org_id)
     logger.info(f"Customer setup {setup.id} applied to org {org_id}")
 
 
+async def applied_setup(setup_id: str) -> AppliedSetup | None:
+    """Where the setup went, once it was applied, by whichever request did."""
+    entry = await AuditLog.prisma().find_first(
+        where={
+            "entityType": AUDIT_ENTITY,
+            "entityId": setup_id,
+            "action": "org_customer_setup.apply",
+        }
+    )
+    if entry is None or entry.organizationId is None:
+        return None
+    how = entry.afterJson if isinstance(entry.afterJson, dict) else {}
+    return AppliedSetup(
+        org_id=entry.organizationId,
+        created=how.get("created") is True,
+        credits_skipped=how.get("credits_skipped") is True,
+    )
+
+
 def has_ended(setup: OrgCustomerSetup) -> bool:
-    """Its last day passed while it waited."""
-    return setup.endsAt is not None and setup.endsAt <= datetime.now(timezone.utc)
+    """Its plan would have stopped counting already, so it gives nothing."""
+    return end_has_passed(setup.endsAt)
+
+
+def same_name(one: str, other: str) -> bool:
+    """Whether two organization names are the same to a reader."""
+    return one.strip().casefold() == other.strip().casefold()
 
 
 async def plan_waits_for_org(user_id: str) -> bool:
-    """Whether *user_id* has a paid team plan that starts once they create
+    """Whether *user_id* has a team plan that starts once they create
     their organization."""
     setup = await OrgCustomerSetup.prisma().find_first(
         where={"claimedByUserId": user_id}
@@ -199,13 +245,17 @@ async def audit(
 
 
 # One claimed already comes first, whatever the account's address is now.
-_SETUP_OF_USER = """
+_SETUP_OF_USER = (
+    """
     SELECT s."id", s."claimedByUserId"
     FROM {schema_prefix}"OrgCustomerSetup" s
     WHERE s."claimedByUserId" = $1
-       OR (s."claimedByUserId" IS NULL AND s."email" = (
-            SELECT lower(u."email") FROM {schema_prefix}"User" u WHERE u."id" = $1
+       OR (s."claimedByUserId" IS NULL AND s."email" IN (
+            SELECT proven.email FROM ("""
+    + PROVEN_EMAILS
+    + """ AND account."id" = $1) proven
        ))
     ORDER BY s."claimedByUserId" NULLS LAST
     LIMIT 1
 """
+)

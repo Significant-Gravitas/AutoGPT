@@ -3,18 +3,19 @@ plan, seats and credits, saved under the buyer's email before or after they
 sign up."""
 
 from autogpt_libs.auth import User, requires_admin_user
-from fastapi import APIRouter, Security
+from fastapi import APIRouter, Query, Security
 
 from backend.api.features.orgs.customer_setup_admin import (
+    ChangedCustomerSetup,
     CustomerSetupResult,
     NewCustomerSetup,
-    PendingCustomerSetup,
+    PendingCustomerSetupPage,
     cancel_setup,
     change_setup,
     list_setups,
     set_up_customer,
 )
-from backend.data.org_customer_setup import CustomerSetupTerms
+from backend.util.models import MAX_PAGE
 
 router = APIRouter(
     prefix="/admin/org-customer-setups",
@@ -26,10 +27,14 @@ router = APIRouter(
 
 
 @router.get("", summary="List waiting customer setups")
-async def get_customer_setups() -> list[PendingCustomerSetup]:
+async def get_customer_setups(
+    page: int = Query(default=1, ge=1, le=MAX_PAGE),
+    page_size: int = Query(default=50, ge=1, le=200),
+) -> PendingCustomerSetupPage:
     """The setups not applied yet, newest first, with what each waits for.
+    No search by email, which would put it in the URL and so in access logs.
     Admin-only."""
-    return await list_setups()
+    return await list_setups(page, page_size)
 
 
 @router.post("", summary="Set up a customer")
@@ -39,14 +44,16 @@ async def post_customer_setup(
 ) -> CustomerSetupResult:
     """Give the buyer with this email organization access, a plan, seats and
     credits together. It applies at once to an account that has proved the
-    address, and otherwise waits for one. Admin-only."""
+    address, and otherwise waits for one. When the account created team
+    organizations without a plan and the request doesn't say it is for one of
+    them, nothing is saved and the answer is the choice to make. Admin-only."""
     return await set_up_customer(admin.user_id, request)
 
 
 @router.put("/{setup_id}", summary="Change a waiting customer setup")
 async def put_customer_setup(
     setup_id: str,
-    request: CustomerSetupTerms,
+    request: ChangedCustomerSetup,
     admin: User = Security(requires_admin_user),
 ) -> CustomerSetupResult:
     """Replace everything but the email of a setup that isn't applied yet.

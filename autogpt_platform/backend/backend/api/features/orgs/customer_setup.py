@@ -3,10 +3,10 @@ outside the creation of an organization: when they sign in, and at once when
 an admin saves one for someone who already has an account.
 
 The account gets organization access. Then the setup goes on the one team
-organization they own that has no plan, so a buyer who got stuck there is
-unstuck; or on a new one, when it names one; or it waits for them to create
-theirs. An organization with a plan is never touched, ended and canceled plans
-included.
+organization they created and still own that has no plan, so a buyer who got
+stuck there is unstuck; or on a new one, when it names another; or it waits for
+them to create theirs. An organization with a plan is never touched, ended and
+canceled plans included, nor is one that someone else created and handed over.
 """
 
 import logging
@@ -19,10 +19,12 @@ from pydantic import BaseModel
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.org_access import forget_org_access_best_effort
 from backend.data.org_customer_setup import (
+    AppliedSetup,
     apply_setup,
     claim_setup,
     has_ended,
     lock_setup,
+    same_name,
     setup_to_take,
 )
 from backend.data.org_migration import _resolve_unique_slug, _sanitize_slug
@@ -34,16 +36,26 @@ from backend.data.organization_access import (
 from backend.data.user import is_user_refused
 
 from .db import check_membership_count, write_team_org
+from .rollout import organizations_forced_off
 
 logger = logging.getLogger(__name__)
 
 _SLUG_ATTEMPTS = 3
 
 
-class AppliedSetup(BaseModel):
-    org_id: str
-    # False when it went on an organization they already owned.
-    created: bool
+class OwnedOrg(BaseModel):
+    """A live team organization an account owns."""
+
+    id: str
+    name: str
+    created_by_owner: bool
+    # A canceled or ended one counts, and so does a tier this version of the
+    # code doesn't know.
+    has_plan: bool
+
+    @property
+    def takes_a_setup(self) -> bool:
+        return self.created_by_owner and not self.has_plan
 
 
 async def apply_customer_setup_at_sign_in(user_id: str) -> None:
@@ -58,6 +70,8 @@ async def apply_customer_setup_at_sign_in(user_id: str) -> None:
 async def apply_customer_setup(user_id: str) -> AppliedSetup | None:
     """Do what can be done now with the setup waiting for *user_id*. None when
     none waits, or it still does."""
+    if organizations_forced_off():
+        return None
     waiting = await setup_to_take(user_id)
     if waiting is None or await is_user_refused(user_id):
         return None
@@ -94,27 +108,45 @@ async def _apply_once(user_id: str, slug: str) -> AppliedSetup | None:
         if setup is None or has_ended(setup):
             return None
         await claim_setup(tx, setup, user_id)
-        org_id = await _org_without_a_plan(tx, user_id)
-        created = org_id is None
-        if org_id is None:
-            if setup.organizationName is None:
-                return None
+        theirs = org_to_fill(
+            await owned_team_orgs(user_id, client=tx), setup.organizationName
+        )
+        if theirs is not None:
+            org_id = theirs.id
+        elif setup.organizationName is not None:
             await check_membership_count(tx, user_id)
             org = await write_team_org(tx, setup.organizationName, slug, user_id)
             org_id = org.id
-        await apply_setup(tx, setup, org_id, user_id)
+        else:
+            return None
+        created = theirs is None
+        await apply_setup(tx, setup, org_id, user_id, created=created)
         return AppliedSetup(org_id=org_id, created=created)
 
 
-async def _org_without_a_plan(tx: Prisma, user_id: str) -> str | None:
-    """The only live team organization *user_id* owns that never had a plan.
-    None when they own several, as nothing says which one is meant."""
-    rows = await query_raw_with_schema(_OWNED_WITHOUT_A_PLAN, user_id, client=tx)
-    return rows[0]["id"] if len(rows) == 1 else None
+async def owned_team_orgs(user_id: str, client: Prisma | None = None) -> list[OwnedOrg]:
+    """The live team organizations *user_id* owns, oldest first."""
+    return await query_raw_with_schema(
+        _OWNED_TEAM_ORGS, user_id, model=OwnedOrg, client=client
+    )
 
 
-_OWNED_WITHOUT_A_PLAN = """
-    SELECT o."id"
+def org_to_fill(orgs: list[OwnedOrg], name: str | None) -> OwnedOrg | None:
+    """Which of an account's *orgs* a setup goes on: the only one they created
+    that has no plan and, when the setup names one, is called that. None when
+    there is none, or several and nothing says which."""
+    fitting = [
+        org
+        for org in orgs
+        if org.takes_a_setup and (name is None or same_name(org.name, name))
+    ]
+    return fitting[0] if len(fitting) == 1 else None
+
+
+_OWNED_TEAM_ORGS = """
+    SELECT o."id", o."name",
+        o."bootstrapUserId" IS NOT DISTINCT FROM $1 AS created_by_owner,
+        plan."planTier" IS NOT NULL AS has_plan
     FROM {schema_prefix}"Organization" o
     JOIN {schema_prefix}"OrgMember" owner ON owner."orgId" = o."id"
     LEFT JOIN {schema_prefix}"OrganizationSubscription" plan
@@ -125,6 +157,5 @@ _OWNED_WITHOUT_A_PLAN = """
       AND o."isPersonal" = false
       AND o."archivedAt" IS NULL
       AND o."deletedAt" IS NULL
-      AND plan."planTier" IS NULL
-    LIMIT 2
+    ORDER BY owner."joinedAt", o."id"
 """

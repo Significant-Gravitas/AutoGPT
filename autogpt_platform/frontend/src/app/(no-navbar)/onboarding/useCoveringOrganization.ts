@@ -18,7 +18,7 @@ const NO_COVER = { coveringOrgID: null, teamPlanWaiting: false };
  * such a switch, and remounts the page, which reads it once more. `hasPayment`
  * is null until the payment setting is known.
  *
- * `teamPlanWaiting`: a team plan is paid for them and starts with the
+ * `teamPlanWaiting`: a team plan is ready for them and starts with the
  * organization they create, which comes before the wizard. It would otherwise
  * ask them to buy a plan of their own first.
  */

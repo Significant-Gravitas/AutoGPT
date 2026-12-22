@@ -56,22 +56,27 @@ after the buyer signs up, and they never hold an organization without its plan:
   (`team_plan_waiting` in `GET /api/orgs/default`).
 - **With a name,** the organization is made for them, ready the first time they
   sign in.
-- **An account that owns one team organization without a plan** gets everything
-  on that one, named or not. A plan already there, ended or canceled ones
-  included, is never touched: the form refuses and points to **Team plans**,
-  unless it names another organization. It also refuses an account that owns
-  several without a plan.
+- **An account that created one team organization without a plan** gets
+  everything on that one, when the form gives no name or that organization's.
+  With another name, or when they created several, nothing is saved until the
+  admin picks: one of theirs, or a new organization with the name given. A
+  setup that names an organization never goes on one called something else,
+  also when it is applied later.
+- **Any other organization they own is never touched:** one with a plan, ended
+  or canceled ones included, or one that someone else created and handed over.
+  The form refuses and points to **Team plans**, unless it names a new one.
 
 What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
 on the page with what it waits for. An admin can change or cancel it; canceling
-takes back the access it gave, so nobody can create an organization that has no
-plan. Applying or canceling deletes the row, so a setup applies once and no
+takes back the access it gave, unless an admin has turned organizations on for
+the account since, so nobody can create an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
 address is kept after it. The applying code locks the account, then the row
 (`backend/data/org_customer_setup.py`).
 
-- **Proof of the address.** A setup is applied only to an account that has
-  proved the address is its own, the rule for an invitation that makes someone
-  an admin: a verified auth identity, or a Google sign-in. An installation that
+- **Proof of the address.** A setup applies only to the address an account
+  signs in with and has proved is its own, the rule for an invitation that makes
+  someone an admin or a billing manager (`backend/data/proven_email.py`): a
+  verified auth identity, or a Google sign-in. An installation that
   doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
   password sign-up as "Email not verified" and gives it nothing. Someone there
   signs in with Google, or an admin cancels the setup and uses the steps below
@@ -80,8 +85,16 @@ address is kept after it. The applying code locks the account, then the row
   the account and its personal organization exist. A failure there is logged,
   leaves the setup whole and never fails the sign-in; the next sign-in tries
   again. Saving or changing a setup also tries at once.
-- **A last day that passed while it waited** gives nothing: the page says so,
-  and an admin changes it or cancels.
+- **A last day that passed while it waited** gives nothing, at sign-in and to an
+  organization they create or convert: the page says so, and an admin changes it
+  or cancels. It passes when the plan itself would stop counting, so
+  `ORG_PLAN_GRACE_DAYS` applies.
+- **A closed or banned account** gets nothing, and the page says so. Erasing a
+  closed account deletes a setup it claimed or whose address it proved.
+- **With organizations forced off** (`FORCE_FLAG_SHOW_ORG_SETTINGS=false`),
+  setups wait.
+- **Personal details.** The note and the payment reference are kept with the
+  plan, the credits and the audit log, so keep names and addresses out of them.
 
 ### By hand
 

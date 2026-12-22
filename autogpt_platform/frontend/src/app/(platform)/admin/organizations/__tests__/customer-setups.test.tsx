@@ -54,7 +54,18 @@ function waiting(setups: () => (typeof SETUP)[]) {
     http.get("*/api/admin/org-access", () =>
       HttpResponse.json({ grants: [], total: 0, page: 1, page_size: 25 }),
     ),
-    http.get(SETUPS, () => HttpResponse.json(setups())),
+    http.get(SETUPS, ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const page = Number(params.get("page"));
+      const size = Number(params.get("page_size"));
+      const all = setups();
+      return HttpResponse.json({
+        setups: all.slice((page - 1) * size, page * size),
+        total: all.length,
+        page,
+        page_size: size,
+      });
+    }),
   );
 }
 
@@ -76,7 +87,7 @@ function type(scope: ReturnType<typeof within>, label: string, value: string) {
 
 async function fillIn() {
   type(form(), "Customer email", ` ${EMAIL} `);
-  fireEvent.click(form().getByRole("combobox", { name: /tier/i }));
+  fireEvent.click(form().getByRole("combobox", { name: "Tier" }));
   fireEvent.click(await screen.findByRole("option", { name: "Business" }));
   type(form(), "Seats", "10");
 }
@@ -164,7 +175,7 @@ describe("Set up a customer", () => {
       expect(mockToast).toHaveBeenCalledWith({
         title: `Acme is ready for ${EMAIL}`,
         description:
-          "They already owned it without a plan, so the plan, seats and credits went there.",
+          "They had already created it without a plan, so the plan, seats and credits went there.",
         variant: "success",
       }),
     );
@@ -285,5 +296,134 @@ describe("Set up a customer", () => {
     const row = await screen.findByTestId("customer-setup");
     expect(within(row).getByText("Email not verified")).toBeDefined();
     expect(within(row).getByText(/sign in with Google/)).toBeDefined();
+  });
+
+  it("says when an account is closed, and when the credits were there already", async () => {
+    waiting(() => [{ ...SETUP, state: "account_unavailable" }]);
+    server.use(
+      http.post(SETUPS, () =>
+        HttpResponse.json({
+          organization: ORGANIZATION,
+          organization_created: false,
+          credits_skipped: true,
+          pending: null,
+        }),
+      ),
+    );
+    renderPage();
+    const row = await screen.findByTestId("customer-setup");
+    expect(within(row).getByText("Account closed or banned")).toBeDefined();
+    await fillIn();
+    fireEvent.click(submitButton());
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: expect.stringContaining("No credits were added"),
+        }),
+      ),
+    );
+  });
+
+  function askFirst(saved: Record<string, unknown>[]) {
+    return async ({ request }: { request: Request }) => {
+      const body: Record<string, unknown> = await request.json();
+      saved.push(body);
+      const isPlain =
+        body.organization_name === "Acme" || body.create_another === true;
+      return HttpResponse.json(
+        isPlain
+          ? { organization: ORGANIZATION, organization_created: false }
+          : {
+              organization: null,
+              pending: null,
+              choice: { without_plan: ["Acme"], named: "Acme Inc" },
+            },
+      );
+    };
+  }
+
+  it.each([
+    ["Use Acme", { organization_name: "Acme" }],
+    [
+      "Create Acme Inc",
+      { organization_name: "Acme Inc", create_another: true },
+    ],
+  ])(
+    "asks which organization is meant when they created another: %s",
+    async (button, sent) => {
+      const saved: Record<string, unknown>[] = [];
+      waiting(() => []);
+      server.use(http.post(SETUPS, askFirst(saved)));
+      renderPage();
+      await fillIn();
+      type(form(), "Organization name", "Acme Inc");
+      fireEvent.click(submitButton());
+
+      expect(
+        await screen.findByText(
+          "They already created Acme, which has no plan. Is this for that one, or for a new organization called Acme Inc? Nothing is saved yet.",
+        ),
+      ).toBeDefined();
+      expect(mockToast).not.toHaveBeenCalled();
+      fireEvent.click(form().getByRole("button", { name: button }));
+
+      await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+      expect(saved).toHaveLength(2);
+      expect(saved[1]).toMatchObject({ ...sent, email: EMAIL, seats: 10 });
+      expect(screen.queryByText(/Nothing is saved yet/)).toBeNull();
+      expect(form().getByLabelText("Customer email")).toHaveProperty(
+        "value",
+        "",
+      );
+    },
+  );
+
+  it("asks the same when a waiting setup is changed, and drops the question once the form changes", async () => {
+    const saved: Record<string, unknown>[] = [];
+    waiting(() => [{ ...SETUP, organization_name: "Acme Inc" }]);
+    server.use(http.put(`${SETUPS}/setup-1`, askFirst(saved)));
+    renderPage();
+    const row = await screen.findByTestId("customer-setup");
+    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
+    expect(
+      await dialog.findByRole("button", { name: "Use Acme" }),
+    ).toBeDefined();
+    type(dialog, "Seats", "12");
+    expect(dialog.queryByRole("button", { name: "Use Acme" })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Use Acme" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(saved[2]).toMatchObject({ organization_name: "Acme", seats: 12 });
+  });
+
+  it("pages the setups that are waiting, and leaves a page that emptied", async () => {
+    let many = Array.from({ length: 27 }, (_, index) => ({
+      ...SETUP,
+      id: `setup-${index}`,
+      email: `buyer-${index}@acme.test`,
+    }));
+    waiting(() => many);
+    renderPage();
+
+    expect(await screen.findByText("Page 1 of 2")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("buyer-26@acme.test")).toBeDefined();
+    server.use(
+      http.delete(`${SETUPS}/setup-26`, () => {
+        many = many.slice(0, 25);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const last = screen.getAllByTestId("customer-setup")[1];
+    fireEvent.click(within(last).getByRole("button", { name: "Cancel setup" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel setup" }));
+
+    expect(await screen.findByText("buyer-0@acme.test")).toBeDefined();
+    await waitFor(() => expect(screen.queryByText(/^Page /)).toBeNull());
   });
 });

@@ -4,11 +4,13 @@ import {
   useGetAdminListWaitingCustomerSetups,
   usePostAdminSetUpACustomer,
 } from "@/app/api/__generated__/endpoints/admin/admin";
+import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
+import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { getErrorMessage } from "../../helpers";
+import { getErrorMessage, PAGE_SIZE, pageCount } from "../../helpers";
 import {
   describeResult,
   EMPTY_FORM,
@@ -23,24 +25,41 @@ export function useCustomerSetups() {
   const [email, setEmail] = useState("");
   const [form, setForm] = useState(EMPTY_FORM);
   const [error, setError] = useState<string | null>(null);
-  const setupsQuery = useGetAdminListWaitingCustomerSetups({
-    query: { select: okData },
-  });
+  const [choice, setChoice] = useState<SetupChoice | null>(null);
+  const [page, setPage] = useState(1);
+  const setupsQuery = useGetAdminListWaitingCustomerSetups(
+    { page, page_size: PAGE_SIZE },
+    { query: { select: okData } },
+  );
+  const total = setupsQuery.data?.total ?? 0;
+  const pages = pageCount(total, PAGE_SIZE);
+  // The last setup of the last page was canceled or applied.
+  if (setupsQuery.data && page > pages) setPage(pages);
   const saveMutation = usePostAdminSetUpACustomer();
   const terms = toSetupTerms(form);
   const address = email.trim();
 
-  function update(patch: Partial<SetupForm>) {
-    setForm((current) => ({ ...current, ...patch }));
+  function changeEmail(value: string) {
+    setEmail(value);
+    setChoice(null);
   }
 
-  async function save() {
+  function update(patch: Partial<SetupForm>) {
+    setForm((current) => ({ ...current, ...patch }));
+    setChoice(null);
+  }
+
+  async function save(chosen: Partial<ChangedCustomerSetup> = {}) {
     if (!terms || !address) return;
     setError(null);
     try {
       const result = okData(
-        await saveMutation.mutateAsync({ data: { ...terms, email: address } }),
+        await saveMutation.mutateAsync({
+          data: { ...terms, ...chosen, email: address },
+        }),
       );
+      setChoice(result?.choice ?? null);
+      if (result?.choice) return;
       if (result) {
         toast({ ...describeResult(result, address), variant: "success" });
       }
@@ -56,14 +75,20 @@ export function useCustomerSetups() {
 
   return {
     email,
-    setEmail,
+    setEmail: changeEmail,
     form,
     update,
     error,
     canSave: terms !== null && !!address,
     isSaving: saveMutation.isPending,
-    save,
-    setups: setupsQuery.data ?? [],
+    save: () => save(),
+    choice,
+    saveFor: (name: string) => void save({ organization_name: name }),
+    saveAnother: () => void save({ create_another: true }),
+    setups: setupsQuery.data?.setups ?? [],
+    page,
+    pages,
+    setPage,
     isLoading: setupsQuery.isLoading,
     isError: setupsQuery.isError,
     retry: () => void setupsQuery.refetch(),

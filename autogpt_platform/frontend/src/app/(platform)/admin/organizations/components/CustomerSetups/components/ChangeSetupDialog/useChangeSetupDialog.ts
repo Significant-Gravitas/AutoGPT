@@ -1,7 +1,9 @@
 "use client";
 
 import { usePutAdminChangeAWaitingCustomerSetup } from "@/app/api/__generated__/endpoints/admin/admin";
+import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
+import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
@@ -21,6 +23,7 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState(() => getSetupForm(setup));
   const [error, setError] = useState<string | null>(null);
+  const [choice, setChoice] = useState<SetupChoice | null>(null);
   const changeMutation = usePutAdminChangeAWaitingCustomerSetup();
   const terms = toSetupTerms(form);
 
@@ -29,19 +32,26 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
     if (!open) return;
     setForm(getSetupForm(setup));
     setError(null);
+    setChoice(null);
   }
 
   function update(patch: Partial<SetupForm>) {
     setForm((current) => ({ ...current, ...patch }));
+    setChoice(null);
   }
 
-  async function save() {
+  async function save(chosen: Partial<ChangedCustomerSetup> = {}) {
     if (!terms) return;
     setError(null);
     try {
       const result = okData(
-        await changeMutation.mutateAsync({ setupId: setup.id, data: terms }),
+        await changeMutation.mutateAsync({
+          setupId: setup.id,
+          data: { ...terms, ...chosen },
+        }),
       );
+      setChoice(result?.choice ?? null);
+      if (result?.choice) return;
       if (result) {
         toast({ ...describeResult(result, setup.email), variant: "success" });
       }
@@ -62,6 +72,9 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
     error,
     canSave: terms !== null,
     isSaving: changeMutation.isPending,
-    save,
+    save: () => save(),
+    choice,
+    saveFor: (name: string) => void save({ organization_name: name }),
+    saveAnother: () => void save({ create_another: true }),
   };
 }

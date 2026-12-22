@@ -5,7 +5,9 @@ import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import type { FormEvent } from "react";
+import { PaginationControls } from "@/components/molecules/PaginationControls/PaginationControls";
 import { CustomerSetupFields } from "./components/CustomerSetupFields/CustomerSetupFields";
+import { OrganizationChoice } from "./components/OrganizationChoice";
 import { WaitingSetups } from "./components/WaitingSetups";
 import { useCustomerSetups } from "./useCustomerSetups";
 
@@ -42,6 +44,14 @@ export function CustomerSetups() {
             <AlertDescription>{customer.error}</AlertDescription>
           </Alert>
         ) : null}
+        {customer.choice ? (
+          <OrganizationChoice
+            choice={customer.choice}
+            isSaving={customer.isSaving}
+            onUse={customer.saveFor}
+            onCreate={customer.saveAnother}
+          />
+        ) : null}
         <Button
           type="submit"
           variant="primary"
@@ -63,6 +73,13 @@ export function CustomerSetups() {
           isError={customer.isError}
           onRetry={customer.retry}
         />
+        {customer.pages > 1 ? (
+          <PaginationControls
+            currentPage={customer.page}
+            totalPages={customer.pages}
+            onPageChange={customer.setPage}
+          />
+        ) : null}
       </div>
     </div>
   );

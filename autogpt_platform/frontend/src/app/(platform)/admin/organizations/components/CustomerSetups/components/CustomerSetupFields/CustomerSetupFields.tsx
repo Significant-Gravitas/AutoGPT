@@ -126,9 +126,9 @@ export function CustomerSetupFields({ idPrefix, form, onChange }: Props) {
           id={`${idPrefix}-note`}
           label="Internal note"
           size="small"
-          hint="Optional"
+          hint="Optional. No names or email addresses: it is kept with the plan"
           maxLength={NOTE_MAX_LENGTH}
-          placeholder="Annual plan, signed by Maya"
+          placeholder="Annual plan"
           value={form.note}
           onChange={(event) => onChange({ note: event.target.value })}
           wrapperClassName="!mb-0"
