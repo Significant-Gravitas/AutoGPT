@@ -1,0 +1,80 @@
+"""Which background record a poll of a reused child chat reads."""
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from backend.copilot.background_child_lookup import (
+    _task_for_poll,
+    background_child_result,
+)
+from backend.copilot.background_task import BackgroundTask
+
+
+def _task(
+    *,
+    task_id: str,
+    outcome: str | None,
+    result_sequence: int | None = None,
+    child_turn_id: str = "turn-1",
+) -> BackgroundTask:
+    return BackgroundTask.model_construct(
+        id=task_id,
+        user_id="alice",
+        parent_session_id="launch-chat",
+        child_session_id="child-1",
+        launch_turn_id="launch",
+        child_turn_id=child_turn_id,
+        context={},
+        outcome=outcome,
+        result_sequence=result_sequence,
+    )
+
+
+@pytest.mark.asyncio
+async def test_poll_prefers_the_in_flight_record():
+    inflight = _task(task_id="new", outcome=None, child_turn_id="turn-2")
+    done = _task(task_id="old", outcome="completed", result_sequence=4)
+    with patch(
+        "backend.copilot.background_child_lookup.db.query_raw_with_schema",
+        AsyncMock(return_value=[inflight, done]),
+    ):
+        chosen = await _task_for_poll("child-1", "alice")
+    assert chosen is inflight
+
+
+@pytest.mark.asyncio
+async def test_poll_hides_a_completed_record_after_a_later_user_turn():
+    done = _task(task_id="old", outcome="completed", result_sequence=4)
+    queries = AsyncMock(side_effect=[[done], [object()]])
+    with patch(
+        "backend.copilot.background_child_lookup.db.query_raw_with_schema",
+        queries,
+    ):
+        chosen = await _task_for_poll("child-1", "alice")
+    assert chosen is None
+
+
+@pytest.mark.asyncio
+async def test_poll_keeps_a_completed_record_when_no_later_turn_exists():
+    done = _task(task_id="old", outcome="completed", result_sequence=4)
+    queries = AsyncMock(side_effect=[[done], []])
+    with patch(
+        "backend.copilot.background_child_lookup.db.query_raw_with_schema",
+        queries,
+    ):
+        chosen = await _task_for_poll("child-1", "alice")
+    assert chosen is done
+
+
+@pytest.mark.asyncio
+async def test_in_flight_poll_reports_the_launching_parent():
+    inflight = _task(task_id="new", outcome=None)
+    with patch(
+        "backend.copilot.background_child_lookup._task_for_poll",
+        AsyncMock(return_value=inflight),
+    ):
+        recorded = await background_child_result("child-1", "alice")
+    assert recorded is not None
+    assert recorded.parent_session_id == "launch-chat"
+    assert recorded.outcome is None

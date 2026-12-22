@@ -1,6 +1,5 @@
 """Durable subtask handoffs; creation and wake enqueueing are transactional."""
 
-import json
 from datetime import datetime
 from typing import Any, Literal
 
@@ -9,6 +8,9 @@ from prisma.models import ChatMessage, ChatSession
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
+from backend.copilot.background_child_lookup import (
+    background_child_result as _background_child_result,
+)
 from backend.copilot.background_task import (
     BACKGROUND_TIMEOUT_MESSAGE,
     BackgroundChildResult,
@@ -44,6 +46,7 @@ class _TaskState(BaseModel):
     child_session_id: str
     parent_session_id: str
     followup_state: str
+    created_at: datetime
 
 
 async def get_session_background_state(
@@ -53,17 +56,20 @@ async def get_session_background_state(
     a child's recorded outcome, and whether a parent still has a continuation
     to come."""
     rows = await db.query_raw_with_schema(
-        """SELECT outcome, "childSessionId", "parentSessionId", "followupState"
+        """SELECT outcome, "childSessionId", "parentSessionId", "followupState",
+                  "createdAt"
         FROM {schema_prefix}"ChatBackgroundTask"
-        WHERE "userId"=$2 AND ("childSessionId"=$1 OR "parentSessionId"=$1)""",
+        WHERE "userId"=$2 AND ("childSessionId"=$1 OR "parentSessionId"=$1)
+        ORDER BY "createdAt" DESC""",
         session_id,
         user_id,
         model=_TaskState,
     )
+    child_rows = [row for row in rows if row.child_session_id == session_id]
+    inflight = next((row for row in child_rows if row.outcome is None), None)
+    latest = inflight or (child_rows[0] if child_rows else None)
     return BackgroundSessionState(
-        outcome=next(
-            (row.outcome for row in rows if row.child_session_id == session_id), None
-        ),
+        outcome=latest.outcome if latest else None,
         pending=any(
             row.parent_session_id == session_id
             and row.followup_state in ("waiting", "queued")
@@ -474,89 +480,7 @@ async def release_abandoned_background_turn(
 async def background_child_result(
     session_id: str, user_id: str
 ) -> BackgroundChildResult | None:
-    """A background child's recorded state. None for a chat that is not a
-    background child; an outcome of None while the child's turn has not been
-    recorded; otherwise the answer and tool calls of that turn, read up to the
-    row recorded when it ended, so a later turn in the chat is never mistaken
-    for it, and the window the turn's files were written in."""
-    tasks = await db.query_raw_with_schema(
-        """SELECT * FROM {schema_prefix}"ChatBackgroundTask"
-        WHERE "userId"=$1 AND "childSessionId"=$2""",
-        user_id,
-        session_id,
-        model=BackgroundTask,
-    )
-    task = tasks[0] if tasks else None
-    if task is None:
-        return None
-    if task.outcome is None:
-        return BackgroundChildResult()
-    if task.result_sequence is None:
-        # Ended without an answer row: the turn's window still bounds its
-        # files, from its launch to the next user row after it.
-        windows = await db.query_raw_with_schema(
-            """SELECT launch."createdAt" AS "writtenFrom", (
-                SELECT min(next."createdAt") FROM {schema_prefix}"ChatMessage" next
-                WHERE next."sessionId"=$1 AND next.role='user'
-                  AND next.sequence>launch.sequence
-              ) AS "writtenUntil"
-            FROM {schema_prefix}"ChatMessage" launch WHERE launch.id=$2""",
-            session_id,
-            task.child_turn_id,
-            model=_TurnWindow,
-        )
-        window = windows[0] if windows else None
-        return BackgroundChildResult(
-            outcome=task.outcome,
-            written_from=window.written_from if window else None,
-            written_until=window.written_until if window else None,
-        )
-    rows = await db.query_raw_with_schema(
-        """SELECT message.content, message."toolCalls",
-          launch."createdAt" AS "writtenFrom", (
-            SELECT min(next."createdAt") FROM {schema_prefix}"ChatMessage" next
-            WHERE next."sessionId"=$1 AND next.role='user' AND next.sequence>$3
-          ) AS "writtenUntil"
-        FROM {schema_prefix}"ChatMessage" message
-        JOIN {schema_prefix}"ChatMessage" launch ON launch.id=$2
-        WHERE message."sessionId"=$1 AND message.role='assistant'
-          AND message.sequence>launch.sequence AND message.sequence<=$3
-        ORDER BY message.sequence""",
-        session_id,
-        task.child_turn_id,
-        task.result_sequence,
-        model=_RecordedRow,
-    )
-    return BackgroundChildResult(
-        outcome=task.outcome,
-        response_text=(rows[-1].content or "") if rows else "",
-        tool_calls=[call for row in rows for call in _tool_calls_of(row.tool_calls)],
-        written_from=rows[0].written_from if rows else None,
-        written_until=rows[0].written_until if rows else None,
-    )
-
-
-class _TurnWindow(BaseModel):
-    """The recorded turn's window: from its launch row to the next user row
-    after its answer, if any."""
-
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
-    written_from: datetime
-    written_until: datetime | None = None
-
-
-class _RecordedRow(_TurnWindow):
-    """An assistant row of the recorded turn, with the turn's window."""
-
-    content: str | None = None
-    tool_calls: Any = None
-
-
-def _tool_calls_of(raw: Any) -> list[dict[str, Any]]:
-    """The tool calls a persisted assistant row carries, however the driver
-    returned the JSON column."""
-    calls = json.loads(raw) if isinstance(raw, str) else raw
-    return [call for call in (calls or []) if isinstance(call, dict)]
+    return await _background_child_result(session_id, user_id)
 
 
 async def cancel_queued_background_followup(user_id: str, session_id: str) -> bool:

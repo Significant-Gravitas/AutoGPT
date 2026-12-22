@@ -84,6 +84,8 @@ class BackgroundChildResult(BaseModel):
     # answer, if any. The files the sub wrote in it are the result's.
     written_from: datetime | None = None
     written_until: datetime | None = None
+    # The chat whose completion follow-up this record wakes.
+    parent_session_id: str | None = None
 
 
 class BackgroundSessionState(BaseModel):
@@ -113,10 +115,14 @@ def task_metadata(
             else None
         ),
         "cost_context": task.context.cost_context.model_dump(mode="json"),
-        "credential_pins": {
-            key: pin.model_dump(mode="json")
-            for key, pin in task.context.credential_pins.items()
-        },
+        "credential_pins": (
+            {}
+            if stage == "child" and task.context.child_scope is not None
+            else {
+                key: pin.model_dump(mode="json")
+                for key, pin in task.context.credential_pins.items()
+            }
+        ),
         "llm_auth_provider": task.context.llm_auth_provider,
         "llm_credential_id": task.context.llm_credential_id,
         "impersonated": task.context.impersonated,

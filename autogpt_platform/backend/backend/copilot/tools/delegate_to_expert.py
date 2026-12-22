@@ -102,18 +102,12 @@ class DelegateToExpertTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Hand a task to a DIFFERENT expert on the user's team when it "
-            "needs their skills, workflows, or integrations rather than "
-            "yours. The teammate answers in their own voice, memory, and "
-            "budget. Use run_sub_session instead for isolating your own "
-            f"work. Waits up to wait_for_result sec (max "
-            f"{MAX_SUB_SESSION_WAIT_SECONDS}); if not done, returns "
-            "status=running + sub_session_id, and you are not woken when it "
-            "finishes: poll via tool:get_sub_session_result "
-            "(wait_if_running). For work that may take a while, pass "
-            "background=true: it returns at once and you are woken in this "
-            "chat when the teammate finishes, so you can end your turn and "
-            "need not poll."
+            "Hand a task to a DIFFERENT expert on the user's team. "
+            "The teammate answers in their own voice, memory, and budget. "
+            "Use run_sub_session to isolate your own work. "
+            f"Waits up to wait_for_result sec (max {MAX_SUB_SESSION_WAIT_SECONDS}); "
+            "if not done, returns status=running + sub_session_id. "
+            "background=true only if the user asked; then this chat is woken."
         )
 
     @property
@@ -167,9 +161,7 @@ class DelegateToExpertTool(BaseTool):
                 "background": {
                     "type": "boolean",
                     "description": (
-                        "Return at once and be woken in this chat when the "
-                        "teammate finishes. No polling is needed; wait_for_result "
-                        "is ignored."
+                        "Only if the user asks. Returns now; woken when done."
                     ),
                     "default": False,
                     "title": "Run in background",
@@ -363,7 +355,7 @@ async def start_background_delegation(
         if isinstance(resolved, ErrorResponse):
             return resolved
         resumed = resolved
-    caller = await _caller_name(user_id, session.expert_id)
+    caller = await _caller_name(user_id, session.expert_id, session)
 
     async def open_thread() -> ChatSession:
         thread_id = resumed or await open_delegation_thread(user_id, session, target)
@@ -384,6 +376,14 @@ async def start_background_delegation(
         )
     except TreeRefusal as refused:
         return _error(refused.message, session)
+    except ValueError as error:
+        if "already has work in progress" in str(error):
+            return _error(
+                f"{target.name}'s thread already has work in progress. "
+                "Wait for it to finish, or start a fresh thread.",
+                session,
+            )
+        raise
     return apply_delegated_expert(
         SubSessionStatusResponse(
             session_id=session.session_id,

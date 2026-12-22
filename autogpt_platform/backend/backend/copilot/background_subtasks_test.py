@@ -233,31 +233,7 @@ def test_a_child_without_its_own_scope_stays_in_the_parents():
 
 
 @pytest.mark.asyncio
-async def test_a_delegated_child_inherits_no_credential_pins():
-    from backend.copilot import background_subtasks
-
-    with (
-        patch.object(
-            background_subtasks,
-            "selected_credentials",
-            AsyncMock(return_value={"github": "parent-cred"}),
-        ),
-        patch.object(
-            background_subtasks,
-            "turn_credential_pins",
-            return_value={},
-        ),
-    ):
-        assert (
-            await background_subtasks._inherited_credential_pins(
-                "parent", delegated=True
-            )
-            == {}
-        )
-
-
-@pytest.mark.asyncio
-async def test_a_parent_scope_subtask_inherits_selections_and_turn_pins():
+async def test_parent_pins_stay_on_the_task_context():
     from backend.copilot import background_subtasks
 
     turn_pin = background_subtasks.CredentialPin(id="turn-cred")
@@ -273,8 +249,40 @@ async def test_a_parent_scope_subtask_inherits_selections_and_turn_pins():
             return_value={"slack": turn_pin},
         ),
     ):
-        pins = await background_subtasks._inherited_credential_pins(
-            "parent", delegated=False
-        )
+        pins = await background_subtasks._inherited_credential_pins("parent")
     assert pins["github"].id == "parent-cred"
     assert pins["slack"] == turn_pin
+
+
+def test_delegated_child_metadata_omits_pins_followup_keeps_them():
+    from backend.copilot.background_task import (
+        BackgroundChildScope,
+        BackgroundContext,
+        BackgroundTask,
+        task_metadata,
+    )
+    from backend.copilot.credential_selection import CredentialPin
+    from backend.copilot.tree import TurnEnvelope
+    from backend.copilot.trial_cost_context import TrialCostContext
+
+    envelope = TurnEnvelope(tree_id="tree")
+    task = BackgroundTask(
+        id="task-1",
+        user_id="u",
+        parent_session_id="parent",
+        child_session_id="child",
+        launch_turn_id="launch",
+        child_turn_id="child-turn",
+        context=BackgroundContext(
+            envelope=envelope,
+            child_envelope=envelope,
+            cost_context=TrialCostContext(user_id="u", trial_id=None),
+            llm_auth_provider="platform",
+            credential_pins={"github": CredentialPin(id="account-a")},
+            child_scope=BackgroundChildScope(expert_id="teammate"),
+        ),
+    )
+    child = task_metadata(task, "child", envelope)
+    followup = task_metadata(task, "followup", envelope)
+    assert child["credential_pins"] == {}
+    assert followup["credential_pins"]["github"]["id"] == "account-a"

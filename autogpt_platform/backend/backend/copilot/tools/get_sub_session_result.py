@@ -60,6 +60,7 @@ from .run_sub_session import (
     apply_delegated_expert,
     list_sub_workspace_files,
     response_from_outcome,
+    running_wake_guidance,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,10 +91,9 @@ class GetSubSessionResultTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Poll / wait / cancel a child session from run_sub_session. "
-            f"Waits up to wait_if_running sec (max {MAX_SUB_SESSION_WAIT_SECONDS}); "
-            "cancel=true aborts; include_progress=true returns recent messages "
-            "from the still-running sub. Works across turns."
+            "Poll, wait, or cancel a child from run_sub_session. "
+            f"Waits up to wait_if_running sec (max {MAX_SUB_SESSION_WAIT_SECONDS}). "
+            "cancel=true aborts. include_progress=true shows recent messages."
         )
 
     @property
@@ -104,17 +104,14 @@ class GetSubSessionResultTool(BaseTool):
                 "sub_session_id": {
                     "type": "string",
                     "description": (
-                        "The sub's session_id returned by run_sub_session "
-                        "(also accepted: sub_autopilot_session_id — same value)."
+                        "The sub's session_id returned by run_sub_session."
                     ),
                 },
                 "wait_if_running": {
                     "type": "integer",
                     "description": (
                         f"Seconds to wait. 0 = just check. Clamped to "
-                        f"{MAX_SUB_SESSION_WAIT_SECONDS}. "
-                        "(wait_for_result, the name run_sub_session and "
-                        "delegate_to_expert use, is accepted too.)"
+                        f"{MAX_SUB_SESSION_WAIT_SECONDS}."
                     ),
                     "default": 60,
                 },
@@ -301,12 +298,17 @@ class GetSubSessionResultTool(BaseTool):
                 sub.organization_id,
                 sub.team_id,
             )
+            wakes_chat = (
+                recorded is not None
+                and recorded.parent_session_id == session.session_id
+            )
             return apply_delegated_expert(
                 SubSessionStatusResponse(
                     message=(
                         f"{actor} still running after {elapsed:.0f}s."
                         f"{f' Watch live at {link}.' if link else ''} "
-                        "Call again to keep waiting, or cancel=true to abort."
+                        "Call again to keep waiting, or cancel=true to abort. "
+                        + running_wake_guidance(wakes_chat)
                     ),
                     session_id=session.session_id,
                     status="running",
@@ -343,7 +345,10 @@ class GetSubSessionResultTool(BaseTool):
                 organization_id=sub.organization_id,
                 team_id=sub.team_id,
                 actor=actor,
-                wakes_chat=recorded is not None,
+                wakes_chat=(
+                    recorded is not None
+                    and recorded.parent_session_id == session.session_id
+                ),
             ),
             delegate,
         )
