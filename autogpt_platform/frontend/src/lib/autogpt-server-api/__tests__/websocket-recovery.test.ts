@@ -230,7 +230,8 @@ describe("WebSocket recovery and logout", () => {
   it("calls reconnect handlers once the server has handled the resubscriptions", async () => {
     const reconnected = vi.fn();
     api.onWebSocketConnect(
-      () => void api.subscribeToGraphExecutions("graph-1" as GraphID),
+      () =>
+        void api.subscribeToGraphExecutions("graph-1" as GraphID, null, null),
     );
     api.onWebSocketReconnect(reconnected);
     const first = await socketAt();
@@ -262,7 +263,8 @@ describe("WebSocket recovery and logout", () => {
   it("sends the ordering ping after what a view subscribes during the spread", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5);
     api.onWebSocketConnect(
-      () => void api.subscribeToGraphExecutions("graph-1" as GraphID),
+      () =>
+        void api.subscribeToGraphExecutions("graph-1" as GraphID, null, null),
     );
     const first = await socketAt();
     first.open();
@@ -273,7 +275,7 @@ describe("WebSocket recovery and logout", () => {
     second.open();
     second.pong();
     await vi.advanceTimersByTimeAsync(500);
-    void api.subscribeToGraphExecutions("graph-2" as GraphID);
+    void api.subscribeToGraphExecutions("graph-2" as GraphID, null, null);
     await vi.advanceTimersByTimeAsync(500);
 
     expect(
@@ -300,7 +302,7 @@ describe("WebSocket recovery and logout", () => {
     second.open();
     second.pong();
     await vi.advanceTimersByTimeAsync(0);
-    void api.subscribeToGraphExecutions("graph-2" as GraphID);
+    void api.subscribeToGraphExecutions("graph-2" as GraphID, null, null);
 
     // That pong can't cover graph-2, sent after its ping.
     second.pong();

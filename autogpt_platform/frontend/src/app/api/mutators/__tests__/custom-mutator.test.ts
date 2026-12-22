@@ -55,6 +55,8 @@ import {
 import { getSystemHeaders } from "@/lib/impersonation";
 import { environment } from "@/services/environment";
 import { IMPERSONATION_HEADER_NAME } from "@/lib/constants";
+import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import * as Sentry from "@sentry/nextjs";
 import { getPostHogSessionHeader } from "@/services/analytics/posthog-request-context";
 
@@ -462,6 +464,85 @@ describe("customMutator — response dates", () => {
   });
 });
 
+describe("customMutator — team scoping headers", () => {
+  function sentHeaders() {
+    return vi.mocked(fetch).mock.calls[0][1]?.headers as Record<string, string>;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsClientSide.mockReturnValue(true);
+    mockGetSystemHeaders.mockReturnValue({});
+    mockGetTraceData.mockReturnValue({});
+    // Simulate a nav context where a team is active (e.g. viewing a team).
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      activeTeamID: "nav-team",
+      orgs: [],
+      teams: [],
+      isLoaded: true,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({})),
+    );
+  });
+
+  it("stamps the active-team context header when no per-request team is given", async () => {
+    await customMutator("/test", { method: "POST" });
+    expect(sentHeaders()[ORG_HEADER_NAME]).toBe("org-1");
+    expect(sentHeaders()[TEAM_HEADER_NAME]).toBe("nav-team");
+  });
+
+  it("pins an explicit per-request team over the active-team context", async () => {
+    await customMutator("/test", {
+      method: "POST",
+      headers: { [TEAM_HEADER_NAME]: "chosen-team" },
+    });
+    expect(sentHeaders()[TEAM_HEADER_NAME]).toBe("chosen-team");
+  });
+
+  it("pins an explicit persisted org and team over navigation context", async () => {
+    await customMutator("/test", {
+      method: "POST",
+      headers: {
+        [ORG_HEADER_NAME]: "persisted-org",
+        [TEAM_HEADER_NAME]: "persisted-team",
+      },
+    });
+    expect(sentHeaders()[ORG_HEADER_NAME]).toBe("persisted-org");
+    expect(sentHeaders()[TEAM_HEADER_NAME]).toBe("persisted-team");
+  });
+
+  it("drops active org and team for personal-scope sentinels", async () => {
+    await customMutator("/test", {
+      method: "POST",
+      headers: { [ORG_HEADER_NAME]: "", [TEAM_HEADER_NAME]: "" },
+    });
+    expect(ORG_HEADER_NAME in sentHeaders()).toBe(false);
+    expect(TEAM_HEADER_NAME in sentHeaders()).toBe(false);
+  });
+
+  it("drops the active-team header for the org-home sentinel (empty X-Team-Id)", async () => {
+    await customMutator("/test", {
+      method: "POST",
+      headers: { [TEAM_HEADER_NAME]: "" },
+    });
+    // Org context is preserved, but the team header is suppressed → org-home.
+    expect(sentHeaders()[ORG_HEADER_NAME]).toBe("org-1");
+    expect(TEAM_HEADER_NAME in sentHeaders()).toBe(false);
+  });
+
+  it("never forwards the empty org-home sentinel to the backend on the server path", async () => {
+    mockIsClientSide.mockReturnValue(false);
+    await customMutator("/test", {
+      method: "POST",
+      headers: { [TEAM_HEADER_NAME]: "" },
+    });
+    expect(TEAM_HEADER_NAME in sentHeaders()).toBe(false);
+  });
+});
+
 describe("customMutator — banned account", () => {
   let replace: ReturnType<typeof vi.spyOn>;
 
@@ -546,6 +627,89 @@ describe("customMutator — banned account", () => {
       customMutator("/api/foo", { method: "GET" }),
     ).rejects.toBeDefined();
     expect(replace).not.toHaveBeenCalled();
+  });
+});
+
+describe("customMutator — an organization the caller can no longer act in", () => {
+  const NOT_A_MEMBER = "User is not an active member of this organization";
+  const PERSONAL = {
+    id: "org-personal",
+    name: "Personal",
+    slug: "personal",
+    avatarUrl: null,
+    isPersonal: true,
+    memberCount: 1,
+  };
+  const TEAM_A = {
+    ...PERSONAL,
+    id: "org-a",
+    name: "A",
+    slug: "a",
+    isPersonal: false,
+    memberCount: 3,
+  };
+  const TEAM_B = { ...TEAM_A, id: "org-b", name: "B", slug: "b" };
+  let answer: (response: Response) => void = () => {};
+  const fetchMock = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      }),
+  );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsClientSide.mockReturnValue(true);
+    mockGetSystemHeaders.mockReturnValue({});
+    mockGetTraceData.mockReturnValue({});
+    useOrgTeamStore.setState({
+      activeOrgID: TEAM_A.id,
+      activeTeamID: null,
+      orgs: [PERSONAL, TEAM_A, TEAM_B],
+      teams: [],
+      isLoaded: true,
+      personalOrgID: PERSONAL.id,
+      awaitingPersonalOrg: false,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useOrgTeamStore.setState({
+      activeOrgID: null,
+      activeTeamID: null,
+      orgs: [],
+      teams: [],
+      personalOrgID: null,
+      awaitingPersonalOrg: false,
+    });
+    window.localStorage.clear();
+  });
+
+  async function refuse(request: Promise<unknown>) {
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    answer(jsonResponse({ detail: NOT_A_MEMBER }, { status: 403 }));
+    await expect(request).rejects.toThrow(NOT_A_MEMBER);
+  }
+
+  it("opens the caller's own personal organization when the open one is refused", async () => {
+    await refuse(customMutator("/api/foo", { method: "GET" }));
+
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
+  });
+
+  it("reports the refusal against the organization the request named, so one opened while it was out stays open", async () => {
+    const request = customMutator("/api/foo", { method: "GET" });
+    useOrgTeamStore.getState().setActiveOrg(TEAM_B.id);
+
+    await refuse(request);
+
+    expect(
+      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1]
+        .headers as Record<string, string>,
+    ).toMatchObject({ [ORG_HEADER_NAME]: TEAM_A.id });
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_B.id);
   });
 });
 

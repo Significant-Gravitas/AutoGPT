@@ -40,9 +40,13 @@ from urllib.parse import quote
 
 from backend.copilot.context import get_workspace_manager
 from backend.copilot.model import ChatSession
+from backend.data.db_accessors import workspace_db
 from backend.data.workspace_internal import WORKING_FILE_METADATA
+from backend.data.workspace_scope import WorkspaceScope
+from backend.util.background import spawn_background_task
 from backend.util.egress_proxy import egress_proxy_url
 from backend.util.request import parse_url, validate_url_host
+from backend.util.workspace import WorkspaceManager
 
 from .base import BaseTool
 from .models import (
@@ -278,7 +282,10 @@ def _fire_and_forget_save(
             "[browser] Skipping state save for session %s: closing", session_name
         )
         return
-    task = asyncio.create_task(_save_browser_state(session_name, user_id, session))
+    task = spawn_background_task(
+        _save_browser_state(session_name, user_id, session),
+        name=f"agent-browser-save:{session_name}",
+    )
     saves = _pending_saves.setdefault(session_name, set())
     saves.add(task)
     task.add_done_callback(saves.discard)
@@ -546,12 +553,21 @@ async def close_browser_daemon(session_name: str) -> bool:
     return True
 
 
-async def close_browser_session(session_name: str, user_id: str | None = None) -> None:
+async def close_browser_session(
+    session_name: str,
+    user_id: str | None = None,
+    *,
+    deleted_session_scope: tuple[str | None, str | None] | None = None,
+) -> None:
     """Clean up a deleted session's stored browser state, and close its
     browser if this process runs one.
 
     Deletes ``._browser_state.json`` from workspace storage so cookies and
     other credentials do not linger after the session is deleted.
+
+    ``deleted_session_scope`` is trusted attribution from a successful session
+    deletion. Its file grant survives that row disappearing, without granting
+    access outside the deleted session folder or its original organization.
 
     The daemon is closed only for a session in ``_touched_sessions``. For any
     other session, ``close`` would start a daemon and launch Chromium just to
@@ -566,8 +582,21 @@ async def close_browser_session(session_name: str, user_id: str | None = None) -
     # Delete persisted browser state (cookies, localStorage) from workspace.
     if user_id:
         try:
-            manager = await get_workspace_manager(user_id, session_name)
-            file_info = await manager.get_file_info_by_path(_STATE_FILENAME)
+            if deleted_session_scope is None:
+                manager = await get_workspace_manager(user_id, session_name)
+                state_path = _STATE_FILENAME
+            else:
+                workspace = await workspace_db().get_or_create_workspace(user_id)
+                organization_id, team_id = deleted_session_scope
+                manager = WorkspaceManager(
+                    user_id,
+                    workspace.id,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    scope=WorkspaceScope(session_ids=[session_name]),
+                )
+                state_path = f"/sessions/{session_name}/{_STATE_FILENAME}"
+            file_info = await manager.get_file_info_by_path(state_path)
             if file_info is not None:
                 await manager.delete_file(file_info.id)
         except Exception:

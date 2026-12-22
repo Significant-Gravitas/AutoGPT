@@ -5,6 +5,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from backend.util.exceptions import NotFoundError, PlatformLinkUnconfirmedError
+
 from .bot_backend import BotStreamError
 from .prompt import PendingMessage
 from .turn_stream import TurnStreamer
@@ -46,6 +48,43 @@ class TestFailureReply:
         assert "a step was too large to complete" in reply
         assert "Break your request into smaller parts" in reply
         assert re.search(r"\(ref [0-9a-f]{8}\)$", reply)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exc, tracked, told",
+        [
+            (
+                PlatformLinkUnconfirmedError("no answer"),
+                "link_check_unanswered",
+                "the account link couldn't be checked",
+            ),
+            (
+                NotFoundError("session gone"),
+                "chat_turn_rejected",
+                "the conversation couldn't be started",
+            ),
+        ],
+    )
+    async def test_an_unanswered_link_check_is_tracked_as_one(self, exc, tracked, told):
+        """The service's link check that got no answer is tracked as the
+        bot's own is; a turn the service refused is still tracked as one."""
+        adapter = _adapter()
+        api = _failing_api(exc)
+        with _patch_redis():
+            await TurnStreamer(api).stream_batch(
+                [PendingMessage(username="Bently", user_id="user-1", text="hi")],
+                _ctx(),
+                adapter,
+                "42",
+            )
+
+        tracked_kinds = [
+            sent.kwargs["error_kind"]
+            for sent in api.track_event.call_args_list
+            if sent.kwargs.get("event_type") == "stream_error"
+        ]
+        assert tracked_kinds == [tracked]
+        assert told in adapter.send_message.await_args.args[1]
 
     @pytest.mark.asyncio
     async def test_raw_exception_text_never_reaches_chat(self):

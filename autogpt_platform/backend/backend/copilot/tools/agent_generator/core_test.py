@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,9 +10,10 @@ from backend.copilot.tools.agent_generator.core import (
     MAX_LIBRARY_AGENT_IDS,
     get_agent_as_json,
     get_library_agents_by_ids,
+    save_agent_to_library,
 )
 from backend.copilot.tools.agent_generator.validator import AgentValidator
-from backend.data.graph import GraphModel, NodeModel
+from backend.data.graph import GraphModel, NodeModel, reads_as_owner
 
 
 def _graph_owned_by(owner_id: str) -> GraphModel:
@@ -37,6 +39,8 @@ def _graph_owned_by(owner_id: str) -> GraphModel:
 async def _agent_json_for(user_id: str, graph: GraphModel) -> dict | None:
     db = MagicMock()
     db.get_graph = AsyncMock(return_value=graph)
+    # A person's graph: who reads it whole needs no database.
+    db.reads_as_owner = reads_as_owner
     with patch("backend.copilot.tools.agent_generator.core.graph_db", return_value=db):
         return await get_agent_as_json("graph-1", user_id)
 
@@ -95,6 +99,37 @@ async def test_the_owner_gets_their_workflow_as_saved():
     assert trigger["input_default"]["secret_token"] == "owner-token"
 
 
+@pytest.mark.parametrize(
+    "is_update", [False, True], ids=["new workflow", "new version"]
+)
+async def test_each_save_is_keyed_by_an_id_of_its_own(is_update: bool):
+    """A new workflow is sent with its id, and a new version with its save's
+    key, each minted for the save: a resend after a lost answer finds what
+    that save made. Two saves never share one."""
+    library = MagicMock()
+    library.create_graph_in_library = AsyncMock(return_value=("graph", "entry"))
+    library.update_graph_in_library = AsyncMock(return_value=("graph", "entry"))
+    agent_json = {"id": str(uuid.uuid4()), "name": "Saved", "nodes": [], "links": []}
+
+    with patch(
+        "backend.copilot.tools.agent_generator.core.library_db", return_value=library
+    ):
+        for _ in range(2):
+            await save_agent_to_library(agent_json, "user-1", is_update=is_update)
+
+    sent = (
+        library.update_graph_in_library
+        if is_update
+        else library.create_graph_in_library
+    )
+    keys = [
+        call.kwargs["save_key" if is_update else "new_graph_id"]
+        for call in sent.await_args_list
+    ]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
+
+
 @pytest.mark.asyncio
 async def test_an_agent_listed_twice_is_fetched_once():
     db = MagicMock()
@@ -115,7 +150,13 @@ async def test_an_agent_listed_twice_is_fetched_once():
             "user-1", ["graph-1", "graph-1", "graph-1"]
         )
 
-    db.get_library_agent_by_graph_id.assert_awaited_once_with("user-1", "graph-1")
+    db.get_library_agent_by_graph_id.assert_awaited_once_with(
+        "user-1",
+        "graph-1",
+        organization_id=None,
+        team_id_restriction=None,
+        exact_scope=True,
+    )
     assert [agent["graph_id"] for agent in agents] == ["graph-1"]
 
 

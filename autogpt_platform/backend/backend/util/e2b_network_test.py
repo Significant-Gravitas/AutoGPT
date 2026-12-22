@@ -191,6 +191,7 @@ class TestPinned:
         assert record == {
             "owner": "expert:exp-1",
             "user_id": "user-1",
+            "organization_id": None,
             "swaps": True,
             "providers": None,
             "sandbox_id": "sb-1",
