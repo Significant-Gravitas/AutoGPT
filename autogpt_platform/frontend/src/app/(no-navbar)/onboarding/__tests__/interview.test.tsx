@@ -694,6 +694,18 @@ describe("onboarding interview", () => {
     expect(await screen.findByText(SUMMARY)).toBeDefined();
   });
 
+  it("offers Meet your experts instead where organizations are on", async () => {
+    flags[FrontendFlag.SHOW_ORG_SETTINGS] = true;
+    returnsClosed("handed_off");
+
+    render(<OnboardingPage />);
+
+    expect(
+      await screen.findByRole("button", { name: "Meet your experts" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
+  });
+
   it("hides I'm done while Otto replies and offers it again once the turn ends with no close", async () => {
     serverInterview.messages = [KICKOFF_ROW, GREETING_ROW, ANSWER_ROW];
     startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });

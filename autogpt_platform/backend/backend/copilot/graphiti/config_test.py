@@ -3,6 +3,7 @@ import pytest
 from backend.copilot.config import ChatConfig
 
 from .config import GraphitiConfig
+from .models import DEFAULT_LLM_MODEL
 
 _ENV_VARS_TO_CLEAR = (
     "GRAPHITI_FALKORDB_HOST",
@@ -27,6 +28,9 @@ _ENV_VARS_TO_CLEAR = (
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in _ENV_VARS_TO_CLEAR:
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GRAPHITI_LLM_MODEL", DEFAULT_LLM_MODEL)
+    monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", DEFAULT_LLM_MODEL)
+    monkeypatch.setenv("GRAPHITI_EMBEDDER_MODEL", "text-embedding-3-small")
 
 
 def _patch_chat_cfg(monkeypatch: pytest.MonkeyPatch, cfg: ChatConfig) -> None:

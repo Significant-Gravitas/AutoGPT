@@ -306,7 +306,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
     pyro_client_comm_retry: int = Field(
         default=100,
-        description="The default number of retries for Pyro client connections.",
+        description="How many times creating a service client is tried. A "
+        "call's retries are bounded by its deadline "
+        "(rpc_call_deadline_seconds), not by this.",
+    )
+    rpc_call_deadline_seconds: int = Field(
+        default=300,
+        ge=1,
+        description="How long a retrying service client sends a call again, "
+        "in all, from its first attempt. A stack without some service sets it "
+        "short, so a call to that service fails fast.",
     )
     pyro_client_max_wait: float = Field(
         default=30.0,
@@ -352,6 +361,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Whether the platform is paid for: an account without a plan "
         "is paywalled and the billing pages offer plans. Off for self-hosted "
         "installs; the hosted platform sets it.",
+    )
+    org_plan_grace_days: int = Field(
+        default=0,
+        ge=0,
+        le=365,
+        description="Days a team organization keeps full access after its "
+        "plan's end date, under a banner saying until when. 0 makes it "
+        "read-only at the end date.",
     )
     mobile_min_app_version: str = Field(
         default="",
@@ -856,6 +873,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
     )
 
+    quickbooks_use_sandbox: bool = Field(
+        default=False,
+        description="Connect QuickBooks Online sandbox companies, which an Intuit "
+        "app's development keys reach, instead of real ones.",
+    )
+
     claude_code_key_in_sandbox: bool = Field(
         default=False,
         description="Give the Claude Code block's E2B sandbox the user's Anthropic "
@@ -1002,6 +1025,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Legacy single GCS bucket for public media and private user "
         "data. Split deployments should configure public_site_media_bucket and "
         "private_user_data_bucket.",
+    )
+
+    media_storage_dir: str = Field(
+        default="",
+        description="Local media directory used when GCS is not configured",
     )
 
     public_site_media_bucket: str = Field(
@@ -1492,6 +1520,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description=(
             "Hours between periodic Stripe subscription-tier reconciliation "
             "sweeps (1-168 hours)"
+        ),
+    )
+
+    stripe_top_up_reconcile_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        description=(
+            "Minutes between runs of the job that finishes paid top-ups whose "
+            "credits were never activated (1-1440 minutes)"
         ),
     )
 
@@ -2157,6 +2195,13 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
 
     todoist_client_id: str = Field(default="", description="Todoist client ID")
     todoist_client_secret: str = Field(default="", description="Todoist client secret")
+
+    quickbooks_client_id: str = Field(
+        default="", description="Intuit app client ID for QuickBooks Online"
+    )
+    quickbooks_client_secret: str = Field(
+        default="", description="Intuit app client secret for QuickBooks Online"
+    )
 
     stripe_api_key: str = Field(default="", description="Stripe API Key")
     stripe_webhook_secret: str = Field(default="", description="Stripe Webhook Secret")

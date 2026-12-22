@@ -98,15 +98,29 @@ async def seed_creator(tag: str, avatar_url: str | None) -> str:
 
 
 async def seed_listing(
-    graph_id: str, owner: str, statuses: list[prisma.enums.SubmissionStatus]
+    graph_id: str,
+    owner: str,
+    statuses: list[prisma.enums.SubmissionStatus],
+    *,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> list[str]:
-    """Seed a listing and activate its first version if it is approved."""
-    await create_graph(Graph(id=graph_id, name=graph_id, description="test"), owner)
+    """Seed a listing and activate its first version if it is approved. The
+    listing goes where its graph is saved: without an org, the owner's
+    personal org and its default team."""
+    graph = await create_graph(
+        Graph(id=graph_id, name=graph_id, description="test"),
+        owner,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    organization_id, team_id = graph.organization_id, graph.team_id
     listing = await prisma.models.StoreListing.prisma().create(
         data={
             "slug": graph_id,
             "agentGraphId": graph_id,
             "owningUserId": owner,
+            "owningOrgId": organization_id,
             "hasApprovedVersion": APPROVED in statuses,
         }
     )
@@ -118,6 +132,8 @@ async def seed_listing(
                 "version": number,
                 "agentGraphId": graph_id,
                 "agentGraphVersion": 1,
+                "organizationId": organization_id,
+                "teamId": team_id,
                 "name": graph_id,
                 "subHeading": "",
                 "description": "",

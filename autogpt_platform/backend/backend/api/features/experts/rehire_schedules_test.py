@@ -38,6 +38,9 @@ class _Hire(BaseModel):
     owner_id: str
     template_id: str
     expert_id: str
+    # The workspace the expert was hired into, where its chats and schedules are.
+    organization_id: str | None
+    team_id: str | None
     graph_id: str
     graph_version: int
 
@@ -75,6 +78,8 @@ async def hire(server: SpinTestServer) -> AsyncIterator[_Hire]:
             owner_id=owner.id,
             template_id=template.id,
             expert_id=hired.expert.id,
+            organization_id=hired.expert.organization_id,
+            team_id=hired.expert.team_id,
             graph_id=graph.id,
             graph_version=graph.version,
         )
@@ -147,7 +152,12 @@ async def test_rehire_resumes_what_letting_go_paused_and_not_what_the_user_did(
     paused = await _schedule(hire, "Paused before letting go")
     toggled = await PauseScheduleTool()._execute(
         user_id=hire.owner_id,
-        session=make_session(hire.owner_id, expert_id=hire.expert_id),
+        session=make_session(
+            hire.owner_id,
+            expert_id=hire.expert_id,
+            organization_id=hire.organization_id,
+            team_id=hire.team_id,
+        ),
         schedule_id=paused,
     )
     assert isinstance(toggled, ScheduleToggledResponse) and toggled.changed

@@ -14,7 +14,6 @@ from datetime import UTC, date, datetime, time, timedelta
 from prisma.enums import SubscriptionTier
 from pydantic import BaseModel
 
-from backend.copilot.rate_limit import is_user_paywalled
 from backend.data.api_activity import (
     APIRequestCounts,
     find_busy_accounts,
@@ -22,6 +21,7 @@ from backend.data.api_activity import (
     no_plan_report_enabled,
 )
 from backend.data.db_accessors import auth_ip_events_db, user_db
+from backend.data.entitlement import is_user_paywalled
 from backend.util.clients import get_notification_manager_client
 from backend.util.metrics import DiscordChannel
 from backend.util.settings import Settings
