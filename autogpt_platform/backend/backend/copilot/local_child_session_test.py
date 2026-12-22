@@ -55,13 +55,15 @@ def _binding(session_id: str, **updates) -> MachineSessionBinding:
 def machine():
     attach = AsyncMock(side_effect=lambda *a, **kw: _binding(kw["session_id"]))
     detach = AsyncMock()
+    presence = MagicMock()
+    presence.hello = {"capabilities": ["directory_browse", "attach_from_parent"]}
     with (
         patch(f"{_MOD}.is_local_executor_enabled", AsyncMock(return_value=True)),
-        patch(f"{_MOD}.get_machine_presence", AsyncMock(return_value="presence")),
+        patch(f"{_MOD}.get_machine_presence", AsyncMock(return_value=presence)),
         patch(f"{_MOD}.attach_child_machine_session", attach),
         patch(f"{_MOD}.detach_machine_session", detach),
     ):
-        yield MagicMock(attach=attach, detach=detach)
+        yield MagicMock(attach=attach, detach=detach, presence=presence)
 
 
 @pytest.mark.asyncio
@@ -93,7 +95,7 @@ async def test_a_local_parent_gives_a_child_in_the_same_folder_with_its_own_gran
     assert kwargs["parent_session_id"] == "parent-1"
     assert kwargs["parent_root_grant"] == "parent-grant"
     # The child is detached again; its turns restore it from its own grant.
-    machine.detach.assert_awaited_once_with("presence", runtime.session_id)
+    machine.detach.assert_awaited_once_with(machine.presence, runtime.session_id)
 
 
 @pytest.mark.asyncio
@@ -156,6 +158,17 @@ async def test_a_refused_grant_says_the_folder_moved_and_is_not_retryable(machin
 
 @pytest.mark.asyncio
 async def test_an_app_that_does_not_know_the_request_asks_for_an_update(machine):
+    machine.presence.hello = {"capabilities": ["directory_browse"]}
+    with pytest.raises(LocalRuntimeUnavailable) as raised:
+        async with child_runtime("user-1", _chat(_local())):
+            pytest.fail("a child must not be created")
+    assert "Update the app" in str(raised.value)
+    assert not raised.value.retry
+    machine.attach.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_app_that_rejects_the_payload_asks_for_an_update(machine):
     machine.attach.side_effect = MachineControlError(
         "INVALID_REQUEST", "unknown field", refused=True
     )
@@ -173,7 +186,35 @@ async def test_an_unanswered_attach_is_undone_in_case_it_happened(machine):
         async with child_runtime("user-1", _chat(_local())):
             pytest.fail("a child must not be created")
     assert raised.value.retry
+    assert "Try again" in str(raised.value)
     machine.detach.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_folder_that_did_not_answer_is_retryable(machine):
+    machine.attach.side_effect = MachineControlError(
+        "DIRECTORY_UNAVAILABLE",
+        "slow share",
+        details={"reason": "not_answering"},
+        refused=True,
+    )
+    with pytest.raises(LocalRuntimeUnavailable) as raised:
+        async with child_runtime("user-1", _chat(_local())):
+            pytest.fail("a child must not be created")
+    assert raised.value.retry
+    assert "did not answer" in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_an_overloaded_computer_is_retryable(machine):
+    machine.attach.side_effect = MachineControlError(
+        "SHIM_OVERLOADED", "busy", refused=True
+    )
+    with pytest.raises(LocalRuntimeUnavailable) as raised:
+        async with child_runtime("user-1", _chat(_local())):
+            pytest.fail("a child must not be created")
+    assert raised.value.retry
+    assert "busy" in str(raised.value)
 
 
 @pytest.mark.asyncio

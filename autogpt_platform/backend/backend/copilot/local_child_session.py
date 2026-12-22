@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from typing import Any, AsyncIterator
 from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.local_executor.gating import is_local_executor_enabled
 
@@ -38,6 +39,7 @@ from .tools.local_pc_machine import (
     detach_machine_session,
     get_machine_presence,
 )
+from .tools.local_pc_relay_protocol import RelayPresence
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,7 @@ RUNTIME_MISMATCH = (
     "That chat runs somewhere other than this one (a different computer or "
     "folder, or the cloud), so it can't carry on this work. Start a new one."
 )
+ATTACH_FROM_PARENT_CAPABILITY = "attach_from_parent"
 
 
 class LocalRuntimeUnavailable(Exception):
@@ -68,13 +71,14 @@ class LocalRuntimeUnavailable(Exception):
         self.retry = retry
 
 
-@dataclass(frozen=True)
-class ChildRuntime:
+class ChildRuntime(BaseModel):
     """What a child chat is created with, so it runs where its parent runs.
 
     Both are None for a parent that runs in the cloud: the child takes the
     default, which is the cloud too.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     session_id: str | None = None
     execution_target: ExecutionTargetMetadata | None = None
@@ -138,6 +142,9 @@ async def child_runtime(
     except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
         raise LocalRuntimeUnavailable(_NOT_CONNECTED) from exc
 
+    if not _machine_can_attach_from_parent(presence):
+        raise LocalRuntimeUnavailable(_APP_OUT_OF_DATE, retry=False)
+
     attached: MachineSessionBinding | None = None
     # An attach the computer never answered may still have happened.
     maybe_attached = False
@@ -180,15 +187,46 @@ async def child_runtime(
                 )
 
 
+def _machine_can_attach_from_parent(presence: RelayPresence) -> bool:
+    capabilities = presence.hello.get("capabilities")
+    return (
+        isinstance(capabilities, list) and ATTACH_FROM_PARENT_CAPABILITY in capabilities
+    )
+
+
 def _plain(exc: MachineControlError) -> LocalRuntimeUnavailable:
     if isinstance(exc, (MachineNotConnectedError, MachineConnectionStaleError)):
         return LocalRuntimeUnavailable(_NOT_CONNECTED)
-    if exc.code in {"ROOT_GRANT_INVALID", "DIRECTORY_UNAVAILABLE"}:
+    if exc.code == "ROOT_GRANT_INVALID":
         return LocalRuntimeUnavailable(
             "The folder this chat uses on your computer was moved or replaced, "
             "or can't be reached, so a helper chat can't open in it. Start a "
             "new chat and pick the folder again.",
             retry=False,
+        )
+    if exc.code == "DIRECTORY_UNAVAILABLE":
+        if exc.details.get("reason") == "not_answering":
+            return LocalRuntimeUnavailable(
+                "The folder this chat uses on your computer did not answer in "
+                "time, so a helper chat could not open in it. Try again."
+            )
+        return LocalRuntimeUnavailable(
+            "The folder this chat uses on your computer was moved or replaced, "
+            "or can't be reached, so a helper chat can't open in it. Start a "
+            "new chat and pick the folder again.",
+            retry=False,
+        )
+    if exc.code == "SESSION_REVISION_MISMATCH":
+        return LocalRuntimeUnavailable(
+            "This chat's folder on your computer was changed, so a helper chat "
+            "can't open from the earlier folder. Start a new chat and pick the "
+            "folder again.",
+            retry=False,
+        )
+    if exc.code == "SHIM_OVERLOADED":
+        return LocalRuntimeUnavailable(
+            "Your computer is busy, so a helper chat could not open in this "
+            "chat's folder. Try again."
         )
     if exc.code == "MACHINE_REQUEST_TIMEOUT":
         return LocalRuntimeUnavailable(

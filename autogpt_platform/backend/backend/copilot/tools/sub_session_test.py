@@ -262,7 +262,9 @@ def computer(monkeypatch):
     monkeypatch.setattr(
         f"{mod}.is_local_executor_enabled", AsyncMock(return_value=True)
     )
-    monkeypatch.setattr(f"{mod}.get_machine_presence", AsyncMock(return_value="p"))
+    presence = MagicMock()
+    presence.hello = {"capabilities": ["directory_browse", "attach_from_parent"]}
+    monkeypatch.setattr(f"{mod}.get_machine_presence", AsyncMock(return_value=presence))
     monkeypatch.setattr(f"{mod}.attach_child_machine_session", attach)
     monkeypatch.setattr(f"{mod}.detach_machine_session", detach)
     return MagicMock(detach=detach)
