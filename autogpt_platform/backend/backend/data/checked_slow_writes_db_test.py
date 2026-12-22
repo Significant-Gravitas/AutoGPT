@@ -286,9 +286,9 @@ class _Trigger:
         self.written.append(f"webhook {webhook_id}")
         return self._preset(webhook_id), self.replaced
 
-    async def _delete(self, **_kwargs: Any) -> str:
+    async def _delete(self, *, detached: list[str], **_kwargs: Any) -> None:
         self.written.append("deleted")
-        return self.replaced
+        detached.append(self.replaced)
 
     async def _create(
         self, *, user_id: str, preset: Any, webhook_id: str, **kwargs: Any

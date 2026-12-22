@@ -2,20 +2,22 @@
 end to end through the real app: the delete holds the scope's locks until it
 is done, so a removal waits for a delete already under way; and a preset's
 webhook is deregistered once they are let go, by a v2 key's delete and the
-web app's alike, so the removal never waits on the webhook's provider.
+web app's alike, and whether or not the delete then failed, so the removal
+never waits on the webhook's provider.
 """
 
-import asyncio
 from collections.abc import AsyncIterator
 from types import ModuleType
 
 import httpx
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 
 from backend.api.features.library import db as library_db
 from backend.api.features.library import triggers
-from backend.api.request_path.conftest import Accounts, waiting_on
+from backend.api.request_path.conftest import Accounts
+from backend.api.request_path.removal_waits import Hold, removal_during
 from backend.api.request_path.v2_delete_scene import (
     KINDS,
     Kind,
@@ -24,12 +26,8 @@ from backend.api.request_path.v2_delete_scene import (
     scenes,
 )
 from backend.data import execution as execution_db
-from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
-
-# Far above anything here takes, so a wrong answer fails rather than hangs.
-WAIT = 20
 
 # The write each delete makes under the scope's locks.
 DELETES: dict[Kind, tuple[ModuleType, str]] = {
@@ -58,28 +56,13 @@ async def test_a_removal_waits_for_a_delete_under_way(
     monkeypatch: pytest.MonkeyPatch,
 ):
     admin = await scene(kind, team_admin=True)
-    deleting, release = asyncio.Event(), asyncio.Event()
     module, name = DELETES[kind]
-    delete = getattr(module, name)
+    hold = Hold()
+    monkeypatch.setattr(module, name, hold.before(getattr(module, name)))
 
-    async def held_delete(*args, **kwargs):
-        deleting.set()
-        await release.wait()
-        return await delete(*args, **kwargs)
-
-    monkeypatch.setattr(module, name, held_delete)
-    request = asyncio.create_task(admin.delete_with_the_key(api))
-    try:
-        await asyncio.wait_for(deleting.wait(), WAIT)
-    except TimeoutError:
-        release.set()
-        response = await asyncio.wait_for(request, WAIT)
-        raise AssertionError(f"The delete never reached its write: {response.text}")
-    removal = asyncio.create_task(admin.suspend_in_squad())
-    waited = await _waits_for_the_callers_lock(admin, removal)
-    release.set()
-    response = await asyncio.wait_for(request, WAIT)
-    await asyncio.wait_for(removal, WAIT)
+    waited, response = await removal_during(
+        admin.delete_with_the_key(api), hold, admin.suspend_in_squad, _lock(admin)
+    )
 
     assert (waited, response.status_code, await admin.still_there()) == (
         True,
@@ -88,12 +71,14 @@ async def test_a_removal_waits_for_a_delete_under_way(
     ), response.text
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["deleted", "delete fails"])
 @pytest.mark.parametrize("deleted", ["with the key", "in the web app"])
 async def test_a_removal_doesnt_wait_for_a_presets_webhook_to_be_deregistered(
     api: httpx.AsyncClient,
     scene: MakeScene,
     monkeypatch: pytest.MonkeyPatch,
     deleted: str,
+    fails: bool,
 ):
     admin = await scene("preset", team_admin=True, webhook=True)
     delete = (
@@ -101,44 +86,33 @@ async def test_a_removal_doesnt_wait_for_a_presets_webhook_to_be_deregistered(
         if deleted == "with the key"
         else admin.delete_in_the_web_app
     )
-    pruning, release = asyncio.Event(), asyncio.Event()
     pruned: list[str] = []
 
-    # Deregistering calls the webhook's provider: held here, as a slow one is.
-    async def held_prune(_user_id: str, webhook_id: str) -> None:
-        pruning.set()
-        await release.wait()
+    async def prune(_user_id: str, webhook_id: str) -> None:
         pruned.append(webhook_id)
 
-    monkeypatch.setattr(triggers, "_prune_dangling_webhook", held_prune)
-    request = asyncio.create_task(delete(api))
-    try:
-        await asyncio.wait_for(pruning.wait(), WAIT)
-    except TimeoutError:
-        release.set()
-        response = await asyncio.wait_for(request, WAIT)
-        raise AssertionError(f"The webhook was never deregistered: {response.text}")
-    removal = asyncio.create_task(admin.suspend_in_squad())
-    waited = await _waits_for_the_callers_lock(admin, removal)
-    release.set()
-    response = await asyncio.wait_for(request, WAIT)
-    await asyncio.wait_for(removal, WAIT)
+    async def failed_delete(*_args, **_kwargs) -> None:
+        raise HTTPException(418, detail="The delete failed")
 
-    assert (waited, response.status_code, len(pruned)) == (False, 204, 1), response.text
-    assert not await admin.still_there()
+    # Deregistering calls the webhook's provider: held here, as a slow one is.
+    hold = Hold()
+    monkeypatch.setattr(triggers, "_prune_dangling_webhook", hold.before(prune))
+    if fails:
+        # After the webhook is detached, so it still has to be deregistered.
+        monkeypatch.setattr(library_db, "delete_preset", failed_delete)
 
-
-async def _waits_for_the_callers_lock(scene: Scene, removal: asyncio.Task) -> bool:
-    """Whether *removal* waits for the caller's lock in the organization, one
-    the delete holds: Postgres shows it asked for and not granted. Had it gone
-    through, it is done first."""
-    blocked = asyncio.create_task(
-        waiting_on([f"tenancy:org-user:{scene.org_id}:{scene.caller.user_id}"])
+    waited, response = await removal_during(
+        delete(api), hold, admin.suspend_in_squad, _lock(admin)
     )
-    try:
-        done, _ = await asyncio.wait(
-            {removal, blocked}, timeout=WAIT, return_when=asyncio.FIRST_COMPLETED
-        )
-    finally:
-        await cancel_left_running(blocked)
-    return blocked in done and removal not in done
+
+    assert (waited, response.status_code, len(pruned), await admin.still_there()) == (
+        False,
+        418 if fails else 204,
+        1,
+        fails,
+    ), response.text
+
+
+def _lock(scene: Scene) -> str:
+    """The caller's lock in the organization, one a delete holds."""
+    return f"tenancy:org-user:{scene.org_id}:{scene.caller.user_id}"
