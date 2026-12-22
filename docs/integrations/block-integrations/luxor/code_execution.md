@@ -8,7 +8,7 @@ layout:
 # Luxor Code Execution
 <!-- MANUAL: file_description -->
 
-Run commands in isolated, ephemeral Luxor cloud sandboxes from an AutoGPT workflow. The Luxor Run Code block uses the `luxor-ai` Python SDK, pinned to version `1.7.0`. Connect a Luxor API key in AutoGPT before using this block.
+Run commands in isolated, ephemeral Luxor cloud sandboxes from an AutoGPT workflow. The Luxor Run Code block uses the `luxor-ai` Python SDK, pinned to version `1.14.0`. Connect a Luxor API key in AutoGPT before using this block.
 <!-- END MANUAL -->
 
 ## Luxor Run Code

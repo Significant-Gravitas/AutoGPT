@@ -3603,14 +3603,14 @@ files = [
 
 [[package]]
 name = "luxor-ai"
-version = "1.7.0"
+version = "1.14.0"
 description = "Luxor AI Python SDK: cloud sandboxes (microVMs) for AI agents and code execution on Luxor Agent Cloud"
 optional = false
 python-versions = ">=3.10"
 groups = ["main"]
 files = [
-    {file = "luxor_ai-1.7.0-py3-none-any.whl", hash = "sha256:a50834890d642fd55660d0ad714d36f2814bbf3c72ad3152a5178052fbba15ff"},
-    {file = "luxor_ai-1.7.0.tar.gz", hash = "sha256:b8fc789544ef56de9aa9e371a0b1914860bfc05ea03039a483fc3f8a19359d00"},
+    {file = "luxor_ai-1.14.0-py3-none-any.whl", hash = "sha256:edab4eeb90df8a95a586a2a5b2424968d044e58540039bca4b6bfb7f6d826a92"},
+    {file = "luxor_ai-1.14.0.tar.gz", hash = "sha256:89e6dff4ac326f551f0853a4ba7c377447aca63be97ceb41a07f378cc967d702"},
 ]
 
 [package.dependencies]
@@ -3620,7 +3620,7 @@ websocket-client = ">=1.6"
 
 [package.extras]
 async = ["websockets (>=12)"]
-dev = ["grpcio-tools (>=1.73)", "pytest (>=8.0)", "pytest-asyncio (>=0.23)", "websockets (>=12)"]
+dev = ["grpcio-tools (>=1.73)", "hypothesis (>=6.100)", "pytest (>=8.0)", "pytest-asyncio (>=0.23)", "websockets (>=12)"]
 
 [[package]]
 name = "markdown-it-py"
@@ -8681,4 +8681,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "b51e5d327f66f8e959fd86a61e29ea3bd3728a767e26e90d97142a8477233361"
+content-hash = "ed672232744a4ef7f4b0cfc671c0aece167e573a49b7486bca6cdd2466001374"
