@@ -7788,6 +7788,55 @@ def test_a_turn_for_an_expert_over_budget_is_refused(
     mocks.enqueue.assert_not_awaited()
 
 
+def test_an_accepted_retry_replays_after_the_expert_budget_is_spent(
+    mocker: pytest_mock.MockerFixture, test_user_id: str
+) -> None:
+    """The first send spent the remaining budget. Retrying that same
+    message_id starts no new spending, so it must still get the stream."""
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.expert_id = "expert-1"
+    gate = mocker.patch(
+        "backend.api.features.chat.routes.expert_scheduling.enforce_expert_chat_budget",
+        new_callable=AsyncMock,
+    )
+    body = {"message": "hi", "message_id": "client-click-id"}
+
+    first = client.post("/sessions/sess-1/stream", json=body)
+    assert first.status_code == 200
+    gate.side_effect = ExpertRunPausedError(
+        "Maria hit her weekly credit budget", "expert-1"
+    )
+
+    retry = client.post("/sessions/sess-1/stream", json=body)
+
+    assert retry.status_code == 200
+    assert mocks.enqueue.await_count == 1
+    gate.assert_awaited_once_with(test_user_id, "expert-1")
+
+
+def test_a_budget_refusal_releases_the_message_id(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.expert_id = "expert-1"
+    mocker.patch(
+        "backend.api.features.chat.routes.expert_scheduling.enforce_expert_chat_budget",
+        new_callable=AsyncMock,
+        side_effect=ExpertRunPausedError(
+            "Maria hit her daily credit limit", "expert-1"
+        ),
+    )
+
+    response = client.post(
+        "/sessions/sess-1/stream",
+        json={"message": "hi", "message_id": "client-click-id"},
+    )
+
+    assert response.status_code == 429
+    assert mocks.claims.keys == set()
+    mocks.enqueue.assert_not_awaited()
+
+
 def test_a_turn_for_ottos_own_session_skips_the_expert_gate(
     mocker: pytest_mock.MockerFixture,
 ) -> None:

@@ -80,6 +80,20 @@ describe("describeChatError", () => {
     expect(guidance.title).not.toMatch(RESEND);
   });
 
+  it("an expert credit limit names that limit, not the account plan", () => {
+    const guidance = describeChatError(
+      new SendRefusedError(
+        '{"detail":"Maria hit her weekly credit budget (10/10); schedules are paused and new chat turns are refused until you resume or reset the weekly budget."}',
+        429,
+      ),
+    );
+    expect(guidance).toEqual({
+      title:
+        "This expert's credit limit is used up, so this message wasn't sent.",
+      action: null,
+    });
+  });
+
   it.each([
     [
       "a usage limit",

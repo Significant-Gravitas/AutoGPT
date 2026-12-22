@@ -198,7 +198,9 @@ interface HandleStreamErrorArgs {
  *     reason as a toast, then `onConflict`, when the caller passes one.
  *  0. A typed provider-failure envelope → its own copy.
  *  1. `[code:<id>]` backend prefix → curated or generic backend toast.
- *  2. Legacy `usage limit` substring → rate-limit UI via `onRateLimit`.
+ *  2. HTTP 429, or a legacy `usage limit` substring → rate-limit UI via
+ *     `onRateLimit`, which restores the composer for a send the server
+ *     refused before storing it.
  *  3. Legacy 401 / auth failure → auth-error toast.
  *  4. TypeError / AbortError / "connection interrupted" → reconnect.
  *  5. Anything else silently falls through (the AI-SDK also surfaces
@@ -280,8 +282,9 @@ export function handleStreamError({
     return;
   }
 
-  // 2. Rate limit (FastAPI 429 body contains "usage limit")
-  if (errorDetail.toLowerCase().includes("usage limit")) {
+  // 2. Rate limit: any 429, including an expert credit-limit refusal whose
+  // detail is a plain string, and the older "usage limit" wording.
+  if (status === 429 || errorDetail.toLowerCase().includes("usage limit")) {
     onRateLimit(
       errorDetail || "You've reached your usage limit. Please try again later.",
     );

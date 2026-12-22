@@ -5,6 +5,7 @@ import pytest
 
 from backend.copilot.budget_gate import (
     AutoContinueGate,
+    expert_refusal_for,
     gate_auto_continue,
     record_refusal,
     refusal_for,
@@ -17,6 +18,7 @@ from backend.copilot.rate_limit import (
     SubscriptionTier,
 )
 from backend.copilot.turn_pause import TurnPause, pause_of
+from backend.util.exceptions import ExpertRunPausedError
 
 _MOD = "backend.copilot.budget_gate"
 WEEKLY_RESET = datetime(2026, 10, 19, tzinfo=UTC)
@@ -42,8 +44,8 @@ def _usage_state(tier: SubscriptionTier):
     )
 
 
-def _session() -> ChatSession:
-    session = ChatSession.new("u-1", dry_run=False)
+def _session(*, expert_id: str | None = None) -> ChatSession:
+    session = ChatSession.new("u-1", dry_run=False, expert_id=expert_id)
     session.messages = [
         ChatMessage(role="user", content="summarise my inbox", sequence=0),
         ChatMessage(role="assistant", content="Done.", sequence=1),
@@ -227,3 +229,62 @@ async def test_queued_messages_wait_when_the_allowance_is_unreadable(allowance, 
     gate = await gate_auto_continue(session, "u-1", platform_billed=True)
     assert gate == AutoContinueGate(proceed=False)
     assert pause_of(session.messages[-1]) is None
+
+
+@pytest.mark.asyncio
+async def test_an_expert_limit_becomes_a_not_started_pause():
+    with patch(
+        "backend.api.features.experts.scheduling.enforce_expert_chat_budget",
+        AsyncMock(
+            side_effect=ExpertRunPausedError(
+                "Maria hit her weekly credit budget (10/10)", "expert-1"
+            )
+        ),
+    ):
+        pause = await expert_refusal_for("u-1", "expert-1")
+    assert pause == TurnPause(
+        reason="weekly",
+        resets_at=None,
+        checkpoint_saved=False,
+        started=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_ottos_own_session_has_no_expert_pause():
+    assert await expert_refusal_for("u-1", None) is None
+
+
+@pytest.mark.asyncio
+async def test_queued_follow_ups_wait_when_the_expert_is_over_budget(allowance, queued):
+    session = _session(expert_id="expert-1")
+    pause = TurnPause(
+        reason="daily", resets_at=None, checkpoint_saved=False, started=False
+    )
+    with (
+        patch(f"{_MOD}.expert_refusal_for", AsyncMock(return_value=pause)),
+        patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save,
+    ):
+        gate = await gate_auto_continue(session, "u-1", platform_billed=True)
+
+    assert gate == AutoContinueGate(proceed=False, pause=pause)
+    save.assert_awaited_once_with(session)
+    queued.assert_awaited_once_with(session.session_id)
+
+
+@pytest.mark.asyncio
+async def test_a_chatgpt_expert_turn_still_checks_the_expert_budget(allowance, queued):
+    limits, _ = allowance
+    session = _session(expert_id="expert-1")
+    pause = TurnPause(
+        reason="weekly", resets_at=None, checkpoint_saved=False, started=False
+    )
+    with (
+        patch(f"{_MOD}.expert_refusal_for", AsyncMock(return_value=pause)),
+        patch(f"{_MOD}.upsert_chat_session", AsyncMock()),
+    ):
+        gate = await gate_auto_continue(session, "u-1", platform_billed=False)
+
+    assert not gate.proceed
+    assert gate.pause == pause
+    limits.assert_not_awaited()

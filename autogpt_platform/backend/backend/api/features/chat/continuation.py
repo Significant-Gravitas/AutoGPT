@@ -128,8 +128,7 @@ async def _admit(session: ChatSessionInfo, user_id: str, org_id: str | None) -> 
     await admit_chat_turn(user_id, org_id, route=route, action="send messages")
     if route == "platform":
         await enforce_platform_allowance(user_id, org_id)
-        return
-    if route == "codex":
+    elif route == "codex":
         await enforce_codex_access_http(user_id)
     elif route == "microsoft_365_copilot":
         # Microsoft 365 Copilot answers plain messages: it has none of

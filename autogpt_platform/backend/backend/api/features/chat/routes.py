@@ -1227,7 +1227,7 @@ async def list_sessions(
     pinned: bool | None = Query(
         default=None,
         description=(
-            "Only pinned (true) or only unpinned (false) chats; both when " "left out."
+            "Only pinned (true) or only unpinned (false) chats; both when left out."
         ),
     ),
 ) -> ListSessionsResponse:
@@ -3156,54 +3156,10 @@ async def stream_chat_post(
     # the shared scheduling path below.
     if user_id and is_platform_route and interview_plan is None:
         await enforce_platform_allowance(user_id, session.organization_id)
-    if user_id and interview_plan is None:
-        await enforce_expert_turn_budget(user_id, session.expert_id)
 
-    # Enrich message with file metadata if file_ids are provided.
-    # Also sanitise file_ids so only validated, workspace-scoped IDs are
-    # forwarded downstream (e.g. to the executor via enqueue_copilot_turn).
-    # Expert sessions may only attach files from the expert's own
-    # conversations; anything else is a 400 rather than a silent drop.
-    sanitized_file_ids: list[str] | None = None
-    if request.file_ids or request.folder_ids:
-        files = await resolve_attachments_for_http(
-            user_id,
-            request.file_ids or [],
-            session_id=session_id,
-            expert_id=session.expert_id,
-            organization_id=turn_org_id,
-            team_id=turn_team_id,
-        )
-        folders = await resolve_attachable_workspace_folders(
-            user_id,
-            request.folder_ids or [],
-            expert_id=session.expert_id,
-            organization_id=turn_org_id,
-            team_id=turn_team_id,
-        )
-        sanitized_file_ids = [wf.id for wf in files] or None
-        message += build_files_block(files, folders)
-
-    # Atomically append user message to session BEFORE creating task to avoid
-    # race condition where GET_SESSION sees task as "running" but message isn't
-    # saved yet.  append_and_save_message returns None when a duplicate is
-    # detected — both the trailing-same-role check and the
-    # ``ChatMessage.id`` PK collision (frontend-supplied per-click UUID
-    # → Postgres unique constraint) feed into that signal.  In either
-    # case we skip enqueue and let the SSE generator subscribe to any
-    # existing in-flight turn for this session.
-    #
-    # Note: the in-flight branch is handled at the top of this handler
-    # via ``queue_pending_for_http`` (see ``is_turn_in_flight`` check
-    # near the start) — that path returns early.  Any request that
-    # reaches this point is starting a fresh turn, so we always mint a
-    # ``turn_id`` unless ``append_and_save_message`` reports a duplicate.
-    #
-    # The client key is claimed before the turn can go in flight. From then on
-    # a retransmit takes the queue branch above, where the PK cannot catch it:
-    # the row may not be written yet, and a queued copy never gets this id.
-    # A copy that finds the key reserved waits for this request's outcome, so
-    # it is never told a send was taken that is then refused.
+    # Claim before the expert budget check so a retry of an already accepted
+    # message_id still gets the subscribe-only stream after that turn spent
+    # the remaining budget. A fresh send is still refused before it is admitted.
     claim_owner = uuid4().hex
     claim = (
         await claim_client_message(session_id, client_message_id, claim_owner)
@@ -3221,6 +3177,57 @@ async def stream_chat_post(
         if claim == "claimed" and client_message_id is not None:
             await accept_client_message(session_id, client_message_id, claim_owner)
 
+    if user_id and interview_plan is None and claim != "accepted":
+        try:
+            await enforce_expert_turn_budget(user_id, session.expert_id)
+        except HTTPException:
+            await release_client_message_claim()
+            raise
+
+    # Enrich message with file metadata if file_ids are provided.
+    # Also sanitise file_ids so only validated, workspace-scoped IDs are
+    # forwarded downstream (e.g. to the executor via enqueue_copilot_turn).
+    # Expert sessions may only attach files from the expert's own
+    # conversations; anything else is a 400 rather than a silent drop.
+    sanitized_file_ids: list[str] | None = None
+    try:
+        if request.file_ids or request.folder_ids:
+            files = await resolve_attachments_for_http(
+                user_id,
+                request.file_ids or [],
+                session_id=session_id,
+                expert_id=session.expert_id,
+                organization_id=turn_org_id,
+                team_id=turn_team_id,
+            )
+            folders = await resolve_attachable_workspace_folders(
+                user_id,
+                request.folder_ids or [],
+                expert_id=session.expert_id,
+                organization_id=turn_org_id,
+                team_id=turn_team_id,
+            )
+            sanitized_file_ids = [wf.id for wf in files] or None
+            message += build_files_block(files, folders)
+    except BaseException:
+        await release_client_message_claim()
+        raise
+
+    # Atomically append user message to session BEFORE creating task to avoid
+    # race condition where GET_SESSION sees task as "running" but message isn't
+    # saved yet.  append_and_save_message returns None when a duplicate is
+    # detected — both the trailing-same-role check and the
+    # ``ChatMessage.id`` PK collision (frontend-supplied per-click UUID
+    # → Postgres unique constraint) feed into that signal.  In either
+    # case we skip enqueue and let the SSE generator subscribe to any
+    # existing in-flight turn for this session.
+    #
+    # Note: the in-flight branch is handled at the top of this handler
+    # via ``queue_pending_for_http`` (see ``is_turn_in_flight`` check
+    # near the start) — that path returns early.  Any request that
+    # reaches this point is starting a fresh turn, so we always mint a
+    # ``turn_id`` unless ``append_and_save_message`` reports a duplicate.
+    #
     turn_id: str | None = None
     queued_behind_cap = False
     try:

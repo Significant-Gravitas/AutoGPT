@@ -12,7 +12,8 @@ turn, which the executor runs on the credit balance instead when the balance
 can pay for it (see ``backend.copilot.credit_billing``).
 
 ChatGPT and Microsoft 365 turns are paid for by the user's own subscription,
-so they never come here.
+so they skip the platform allowance. An expert session still checks that
+expert's weekly, daily and 5-hour credit limits before a turn starts.
 """
 
 import logging
@@ -23,7 +24,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatSession, upsert_chat_session
 from backend.copilot.pending_messages import peek_pending_count
 from backend.copilot.rate_limit import RateLimitExceeded
-from backend.copilot.turn_pause import TurnPause, append_pause_marker
+from backend.copilot.turn_pause import PauseReason, TurnPause, append_pause_marker
 from backend.data.entitlement_limits import (
     check_rate_limit,
     get_global_rate_limits,
@@ -94,6 +95,37 @@ async def refusal_for(user_id: str | None, org_id: str | None) -> TurnPause | No
     return None
 
 
+def _expert_pause_reason(detail: str) -> PauseReason:
+    if "weekly" in detail.lower():
+        return "weekly"
+    return "daily"
+
+
+async def expert_refusal_for(
+    user_id: str | None, expert_id: str | None
+) -> TurnPause | None:
+    """The not-started pause when this expert's chat limits are spent.
+
+    Otto's own sessions have no expert budget. A missing or archived expert
+    is left to the caller's ownership check, as the HTTP gate does.
+    """
+    if not user_id or not expert_id:
+        return None
+    from backend.api.features.experts.scheduling import enforce_expert_chat_budget
+    from backend.util.exceptions import ExpertRunPausedError
+
+    try:
+        await enforce_expert_chat_budget(user_id, expert_id)
+    except ExpertRunPausedError as exc:
+        return TurnPause(
+            reason=_expert_pause_reason(str(exc)),
+            resets_at=None,
+            checkpoint_saved=False,
+            started=False,
+        )
+    return None
+
+
 async def record_refusal(session: ChatSession, pause: TurnPause) -> None:
     """Leave the pause in the chat so its card survives a reload.
 
@@ -114,22 +146,30 @@ async def record_refusal(session: ChatSession, pause: TurnPause) -> None:
 async def gate_auto_continue(
     session: ChatSession, user_id: str | None, *, platform_billed: bool
 ) -> AutoContinueGate:
-    """Check the allowance before a finished turn answers queued messages.
+    """Check the allowance and the expert's limits before queued messages run.
 
-    Only when something is queued. Refused, or with the allowance unreadable,
-    the messages stay queued for the next turn instead of being drained; a
+    Only when something is queued. Refused, or with a limit unreadable, the
+    messages stay queued for the next turn instead of being drained; a
     refusal is also recorded in the chat, as the executor records its own.
+    ChatGPT turns skip the platform allowance, but an expert session still
+    checks that expert's spend limits.
     """
-    if not platform_billed or not user_id:
+    if not user_id:
+        return AutoContinueGate(proceed=True)
+    if not platform_billed and session.expert_id is None:
         return AutoContinueGate(proceed=True)
     try:
         if not await peek_pending_count(session.session_id):
             return AutoContinueGate(proceed=True)
-        pause = await refusal_for(user_id, session.organization_id)
+        pause = None
+        if platform_billed:
+            pause = await refusal_for(user_id, session.organization_id)
+        if pause is None:
+            pause = await expert_refusal_for(user_id, session.expert_id)
     except Exception:
         logger.warning(
             f"Queued messages in session {session.session_id[:12]} wait for "
-            "the next turn: the allowance couldn't be checked",
+            "the next turn: a spend limit couldn't be checked",
             exc_info=True,
         )
         return AutoContinueGate(proceed=False)
