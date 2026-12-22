@@ -260,8 +260,8 @@ def decide_in_team(
     (`team_details.may_view_workflows`). The count follows it from outside a
     team too: its owner and admins get one for every team, and everyone else
     in the organization for an open one. The library doesn't list a team's
-    workflows to someone outside it yet (it refuses them `X-Team-Id`); it
-    matches the count once view-only team contexts land.
+    workflows to someone outside it (it refuses them `X-Team-Id`), so the
+    count can be higher than the library shows them.
     """
     if not check_org_permission(org_context, OrgAction.VIEW_RESOURCES):
         return ROLE_REFUSES, None

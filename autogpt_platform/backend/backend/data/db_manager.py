@@ -366,7 +366,7 @@ SCOPED_WRITES: frozenset[str] = frozenset(
         "bulk_move_agents_to_folder",
         # Expert writes Otto's tools make: a routine set up, switched on or
         # off, an expert's soul rewritten, its skills named. Not every expert
-        # write is checked yet: hiring an expert or installing a workflow,
+        # write is on this list: hiring an expert or installing a workflow,
         # for two, isn't.
         "create_routine",
         "enable_routine",
