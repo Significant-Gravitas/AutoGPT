@@ -226,7 +226,12 @@ def test_a_finished_turn_gives_its_heap_back_last(monkeypatch, error):
     monkeypatch.setattr(manager, "ClusterLock", lambda **_: lock)
     monkeypatch.setattr(manager.redis, "get_redis", MagicMock())
     monkeypatch.setattr(
-        manager, "_dispatch_after_turn", lambda *_: order.append("follow-up started")
+        manager,
+        "_dispatch_after_turn",
+        lambda _s, turn_id, _e: (
+            order.append("follow-up started"),
+            after_turn.turn_finished(turn_id),
+        ),
     )
     monkeypatch.setattr(
         manager,
@@ -247,6 +252,7 @@ def test_a_finished_turn_gives_its_heap_back_last(monkeypatch, error):
         turn.set_result(None)
 
     assert order == ["lock released", "follow-up started", "trimmed with 0 active"]
+    assert after_turn.turn_finished("turn-1") == []
 
 
 def test_codex_runtime_pool_shutdown_runs_once():
