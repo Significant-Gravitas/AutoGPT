@@ -1339,3 +1339,17 @@ class TestMemoryHealth:
 
         assert body["healthy"] is False
         assert body["checks"][2]["message"] == "Set OPEN_ROUTER_API_KEY"
+
+    def test_refresh_asks_the_probes_to_skip_their_cache(self):
+        embedder = AsyncMock(return_value=self._probe("ok"))
+        extractor = AsyncMock(return_value=self._probe("ok"))
+        with (
+            patch(f"{_MOCK_MODULE}.probe_database", AsyncMock(return_value=None)),
+            patch(f"{_MOCK_MODULE}.probe_embedder", embedder),
+            patch(f"{_MOCK_MODULE}.probe_llm", extractor),
+        ):
+            response = client.get("/admin/memory/health?refresh=true")
+
+        assert response.status_code == 200
+        embedder.assert_awaited_once_with(force=True)
+        extractor.assert_awaited_once_with(force=True)

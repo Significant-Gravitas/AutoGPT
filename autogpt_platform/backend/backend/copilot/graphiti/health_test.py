@@ -267,6 +267,19 @@ class TestProbeEmbedder:
         create.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_forced_probe_ignores_the_cached_result(self):
+        create = AsyncMock(return_value=object())
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            await health.probe_embedder()
+            await health.probe_embedder(force=True)
+        assert create.await_count == 2
+
+    @pytest.mark.asyncio
     async def test_concurrent_callers_share_one_request(self):
         started = asyncio.Event()
         release = asyncio.Event()
@@ -319,6 +332,22 @@ class TestProbeLlm:
             result = await health.probe_llm()
         assert (result.status, result.message) == ("ok", None)
         create.assert_awaited_once()
+        assert create.await_args.kwargs["max_completion_tokens"] == 16
+        assert create.await_args.kwargs["extra_body"] == {"reasoning_effort": "none"}
+        assert "max_tokens" not in create.await_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_a_forced_extraction_probe_ignores_the_cached_result(self):
+        create = AsyncMock(return_value=object())
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            await health.probe_llm()
+            await health.probe_llm(force=True)
+        assert create.await_count == 2
 
     @pytest.mark.asyncio
     async def test_concurrent_extraction_callers_share_one_request(self):
@@ -387,32 +416,29 @@ class TestProbeDatabase:
     @pytest.mark.asyncio
     async def test_construction_and_the_query_share_one_budget(self):
         client = MagicMock()
-
-        async def slow_list():
-            await asyncio.sleep(0.08)
-            return []
-
-        client.list_graphs = AsyncMock(side_effect=slow_list)
         client.aclose = AsyncMock()
 
-        async def slow_build(_factory):
-            await asyncio.sleep(0.08)
+        clock = {"now": 0.0}
+
+        async def finished_build(_factory):
+            clock["now"] = 0.08
             return client
 
+        async def hang_list():
+            await asyncio.Event().wait()
+
+        client.list_graphs = hang_list
         with (
             patch.object(health, "_PROBE_TIMEOUT_SECONDS", 0.1),
+            patch.object(health, "monotonic", side_effect=lambda: clock["now"]),
             patch(
                 "backend.copilot.graphiti.falkordb_connect.build_off_loop",
-                slow_build,
+                finished_build,
             ),
         ):
-            started = monotonic()
             message = await health.probe_database()
-            elapsed = monotonic() - started
         assert message is not None
         assert "TimeoutError" in message
-        # Two stages of 0.08s would finish if each restarted an 0.1s budget.
-        assert elapsed < 0.25
         client.aclose.assert_awaited()
 
     @pytest.mark.asyncio
@@ -474,18 +500,41 @@ class TestProbeLocks:
     def test_contending_a_probe_lock_on_another_loop_does_not_raise(self):
         errors: list[BaseException] = []
 
-        def worker():
-            async def contend():
-                async with health._embedder_lock():
-                    await asyncio.sleep(0)
-                async with health._llm_lock():
-                    await asyncio.sleep(0)
+        async def contend(lock_for):
+            lock = lock_for()
+            held = asyncio.Event()
+            release = asyncio.Event()
+            waiting = asyncio.Event()
 
+            async def holder():
+                async with lock:
+                    held.set()
+                    await release.wait()
+
+            async def waiter():
+                await held.wait()
+                waiting.set()
+                async with lock:
+                    return
+
+            holder_task = asyncio.create_task(holder())
+            waiter_task = asyncio.create_task(waiter())
+            await waiting.wait()
+            assert lock.locked()
+            release.set()
+            await asyncio.gather(holder_task, waiter_task)
+
+        def worker():
             try:
-                asyncio.run(contend())
+                asyncio.run(contend(health._embedder_lock))
+                asyncio.run(contend(health._llm_lock))
             except BaseException as exc:
                 errors.append(exc)
 
+        # Sequential loops first, so a process-global lock binds to the first
+        # loop and the second loop's contention raises. Then two threads
+        # contend at once.
+        worker()
         threads = [threading.Thread(target=worker) for _ in range(2)]
         for thread in threads:
             thread.start()

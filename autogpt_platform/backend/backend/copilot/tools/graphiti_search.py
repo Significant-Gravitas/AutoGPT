@@ -8,7 +8,7 @@ from graphiti_core.edges import EntityEdge
 from graphiti_core.nodes import EpisodicNode
 
 from backend.copilot.graphiti.client import get_graphiti_client
-from backend.copilot.graphiti.health import user_failure_message
+from backend.copilot.graphiti.health import is_rejected_key, user_failure_message
 from backend.copilot.graphiti.lifecycle import (
     active_shared_search_filter,
     filter_active_shared_edges,
@@ -188,10 +188,13 @@ class MemorySearchTool(BaseTool):
         shared_eps: list[tuple[str | None, list[str]]] = []
         any_ok = False
         last_error: BaseException | None = None
+        rejected_key: BaseException | None = None
 
         for target, res in zip(targets, results):
             if isinstance(res, BaseException):
                 last_error = res
+                if rejected_key is None and is_rejected_key(res):
+                    rejected_key = res
                 logger.warning(
                     "Memory search tier %s failed for user %s",
                     target.group_id[:20],
@@ -211,7 +214,7 @@ class MemorySearchTool(BaseTool):
 
         if not any_ok:
             return ErrorResponse(
-                message=user_failure_message(last_error),
+                message=user_failure_message(rejected_key or last_error),
                 session_id=session.session_id,
             )
 

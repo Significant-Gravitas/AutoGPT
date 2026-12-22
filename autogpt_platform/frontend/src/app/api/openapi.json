@@ -1583,8 +1583,21 @@
       "get": {
         "tags": ["v2", "admin", "admin", "memory"],
         "summary": "Get Memory Health",
-        "description": "Can memory work? Checks the database, the embeddings key (with one\ntiny real request, cached for a minute) and the extraction key.\n\nThe keys are read from this process's settings; the copilot executor\nthat runs memory is configured from the same environment.",
+        "description": "Can memory work? Checks the database, the embeddings key (with one\ntiny real request, cached for a minute) and the extraction key.\n\nThe keys are read from this process's settings; the copilot executor\nthat runs memory is configured from the same environment. ``refresh``\nskips the cached probe results so an explicit recheck asks again.",
         "operationId": "getV2GetMemoryHealth",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Refresh"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1598,9 +1611,16 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
           }
-        },
-        "security": [{ "HTTPBearerJWT": [] }]
+        }
       }
     },
     "/api/admin/memory/{user_id}/communities": {

@@ -415,15 +415,20 @@ async def _get_memory_overview_impl(
 
 
 @router.get("/health", response_model=MemoryHealthResponse)
-async def get_memory_health() -> MemoryHealthResponse:
+async def get_memory_health(
+    refresh: Annotated[bool, Query()] = False,
+) -> MemoryHealthResponse:
     """Can memory work? Checks the database, the embeddings key (with one
     tiny real request, cached for a minute) and the extraction key.
 
     The keys are read from this process's settings; the copilot executor
-    that runs memory is configured from the same environment.
+    that runs memory is configured from the same environment. ``refresh``
+    skips the cached probe results so an explicit recheck asks again.
     """
     database_problem, embedder, extractor = await asyncio.gather(
-        probe_database(), probe_embedder(), probe_llm()
+        probe_database(),
+        probe_embedder(force=refresh),
+        probe_llm(force=refresh),
     )
     checks = [
         MemoryHealthCheck(

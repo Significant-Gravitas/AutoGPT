@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   useGetV2GetExecutionDiagnostics,
   useGetV2GetAgentDiagnostics,
@@ -10,6 +11,7 @@ import type { MemoryHealthResponse } from "@/app/api/__generated__/models/memory
 import type { ScheduleHealthMetrics } from "@/app/api/__generated__/models/scheduleHealthMetrics";
 
 export function useDiagnosticsContent() {
+  const [memoryRefresh, setMemoryRefresh] = useState(false);
   const {
     data: executionResponse,
     isLoading: isLoadingExecutions,
@@ -42,7 +44,7 @@ export function useDiagnosticsContent() {
     isLoading: isLoadingMemory,
     isError: isMemoryError,
     refetch: refetchMemory,
-  } = useGetV2GetMemoryHealth({
+  } = useGetV2GetMemoryHealth(memoryRefresh ? { refresh: true } : undefined, {
     query: { refetchOnWindowFocus: false, retry: false },
   });
 
@@ -62,7 +64,11 @@ export function useDiagnosticsContent() {
   const memoryHealth = memoryResponse?.data as MemoryHealthResponse | undefined;
 
   const refresh = () => {
-    refetchMemory();
+    if (memoryRefresh) {
+      refetchMemory();
+    } else {
+      setMemoryRefresh(true);
+    }
     refetchExecutions();
     refetchAgents();
     refetchSchedules();

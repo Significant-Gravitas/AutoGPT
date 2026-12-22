@@ -12,12 +12,16 @@ const mockExecQuery = vi.fn();
 const mockAgentQuery = vi.fn();
 const mockScheduleQuery = vi.fn();
 const mockMemoryQuery = vi.fn();
+const mockMemoryHealthArgs = vi.fn();
 
 vi.mock("@/app/api/__generated__/endpoints/admin/admin", () => ({
   useGetV2GetExecutionDiagnostics: () => mockExecQuery(),
   useGetV2GetAgentDiagnostics: () => mockAgentQuery(),
   useGetV2GetScheduleDiagnostics: () => mockScheduleQuery(),
-  useGetV2GetMemoryHealth: () => mockMemoryQuery(),
+  useGetV2GetMemoryHealth: (...args: unknown[]) => {
+    mockMemoryHealthArgs(...args);
+    return mockMemoryQuery();
+  },
   useGetV2ListRunningExecutions: () => ({
     data: undefined,
     isLoading: false,
@@ -110,6 +114,7 @@ afterEach(() => {
   mockAgentQuery.mockReset();
   mockScheduleQuery.mockReset();
   mockMemoryQuery.mockReset();
+  mockMemoryHealthArgs.mockReset();
 });
 
 const executionData = {
@@ -405,13 +410,20 @@ describe("DiagnosticsContent", () => {
     expect(screen.getByText("Checking memory...")).toBeDefined();
   });
 
-  it("clicking Refresh also re-checks memory", () => {
+  it("loads memory from the probe cache, then Refresh asks again", () => {
     const refetchMemory = vi.fn();
     renderContent({
       memory: loaded(healthyMemory, { refetch: refetchMemory }),
     });
+    expect(mockMemoryHealthArgs).toHaveBeenCalledWith(
+      undefined,
+      expect.anything(),
+    );
     fireEvent.click(screen.getByText("Refresh"));
-    expect(refetchMemory).toHaveBeenCalled();
+    expect(mockMemoryHealthArgs).toHaveBeenCalledWith(
+      { refresh: true },
+      expect.anything(),
+    );
   });
 
   it("clicking Refresh button calls all refetch functions", () => {

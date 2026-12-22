@@ -195,6 +195,40 @@ async def test_search_with_a_rejected_key_names_the_key() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_rejected_key_is_kept_when_another_tier_also_fails() -> None:
+    rejected = openai.AuthenticationError(
+        "bad key",
+        response=httpx.Response(401, request=httpx.Request("POST", "http://x")),
+        body=None,
+    )
+    targets = [
+        TierTarget(group_id="user_user-1", tier=MemoryTier.personal, label=None),
+        TierTarget(group_id="org_org-1", tier=MemoryTier.org, label="org memory"),
+    ]
+
+    async def fail_client(_group_id: str):
+        raise ConnectionError("org graph down")
+
+    with (
+        patch(f"{_MODULE}.search_facts", AsyncMock(side_effect=rejected)),
+        patch(f"{_MODULE}.recent_episodes", AsyncMock(return_value=[])),
+        patch.object(
+            search_mod,
+            "resolve_search_targets",
+            new_callable=AsyncMock,
+            return_value=targets,
+        ),
+        patch.object(search_mod, "get_graphiti_client", side_effect=fail_client),
+    ):
+        result = await MemorySearchTool()._execute(
+            user_id="user-1", session=_org_session(), query="x", tier="all"
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert "Ask whoever runs this instance" in result.message
+
+
+@pytest.mark.asyncio
 async def test_search_without_a_key_says_it_is_not_set_up() -> None:
     session = ChatSession.new("user-1", dry_run=False)
     with (

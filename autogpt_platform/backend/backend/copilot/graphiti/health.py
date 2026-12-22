@@ -257,39 +257,45 @@ def _cached(cache: ProbeResult | None, now: float) -> ProbeResult | None:
     return None
 
 
-async def probe_embedder() -> ProbeResult:
+async def probe_embedder(*, force: bool = False) -> ProbeResult:
     """Embed a few words with the configured embedder, to see that it works.
 
     Costs one tiny embedding request; the result is reused for a minute.
-    Concurrent callers share one in-flight request. Never raises.
+    Concurrent callers share one in-flight request. ``force`` skips the
+    cached result so an explicit refresh rechecks. Never raises.
     """
     global _probe_cache
-    cached = _cached(_probe_cache, monotonic())
-    if cached is not None:
-        return cached
-    async with _embedder_lock():
+    if not force:
         cached = _cached(_probe_cache, monotonic())
         if cached is not None:
             return cached
+    async with _embedder_lock():
+        if not force:
+            cached = _cached(_probe_cache, monotonic())
+            if cached is not None:
+                return cached
         result = await _run_embedder_probe(monotonic())
         _probe_cache = result
         return result
 
 
-async def probe_llm() -> ProbeResult:
+async def probe_llm(*, force: bool = False) -> ProbeResult:
     """Ask the extraction model for one token, to see that the key works.
 
     Costs one tiny completion; the result is reused for a minute.
-    Concurrent callers share one in-flight request. Never raises.
+    Concurrent callers share one in-flight request. ``force`` skips the
+    cached result so an explicit refresh rechecks. Never raises.
     """
     global _llm_probe_cache
-    cached = _cached(_llm_probe_cache, monotonic())
-    if cached is not None:
-        return cached
-    async with _llm_lock():
+    if not force:
         cached = _cached(_llm_probe_cache, monotonic())
         if cached is not None:
             return cached
+    async with _llm_lock():
+        if not force:
+            cached = _cached(_llm_probe_cache, monotonic())
+            if cached is not None:
+                return cached
         result = await _run_llm_probe(monotonic())
         _llm_probe_cache = result
         return result
@@ -348,7 +354,8 @@ async def _run_llm_probe(now: float) -> ProbeResult:
             client.chat.completions.create(
                 model=graphiti_config.llm_model,
                 messages=[{"role": "user", "content": "memory health check"}],
-                max_tokens=1,
+                max_completion_tokens=16,
+                extra_body={"reasoning_effort": "none"},
             ),
             deadline,
         )
