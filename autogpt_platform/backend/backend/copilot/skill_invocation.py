@@ -173,7 +173,12 @@ def get_persisted_skill_invocation(
 
 
 async def resolve_invocable_skill(
-    user_id: str, expert_id: str | None, name: str, session_id: str
+    user_id: str,
+    expert_id: str | None,
+    name: str,
+    session_id: str,
+    *,
+    organization_id: str | None = None,
 ) -> InvocableSkill | None:
     """The chat's skill a ``/name`` command runs, or None.
 
@@ -184,8 +189,12 @@ async def resolve_invocable_skill(
     working directory included.
     """
     wanted = name.strip().lower()
-    scope = await resolve_skill_scope(user_id, expert_id)
-    owned = await list_user_skills(user_id, expert_id, scope)
+    scope = await resolve_skill_scope(
+        user_id, expert_id, organization_id=organization_id
+    )
+    owned = await list_user_skills(
+        user_id, expert_id, scope, organization_id=organization_id
+    )
     selected = next((entry for entry in owned if entry.name == wanted), None)
     found: InvocableSkill | None = None
     if selected is None and _SLUG.fullmatch(wanted):
@@ -199,7 +208,7 @@ async def resolve_invocable_skill(
         return None
     if not found.is_default:
         manager, raw = await skill_registry.read_skill_for_load(
-            user_id, expert_id, found.skill.name, scope
+            user_id, expert_id, found.skill.name, scope, organization_id=organization_id
         )
         text = raw.decode("utf-8")
         parsed = skill_registry.parse_skill_markdown(
@@ -209,7 +218,12 @@ async def resolve_invocable_skill(
             return None
         try:
             loaded = await skill_registry.resolve_loaded_skill_version(
-                user_id, expert_id, found.skill.name, text, manager=manager
+                user_id,
+                expert_id,
+                found.skill.name,
+                text,
+                manager=manager,
+                organization_id=organization_id,
             )
             package = await skill_registry.materialise_skill_package(
                 manager,
@@ -230,6 +244,7 @@ async def resolve_invocable_skill(
             found.skill.name,
             version_id=loaded.version_id,
             session_id=session_id,
+            organization_id=organization_id,
         )
         found = InvocableSkill(skill=parsed, is_default=False, package=package)
     return found
@@ -267,6 +282,7 @@ async def inject_skill_invocation(
     *,
     user_id: str | None,
     expert_id: str | None,
+    organization_id: str | None = None,
 ) -> str | None:
     """Expand a ``/name arguments`` command in the current user message.
 
@@ -289,7 +305,11 @@ async def inject_skill_invocation(
         return None
     try:
         found = await resolve_invocable_skill(
-            user_id, expert_id, invocation.name, session_id
+            user_id,
+            expert_id,
+            invocation.name,
+            session_id,
+            organization_id=organization_id,
         )
     except Exception:
         logger.exception("[skills] could not resolve /%s", invocation.name)

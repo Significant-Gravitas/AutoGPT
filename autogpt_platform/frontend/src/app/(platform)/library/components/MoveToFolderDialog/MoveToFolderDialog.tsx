@@ -7,6 +7,7 @@ import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import {
   useGetV2GetFolderTree,
+  getGetV2GetFolderTreeQueryKey,
   usePostV2BulkMoveAgents,
   getGetV2ListLibraryFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/folders/folders";
@@ -15,11 +16,17 @@ import { okData } from "@/app/api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { flattenFolderTree } from "./helpers";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 
 interface Props {
   agentId: string;
   agentName: string;
   currentFolderId?: string | null;
+  organizationId: string | null;
+  teamId: string | null;
   isOpen: boolean;
   setIsOpen: (open: boolean) => void;
 }
@@ -28,6 +35,8 @@ export function MoveToFolderDialog({
   agentId,
   agentName,
   currentFolderId,
+  organizationId,
+  teamId,
   isOpen,
   setIsOpen,
 }: Props) {
@@ -39,7 +48,17 @@ export function MoveToFolderDialog({
   // changes (and Otto's) don't invalidate the tree's query key.
   const { data: folderTree, isLoading: isLoadingFolders } =
     useGetV2GetFolderTree({
-      query: { select: okData, enabled: isOpen, staleTime: 0 },
+      query: {
+        select: okData,
+        enabled: isOpen,
+        staleTime: 0,
+        queryKey: getTeamScopedQueryKey(
+          getGetV2GetFolderTreeQueryKey(),
+          organizationId,
+          teamId,
+        ),
+      },
+      request: getTenantRequestInit(organizationId, teamId),
     });
 
   const { mutate: moveAgent, isPending } = usePostV2BulkMoveAgents({
@@ -66,6 +85,7 @@ export function MoveToFolderDialog({
         });
       },
     },
+    request: getTenantRequestInit(organizationId, teamId),
   });
 
   const folders = flattenFolderTree(folderTree?.tree ?? []).filter(

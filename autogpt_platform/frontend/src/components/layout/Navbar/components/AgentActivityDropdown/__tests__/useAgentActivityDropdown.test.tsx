@@ -4,6 +4,7 @@ import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { getGetV1ListAllExecutionsQueryKey } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import {
   getGetV1GetExecutionDetailsMockHandler,
   getGetV1GetExecutionDetailsResponseMock,
@@ -13,6 +14,7 @@ import {
 import { getGetV2ListLibraryAgentsResponseMock } from "@/app/api/__generated__/endpoints/library/library.msw";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { GraphExecution } from "@/lib/autogpt-server-api/types";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import {
   resetSharedLiveUpdateLog,
@@ -93,6 +95,8 @@ function serveLibrary() {
           id: `la-${start + i}`,
           graph_id: `g-${start + i}`,
           name: `Workflow number ${start + i}`,
+          organization_id: null,
+          team_id: null,
         })),
         pagination: {
           total_items: 150,
@@ -111,6 +115,9 @@ function runningExecution(id: string, graphID: string) {
     ...getGetV1ListAllExecutionsResponseMock()[0],
     id,
     graph_id: graphID,
+    // A run names its workflow by graph and scope; both are personal here.
+    organization_id: null,
+    team_id: null,
     status: AgentExecutionStatus.RUNNING,
     started_at: new Date(),
     ended_at: null,
@@ -227,13 +234,21 @@ describe("useAgentActivityDropdown", () => {
         return request;
       }),
     );
-    // The shared log the hook reads through: finishRead runs once the held
-    // read's answer is in, right before the hook's detail callback, so
-    // waiting for it proves the answer was consumed rather than still in
-    // flight when the final assertions run.
-    const { result: logResult } = renderHook(() => useLiveUpdateLog(), {
-      wrapper: makeWrapper(),
-    });
+    // The shared log the hook reads through, for its scoped run list:
+    // finishRead runs once the held read's answer is in, right before the
+    // hook's detail callback, so waiting for it proves the answer was
+    // consumed rather than still in flight when the final assertions run.
+    const { result: logResult } = renderHook(
+      () =>
+        useLiveUpdateLog(
+          getTeamScopedQueryKey(
+            getGetV1ListAllExecutionsQueryKey(),
+            null,
+            null,
+          ),
+        ),
+      { wrapper: makeWrapper() },
+    );
     const finishRead = vi.spyOn(logResult.current, "finishRead");
 
     const { result } = renderHook(() => useAgentActivityDropdown(), {

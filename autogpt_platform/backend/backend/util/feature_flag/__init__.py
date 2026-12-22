@@ -38,8 +38,8 @@ class Flag(str, Enum):
     (docs/engineering/feature-flags.md, "Adding a flag").
     """
 
-    # Organizations: creating a team organization, or converting a personal
-    # one, is refused unless this is on for the account
+    # Organizations: an account uses them only with this on for it or an
+    # admin's grant, and creates a team organization only with its own
     # (``api/features/orgs/rollout.py``).
     SHOW_ORG_SETTINGS = "SHOW_ORG_SETTINGS"
     AUTOMOD = "AutoMod"
@@ -602,7 +602,7 @@ def _env_flag_override(flag_key: Flag | str) -> bool | None:
     suffix = key_value.upper().replace("-", "_")
     for prefix in ("FORCE_FLAG_", "NEXT_PUBLIC_FORCE_FLAG_"):
         raw = os.environ.get(prefix + suffix)
-        if raw is not None:
+        if raw is not None and raw.strip():
             return raw.strip().lower() in _TRUTHY
     if _force_all_flags_enabled() and key_value not in _NON_BOOLEAN_FLAG_VALUES:
         return True

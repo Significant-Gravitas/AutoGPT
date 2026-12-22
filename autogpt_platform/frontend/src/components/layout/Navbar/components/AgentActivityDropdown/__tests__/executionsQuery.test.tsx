@@ -1,4 +1,7 @@
-import { useGetV1ListAllExecutions } from "@/app/api/__generated__/endpoints/graphs/graphs";
+import {
+  getGetV1ListAllExecutionsQueryKey,
+  useGetV1ListAllExecutions,
+} from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { server } from "@/mocks/mock-server";
 import { render, screen } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
@@ -19,7 +22,7 @@ function FetchesList({ enabled }: { enabled: boolean }) {
   }, [log]);
   const { data } = useGetV1ListAllExecutions({
     query: {
-      queryFn: listAllExecutionsQueryFn,
+      queryFn: listAllExecutionsQueryFn(getGetV1ListAllExecutionsQueryKey()),
       retry: 1,
       retryDelay: 0,
       enabled,

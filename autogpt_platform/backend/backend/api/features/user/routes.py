@@ -79,13 +79,16 @@ async def get_or_create_user_route(
     ] = None,
 ):
     report = _own_browser_report(cookie_consent)
-    result = await get_or_create_user_with_status(user_data, cookie_consent=report)
-    response.headers[USER_CREATED_HEADER] = str(result.was_created).lower()
+    result = await get_or_create_user_with_status(
+        user_data, cookie_consent=report, reports_signup=True
+    )
+    # True only for the call that reported the sign-up (see User.signupReported).
+    response.headers[USER_CREATED_HEADER] = str(result.signup_reported).lower()
     user = result.user
     # A sign-up's Google or Microsoft connection waits for the account this
     # request sets up (integrations/sign_in_connection.py).
     await keep_held_sign_in_connection(user.id)
-    if not result.was_created:
+    if not result.signup_reported:
         await _keep_cookie_consent_at_sign_in(user.id, report)
         # A new account was just sent its properties, `is_internal` and the
         # tier included.
