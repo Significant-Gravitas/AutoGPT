@@ -1,7 +1,6 @@
 "use client";
 
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
-import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import dynamic from "next/dynamic";
 import { parseAsString, useQueryState } from "nuqs";
@@ -9,6 +8,7 @@ import { useState } from "react";
 import { CopilotChatHost } from "./CopilotChatHost";
 import { ContextPanelAutoOpen } from "./components/ContextPanel/ContextPanelAutoOpen";
 import { CopilotModals } from "./components/CopilotModals/CopilotModals";
+import { CopilotViewport } from "./components/CopilotViewport/CopilotViewport";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
 import { ScaleLoader } from "./components/ScaleLoader/ScaleLoader";
@@ -50,20 +50,7 @@ export function CopilotPage() {
   }
 
   return (
-    <SidebarProvider
-      defaultOpen={true}
-      // The chat column needs an explicit, viewport-bound height: it relies on
-      // a definite height so its inner `min-h-0` chain lets the messages area
-      // (not the page) absorb growth — e.g. expanding the task progress
-      // accordion above the input. The chrome's ancestors (SidebarProvider
-      // `min-h-svh` → SidebarInset `flex-1` → `section flex-1`) only set a
-      // *minimum* height, so `height: 100%` would resolve to content height
-      // and the accordion would push the input below the fold. The inset
-      // header overlays the chat (see PlatformChrome) instead of stacking
-      // above it, so the full viewport is available. `svh` keeps the input
-      // visible when mobile browser chrome is shown.
-      className="h-svh min-h-0"
-    >
+    <CopilotViewport>
       <MainArea
         isMobile={isMobile}
         sessionId={sessionId}
@@ -74,7 +61,7 @@ export function CopilotPage() {
       {isMobile && <ArtifactPanel mobile />}
 
       <CopilotModals />
-    </SidebarProvider>
+    </CopilotViewport>
   );
 }
 
