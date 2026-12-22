@@ -31,6 +31,11 @@ from graphiti_core.llm_client.token_tracker import TokenUsageTracker
 
 from backend.copilot.price_card import compute_cost_usd, price_for
 from backend.copilot.token_tracking import persist_and_record_usage
+from backend.copilot.trial_cost_context import (
+    TrialCostContext,
+    get_trial_cost_context,
+    restore_cost_context,
+)
 from backend.data.platform_cost import MICRODOLLARS_PER_USD, usd_to_microdollars
 from backend.util.background import spawn_background_task
 from backend.util.clients import OPENROUTER_BASE_URL
@@ -206,6 +211,7 @@ class MemoryUsageSink:
         self._embed_base_url: str | None = None
         self._embed_owner: str | None = None
         self._embed_scope: MemoryScope | None = None
+        self._embed_cost_context: TrialCostContext | None = None
 
     def bind(self, scope: MemoryScope) -> None:
         if scope.group_id != self.group_id:
@@ -293,7 +299,11 @@ class MemoryUsageSink:
             reported_cost=reported_cost,
         )
         if accumulate and kind == "embedding" and cost is not None:
-            if self._embed_owner not in (None, scope.owner_user_id):
+            cost_context = get_trial_cost_context(scope.owner_user_id)
+            if self._embed_tokens and (
+                self._embed_owner not in (None, scope.owner_user_id)
+                or self._embed_cost_context != cost_context
+            ):
                 await self.flush_embeddings()
             flushed = self._accumulate_embedding(
                 model, base_url, input_tokens, cost, scope
@@ -342,6 +352,7 @@ class MemoryUsageSink:
         self._embed_base_url = base_url
         self._embed_owner = scope.owner_user_id
         self._embed_scope = scope
+        self._embed_cost_context = get_trial_cost_context(scope.owner_user_id)
         micro = usd_to_microdollars(self._embed_cost) or 0
         if micro < 1:
             return None
@@ -360,19 +371,34 @@ class MemoryUsageSink:
         model = self._embed_model
         base_url = self._embed_base_url
         scope = self._embed_scope
+        cost_context = self._embed_cost_context
         self._embed_tokens = 0
         self._embed_cost = 0.0
         self._embed_owner = None
         self._embed_scope = None
+        self._embed_cost_context = None
         with using_billing_scope(scope):
-            await self.report_async(
-                "embedding",
-                model=model,
-                base_url=base_url,
-                input_tokens=tokens,
-                reported_cost=cost if cost > 0 else None,
-                accumulate=False,
-            )
+            if cost_context is not None and scope is not None:
+                with restore_cost_context(scope.owner_user_id, cost_context):
+                    await self._report_flushed_embedding(model, base_url, tokens, cost)
+            else:
+                await self._report_flushed_embedding(model, base_url, tokens, cost)
+
+    async def _report_flushed_embedding(
+        self,
+        model: str,
+        base_url: str | None,
+        tokens: int,
+        cost: float,
+    ) -> None:
+        await self.report_async(
+            "embedding",
+            model=model,
+            base_url=base_url,
+            input_tokens=tokens,
+            reported_cost=cost if cost > 0 else None,
+            accumulate=False,
+        )
 
 
 class MeteredTokenTracker(TokenUsageTracker):

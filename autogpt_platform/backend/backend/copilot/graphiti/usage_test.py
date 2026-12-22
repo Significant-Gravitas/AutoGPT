@@ -693,6 +693,50 @@ async def test_embedding_flush_keeps_the_rounding_residual(persist):
 
 
 @pytest.mark.asyncio
+async def test_embedding_flush_keeps_the_cost_context_of_the_actor_who_accrued_it(
+    persist,
+):
+    first = MemoryScope.for_user(USER_ID)
+    second_id = str(uuid.uuid4())
+    second = MemoryScope.for_user(second_id)
+    sink = MemoryUsageSink("org_shared")
+    sink.bind(first)
+    seen: list[str | None] = []
+
+    async def record(**kwargs):
+        context = get_trial_cost_context(kwargs["user_id"])
+        seen.append(context.generation if context else None)
+
+    persist.side_effect = record
+    first_context = TrialCostContext(
+        user_id=USER_ID, trial_id="trial-a", generation="gen-a"
+    )
+    second_context = TrialCostContext(
+        user_id=second_id, trial_id="trial-b", generation="gen-b"
+    )
+
+    with restore_cost_context(USER_ID, first_context), using_billing_scope(first):
+        await sink.report_async(
+            "embedding",
+            model="text-embedding-3-small",
+            base_url=None,
+            input_tokens=10,
+        )
+    persist.assert_not_awaited()
+
+    with restore_cost_context(second_id, second_context), using_billing_scope(second):
+        await sink.report_async(
+            "embedding",
+            model="text-embedding-3-small",
+            base_url=None,
+            input_tokens=10,
+        )
+
+    assert seen == ["gen-a"]
+    assert persist.await_args.kwargs["user_id"] == USER_ID
+
+
+@pytest.mark.asyncio
 async def test_flex_sink_records_the_flex_execution_path(persist):
     sink = MemoryUsageSink(
         MemoryScope.for_user(USER_ID).group_id, execution_path="flex"
