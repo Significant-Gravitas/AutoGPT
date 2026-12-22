@@ -138,7 +138,6 @@ from backend.copilot.prompting import (
     get_team_building_supplement,
 )
 from backend.copilot.provider_failure import classify as classify_provider_failure
-from backend.copilot.rate_limit import build_budget_ctx
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -227,6 +226,7 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
@@ -2126,12 +2126,6 @@ async def stream_chat_completion_baseline(
         organization_id=session.organization_id,
         team_id=session.team_id,
     )
-
-    # The session row is the tenancy anchor; the turn entry's org/team only
-    # backfills sessions created before org tagging (pre-migration rows).
-    if session.organization_id is None and organization_id:
-        session.organization_id = organization_id
-        session.team_id = team_id
 
     # Drop orphan tool_use + trailing stop-marker rows left by a previous
     # Stop mid-tool-call so the new turn starts from a well-formed message list.

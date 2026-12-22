@@ -14,6 +14,8 @@ interface Props {
   emptyState: EmptyStateContent;
   compactEmpty: boolean;
   listKey: string;
+  /** The folder the listing is scoped to; `null` outside any folder. */
+  currentFolderId: string | null;
   onOpen: (file: WorkspaceFileItem) => void;
 }
 
@@ -30,6 +32,7 @@ export function ArtifactsGrid({
   emptyState,
   compactEmpty,
   listKey,
+  currentFolderId,
   onOpen,
 }: Props) {
   const reduceMotion = useReducedMotion();
@@ -61,7 +64,13 @@ export function ArtifactsGrid({
       animate={reduceMotion ? undefined : "show"}
     >
       {files.map((file, index) => (
-        <ArtifactCard key={file.id} file={file} onOpen={onOpen} index={index} />
+        <ArtifactCard
+          key={file.id}
+          file={file}
+          currentFolderId={currentFolderId}
+          onOpen={onOpen}
+          index={index}
+        />
       ))}
     </motion.ul>
   );

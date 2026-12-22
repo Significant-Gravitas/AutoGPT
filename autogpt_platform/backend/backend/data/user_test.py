@@ -1332,7 +1332,10 @@ class TestGetOrCreateUserStatus:
 
     @pytest.mark.asyncio
     async def test_reports_newly_created_user(self):
-        db_user = MagicMock(id="user-new", email="alice@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-new", email="alice@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1353,7 +1356,10 @@ class TestGetOrCreateUserStatus:
 
     @pytest.mark.asyncio
     async def test_reports_existing_user(self):
-        db_user = MagicMock(id="user-existing", email="bob@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-existing", email="bob@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1384,7 +1390,10 @@ class TestGetOrCreateUserStatus:
         sign-up conversion header and PostHog, exactly once."""
         ensure_org, posthog_sync = stub_user_provisioning
         ensure_org.return_value = True
-        db_user = MagicMock(id="user-hooked", email="hook@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-hooked", email="hook@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1409,7 +1418,9 @@ class TestGetOrCreateUserStatus:
         assert result.was_created is True
         mock_prisma.user.create.assert_not_called()
         posthog_sync.assert_called_once_with("user-hooked")
-        track.assert_called_once_with(user_id="user-hooked", signup_method="email")
+        track.assert_called_once_with(
+            user_id="user-hooked", signup_method="email", marketing_consent=None
+        )
         # The email type and sign-in method MailerLite segments on, and the
         # token's role, which flags our own team.
         person.assert_called_once_with(
@@ -1421,7 +1432,10 @@ class TestGetOrCreateUserStatus:
         """Two first requests for one account (the verify link opened in two
         browsers at once) both miss the row and both create it. The loser's
         unique violation on the id means the row exists: read it back."""
-        db_user = MagicMock(id="user-raced", email="race@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-raced", email="race@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1463,7 +1477,10 @@ class TestGetOrCreateUserStatus:
         self, provider_id: str, expected: str
     ):
         # A Better Auth token has no app_metadata; the account row has it.
-        db_user = MagicMock(id="user-new", email="alice@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-new", email="alice@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1486,7 +1503,9 @@ class TestGetOrCreateUserStatus:
 
         assert find_first.await_args.kwargs["where"] == {"userId": "user-new"}
         # The user id only: email and name never go into event properties.
-        track.assert_called_once_with(user_id="user-new", signup_method=expected)
+        track.assert_called_once_with(
+            user_id="user-new", signup_method=expected, marketing_consent=None
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -1499,7 +1518,10 @@ class TestGetOrCreateUserStatus:
     async def test_new_user_without_an_auth_account_falls_back_to_the_token(
         self, lookup: AsyncMock
     ):
-        db_user = MagicMock(id="user-new", email="alice@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-new", email="alice@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,
@@ -1524,12 +1546,17 @@ class TestGetOrCreateUserStatus:
             )
 
         assert result.was_created is True
-        track.assert_called_once_with(user_id="user-new", signup_method="google")
+        track.assert_called_once_with(
+            user_id="user-new", signup_method="google", marketing_consent=None
+        )
 
     @pytest.mark.asyncio
     async def test_existing_account_syncs_nothing(self, stub_user_provisioning):
         _, posthog_sync = stub_user_provisioning
-        db_user = MagicMock(id="user-existing", email="bob@example.com", name=None)
+        # A row from before `signupReported`, which keeps the old rule.
+        db_user = MagicMock(
+            id="user-existing", email="bob@example.com", name=None, signupReported=None
+        )
 
         with (
             patch.object(user_module, "prisma") as mock_prisma,

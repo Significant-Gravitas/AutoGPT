@@ -33,8 +33,8 @@ from backend.api.model import CloudStorageUploadResponse
 from backend.api.utils.json_body import json_body_response
 from backend.blocks import get_block, get_blocks
 from backend.blocks._base import AnyBlockSchema
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data.block import BlockInput, CompletedBlockOutput
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import ExecutionContext
 from backend.data.user import get_user_by_id
 from backend.executor import utils as execution_utils

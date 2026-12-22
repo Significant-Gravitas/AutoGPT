@@ -25,9 +25,9 @@ from backend.api.features.library import db as library_db
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.basic import StoreValueBlock
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.execution import GraphExecutionEntry
 from backend.data.org_migration import create_personal_org
 from backend.util.exceptions import GraphNotAccessibleError
@@ -79,8 +79,6 @@ async def world() -> AsyncIterator[World]:
         subs = {
             "work workflow": await _workflow(user, work.id),
             "personal workflow": await _workflow(user, personal),
-            # From before org tagging, or a web-app copy, which isn't tagged.
-            "untagged workflow": await _workflow(user, None),
             "marketplace workflow": await _workflow(creator, orgs[1]),
             "published personal workflow": await _workflow(user, personal),
             "submitted personal workflow": await _workflow(user, personal),
@@ -169,7 +167,6 @@ def queue(mocker) -> AsyncMock:
     [
         ("work workflow", True),
         ("personal workflow", False),
-        ("untagged workflow", True),
         ("marketplace workflow", True),
         ("published personal workflow", True),
         ("submitted personal workflow", False),
@@ -222,8 +219,8 @@ async def _no_outputs(self, **kwargs):
     yield
 
 
-async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
-    return await graph_db.create_graph(
+async def _workflow(user_id: str, org_id: str) -> graph_db.GraphModel:
+    graph = await graph_db.create_graph(
         graph_db.make_graph_model(
             graph_db.Graph(
                 name="Briefing",
@@ -239,6 +236,7 @@ async def _workflow(user_id: str, org_id: str | None) -> graph_db.GraphModel:
         user_id,
         organization_id=org_id,
     )
+    return graph
 
 
 def _sub_workflow_node(sub: graph_db.GraphModel) -> graph_db.Node:
@@ -260,6 +258,8 @@ async def _publish(
     graph: graph_db.GraphModel,
     status: SubmissionStatus = SubmissionStatus.APPROVED,
 ) -> None:
+    organization_id = graph.organization_id
+    assert organization_id is not None
     if await prisma.profile.find_first(where={"userId": user_id}) is None:
         await prisma.profile.create(
             data={
@@ -275,11 +275,13 @@ async def _publish(
             "slug": f"briefing-{uuid.uuid4().hex[:8]}",
             "agentGraphId": graph.id,
             "owningUserId": user_id,
+            "owningOrgId": organization_id,
         }
     )
     await prisma.storelistingversion.create(
         data={
             "storeListingId": listing.id,
+            "organizationId": organization_id,
             "version": 1,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,

@@ -59,7 +59,7 @@ from backend.copilot.model import (
     ChatSession,
 )
 from backend.copilot.onboarding_interview import INTERVIEW_TURN_CAP
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.understanding import BusinessUnderstandingInput
 from backend.util.exceptions import (
     ConflictError,

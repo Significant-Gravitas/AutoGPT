@@ -59,7 +59,11 @@ from backend.data.llm_registry.llm_models import (
     LLMModel,
     is_llm_model_field,
 )
-from backend.data.tenancy import get_user_team_ids, visibility_filter
+from backend.data.tenancy import (
+    get_user_team_ids,
+    tenancy_for_new_row,
+    visibility_filter,
+)
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
 from backend.util.cron import normalize_recommended_schedule
@@ -115,9 +119,6 @@ class GraphSettings(BaseModel):
     human_in_the_loop_safe_mode: Annotated[
         bool, BeforeValidator(lambda v: v if v is not None else True)
     ] = True
-    sensitive_action_safe_mode: Annotated[
-        bool, BeforeValidator(lambda v: v if v is not None else False)
-    ] = False
     builder_chat_session_id: str | None = None
 
 
@@ -256,6 +257,8 @@ class NodeModel(Node):
         # as the model it runs, so the builder shows, and saves, that one.
         if moved := own_model_replacements(node.agentBlockId, input_default):
             input_default = {**input_default, **moved}
+        if block := get_block_definition(node.agentBlockId):
+            input_default = block.input_schema.fill_omitted_input(input_default)
         obj = NodeModel(
             id=node.id,
             block_id=node.agentBlockId,
@@ -418,13 +421,6 @@ class BaseGraph(GraphBaseMeta):
             node.block_id
             for node in self.nodes
             if node.block.block_type == BlockType.HUMAN_IN_THE_LOOP
-        )
-
-    @computed_field
-    @property
-    def has_sensitive_action(self) -> bool:
-        return any(
-            node.block_id for node in self.nodes if node.block.is_irreversible_action
         )
 
     @property
@@ -1908,7 +1904,7 @@ async def get_graph(
             graph is not None
             and organization_id is not None
             and graph.userId == user_id
-            and graph.organizationId not in (organization_id, None)
+            and graph.organizationId != organization_id
         ):
             graph = None
 
@@ -2560,9 +2556,9 @@ async def set_graph_active_version(graph_id: str, version: int, user_id: str) ->
     )
 
 
-async def get_graph_version_owners(graph_id: str) -> set[tuple[str, str | None]]:
-    """The user and organization of each of a graph's versions, None standing
-    for an untagged one. Every owner's versions count."""
+async def get_graph_version_owners(graph_id: str) -> set[tuple[str, str]]:
+    """The user and organization of each of a graph's versions. Every owner's
+    versions count."""
     versions = await AgentGraph.prisma().find_many(where={"id": graph_id})
     return {(version.userId, version.organizationId) for version in versions}
 
@@ -2596,10 +2592,10 @@ async def get_owned_graph_organizations(
 
 
 async def assert_graph_within(
-    graph_id: str, user_id: str, organization_ids: Collection[str | None]
+    graph_id: str, user_id: str, organization_id: str
 ) -> None:
     """Refuse to change a graph unless every version of it is *user_id*'s and
-    in *organization_ids*.
+    in *organization_id*.
 
     A version saved or activated on it becomes the active one for all of its
     versions, and moves the library entries and webhook presets that follow
@@ -2609,8 +2605,8 @@ async def assert_graph_within(
     """
     owners = await get_graph_version_owners(graph_id)
     if any(
-        owner != user_id or organization_id not in organization_ids
-        for owner, organization_id in owners
+        owner != user_id or version_organization_id != organization_id
+        for owner, version_organization_id in owners
     ):
         raise NotAuthorizedError(
             f"Graph #{graph_id} has versions by another user or in another "
@@ -2709,14 +2705,8 @@ def _owned_graph_where(
 ) -> AgentGraphWhereInput:
     where: AgentGraphWhereInput = {"id": graph_id, "userId": user_id}
     if organization_id is not None:
-        # Scope the delete to the caller's active org. Tenant-less rows
-        # (created before org tagging, not yet backfilled) stay deletable
-        # by their owner — only rows tagged with a DIFFERENT org are
-        # protected from cross-org deletion.
-        where["OR"] = [
-            {"organizationId": organization_id},
-            {"organizationId": None},
-        ]
+        # Rows tagged with another org are protected from cross-org deletion.
+        where["organizationId"] = organization_id
     return where
 
 
@@ -2871,7 +2861,7 @@ async def get_graph_settings(
     """
     # Archived entries stay eligible -- an archived agent still runs -- but the
     # running version's own entry wins, so a hidden version can never turn the
-    # user's sensitive_action_safe_mode back off.
+    # user's human_in_the_loop_safe_mode back off.
     lib = None
     if graph_version is not None:
         lib = await LibraryAgent.prisma().find_first(
@@ -3114,6 +3104,9 @@ async def create_graph(
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> GraphModel:
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     async with transaction() as tx:
         await __create_graph(
             tx,
@@ -3151,6 +3144,9 @@ async def fork_graph(
     await clear_sub_graph_refs_owned_by(graph, user_id)
     graph.validate_graph(for_run=False)
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     async with transaction() as tx:
         await __create_graph(
             tx,
@@ -3160,6 +3156,7 @@ async def fork_graph(
             team_id=team_id,
         )
 
+    graph.organization_id, graph.team_id = organization_id, team_id
     return graph
 
 
@@ -3182,8 +3179,11 @@ async def copy_graph(
     Copies a graph to a (possibly different) team within an org.
 
     Unlike fork_graph, copy_graph preserves the original graph name
-    and accepts a target_team_id for cross-team copying.
+    and accepts a target_team_id for cross-team copying, which needs the
+    organization the team is in.
     """
+    if target_team_id and not organization_id:
+        raise ValueError("A copy into a team needs the team's organization")
     graph = await get_graph(graph_id, graph_version, user_id=user_id, for_export=True)
     if not graph:
         raise ValueError(f"Graph {graph_id} v{graph_version} not found")
@@ -3195,6 +3195,9 @@ async def copy_graph(
     await clear_sub_graph_refs_owned_by(graph, user_id)
     graph.validate_graph(for_run=False)
 
+    organization_id, team_id = await tenancy_for_new_row(
+        user_id, organization_id, team_id
+    )
     dest_team = target_team_id or team_id
 
     async with transaction() as tx:
@@ -3206,6 +3209,7 @@ async def copy_graph(
             team_id=dest_team,
         )
 
+    graph.organization_id, graph.team_id = organization_id, dest_team
     return graph
 
 
@@ -3229,7 +3233,7 @@ async def __create_graph(
     graph: Graph,
     user_id: str,
     *,
-    organization_id: str | None = None,
+    organization_id: str,
     team_id: str | None = None,
 ):
     if len(graph.sub_graphs) > MAX_SUB_GRAPHS_PER_SAVE:
@@ -3299,7 +3303,6 @@ async def __create_graph(
                 userId=user_id,
                 forkedFromId=graph.forked_from_id,
                 forkedFromVersion=graph.forked_from_version,
-                # Tenancy dual-write fields
                 organizationId=organization_id,
                 teamId=team_id,
             )

@@ -239,6 +239,8 @@ async def _ensure_user(user: SeedUser) -> _SeededUser:
                 "alertsEnabled": False,
                 "notifyOnStoreVerdict": False,
                 "maxEmailsPerDay": 0,
+                # Seeded, not signed up: never reported as a sign-up.
+                "signupReported": True,
             },
             "update": {},
         },

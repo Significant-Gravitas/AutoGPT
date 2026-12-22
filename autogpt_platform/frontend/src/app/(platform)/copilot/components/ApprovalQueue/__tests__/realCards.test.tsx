@@ -116,8 +116,25 @@ test("a long body opens whole, in a box that scrolls", async () => {
   );
   const body = (card.review.payload as { arguments: { body: string } })
     .arguments.body;
-  fireEvent.click(await screen.findByRole("button", { name: /Show all/ }));
-  const text = screen.getByText(/How to Write Social Posts/);
-  expect(text.textContent).toBe(body);
-  expect(text.parentElement!.className).toContain("overflow-y-auto");
+  const showAll = await screen.findByRole("button", { name: /Show all/ });
+  // Folded, the formatted newsletter is cut to three lines by height.
+  const content = document.querySelector(
+    "[data-slot=field-value-long-text-content]",
+  )!;
+  expect(content.className).toContain("max-h-[3lh]");
+  expect(content.className).toContain("overflow-hidden");
+  fireEvent.click(showAll);
+  // The newsletter is markdown, so it reads formatted; none of it is cut.
+  const formatted = document.querySelector(
+    "[data-slot=field-value-markdown]",
+  ) as HTMLElement;
+  expect(formatted).not.toBeNull();
+  expect(formatted.textContent).not.toContain("## ");
+  expect(formatted.textContent).not.toContain("**");
+  expect(formatted.querySelectorAll("li").length).toBe(
+    (body.match(/^- /gm) ?? []).length,
+  );
+  expect(formatted.textContent).toContain("Three edits that turn a lecture");
+  const box = formatted.closest("[data-slot=field-value-long-text-body]")!;
+  expect(box.className).toContain("overflow-y-auto");
 });

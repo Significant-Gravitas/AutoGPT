@@ -27,7 +27,7 @@ from backend.data.graph import (
 from backend.data.includes import AGENT_GRAPH_INCLUDE
 from backend.data.notifications import NotificationEventModel, VerdictData
 from backend.data.profile import ensure_user_profile
-from backend.data.tenancy import require_role_where_resource_lives
+from backend.data.tenancy import require_role_where_resource_lives, tenancy_for_new_row
 from backend.notifications.queue import queue_notification_async
 from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
@@ -748,8 +748,7 @@ async def get_store_submissions(
     """Get store submissions for the authenticated user -- not an admin.
 
     With ``organization_id`` (membership-verified RequestContext), the
-    org's submissions are visible to every member; tenant-less rows stay
-    visible to their submitting user.
+    org's submissions are visible to every member.
     """
     logger.debug(
         (
@@ -771,15 +770,7 @@ async def get_store_submissions(
             "is_deleted": False,
         }
         if organization_id is not None:
-            # Nested under AND so it can't collide with the search OR below.
-            where["AND"] = [
-                {
-                    "OR": [
-                        {"organization_id": organization_id},
-                        {"user_id": user_id, "organization_id": None},
-                    ]
-                }
-            ]
+            where["organization_id"] = organization_id
         else:
             where["user_id"] = user_id
 
@@ -853,8 +844,7 @@ async def delete_store_submission_or_raise(
         user_id: ID of the authenticated user
         store_listing_version_id: StoreListingVersion ID to delete
         organization_id: Caller's active org. When set, the listing must
-            belong to that org (or be tenant-less and personally owned) —
-            mirrors ``edit_store_submission``.
+            belong to that org — mirrors ``edit_store_submission``.
 
     Raises:
         SubmissionNotFoundError: no such submission, or not the caller's
@@ -954,17 +944,14 @@ async def create_store_submission(
         ).lower()
 
         # First verify the agent graph belongs to this user, and to the
-        # organization the submission is made in (or to none).
+        # organization the submission is made in.
         graph_where: prisma.types.AgentGraphWhereInput = {
             "id": graph_id,
             "version": graph_version,
             "userId": user_id,
         }
         if organization_id:
-            graph_where["OR"] = [
-                {"organizationId": organization_id},
-                {"organizationId": None},
-            ]
+            graph_where["organizationId"] = organization_id
         graph = await prisma.models.AgentGraph.prisma().find_first(
             where=graph_where,
             include={"User": {"include": {"Profile": True}}, "Nodes": True},
@@ -1007,6 +994,7 @@ async def create_store_submission(
                 "Remove them before submitting it."
             )
 
+        new_listing_org_id, _ = await tenancy_for_new_row(user_id, organization_id)
         async with transaction() as tx:
             # Take the insert's foreign-key lock before touching the pending version.
             # A concurrent withdrawal also locks the listing before the version.
@@ -1079,6 +1067,11 @@ async def create_store_submission(
                     "submittedAt": datetime.now(tz=timezone.utc),
                     "changesSummary": changes_summary,
                     "recommendedScheduleCron": recommended_schedule_cron,
+                    "organizationId": (
+                        existing_listing.owningOrgId
+                        if existing_listing
+                        else new_listing_org_id
+                    ),
                     "StoreListing": {
                         "connect_or_create": {
                             "where": {"agentGraphId": graph_id},
@@ -1093,11 +1086,7 @@ async def create_store_submission(
                                 # rejects the whole create when a raw FK
                                 # field is mixed in ("Field does not exist
                                 # in enclosing type").
-                                **(
-                                    {"OwningOrg": {"connect": {"id": organization_id}}}
-                                    if organization_id
-                                    else {}
-                                ),
+                                "OwningOrg": {"connect": {"id": new_listing_org_id}},
                             },
                         }
                     },
@@ -1116,8 +1105,8 @@ async def create_store_submission(
         if "slug" in error_str.lower():
             logger.debug(f"Slug '{slug}' is already in use by graph #{graph_id}")
             raise store_exceptions.SlugAlreadyInUseError(
-                f"The slug '{slug}' is already in use by another one of your workflows. "
-                "Please choose a different slug."
+                f"The slug '{slug}' is already in use by another of your workflows "
+                "or by a workflow in this organization. Please choose a different slug."
             ) from exc
         else:
             # Reraise as a generic database error for other unique violations
@@ -1603,7 +1592,10 @@ async def review_store_submission(
     try:
         submission = await prisma.models.StoreListingVersion.prisma().find_unique(
             where={"id": store_listing_version_id},
-            include={"AgentGraph": {"include": AGENT_GRAPH_INCLUDE}},
+            include={
+                "AgentGraph": {"include": AGENT_GRAPH_INCLUDE},
+                "StoreListing": True,
+            },
         )
 
         if not submission:
@@ -1614,6 +1606,7 @@ async def review_store_submission(
         creator_user_id = submission.AgentGraph.userId
 
         sub_graphs = []
+        submission_org_id = None
         if is_approved:
             if submission.isDeleted:
                 raise ConflictError(
@@ -1626,11 +1619,19 @@ async def review_store_submission(
                     f"{_format_graph_refs(foreign_refs)}, so it can't be approved."
                 )
             sub_graphs = await get_sub_graphs(submission.AgentGraph)
+            # The listing's org, not the version's: a version written before
+            # versions carried an org has the personal org the org bootstrap
+            # gave it, whichever org the listing is in.
+            listing = submission.StoreListing
+            submission_org_id = (
+                listing.owningOrgId if listing else submission.organizationId
+            )
 
         reviewed_submission, reactivated_id = await _record_submission_review(
             submission,
             submission.AgentGraph,
             sub_graphs,
+            organization_id=submission_org_id,
             is_approved=is_approved,
             external_comments=external_comments,
             internal_comments=internal_comments,
@@ -1672,6 +1673,7 @@ async def _record_submission_review(
     root_graph: prisma.models.AgentGraph,
     sub_graphs: list[prisma.models.AgentGraph],
     *,
+    organization_id: str | None,
     is_approved: bool,
     external_comments: str,
     internal_comments: str,
@@ -1680,6 +1682,11 @@ async def _record_submission_review(
     reactivated_id = None
     async with transaction() as tx:
         if is_approved:
+            if organization_id is None:
+                raise ValueError(
+                    "Approving a submission needs the organization its "
+                    "sub-workflows are listed in"
+                )
             # Direct and parent reviews may write the same listings. Include the
             # review target in the order in which dependencies are approved.
             for graph in sorted([root_graph, *sub_graphs], key=lambda graph: graph.id):
@@ -1692,6 +1699,7 @@ async def _record_submission_review(
                         submission.name,
                         submission.agentGraphVersion,
                         root_graph.userId,
+                        organization_id,
                     )
 
         else:
@@ -1987,8 +1995,12 @@ async def _approve_sub_agent(
     main_agent_name: str,
     main_agent_graph_version: int,
     main_agent_user_id: str,
+    main_agent_organization_id: str,
 ) -> None:
-    """Approve a single sub-agent by creating/updating store listings as needed"""
+    """Approve a single sub-agent by creating/updating store listings as needed.
+
+    A new listing goes to the organization of the workflow it is a part of.
+    """
     heading = f"Sub-agent of {main_agent_name} v{main_agent_graph_version}"
 
     # Find existing listing for this sub-agent
@@ -2011,11 +2023,15 @@ async def _approve_sub_agent(
                 slug=f"sub-agent-{sub_graph.id[:8]}",
                 agentGraphId=sub_graph.id,
                 owningUserId=main_agent_user_id,
+                owningOrgId=main_agent_organization_id,
                 hasApprovedVersion=True,
                 Versions={
                     "create": [
                         _create_sub_agent_version_data(
-                            sub_graph, heading, main_agent_name
+                            sub_graph,
+                            heading,
+                            main_agent_name,
+                            main_agent_organization_id,
                         )
                     ]
                 },
@@ -2074,7 +2090,12 @@ async def _approve_sub_agent(
     next_version = max((v.version for v in listing.Versions or []), default=0) + 1
     await prisma.models.StoreListingVersion.prisma(tx).create(
         data={
-            **_create_sub_agent_version_data(sub_graph, heading, main_agent_name),
+            **_create_sub_agent_version_data(
+                sub_graph,
+                heading,
+                main_agent_name,
+                listing.owningOrgId,
+            ),
             "version": next_version,
             "storeListingId": listing.id,
         }
@@ -2087,12 +2108,10 @@ async def _approve_sub_agent(
 def _owns_listing(
     listing: prisma.models.StoreListing, user_id: str, organization_id: str | None
 ) -> bool:
-    """With an active org, the listing is that org's or a tenant-less one the
-    user owns personally; without one, the user's own."""
+    """With an active org, the listing is that org's; without one, the user's
+    own."""
     if organization_id is not None:
-        return listing.owningOrgId == organization_id or (
-            listing.owningOrgId is None and listing.owningUserId == user_id
-        )
+        return listing.owningOrgId == organization_id
     return listing.owningUserId == user_id
 
 
@@ -2101,11 +2120,15 @@ def _format_graph_refs(refs: list[tuple[str, int]]) -> str:
 
 
 def _create_sub_agent_version_data(
-    sub_graph: prisma.models.AgentGraph, heading: str, main_agent_name: str
+    sub_graph: prisma.models.AgentGraph,
+    heading: str,
+    main_agent_name: str,
+    organization_id: str,
 ) -> prisma.types.StoreListingVersionCreateInput:
     """Create store listing version data for a sub-agent"""
     return prisma.types.StoreListingVersionCreateInput(
         agentGraphId=sub_graph.id,
+        organizationId=organization_id,
         agentGraphVersion=sub_graph.version,
         name=sub_graph.name or heading,
         submissionStatus=prisma.enums.SubmissionStatus.APPROVED,

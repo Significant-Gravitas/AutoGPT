@@ -55,6 +55,7 @@ const PROVIDER_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   ideogram: "Ideogram",
   jina: "Jina",
   linkedin: "LinkedIn",
+  quickbooks: "QuickBooks",
   twitter: "X",
   zerobounce: "ZeroBounce",
 };
@@ -78,6 +79,7 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_gojiberry_ai", "Gojiberry AI"],
   ["mcp_intercom", "Intercom (US)"],
   ["mcp_intercom_eu", "Intercom (EU)"],
+  ["mcp_launchdarkly", "LaunchDarkly"],
   ["mcp_monday", "monday.com"],
   ["mcp_openseo", "OpenSEO"],
   ["mcp_parallel", "Parallel Search"],

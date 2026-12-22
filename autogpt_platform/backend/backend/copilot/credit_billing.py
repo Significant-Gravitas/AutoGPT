@@ -51,12 +51,13 @@ from backend.copilot.constants import (
 from backend.copilot.credit_turn_holds import LedgerHolds
 from backend.copilot.deferred_cancel import DeferredCancel
 from backend.copilot.limit_tracking import turn_surface
-from backend.copilot.rate_limit import RateLimitUnavailable, platform_spend_refusal
+from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.copilot.tree import MICRODOLLARS_PER_CREDIT
 from backend.copilot.turn_budget import BudgetWindow, TurnBudget
 from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import credit_db
+from backend.data.entitlement_limits import platform_spend_refusal
 from backend.data.platform_cost import MICRODOLLARS_PER_USD
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.settings import Settings
@@ -429,7 +430,7 @@ async def credit_billing(turn: CreditBilledTurn) -> AsyncIterator[None]:
                 raise deferred.held
 
 
-async def tool_spend_refusal(user_id: str | None) -> str | None:
+async def tool_spend_refusal(user_id: str | None, org_id: str | None) -> str | None:
     """Why a tool may not pay a provider on the platform's key now; None when it may.
 
     In a credit-billed turn the tool's cost lands on the turn's credits, so it
@@ -437,7 +438,7 @@ async def tool_spend_refusal(user_id: str | None) -> str | None:
     """
     turn = credit_billed_turn(user_id)
     if turn is None:
-        return await platform_spend_refusal(user_id, surface=turn_surface())
+        return await platform_spend_refusal(user_id, org_id, surface=turn_surface())
     if await turn.can_spend():
         return None
     return "This run has used all the credits it can spend."

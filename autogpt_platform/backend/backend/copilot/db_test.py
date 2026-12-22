@@ -13,10 +13,12 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 
 from backend.copilot.db import (
+    ChatSessionSource,
     PaginatedMessages,
     add_chat_messages_batch,
     chat_message_has_assistant_reply,
     get_chat_messages_paginated,
+    get_chat_session_sources,
     get_user_chat_sessions,
     set_turn_duration,
     update_chat_message_tool_calls,
@@ -86,6 +88,7 @@ def _make_session(
         sharedAt=None,
         autoShareExecutions=False,
         Messages=messages or [],
+        organizationId="org-1",
     )
     return session
 
@@ -855,9 +858,7 @@ async def test_get_user_chat_sessions_orders_pinned_first():
 # active. The owner's expert sessions must stay listable, loadable, and
 # deletable regardless of the active organization.
 
-_EXPERT_CARVEOUT_SQL = (
-    '"organizationId" = $2 OR "organizationId" IS NULL' ' OR "expertId" IS NOT NULL'
-)
+_EXPERT_CARVEOUT_SQL = '"organizationId" = $2 OR "expertId" IS NOT NULL'
 
 
 @pytest.mark.asyncio
@@ -877,7 +878,6 @@ async def test_get_session_org_scope_exempts_expert_sessions(
         {
             "OR": [
                 {"organizationId": "shared-org"},
-                {"organizationId": None},
                 {"expertId": {"not": None}},
             ]
         }
@@ -903,7 +903,46 @@ async def test_delete_org_scope_exempts_expert_sessions():
         {
             "OR": [
                 {"organizationId": "shared-org"},
-                {"organizationId": None},
+                {"expertId": {"not": None}},
+            ]
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_file_source_lookup_uses_the_chat_pages_org_scope():
+    """A file links to its chat only where the chat page would open it: in
+    the page's org scope, and not archived. A reset expert's archived chat
+    still names its expert."""
+    rows = [
+        PrismaChatSession.model_construct(
+            id="sess-1", expertId=None, title="Plan", archivedAt=None
+        ),
+        PrismaChatSession.model_construct(
+            id="sess-2",
+            expertId="expert-1",
+            title="Old plan",
+            archivedAt=datetime.now(UTC),
+        ),
+    ]
+    find_many = AsyncMock(return_value=rows)
+    client = AsyncMock(find_many=find_many)
+    with patch.object(PrismaChatSession, "prisma", return_value=client):
+        sources = await get_chat_session_sources(
+            "user-abc", ["sess-1", "sess-2"], organization_id="shared-org"
+        )
+
+    assert sources == {
+        "sess-1": ChatSessionSource(expert_id=None, opens=True, title="Plan"),
+        "sess-2": ChatSessionSource(expert_id="expert-1", opens=False, title=None),
+    }
+    where = find_many.call_args.kwargs["where"]
+    assert where["id"] == {"in": ["sess-1", "sess-2"]}
+    assert where["userId"] == "user-abc"
+    assert where["AND"] == [
+        {
+            "OR": [
+                {"organizationId": "shared-org"},
                 {"expertId": {"not": None}},
             ]
         }
@@ -998,6 +1037,7 @@ async def test_list_chat_sessions_by_status_returns_app_models_oldest_first() ->
             sharedAt=None,
             autoShareExecutions=False,
             visibility=ResourceVisibility.PRIVATE,
+            organizationId="org-1",
         ),
         PrismaChatSession(
             id="s2",
@@ -1017,6 +1057,7 @@ async def test_list_chat_sessions_by_status_returns_app_models_oldest_first() ->
             sharedAt=None,
             autoShareExecutions=False,
             visibility=ResourceVisibility.PRIVATE,
+            organizationId="org-1",
         ),
     ]
     find_many = AsyncMock(return_value=rows)
