@@ -8,7 +8,8 @@ episode list (``fact_attributes.py``); graphiti still saves the fact's
 entities whole (``SET n = node``), their summaries back, and a
 hard-forgotten fact again, live. So these writers hold this lock: the
 ingestion worker around ``add_episode`` and what it writes after it
-(``ingest.py``), ``recall_forget.retract`` around the whole forget, and the
+(``ingest.py``), ``recall_forget.retract`` around the whole forget, an
+expert's reset around its erase (``reset_generation.py``), and the
 legacy-forget backfill around each graph's restamp
 (``migrations/backfill_legacy_forgets.py``); the weekly community rebuild
 and the settings page's erase-all do not (``graphiti/AGENTS.md``). It is one
@@ -92,7 +93,7 @@ async def graph_write_lock(
     ``wait_seconds`` for it. Yields ``BUSY`` (another writer kept it for the
     whole wait) or ``UNAVAILABLE`` (Redis could not be reached) instead of
     raising; the caller decides what to do without it: the worker and a
-    forget write anyway, the backfill skips the graph."""
+    forget write anyway, the backfill skips the graph, a reset fails."""
     key = write_lock_key(group_id)
     token = uuid.uuid4().hex
     state = await _acquire(key, token, wait_seconds)

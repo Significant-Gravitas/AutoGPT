@@ -48,7 +48,9 @@ def reset_externals():
     """An expert reset also erases its memory graph and its computer, which
     live outside the test database, and tells PostHog."""
     with (
-        patch.object(expert_reset, "erase_scope", new=AsyncMock(return_value=0)),
+        patch.object(
+            expert_reset, "erase_scope_for_reset", new=AsyncMock(return_value=0)
+        ),
         patch.object(
             expert_reset, "_erase_computer", new=AsyncMock(return_value=False)
         ),

@@ -28,6 +28,11 @@ from .client import ensure_indices_once, get_graphiti_client
 from .memory_model import MemoryStatus
 from .recall_citations import Citations, rests_on_a_forget
 from .recall_ingest import previous_episode_uuids
+from .reset_generation import (
+    NEVER_RESET,
+    generation_to_stamp,
+    queued_before_a_reset,
+)
 from .scope import MemoryScope
 from .scope_lock import INGEST_LOCK_WAIT_SECONDS, LockState, graph_write_lock
 from .types import EDGE_TYPE_MAP, EDGE_TYPES, ENTITY_TYPES
@@ -132,7 +137,8 @@ class IngestionCompletion:
         self.dropped_forgotten = 0
         # Episodes the worker did not write: a dream write whose citation
         # marker could not be written (it fails closed), a graph write that
-        # raised, a payload for another graph.
+        # raised, a payload for another graph, an episode queued before its
+        # graph was reset (``reset_generation.py``).
         self.failed = 0
         # Dream writes made whose derivation record failed after the write:
         # their marker stays until it is reconciled (``recall_reconcile.py``).
@@ -420,11 +426,20 @@ async def _write_locked(
     written is recorded after it
     (``marked_write.py``), so a forget waiting for the lock finds them. A
     user's chat turn promotes the tentative facts it states under the same
-    lock (``_promote_restated``)."""
+    lock (``_promote_restated``). An episode queued before its graph was
+    reset is dropped, first thing under the lock (``reset_generation.py``)."""
     wait = INGEST_LOCK_WAIT_SECONDS
     async with graph_write_lock(group_id, wait_seconds=wait) as lock:
         if lock is LockState.BUSY:
             return False
+        generation = payload.pop("_reset_generation", NEVER_RESET)
+        if await queued_before_a_reset(group_id, generation):
+            logger.info(
+                f"Dropped episode {payload.get('name')!r}: it was queued before "
+                f"graph {group_id[:20]} was reset"
+            )
+            _count_failed(completion)
+            return True
         client = await get_graphiti_client(group_id)
         # Sidecars (not add_episode kwargs): the citations and the edge
         # metadata come only with a dream write, the restatement only with a
@@ -839,9 +854,14 @@ async def _enqueue_payload(scope: MemoryScope, payload: dict) -> bool:
     write in this process and again each time its queue comes back after
     retiring (``_WORKER_IDLE_TIMEOUT`` idle). Fire-and-forget, flag-gated
     and idempotent; see ``_register_dream_schedules``.
+
+    The payload is stamped with its graph's reset generation, so the worker
+    drops it if the graph is reset before it is written
+    (``reset_generation.py``).
     """
     user_id = scope.owner_user_id
     group_id = scope.group_id
+    payload["_reset_generation"] = await generation_to_stamp(group_id)
     state = _get_loop_state()
     is_new_group_for_this_process = False
     async with state.workers_lock:
