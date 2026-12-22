@@ -3,12 +3,23 @@ expert (issue #18395)."""
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from graphiti_core.llm_client import LLMConfig
+from graphiti_core.nodes import EpisodeType
 
+from backend.copilot import credit_billing
+from backend.copilot.credit_billing import CreditBilledTurn, credit_billed_turn
+from backend.copilot.trial_cost_context import (
+    TrialCostContext,
+    get_trial_cost_context,
+    restore_cost_context,
+)
+from backend.copilot.turn_pause import TurnPause
 from backend.util.clients import OPENROUTER_BASE_URL
 
 from . import client as client_mod
@@ -16,6 +27,7 @@ from . import ingest, usage
 from .config import GraphitiConfig
 from .reranker import CompatOpenAIRerankerClient
 from .scope import MemoryScope
+from .scope_lock import LockState
 from .usage import (
     MemoryUsageSink,
     MeteredOpenAIEmbedder,
@@ -23,6 +35,8 @@ from .usage import (
     cost_usd_for,
     provider_for,
     report_rerank,
+    usage_from_response,
+    using_billing_scope,
 )
 
 USER_ID = str(uuid.uuid4())
@@ -48,6 +62,58 @@ def _sink(expert: bool = False) -> MemoryUsageSink:
     sink = MemoryUsageSink(scope.group_id)
     sink.bind(scope)
     return sink
+
+
+@asynccontextmanager
+async def _held_graph_lock(_group_id, wait_seconds):
+    yield LockState.HELD
+
+
+def _stub_metered_write(mocker, seen: list[tuple[str | None, object]]) -> None:
+    client = MagicMock()
+
+    async def get_client(_group_id, scope=None):
+        context = get_trial_cost_context(USER_ID)
+        seen.append(
+            (context.generation if context else None, credit_billed_turn(USER_ID))
+        )
+        return client
+
+    mocker.patch.object(ingest, "_register_dream_schedules")
+    mocker.patch.object(ingest, "get_graphiti_client", get_client)
+    mocker.patch.object(ingest, "ensure_indices_once", AsyncMock())
+    mocker.patch.object(ingest.marked_write, "marked", AsyncMock(return_value=None))
+    mocker.patch.object(ingest, "_dropped_as_forgotten", AsyncMock(return_value=True))
+    mocker.patch.object(ingest.marked_write, "withdrawn", AsyncMock())
+    mocker.patch.object(ingest, "owns_memory_scope", AsyncMock(return_value=True))
+    mocker.patch.object(ingest, "graph_write_lock", _held_graph_lock)
+
+
+async def _enqueue_and_drain(scope: MemoryScope, name: str, generation: str) -> None:
+    with restore_cost_context(
+        USER_ID,
+        TrialCostContext(user_id=USER_ID, trial_id="trial-1", generation=generation),
+    ):
+        payload = {
+            "name": name,
+            "episode_body": "fact",
+            "source": EpisodeType.text,
+            "source_description": "test",
+            "reference_time": datetime.now(timezone.utc),
+            "group_id": scope.group_id,
+            "custom_extraction_instructions": "",
+        }
+        assert await ingest._enqueue_payload(scope, payload)
+        queue = ingest._get_loop_state().group_queues[scope.group_id]
+        await asyncio.wait_for(queue.join(), timeout=10)
+
+
+async def _stop_worker(group_id: str) -> None:
+    worker = ingest._get_loop_state().group_workers.get(group_id)
+    if worker is None:
+        return
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
 
 
 class TestProviderAndCost:
@@ -514,16 +580,7 @@ class TestIngestScope:
             ingest, "_dropped_as_forgotten", AsyncMock(return_value=True)
         )
         mocker.patch.object(ingest.marked_write, "withdrawn", AsyncMock())
-
-        from contextlib import asynccontextmanager
-
-        from backend.copilot.graphiti.scope_lock import LockState
-
-        @asynccontextmanager
-        async def held(_group_id, wait_seconds):
-            yield LockState.HELD
-
-        mocker.patch.object(ingest, "graph_write_lock", held)
+        mocker.patch.object(ingest, "graph_write_lock", _held_graph_lock)
 
         written = await ingest._write_locked(
             USER_ID,
@@ -534,3 +591,114 @@ class TestIngestScope:
 
         assert written is True
         get_client.assert_awaited_once_with(scope.group_id, scope=scope)
+
+    async def test_a_reused_worker_bills_the_payload_not_the_turn_that_started_it(
+        self, mocker
+    ):
+        scope = MemoryScope.for_user(USER_ID)
+        seen: list[tuple[str | None, object]] = []
+        _stub_metered_write(mocker, seen)
+        generations = ["g1", "g2", "g2"]
+
+        async def capture(_user_id, _org_id):
+            return TrialCostContext(
+                user_id=USER_ID, trial_id="trial-1", generation=generations.pop(0)
+            )
+
+        mocker.patch.object(ingest, "capture_org_cost_context", capture)
+        turn = CreditBilledTurn(
+            user_id=USER_ID,
+            session_id="session-1",
+            cap_credits=100,
+            refusal=TurnPause(reason="daily", checkpoint_saved=False, started=False),
+        )
+        token = credit_billing._credit_billed_turn.set(turn)
+        try:
+            await _enqueue_and_drain(scope, "first", "g1")
+            credit_billing._credit_billed_turn.reset(token)
+            token = None
+            await _enqueue_and_drain(scope, "second", "g2")
+            await _stop_worker(scope.group_id)
+            token = credit_billing._credit_billed_turn.set(turn)
+            await _enqueue_and_drain(scope, "replacement", "g2")
+        finally:
+            if token is not None:
+                credit_billing._credit_billed_turn.reset(token)
+            await _stop_worker(scope.group_id)
+
+        assert seen == [("g1", None), ("g2", None), ("g2", None)]
+
+
+def test_malformed_usage_fields_record_zero_tokens():
+    response = SimpleNamespace(
+        usage=SimpleNamespace(prompt_tokens="nope", completion_tokens=2),
+        service_tier=None,
+    )
+    assert usage_from_response(response) == (0, 0, 0, None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_shared_graph_write_bills_the_actor_not_the_cached_client(persist):
+    actor = MemoryScope.for_user(USER_ID)
+    sink = MemoryUsageSink("org_shared")
+    sink.bind(actor)
+    assert sink.scope is None
+
+    with using_billing_scope(actor):
+        await sink.report_async(
+            "rerank", model="m", base_url=None, input_tokens=5, output_tokens=1
+        )
+
+    persist.assert_awaited_once()
+    assert persist.await_args.kwargs["user_id"] == USER_ID
+
+
+@pytest.mark.asyncio
+async def test_background_reporting_keeps_the_write_billing_scope(persist):
+    actor = MemoryScope.for_user(USER_ID)
+    sink = MemoryUsageSink("org_shared")
+
+    with using_billing_scope(actor):
+        sink.report("extraction", model="m", base_url=None, input_tokens=5)
+
+    await _drain()
+    persist.assert_awaited_once()
+    assert persist.await_args.kwargs["user_id"] == USER_ID
+
+
+@pytest.mark.asyncio
+async def test_embedding_flush_keeps_the_rounding_residual(persist):
+    sink = _sink()
+    await sink.report_async(
+        "embedding",
+        model="text-embedding-3-small",
+        base_url=None,
+        input_tokens=10,
+    )
+    persist.assert_not_awaited()
+    await sink.flush_embeddings()
+    persist.assert_awaited_once()
+    assert persist.await_args.kwargs["prompt_tokens"] == 10
+
+    persist.reset_mock()
+    await sink.report_async(
+        "embedding",
+        model="text-embedding-3-small",
+        base_url=None,
+        input_tokens=30,
+    )
+    persist.assert_awaited_once()
+    raw = 30 * 0.02 / 1_000_000
+    assert sink._embed_cost == pytest.approx(raw - 0.000001)
+
+
+@pytest.mark.asyncio
+async def test_flex_sink_records_the_flex_execution_path(persist):
+    sink = MemoryUsageSink(
+        MemoryScope.for_user(USER_ID).group_id, execution_path="flex"
+    )
+    sink.bind(MemoryScope.for_user(USER_ID))
+    await sink.report_async(
+        "extraction", model="m", base_url=None, input_tokens=5, output_tokens=1
+    )
+    assert persist.await_args.kwargs["execution_path"] == "flex"

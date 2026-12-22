@@ -77,68 +77,76 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
             for passage in passages
         ]
         responses: list[Any] = []
+        reported = False
         try:
             responses = await self._request_responses(
                 model, options, openai_messages_list
             )
             await self._record_rerank(model, responses)
-
-            responses_top_logprobs = [
-                (
-                    response.choices[0].logprobs.content[0].top_logprobs
-                    if response.choices[0].logprobs is not None
-                    and response.choices[0].logprobs.content
-                    else []
-                )
-                for response in responses
-            ]
-            scores: list[float] = []
-            non_boolean_count = 0
-            for top_logprobs in responses_top_logprobs:
-                if len(top_logprobs) == 0:
-                    # Keep scores aligned 1:1 with passages — a skipped
-                    # entry desyncs the lists and makes the
-                    # ``zip(..., strict=True)`` below raise ``ValueError``,
-                    # aborting the whole rerank. Treat a missing classifier
-                    # response as least-relevant (0.0).
-                    scores.append(0.0)
-                    continue
-                norm_logprobs = np.exp(top_logprobs[0].logprob)
-                token = top_logprobs[0].token.strip().lower()
-                if token == "true":
-                    scores.append(norm_logprobs)
-                elif token == "false":
-                    scores.append(1 - norm_logprobs)
-                else:
-                    non_boolean_count += 1
-                    scores.append(0.0)
-
-            if non_boolean_count:
-                logger.warning(
-                    f"Reranker model {model} returned {non_boolean_count} "
-                    "non-boolean responses; scoring zero"
-                )
-
-            results = [
-                (passage, score)
-                for passage, score in zip(passages, scores, strict=True)
-            ]
-            results.sort(reverse=True, key=lambda x: x[1])
-            return results
+            reported = True
+            return self._rank_responses(model, passages, responses)
         except _PartialRerankError as e:
-            await self._record_rerank(model, e.responses)
+            if not reported:
+                await self._record_rerank(model, e.responses)
             cause = e.__cause__ or e
             if isinstance(cause, openai.RateLimitError):
                 raise RateLimitError from cause
             logger.error(f"Error in generating LLM response: {cause}")
             raise cause
         except openai.RateLimitError as e:
-            await self._record_rerank(model, responses)
+            if not reported:
+                await self._record_rerank(model, responses)
             raise RateLimitError from e
         except Exception as e:
-            await self._record_rerank(model, responses)
+            if not reported:
+                await self._record_rerank(model, responses)
             logger.error(f"Error in generating LLM response: {e}")
             raise
+
+    def _rank_responses(
+        self, model: str, passages: list[str], responses: list[Any]
+    ) -> list[tuple[str, float]]:
+        responses_top_logprobs = [
+            (
+                response.choices[0].logprobs.content[0].top_logprobs
+                if response.choices[0].logprobs is not None
+                and response.choices[0].logprobs.content
+                else []
+            )
+            for response in responses
+        ]
+        scores: list[float] = []
+        non_boolean_count = 0
+        for top_logprobs in responses_top_logprobs:
+            if len(top_logprobs) == 0:
+                # Keep scores aligned 1:1 with passages — a skipped
+                # entry desyncs the lists and makes the
+                # ``zip(..., strict=True)`` below raise ``ValueError``,
+                # aborting the whole rerank. Treat a missing classifier
+                # response as least-relevant (0.0).
+                scores.append(0.0)
+                continue
+            norm_logprobs = np.exp(top_logprobs[0].logprob)
+            token = top_logprobs[0].token.strip().lower()
+            if token == "true":
+                scores.append(norm_logprobs)
+            elif token == "false":
+                scores.append(1 - norm_logprobs)
+            else:
+                non_boolean_count += 1
+                scores.append(0.0)
+
+        if non_boolean_count:
+            logger.warning(
+                f"Reranker model {model} returned {non_boolean_count} "
+                "non-boolean responses; scoring zero"
+            )
+
+        results = [
+            (passage, score) for passage, score in zip(passages, scores, strict=True)
+        ]
+        results.sort(reverse=True, key=lambda x: x[1])
+        return results
 
     async def _record_rerank(self, model: str, responses: list[Any]) -> None:
         await report_rerank(

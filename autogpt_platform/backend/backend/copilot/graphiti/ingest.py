@@ -47,6 +47,7 @@ from .scope_resolution import (
 )
 from .tiers import get_team_membership, hold_buffer_enabled, is_org_admin
 from .types import EDGE_TYPE_MAP, EDGE_TYPES, ENTITY_TYPES
+from .usage import using_billing_scope
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,9 @@ class _LoopIngestState:
         self.workers_lock = asyncio.Lock()
 
 
-_loop_state: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopIngestState]" = weakref.WeakKeyDictionary()
+_loop_state: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopIngestState]"
+) = weakref.WeakKeyDictionary()
 
 
 def _get_loop_state() -> _LoopIngestState:
@@ -606,7 +609,7 @@ async def _write_locked(
             if isinstance(cost_context, TrialCostContext)
             else nullcontext()
         )
-        with guard:
+        with guard, using_billing_scope(scope):
             client = await get_graphiti_client(group_id, scope=scope)
             citations: Citations | None = payload.pop("_citations", None)
             edge_metadata = payload.pop("_edge_metadata", None)

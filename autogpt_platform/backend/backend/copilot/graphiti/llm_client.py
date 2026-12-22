@@ -116,9 +116,7 @@ class GraphitiOpenAIClient(OpenAIClient):
                 request["reasoning"] = {"effort": effort}
             if reasoning_model and verbosity is not None:
                 request["text"] = {"verbosity": verbosity}
-            response = await self.client.responses.parse(**request)
-            self._meter(response, model)
-            return response
+            return await self._parse_and_meter(request, model)
 
         kwargs: dict[str, Any] = {
             "model": model,
@@ -130,9 +128,27 @@ class GraphitiOpenAIClient(OpenAIClient):
         if temperature is not None:
             kwargs["temperature"] = temperature
         kwargs.update(self._service_tier())
-        response = await self.client.responses.parse(**kwargs)
-        self._meter(response, model)
-        return response
+        return await self._parse_and_meter(kwargs, model)
+
+    async def _parse_and_meter(self, request: dict[str, Any], model: str):
+        """Meter the provider response before schema parsing can reject it."""
+        from openai.lib._parsing._responses import (
+            parse_response,
+            type_to_text_format_param,
+        )
+
+        create_request = dict(request)
+        text_format = create_request.pop("text_format")
+        text = dict(create_request.get("text") or {})
+        text["format"] = type_to_text_format_param(text_format)
+        create_request["text"] = text
+        raw = await self.client.responses.create(**create_request)
+        self._meter(raw, model)
+        return parse_response(
+            input_tools=[],
+            text_format=text_format,
+            response=raw,
+        )
 
     async def _create_completion(
         self,

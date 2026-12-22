@@ -166,15 +166,18 @@ def _close_client_driver(client) -> None:
     in a fire-and-forget task if an event loop is running, otherwise
     logs and moves on.
     """
+    sink = getattr(client, "usage_sink", None)
     driver = getattr(client, "graph_driver", None) or getattr(client, "driver", None)
-    if driver is None or not hasattr(driver, "close"):
-        return
-
     try:
         loop = asyncio.get_running_loop()
-        loop.create_task(driver.close())
     except RuntimeError:
         logger.debug("No running event loop — skipping driver.close() on eviction")
+        return
+    if sink is not None and hasattr(sink, "flush_embeddings"):
+        loop.create_task(sink.flush_embeddings())
+    if driver is None or not hasattr(driver, "close"):
+        return
+    loop.create_task(driver.close())
 
 
 class _EvictingTTLCache(TTLCache):
@@ -256,7 +259,8 @@ def _build_graphiti(
     from .reranker import CompatOpenAIRerankerClient
     from .usage import MemoryUsageSink, MeteredOpenAIEmbedder, MeteredTokenTracker
 
-    sink = MemoryUsageSink(group_id)
+    flex = getattr(llm_client, "SERVICE_TIER", None) == "flex"
+    sink = MemoryUsageSink(group_id, execution_path="flex" if flex else "sync")
     if scope is not None:
         sink.bind(scope)
     llm_config = getattr(llm_client, "config", None)
@@ -476,6 +480,12 @@ async def close_graphiti_client(client) -> None:
     Safe to call on cached or uncached clients. Use after
     ``make_flex_graphiti_client`` to release the FalkorDB connection.
     """
+    sink = getattr(client, "usage_sink", None)
+    if sink is not None and hasattr(sink, "flush_embeddings"):
+        try:
+            await sink.flush_embeddings()
+        except Exception:
+            logger.debug("Failed to flush memory embedding usage", exc_info=True)
     driver = getattr(client, "graph_driver", None) or getattr(client, "driver", None)
     if driver and hasattr(driver, "close"):
         try:

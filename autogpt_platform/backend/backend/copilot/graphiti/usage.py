@@ -20,6 +20,9 @@ Metering never fails a memory call: every error here is logged and dropped.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 
@@ -28,7 +31,7 @@ from graphiti_core.llm_client.token_tracker import TokenUsageTracker
 
 from backend.copilot.price_card import compute_cost_usd, price_for
 from backend.copilot.token_tracking import persist_and_record_usage
-from backend.data.platform_cost import usd_to_microdollars
+from backend.data.platform_cost import MICRODOLLARS_PER_USD, usd_to_microdollars
 from backend.util.background import spawn_background_task
 from backend.util.clients import OPENROUTER_BASE_URL
 
@@ -61,6 +64,23 @@ _VARIANT_MULTIPLIER = {"nitro": 2.0, "floor": 1.0}
 
 # OpenAI flex is billed at about half the list rate.
 _FLEX_DISCOUNT = 0.5
+
+# Per-write billing identity. A cached client serves one graph; a shared
+# graph's client is reused by every member, so the actor for this write
+# cannot live on the sink.
+_billing_scope: ContextVar[MemoryScope | None] = ContextVar(
+    "memory_billing_scope", default=None
+)
+
+
+@contextmanager
+def using_billing_scope(scope: MemoryScope | None) -> Iterator[None]:
+    """Attribute model calls in this task to *scope*, including shared graphs."""
+    token = _billing_scope.set(scope)
+    try:
+        yield
+    finally:
+        _billing_scope.reset(token)
 
 
 def provider_for(base_url: str | None) -> str:
@@ -137,28 +157,32 @@ def usage_from_response(
 ) -> tuple[int, int, int, float | None, str | None]:
     """Tokens, cached tokens, provider cost and service tier from a raw reply."""
     usage = getattr(response, "usage", None)
+    tier = getattr(response, "service_tier", None)
     if usage is None:
-        return 0, 0, 0, None, getattr(response, "service_tier", None)
-    input_tokens = int(
-        getattr(usage, "prompt_tokens", None)
-        or getattr(usage, "input_tokens", None)
-        or 0
-    )
-    output_tokens = int(
-        getattr(usage, "completion_tokens", None)
-        or getattr(usage, "output_tokens", None)
-        or 0
-    )
-    details = getattr(usage, "prompt_tokens_details", None) or getattr(
-        usage, "input_tokens_details", None
-    )
-    cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
+        return 0, 0, 0, None, tier
+    try:
+        input_tokens = int(
+            getattr(usage, "prompt_tokens", None)
+            or getattr(usage, "input_tokens", None)
+            or 0
+        )
+        output_tokens = int(
+            getattr(usage, "completion_tokens", None)
+            or getattr(usage, "output_tokens", None)
+            or 0
+        )
+        details = getattr(usage, "prompt_tokens_details", None) or getattr(
+            usage, "input_tokens_details", None
+        )
+        cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
+    except (TypeError, ValueError):
+        logger.warning("Memory usage fields were not numeric; recording zero tokens")
+        return 0, 0, 0, None, tier
     reported = getattr(usage, "cost", None)
     try:
         reported_cost = float(reported) if reported is not None else None
     except (TypeError, ValueError):
         reported_cost = None
-    tier = getattr(response, "service_tier", None)
     return input_tokens, output_tokens, cached, reported_cost, tier
 
 
@@ -171,14 +195,17 @@ class MemoryUsageSink:
     first scope bound is the right one for the client's life.
     """
 
-    def __init__(self, group_id: str) -> None:
+    def __init__(self, group_id: str, *, execution_path: str = "sync") -> None:
         self.group_id = group_id
+        self.execution_path = execution_path
         self._scope: MemoryScope | None = None
         self._warned = False
         self._embed_tokens = 0
         self._embed_cost = 0.0
         self._embed_model = ""
         self._embed_base_url: str | None = None
+        self._embed_owner: str | None = None
+        self._embed_scope: MemoryScope | None = None
 
     def bind(self, scope: MemoryScope) -> None:
         if scope.group_id != self.group_id:
@@ -238,10 +265,11 @@ class MemoryUsageSink:
         cache_read_tokens: int = 0,
         discount: float = 0.0,
         reported_cost: float | None = None,
+        accumulate: bool = True,
     ) -> None:
         """Record a call: one cost row, charged to the scope's account and
         expert. Never raises."""
-        scope = self._scope
+        scope = _billing_scope.get() or self._scope
         if scope is None:
             if not self._warned:
                 self._warned = True
@@ -264,8 +292,12 @@ class MemoryUsageSink:
             discount=discount,
             reported_cost=reported_cost,
         )
-        if kind == "embedding" and cost is not None:
-            flushed = self._accumulate_embedding(model, base_url, input_tokens, cost)
+        if accumulate and kind == "embedding" and cost is not None:
+            if self._embed_owner not in (None, scope.owner_user_id):
+                await self.flush_embeddings()
+            flushed = self._accumulate_embedding(
+                model, base_url, input_tokens, cost, scope
+            )
             if flushed is None:
                 return
             input_tokens, cost = flushed
@@ -285,6 +317,7 @@ class MemoryUsageSink:
                 extra_metadata={"source": "memory", "memory_call": kind},
                 skip_daily=True,
                 expert_id=scope.expert_id,
+                execution_path=self.execution_path,
             )
         except Exception:
             logger.warning(
@@ -295,20 +328,51 @@ class MemoryUsageSink:
             )
 
     def _accumulate_embedding(
-        self, model: str, base_url: str | None, tokens: int, cost: float
+        self,
+        model: str,
+        base_url: str | None,
+        tokens: int,
+        cost: float,
+        scope: MemoryScope,
     ) -> tuple[int, float] | None:
         """Hold sub-microdollar embedding cost until it rounds to a charge."""
         self._embed_tokens += tokens
         self._embed_cost += cost
         self._embed_model = model
         self._embed_base_url = base_url
+        self._embed_owner = scope.owner_user_id
+        self._embed_scope = scope
         micro = usd_to_microdollars(self._embed_cost) or 0
         if micro < 1:
             return None
-        flushed = (self._embed_tokens, self._embed_cost)
+        charged = micro / MICRODOLLARS_PER_USD
+        flushed = (self._embed_tokens, charged)
+        self._embed_tokens = 0
+        self._embed_cost -= charged
+        return flushed
+
+    async def flush_embeddings(self) -> None:
+        """Record embedding tokens still held below one microdollar."""
+        if self._embed_tokens <= 0:
+            return
+        tokens = self._embed_tokens
+        cost = self._embed_cost
+        model = self._embed_model
+        base_url = self._embed_base_url
+        scope = self._embed_scope
         self._embed_tokens = 0
         self._embed_cost = 0.0
-        return flushed
+        self._embed_owner = None
+        self._embed_scope = None
+        with using_billing_scope(scope):
+            await self.report_async(
+                "embedding",
+                model=model,
+                base_url=base_url,
+                input_tokens=tokens,
+                reported_cost=cost if cost > 0 else None,
+                accumulate=False,
+            )
 
 
 class MeteredTokenTracker(TokenUsageTracker):
@@ -409,6 +473,7 @@ __all__ = [
     "MeteredTokenTracker",
     "cost_usd_for",
     "provider_for",
+    "using_billing_scope",
     "report_rerank",
     "usage_from_response",
 ]
