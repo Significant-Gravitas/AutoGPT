@@ -6,6 +6,7 @@ from backend.copilot.sdk.openai_translate import (
     EndpointStreamError,
     StreamTranslator,
     ToolNames,
+    _arguments,
     build_chat_request,
     estimate_input_tokens,
     message_from_completion,
@@ -526,3 +527,11 @@ def test_token_estimate_ignores_image_bytes():
         ]
     }
     assert estimate_input_tokens(small) < 100
+
+
+def test_non_text_tool_arguments_are_refused():
+    assert _arguments({"cmd": "ls"}, "Bash") == {"cmd": "ls"}
+    assert _arguments('{"cmd": "ls"}', "Bash") == {"cmd": "ls"}
+    assert _arguments("", "Bash") == {}
+    assert _arguments(12, "Bash") is None
+    assert _arguments(["ls"], "Bash") is None

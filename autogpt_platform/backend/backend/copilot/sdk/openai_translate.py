@@ -283,6 +283,9 @@ def _arguments(raw: object, name: str) -> dict[str, Any] | None:
         return raw
     if not raw:
         return {}
+    if not isinstance(raw, (str, bytes, bytearray)):
+        logger.warning("Model sent unparseable arguments for tool %r", name)
+        return None
     try:
         value = json.loads(raw)
     except (TypeError, ValueError):

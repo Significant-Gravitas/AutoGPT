@@ -12,14 +12,14 @@ from fastapi import HTTPException
 from backend.api.features.chat import routes as chat_routes
 from backend.api.features.chat.routes import StreamChatRequest, _apply_llm_endpoint
 from backend.copilot.llm_endpoints import LlmEndpoint
-from backend.copilot.onboarding_interview import (
-    INTERVIEW_NO_CONNECTION_CHANGE,
-    ONBOARDING_INTERVIEW_KIND,
-)
 from backend.copilot.model import (
     ChatSessionInfo,
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
+)
+from backend.copilot.onboarding_interview import (
+    INTERVIEW_NO_CONNECTION_CHANGE,
+    ONBOARDING_INTERVIEW_KIND,
 )
 
 USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"

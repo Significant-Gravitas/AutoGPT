@@ -3,12 +3,10 @@
 import pytest
 
 from backend.copilot.executor.processor_onboarding_interview_test import (  # noqa: F401  (autouse fixture: no real trial lookup)
-    no_trial_attribution,
-)
-from backend.copilot.executor.processor_onboarding_interview_test import (
     _answered,
     _interview,
     _Turn,
+    no_trial_attribution,
 )
 from backend.copilot.model import LocalExecutionTargetMetadata
 
