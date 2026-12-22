@@ -523,7 +523,7 @@ describe("reloading inside a team", () => {
       await reload();
       await until(() => expect(screen.getByText("Team report")).toBeDefined());
 
-      await act(read);
+      await act(async () => void (await read()));
       await pass(teamsTakeMs);
       await until(() => expect(useOrgTeamStore.getState().isLoaded).toBe(true));
 
