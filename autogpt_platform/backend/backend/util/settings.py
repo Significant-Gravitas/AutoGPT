@@ -855,11 +855,6 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "subprocess to expose /health_check on a port for supervision.",
     )
 
-    otto_api_url: str = Field(
-        default="",
-        description="The URL for the Otto API service",
-    )
-
     platform_base_url: str = Field(
         default="",
         description="Must be set so the application knows where it's hosted at. "
