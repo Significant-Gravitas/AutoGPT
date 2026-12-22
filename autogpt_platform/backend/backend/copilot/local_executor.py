@@ -65,6 +65,8 @@ def build_folder_update_notice(
     first_user_message: str | None,
     current_extra_roots: Sequence[str],
     last_reported_roots: Sequence[str] | None = None,
+    *,
+    force: bool = False,
 ) -> str:
     """The per-turn ``<folder_update>`` notice for a follow-up Local PC message.
 
@@ -79,7 +81,7 @@ def build_folder_update_notice(
     if baseline is None:
         return ""
     previous = list(baseline if last_reported_roots is None else last_reported_roots)
-    if set(previous) == set(current_extra_roots):
+    if not force and set(previous) == set(current_extra_roots):
         return ""
     lines = [
         "The folders you can reach on this machine changed since the first "

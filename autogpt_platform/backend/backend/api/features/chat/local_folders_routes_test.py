@@ -25,6 +25,7 @@ from backend.copilot.tools.local_pc_machine import (
     MachineSessionBinding,
 )
 from backend.copilot.tools.local_pc_shim import ShimHello
+from backend.util.exceptions import NotFoundError
 
 ROOTS = {
     "dir-1": "/work/one",
@@ -34,6 +35,8 @@ ROOTS = {
     "dir-5": "/work/five",
     "dir-dup": "/work/one",
 }
+CTX = SimpleNamespace(org_id=None, team_id=None)
+_REAL_WRITABLE = chat_routes._validate_and_get_writable_session
 
 
 class _World:
@@ -93,7 +96,7 @@ class _World:
             self.rows[session_id] = row
             return row
 
-        async def _owned(session_id, user_id):
+        async def _owned(session_id, user_id, ctx=None):
             row = self.rows.get(session_id)
             if row is None or row.user_id != user_id:
                 raise HTTPException(status_code=404, detail="Session not found")
@@ -270,7 +273,7 @@ async def test_add_a_folder_in_the_middle_of_a_conversation(world: _World):
     session = await world.create()
 
     response = await chat_routes.add_local_folder(
-        session.session_id, world.add_request("dir-2"), "user-1"
+        session.session_id, world.add_request("dir-2"), "user-1", CTX
     )
 
     assert _roots(response) == ["/work/one", "/work/two"]
@@ -300,7 +303,7 @@ async def test_a_refused_attach_does_not_detach_a_session_it_never_made(
 
     with pytest.raises(HTTPException) as refused:
         await chat_routes.add_local_folder(
-            session.session_id, world.add_request("dir-2"), "user-1"
+            session.session_id, world.add_request("dir-2"), "user-1", CTX
         )
 
     assert refused.value.status_code == 409
@@ -315,7 +318,7 @@ async def test_a_folder_already_in_the_conversation_is_refused(world: _World):
     for duplicate in ("dir-dup", "dir-2"):
         with pytest.raises(HTTPException) as refused:
             await chat_routes.add_local_folder(
-                session.session_id, world.add_request(duplicate), "user-1"
+                session.session_id, world.add_request(duplicate), "user-1", CTX
             )
         assert refused.value.status_code == 409
 
@@ -329,7 +332,7 @@ async def test_a_conversation_holds_at_most_the_cap(world: _World):
 
     with pytest.raises(HTTPException) as refused:
         await chat_routes.add_local_folder(
-            session.session_id, world.add_request("dir-5"), "user-1"
+            session.session_id, world.add_request("dir-5"), "user-1", CTX
         )
 
     assert refused.value.status_code == 409
@@ -340,7 +343,9 @@ async def test_a_conversation_holds_at_most_the_cap(world: _World):
 async def test_remove_a_folder_detaches_it_and_leaves_the_others(world: _World):
     session = await world.create("dir-2", "dir-3")
 
-    response = await chat_routes.remove_local_folder(session.session_id, "f1", "user-1")
+    response = await chat_routes.remove_local_folder(
+        session.session_id, "f1", "user-1", CTX
+    )
 
     assert _roots(response) == ["/work/one", "/work/three"]
     stored = world.rows[session.session_id].metadata.local_folders
@@ -355,7 +360,7 @@ async def test_a_removed_folders_id_is_held_until_its_cleanup_is_over(world: _Wo
     session = await world.create("dir-2", "dir-3")
     removed = folder_session_id(session.session_id, "f1")
 
-    await chat_routes.remove_local_folder(session.session_id, "f1", "user-1")
+    await chat_routes.remove_local_folder(session.session_id, "f1", "user-1", CTX)
 
     assert "f1" in world.held_at_detach[removed]
     assert world.closed == [removed]
@@ -366,7 +371,7 @@ async def test_the_first_folder_cannot_be_removed(world: _World):
     session = await world.create("dir-2")
 
     with pytest.raises(HTTPException) as refused:
-        await chat_routes.remove_local_folder(session.session_id, "f0", "user-1")
+        await chat_routes.remove_local_folder(session.session_id, "f0", "user-1", CTX)
 
     assert refused.value.status_code == 409
     assert len(world.rows[session.session_id].metadata.local_folders) == 1
@@ -379,7 +384,7 @@ async def test_a_delayed_delete_does_not_remove_a_replacement_folder(world: _Wor
     original = row.metadata.local_folders[0]
     reads = {"n": 0}
 
-    async def owned(session_id, user_id):
+    async def owned(session_id, user_id, ctx=None):
         if session_id != row.session_id or user_id != row.user_id:
             raise HTTPException(status_code=404, detail="Session not found")
         reads["n"] += 1
@@ -401,7 +406,9 @@ async def test_a_delayed_delete_does_not_remove_a_replacement_folder(world: _Wor
     detached_before = list(world.detached)
     try:
         with pytest.raises(HTTPException) as refused:
-            await chat_routes.remove_local_folder(session.session_id, "f1", "user-1")
+            await chat_routes.remove_local_folder(
+                session.session_id, "f1", "user-1", CTX
+            )
     finally:
         chat_routes._validate_and_get_writable_session = previous
 
@@ -416,7 +423,7 @@ async def test_removing_a_folder_that_is_not_there_is_a_404(world: _World):
     session = await world.create()
 
     with pytest.raises(HTTPException) as refused:
-        await chat_routes.remove_local_folder(session.session_id, "f3", "user-1")
+        await chat_routes.remove_local_folder(session.session_id, "f3", "user-1", CTX)
 
     assert refused.value.status_code == 404
 
@@ -427,14 +434,45 @@ async def test_another_user_cannot_add_or_remove_a_folder(world: _World):
 
     with pytest.raises(HTTPException) as refused:
         await chat_routes.add_local_folder(
-            session.session_id, world.add_request("dir-3"), "user-2"
+            session.session_id, world.add_request("dir-3"), "user-2", CTX
         )
     assert refused.value.status_code == 404
     with pytest.raises(HTTPException) as refused:
-        await chat_routes.remove_local_folder(session.session_id, "f1", "user-2")
+        await chat_routes.remove_local_folder(session.session_id, "f1", "user-2", CTX)
     assert refused.value.status_code == 404
 
     assert len(world.rows[session.session_id].metadata.local_folders) == 1
+    assert world.attached == {}
+
+
+@pytest.mark.asyncio
+async def test_losing_workspace_access_cannot_add_or_remove_a_folder(
+    world: _World, mocker: pytest_mock.MockerFixture
+):
+    session = await world.create("dir-2")
+    row = world.rows[session.session_id]
+    row.organization_id = "org-1"
+    row.team_id = "team-1"
+    mocker.patch.object(
+        chat_routes, "_validate_and_get_writable_session", _REAL_WRITABLE
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.get_chat_session_metadata",
+        AsyncMock(return_value=row),
+    )
+    mocker.patch(
+        "backend.api.features.chat.routes.has_live_resource_access",
+        AsyncMock(return_value=False),
+    )
+    ctx = SimpleNamespace(org_id="org-1", team_id="team-1")
+
+    with pytest.raises(NotFoundError):
+        await chat_routes.add_local_folder(
+            session.session_id, world.add_request("dir-3"), "user-1", ctx
+        )
+    with pytest.raises(NotFoundError):
+        await chat_routes.remove_local_folder(session.session_id, "f1", "user-1", ctx)
+    assert [f.folder_id for f in row.metadata.local_folders] == ["f1"]
     assert world.attached == {}
 
 

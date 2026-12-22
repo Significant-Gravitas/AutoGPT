@@ -2715,18 +2715,30 @@ async def update_session_local_folders(
 async def record_folder_notice_roots(
     session_id: str, user_id: str, roots: list[str]
 ) -> None:
-    """Store the extra-folder roots a folder-update notice just named."""
-    await chat_db().update_chat_session_folder_notice_roots(session_id, user_id, roots)
-    try:
-        cached = await _get_session_from_cache(session_id)
-        if cached:
-            cached.metadata.folder_notice_roots = list(roots)
-            await cache_chat_session(cached)
-    except Exception as e:
-        logger.warning(
-            f"Cache folder-notice update failed for session {session_id}: {e}"
+    """Store the extra-folder roots a folder-update notice just named.
+
+    The cache write holds the session lock, so a folder change that lands
+    while the notice is recorded cannot be overwritten by this stale copy.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            await invalidate_session_cache(session_id)
+            raise RedisError(
+                f"Could not serialize folder-notice update for session {session_id}"
+            )
+        await chat_db().update_chat_session_folder_notice_roots(
+            session_id, user_id, roots
         )
-        await invalidate_session_cache(session_id)
+        try:
+            cached = await _get_session_from_cache(session_id)
+            if cached:
+                cached.metadata.folder_notice_roots = list(roots)
+                await cache_chat_session(cached)
+        except Exception as e:
+            logger.warning(
+                f"Cache folder-notice update failed for session {session_id}: {e}"
+            )
+            await invalidate_session_cache(session_id)
 
 
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:

@@ -1695,6 +1695,8 @@ class _StreamContext:
     tool_display: SDKToolDisplayBridge | None = None
     # Index in ``session.messages`` of the stream's first row, for checkpoints.
     turn_start: int = 0
+    sandbox: Any | None = None
+    user_id: str | None = None
 
 
 # Per-retry token budgets for the no-transcript (use_resume=False) path.
@@ -4559,6 +4561,9 @@ async def _run_stream_attempt(
                 {"type": "text", "text": cli_text},
             ]
             await send_user_blocks(client, content_blocks, ctx.session_id)
+            await _commit_folder_notice(
+                ctx.session, ctx.sandbox, ctx.user_id, state.query_message
+            )
             state.transcript_builder.append_user(
                 content=[
                     *ctx.attachments.image_blocks,
@@ -4567,6 +4572,9 @@ async def _run_stream_attempt(
             )
         else:
             await send_user_text(client, state.query_message, ctx.session_id)
+            await _commit_folder_notice(
+                ctx.session, ctx.sandbox, ctx.user_id, state.query_message
+            )
             state.transcript_builder.append_user(content=ctx.current_message)
 
         async for ev in _consume_sdk_until_done(client, ctx, state, acc, loop_state):
@@ -5518,14 +5526,20 @@ async def _maybe_prepend_folder_update(
     sandbox: Any | None,
     query_message: str,
     user_id: str | None = None,
+    *,
+    force: bool = False,
 ) -> str:
     """Prepend the per-turn ``<folder_update>`` notice, if any.
 
     Only a Local PC turn has folders. The first message's ``<env_context>``
     names the ones granted when the chat started; a follow-up after a folder
     was added or removed is told the current list. Query-only: never
-    persisted, re-derived every turn.
+    persisted, re-derived every turn. The checkpoint is written only after
+    the query is delivered, so a failed start or a rebuilt retry still
+    carries the current list. ``force`` puts that list on a rebuilt query
+    even when the last delivered notice already named it.
     """
+    del user_id
     if not is_user_message or not isinstance(sandbox, LocalPCShim):
         return query_message
     if query_message.startswith("<folder_update>"):
@@ -5542,21 +5556,38 @@ async def _maybe_prepend_folder_update(
         first_user.content,
         current,
         session.metadata.folder_notice_roots,
+        force=force,
     )
-    if notice:
-        session.metadata.folder_notice_roots = list(current)
-        if user_id:
-            try:
-                await record_folder_notice_roots(
-                    session.session_id, user_id, list(current)
-                )
-            except Exception:
-                logger.warning(
-                    "[LocalPC] [%s] Could not record the folder-update notice",
-                    session.session_id[:12],
-                    exc_info=True,
-                )
     return notice + query_message
+
+
+async def _commit_folder_notice(
+    session: ChatSession,
+    sandbox: Any | None,
+    user_id: str | None,
+    query_message: str,
+) -> None:
+    """Record the folder list a delivered query just named."""
+    if (
+        not user_id
+        or not isinstance(sandbox, LocalPCShim)
+        or "<folder_update>" not in query_message
+    ):
+        return
+    current = [
+        folder.allowed_root
+        for folder in sandbox.folder_shims.values()
+        if folder.allowed_root
+    ]
+    session.metadata.folder_notice_roots = list(current)
+    try:
+        await record_folder_notice_roots(session.session_id, user_id, list(current))
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not record the folder-update notice",
+            session.session_id[:12],
+            exc_info=True,
+        )
 
 
 async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues]
@@ -6964,6 +6995,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             codex_gateway=codex_gateway,
             tool_display=tool_display_bridge,
             turn_start=turn_start,
+            sandbox=e2b_sandbox,
+            user_id=user_id,
         )
 
         # ---------------------------------------------------------------
@@ -7146,7 +7179,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session, is_user_message, state.query_message
                 )
                 state.query_message = await _maybe_prepend_folder_update(
-                    session, is_user_message, e2b_sandbox, state.query_message, user_id
+                    session,
+                    is_user_message,
+                    e2b_sandbox,
+                    state.query_message,
+                    user_id,
+                    force=True,
                 )
                 state.warm_context_base = state.query_message
                 await _resend_with_fresh_warm_context(state, append_warm_context)

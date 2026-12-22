@@ -39,6 +39,8 @@ def test_returning_to_the_first_message_list_sends_a_restoring_notice():
     assert build_folder_update_notice(first, ["/work/f2"], ["/work/f2"]) == ""
     notice = build_folder_update_notice(first, ["/work/f2"], [])
     assert "additional_folder: /work/f2" in notice
+    forced = build_folder_update_notice(first, ["/work/f2"], ["/work/f2"], force=True)
+    assert "additional_folder: /work/f2" in forced
 
 
 def test_a_folder_name_with_markup_is_escaped_and_compared_unescaped():

@@ -325,12 +325,16 @@ async def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
     with patch(
         "backend.copilot.sdk.service.record_folder_notice_roots",
         new_callable=AsyncMock,
-    ):
-        query = await service._maybe_prepend_folder_update(session, True, shim, "next")
+    ) as record:
+        query = await service._maybe_prepend_folder_update(
+            session, True, shim, "next", "user-1"
+        )
 
     assert query.startswith("<folder_update>")
     assert "additional_folder: /work/f1" in query
     assert query.endswith("next")
+    record.assert_not_awaited()
+    assert session.metadata.folder_notice_roots is None
     assert (
         await service._maybe_prepend_folder_update(session, False, shim, "next")
         == "next"
@@ -340,13 +344,23 @@ async def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
         == "next"
     )
 
-    shim.folder_shims.clear()
     with patch(
         "backend.copilot.sdk.service.record_folder_notice_roots",
         new_callable=AsyncMock,
-    ):
-        restored = await service._maybe_prepend_folder_update(
-            session, True, shim, "again"
-        )
+    ) as record:
+        await service._commit_folder_notice(session, shim, "user-1", query)
+    record.assert_awaited_once()
+    assert session.metadata.folder_notice_roots == ["/work/f1"]
+
+    rebuilt = await service._maybe_prepend_folder_update(
+        session, True, shim, "next", "user-1", force=True
+    )
+    assert rebuilt.startswith("<folder_update>")
+    assert "additional_folder: /work/f1" in rebuilt
+
+    shim.folder_shims.clear()
+    restored = await service._maybe_prepend_folder_update(
+        session, True, shim, "again", "user-1"
+    )
     assert restored.startswith("<folder_update>")
     assert "(no additional folders)" in restored

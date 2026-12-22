@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from autogpt_libs import auth
 from fastapi import (
     APIRouter,
+    Depends,
     HTTPException,
     Path,
     Query,
@@ -267,7 +268,7 @@ from backend.data.db_accessors import (
     credit_db,
     require_exact_chat_session_scope,
 )
-from backend.data.entitlement import is_user_paywalled
+from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
 from backend.data.entitlement_limits import (
     check_rate_limit,
     get_global_rate_limits,
@@ -2044,7 +2045,10 @@ def _public_folders(
 
 @router.post(
     "/sessions/{session_id}/folders",
-    dependencies=[Security(auth.requires_user)],
+    dependencies=[
+        Security(auth.requires_user),
+        Depends(enforce_payment_paywall),
+    ],
     responses={
         404: {"description": "Session not found or not a Local PC session"},
         409: {"description": "The folder cannot be added"},
@@ -2054,10 +2058,11 @@ async def add_local_folder(
     session_id: str,
     request: AddLocalFolderRequest,
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(_execute_resource_context)],
 ) -> LocalFoldersResponse:
     """Add a folder on the chat's computer; the expert can use it from the
     chat's next message."""
-    session = await _validate_and_get_writable_session(session_id, user_id)
+    session = await _validate_and_get_writable_session(session_id, user_id, ctx)
     target = session.metadata.execution_target
     if target.kind != "local" or not await is_local_executor_enabled(user_id):
         raise HTTPException(status_code=404, detail="Not a Local PC session")
@@ -2161,10 +2166,11 @@ async def remove_local_folder(
     session_id: str,
     folder_id: Annotated[str, Path(pattern=r"^f[0-9]{1,3}$")],
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(_execute_resource_context)],
 ) -> LocalFoldersResponse:
     """Remove a folder added after the first. A command still running in it
     is stopped; the chat's other folders are untouched."""
-    session = await _validate_and_get_writable_session(session_id, user_id)
+    session = await _validate_and_get_writable_session(session_id, user_id, ctx)
     target = session.metadata.execution_target
     if target.kind != "local":
         raise HTTPException(status_code=404, detail="Not a Local PC session")
@@ -2196,7 +2202,7 @@ async def remove_local_folder(
 
     # Re-read before cleanup: a delayed DELETE must not detach a replacement
     # that reused this id after the original grant was removed.
-    latest = await _validate_and_get_writable_session(session_id, user_id)
+    latest = await _validate_and_get_writable_session(session_id, user_id, ctx)
     held = next(
         (f for f in latest.metadata.local_folders if f.folder_id == folder_id),
         None,
