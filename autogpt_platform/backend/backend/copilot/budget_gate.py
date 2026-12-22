@@ -22,7 +22,12 @@ from datetime import datetime
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
-from backend.copilot.model import ChatSession, get_chat_session, upsert_chat_session
+from backend.copilot.model import (
+    ChatMessage,
+    ChatSession,
+    get_chat_session,
+    upsert_chat_session,
+)
 from backend.copilot.pending_messages import peek_pending_count
 from backend.copilot.rate_limit import RateLimitExceeded
 from backend.copilot.turn_pause import PauseReason, TurnPause, append_pause_marker
@@ -157,14 +162,40 @@ async def expert_refusal_for(
         await _check_expert_chat_budget(user_id, expert_id)
     except ExpertRunPausedError as exc:
         reason, window = _expert_limit(str(exc))
+        # The gate names the window it checked. Recomputing the reset from a
+        # later clock can land in the next window, after the breached one
+        # has already rolled over.
+        resets_at = (
+            exc.resets_at if exc.resets_at is not None else _expert_reset(window)
+        )
         return TurnPause(
             reason=reason,
-            resets_at=_expert_reset(window),
+            resets_at=resets_at,
             checkpoint_saved=False,
             started=False,
             expert_id=expert_id,
         )
     return None
+
+
+def _message_key(message: ChatMessage) -> tuple[object, ...]:
+    if message.id:
+        return ("id", message.id)
+    return ("body", message.role, message.content, message.sequence)
+
+
+def _messages_with_unsaved(
+    stored: list[ChatMessage], local: list[ChatMessage]
+) -> list[ChatMessage]:
+    """Stored history, plus local messages the reload does not have yet.
+
+    A scheduled turn appends its request in memory before the refusal is
+    recorded. The reload brings in a budget post the cached copy missed,
+    and must not drop that unsaved request.
+    """
+    seen = {_message_key(message) for message in stored}
+    extra = [message for message in local if _message_key(message) not in seen]
+    return [*stored, *extra]
 
 
 async def record_refusal(session: ChatSession, pause: TurnPause) -> None:
@@ -185,7 +216,7 @@ async def record_refusal(session: ChatSession, pause: TurnPause) -> None:
         )
         fresh = None
     if fresh is not None:
-        session.messages = fresh.messages
+        session.messages = _messages_with_unsaved(fresh.messages, session.messages)
     if not append_pause_marker(session, pause):
         return
     try:

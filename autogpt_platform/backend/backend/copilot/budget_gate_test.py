@@ -179,6 +179,39 @@ async def test_a_refusal_reloads_the_session_before_caching_the_marker():
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_keeps_a_request_the_reload_does_not_have():
+    session = _session(expert_id="expert-1")
+    session.messages.append(
+        ChatMessage(role="user", content="and the calendar", sequence=2)
+    )
+    fresh = _session(expert_id="expert-1")
+    fresh.session_id = session.session_id
+    fresh.messages.append(
+        ChatMessage(role="assistant", content="weekly budget reached", sequence=2)
+    )
+    pause = TurnPause(
+        reason="weekly",
+        started=False,
+        checkpoint_saved=False,
+        expert_id="expert-1",
+    )
+    with (
+        patch(f"{_MOD}.get_chat_session", AsyncMock(return_value=fresh)),
+        patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save,
+    ):
+        await record_refusal(session, pause)
+    saved = save.await_args.args[0]
+    assert [message.content for message in saved.messages] == [
+        "summarise my inbox",
+        "Done.",
+        "weekly budget reached",
+        "and the calendar",
+        saved.messages[-1].content,
+    ]
+    assert pause_of(saved.messages[-1]) == pause
+
+
+@pytest.mark.asyncio
 async def test_a_failed_save_does_not_fail_the_refusal():
     session = _session()
     pause = TurnPause(reason="daily", started=False, checkpoint_saved=False)
@@ -308,6 +341,31 @@ async def test_a_daily_expert_refusal_is_not_classified_as_weekly():
     assert pause.reason == "daily"
     assert pause.resets_at is not None
     assert pause.expert_id == "expert-1"
+
+
+@pytest.mark.asyncio
+async def test_a_daily_refusal_keeps_the_reset_of_the_window_that_failed():
+    checked_reset = datetime(2026, 12, 23, tzinfo=UTC)
+    detail = (
+        "Maria hit her daily credit limit (10/10); "
+        "new chat turns and runs can start again when it resets. "
+        "Resetting the weekly budget does not clear this limit."
+    )
+    with (
+        patch("backend.data.db.is_connected", return_value=True),
+        patch(
+            "backend.api.features.experts.scheduling.enforce_expert_chat_budget",
+            AsyncMock(
+                side_effect=ExpertRunPausedError(detail, "expert-1", checked_reset)
+            ),
+        ),
+        patch(
+            f"{_MOD}.spend_now", return_value=datetime(2026, 12, 23, 0, 1, tzinfo=UTC)
+        ),
+    ):
+        pause = await expert_refusal_for("u-1", "expert-1")
+    assert pause is not None
+    assert pause.resets_at == checked_reset
 
 
 @pytest.mark.asyncio

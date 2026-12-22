@@ -125,6 +125,7 @@ async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> 
     budget = effective_weekly_budget(expert)
     if budget is None:
         return
+    now = spend_now()
     spent = await get_weekly_spend(expert.id)
     if spent >= budget:
         await pause_expert_schedules(
@@ -139,6 +140,7 @@ async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> 
             "resume or reset the weekly budget. Resetting the weekly budget "
             "does not clear a daily or 5-hour limit.",
             expert.id,
+            window_end("week", now),
         )
     if spent >= int(budget * _BUDGET_WARN_FRACTION):
         await _post_budget_message(user_id, expert, spent, budget, breached=False)
@@ -172,6 +174,7 @@ async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> 
             "new chat turns and runs can start again when it resets. "
             "Resetting the weekly budget does not clear this limit.",
             expert.id,
+            window_end(window, now),
         )
 
 

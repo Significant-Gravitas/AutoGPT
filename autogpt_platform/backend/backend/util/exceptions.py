@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 from enum import Enum
 from typing import Mapping
 
@@ -530,13 +531,26 @@ class ExpertRunPausedError(ValueError):
     chat) was refused because the expert's schedules are paused (weekly credit
     budget reached or archive)."""
 
-    def __init__(self, message: str, expert_id: str):
+    def __init__(
+        self,
+        message: str,
+        expert_id: str,
+        resets_at: datetime | str | None = None,
+    ):
         super().__init__(message)
-        # args carries both values so the RPC layer can reconstruct the
-        # exception; __str__ keeps user-facing rendering to the message.
-        self.args = (message, expert_id)
+        # args carries the values the RPC layer reconstructs from.
+        # __str__ keeps user-facing rendering to the message. The reset is
+        # omitted when absent so older two-argument callers stay valid.
+        if isinstance(resets_at, datetime):
+            resets_at = resets_at.isoformat()
+        self.args = (
+            (message, expert_id)
+            if resets_at is None
+            else (message, expert_id, resets_at)
+        )
         self.message = message
         self.expert_id = expert_id
+        self.resets_at = datetime.fromisoformat(resets_at) if resets_at else None
 
     def __str__(self):
         return self.message

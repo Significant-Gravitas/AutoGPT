@@ -54,13 +54,20 @@ export function pauseAfterRefusal(
   resetsAt: string | null,
 ): TurnPause {
   if (window === "trial") {
-    return { ...pause, reason: "trial", resets_at: null, steps: null };
+    return {
+      ...pause,
+      reason: "trial",
+      resets_at: null,
+      steps: null,
+      expert_id: null,
+    };
   }
   return {
     ...pause,
     reason: window === "weekly" ? "weekly" : "daily",
     resets_at: resetsAt,
     steps: null,
+    expert_id: null,
   };
 }
 

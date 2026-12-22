@@ -104,11 +104,12 @@ async def test_daily_limit_blocks_the_run_without_pausing_schedules(mocker) -> N
         mocker, _budget_row(dailyBudget=200), {"day": 250, "fivehour": 10}
     )
 
-    with pytest.raises(ExpertRunPausedError, match="daily"):
+    with pytest.raises(ExpertRunPausedError, match="daily") as refused:
         await scheduling.enforce_expert_run_budget("owner", "expert-1")
 
     pause.assert_not_awaited()
     post.assert_awaited_once()
+    assert refused.value.resets_at is not None
 
 
 @pytest.mark.asyncio
