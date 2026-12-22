@@ -32,9 +32,11 @@ def _issue_labels_url(issue_url: str) -> str:
     Raises ValueError for any other URL.
     """
     text = issue_url.strip()
-    url = urlparse(text if "://" in text else f"https://{text}")
+    url = urlparse(text if "://" in text else f"https://{text.lstrip('/')}")
+    # Only API URLs carry the /repos prefix.
+    prefix = "(?:/repos)?" if url.hostname == "api.github.com" else ""
     path, found = re.subn(
-        r"^((?:/repos)?/[^/]+/[^/]+)/(?:pulls?|issues)/(\d+)(/.*)?$",
+        rf"^({prefix}/[^/]+/[^/]+)/(?:pulls?|issues)/(\d+)(/.*)?$",
         r"\1/issues/\2",
         url.path,
     )
