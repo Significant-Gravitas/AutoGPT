@@ -145,17 +145,47 @@ async def test_an_unreadable_allowance_is_raised_for_the_caller(allowance):
 async def test_a_refusal_is_saved_as_a_marker_row():
     session = _session()
     pause = TurnPause(reason="daily", started=False, checkpoint_saved=False)
-    with patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save:
+    with (
+        patch(f"{_MOD}.get_chat_session", AsyncMock(return_value=None)),
+        patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save,
+    ):
         await record_refusal(session, pause)
     save.assert_awaited_once_with(session)
     assert pause_of(session.messages[-1]) == pause
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_reloads_the_session_before_caching_the_marker():
+    session = _session(expert_id="expert-1")
+    fresh = _session(expert_id="expert-1")
+    fresh.session_id = session.session_id
+    fresh.messages.append(
+        ChatMessage(role="assistant", content="weekly budget reached", sequence=2)
+    )
+    pause = TurnPause(
+        reason="weekly",
+        started=False,
+        checkpoint_saved=False,
+        expert_id="expert-1",
+    )
+    with (
+        patch(f"{_MOD}.get_chat_session", AsyncMock(return_value=fresh)),
+        patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save,
+    ):
+        await record_refusal(session, pause)
+    saved = save.await_args.args[0]
+    assert saved.messages[-2].content == "weekly budget reached"
+    assert pause_of(saved.messages[-1]) == pause
+
+
+@pytest.mark.asyncio
 async def test_a_failed_save_does_not_fail_the_refusal():
     session = _session()
     pause = TurnPause(reason="daily", started=False, checkpoint_saved=False)
-    with patch(f"{_MOD}.upsert_chat_session", AsyncMock(side_effect=OSError)):
+    with (
+        patch(f"{_MOD}.get_chat_session", AsyncMock(return_value=None)),
+        patch(f"{_MOD}.upsert_chat_session", AsyncMock(side_effect=OSError)),
+    ):
         await record_refusal(session, pause)
     assert pause_of(session.messages[-1]) == pause
 
@@ -164,7 +194,10 @@ async def test_a_failed_save_does_not_fail_the_refusal():
 async def test_a_chat_already_ending_in_a_marker_gets_no_second_one():
     session = _session()
     first = TurnPause(reason="daily", started=False, checkpoint_saved=False)
-    with patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save:
+    with (
+        patch(f"{_MOD}.get_chat_session", AsyncMock(return_value=None)),
+        patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save,
+    ):
         await record_refusal(session, first)
         await record_refusal(session, first.model_copy(update={"reason": "weekly"}))
     save.assert_awaited_once()
@@ -206,7 +239,10 @@ async def test_queued_messages_wait_when_the_allowance_is_used_up(allowance, que
     _, check = allowance
     check.side_effect = RateLimitExceeded("weekly", WEEKLY_RESET)
     session = _session()
-    with patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save:
+    with (
+        patch(f"{_MOD}.get_chat_session", AsyncMock(return_value=None)),
+        patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save,
+    ):
         gate = await gate_auto_continue(session, "u-1", platform_billed=True)
 
     assert not gate.proceed
@@ -233,21 +269,81 @@ async def test_queued_messages_wait_when_the_allowance_is_unreadable(allowance, 
 
 @pytest.mark.asyncio
 async def test_an_expert_limit_becomes_a_not_started_pause():
-    with patch(
-        "backend.api.features.experts.scheduling.enforce_expert_chat_budget",
-        AsyncMock(
-            side_effect=ExpertRunPausedError(
-                "Maria hit her weekly credit budget (10/10)", "expert-1"
-            )
+    with (
+        patch("backend.data.db.is_connected", return_value=True),
+        patch(
+            "backend.api.features.experts.scheduling.enforce_expert_chat_budget",
+            AsyncMock(
+                side_effect=ExpertRunPausedError(
+                    "Maria hit her weekly credit budget (10/10)", "expert-1"
+                )
+            ),
         ),
     ):
         pause = await expert_refusal_for("u-1", "expert-1")
-    assert pause == TurnPause(
-        reason="weekly",
-        resets_at=None,
-        checkpoint_saved=False,
-        started=False,
+    assert pause is not None
+    assert pause.reason == "weekly"
+    assert pause.resets_at is not None
+    assert pause.checkpoint_saved is False
+    assert pause.started is False
+    assert pause.expert_id == "expert-1"
+
+
+@pytest.mark.asyncio
+async def test_a_daily_expert_refusal_is_not_classified_as_weekly():
+    detail = (
+        "Maria hit her daily credit limit (10/10); "
+        "new chat turns and runs can start again when it resets. "
+        "Resetting the weekly budget does not clear this limit."
     )
+    with (
+        patch("backend.data.db.is_connected", return_value=True),
+        patch(
+            "backend.api.features.experts.scheduling.enforce_expert_chat_budget",
+            AsyncMock(side_effect=ExpertRunPausedError(detail, "expert-1")),
+        ),
+    ):
+        pause = await expert_refusal_for("u-1", "expert-1")
+    assert pause is not None
+    assert pause.reason == "daily"
+    assert pause.resets_at is not None
+    assert pause.expert_id == "expert-1"
+
+
+@pytest.mark.asyncio
+async def test_a_five_hour_expert_refusal_is_not_classified_as_weekly():
+    detail = (
+        "Maria hit her 5-hour credit limit (10/10); "
+        "new chat turns and runs can start again when it resets. "
+        "Resetting the weekly budget does not clear this limit."
+    )
+    with (
+        patch("backend.data.db.is_connected", return_value=True),
+        patch(
+            "backend.api.features.experts.scheduling.enforce_expert_chat_budget",
+            AsyncMock(side_effect=ExpertRunPausedError(detail, "expert-1")),
+        ),
+    ):
+        pause = await expert_refusal_for("u-1", "expert-1")
+    assert pause is not None
+    assert pause.reason == "daily"
+    assert pause.resets_at is not None
+    assert pause.expert_id == "expert-1"
+
+
+@pytest.mark.asyncio
+async def test_the_executor_checks_the_expert_budget_through_the_database_manager():
+    client = AsyncMock()
+    client.enforce_expert_chat_budget = AsyncMock()
+    with (
+        patch("backend.data.db.is_connected", return_value=False),
+        patch(
+            "backend.util.clients.get_database_manager_async_client",
+            return_value=client,
+        ),
+    ):
+        assert await expert_refusal_for("u-1", "expert-1") is None
+    client.enforce_expert_chat_budget.assert_awaited_once_with("u-1", "expert-1")
 
 
 @pytest.mark.asyncio
@@ -263,6 +359,7 @@ async def test_queued_follow_ups_wait_when_the_expert_is_over_budget(allowance, 
     )
     with (
         patch(f"{_MOD}.expert_refusal_for", AsyncMock(return_value=pause)),
+        patch(f"{_MOD}.get_chat_session", AsyncMock(return_value=None)),
         patch(f"{_MOD}.upsert_chat_session", AsyncMock()) as save,
     ):
         gate = await gate_auto_continue(session, "u-1", platform_billed=True)
@@ -281,6 +378,7 @@ async def test_a_chatgpt_expert_turn_still_checks_the_expert_budget(allowance, q
     )
     with (
         patch(f"{_MOD}.expert_refusal_for", AsyncMock(return_value=pause)),
+        patch(f"{_MOD}.get_chat_session", AsyncMock(return_value=None)),
         patch(f"{_MOD}.upsert_chat_session", AsyncMock()),
     ):
         gate = await gate_auto_continue(session, "u-1", platform_billed=False)

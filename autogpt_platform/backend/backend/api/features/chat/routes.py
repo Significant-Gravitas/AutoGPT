@@ -3180,7 +3180,7 @@ async def stream_chat_post(
     if user_id and interview_plan is None and claim != "accepted":
         try:
             await enforce_expert_turn_budget(user_id, session.expert_id)
-        except HTTPException:
+        except BaseException:
             await release_client_message_claim()
             raise
 

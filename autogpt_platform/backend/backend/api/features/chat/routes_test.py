@@ -7837,6 +7837,27 @@ def test_a_budget_refusal_releases_the_message_id(
     mocks.enqueue.assert_not_awaited()
 
 
+def test_an_unexpected_budget_check_failure_releases_the_message_id(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocks = _mock_stream_internals(mocker)
+    mocks.session.expert_id = "expert-1"
+    mocker.patch(
+        "backend.api.features.chat.routes.expert_scheduling.enforce_expert_chat_budget",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("expert lookup failed"),
+    )
+
+    with pytest.raises(RuntimeError, match="expert lookup failed"):
+        client.post(
+            "/sessions/sess-1/stream",
+            json={"message": "hi", "message_id": "client-click-id"},
+        )
+
+    assert mocks.claims.keys == set()
+    mocks.enqueue.assert_not_awaited()
+
+
 def test_a_turn_for_ottos_own_session_skips_the_expert_gate(
     mocker: pytest_mock.MockerFixture,
 ) -> None:

@@ -37,9 +37,14 @@ export function isBudgetPause(pause: TurnPause): pause is BudgetPause {
 }
 
 /** A budget pause with no reset time: the account has no plan, so its
- *  allowance never refills on its own. */
+ *  allowance never refills on its own. An expert's own limit is separate:
+ *  its counters refill, and an upgrade does not reset them. */
 export function neverResets(pause: TurnPause): boolean {
-  return isBudgetPause(pause) && pause.resets_at === null;
+  return isBudgetPause(pause) && pause.resets_at === null && !pause.expert_id;
+}
+
+export function isExpertLimit(pause: TurnPause): boolean {
+  return Boolean(pause.expert_id);
 }
 
 /** The window the pause waited on has refilled since. */
@@ -110,6 +115,9 @@ function notStartedBody(
     return `${name} didn't start this because you're out of your trial allowance.`;
   }
   if (!isBudgetPause(pause)) return `${name} didn't start this.`;
+  if (isExpertLimit(pause)) {
+    return expertNotStartedBody(pause, name, now);
+  }
   if (neverResets(pause)) {
     return `${name} didn't start this because you're out of budget.`;
   }
@@ -120,6 +128,21 @@ function notStartedBody(
   const reset = resetPhrase(pause.resets_at, now);
   const lead = `${name} didn't start this because you're out of ${budget}.`;
   return reset ? `${lead} It resets ${reset}.` : lead;
+}
+
+function expertNotStartedBody(
+  pause: BudgetPause,
+  name: string,
+  now: Date,
+): string {
+  if (pause.reason === "weekly") {
+    return `${name} didn't start this because this expert's weekly budget is used up. Resume the expert or reset the weekly budget. Chat can also start again when the week rolls over.`;
+  }
+  const reset = resetPhrase(pause.resets_at, now);
+  const lead = `${name} didn't start this because this expert's credit limit is used up.`;
+  return reset
+    ? `${lead} It resets ${reset}.`
+    : `${lead} Chat can start again when that limit resets.`;
 }
 
 /** "at 1:00 AM, in 4 h 12 min", or nothing when the time is unknown. */

@@ -17,11 +17,12 @@ expert's weekly, daily and 5-hour credit limits before a turn starts.
 """
 
 import logging
+from datetime import datetime
 
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
-from backend.copilot.model import ChatSession, upsert_chat_session
+from backend.copilot.model import ChatSession, get_chat_session, upsert_chat_session
 from backend.copilot.pending_messages import peek_pending_count
 from backend.copilot.rate_limit import RateLimitExceeded
 from backend.copilot.turn_pause import PauseReason, TurnPause, append_pause_marker
@@ -30,6 +31,7 @@ from backend.data.entitlement_limits import (
     get_global_rate_limits,
     no_allowance_reading,
 )
+from backend.data.expert_spend import SpendWindow, spend_now, window_end
 
 logger = logging.getLogger(__name__)
 
@@ -95,10 +97,48 @@ async def refusal_for(user_id: str | None, org_id: str | None) -> TurnPause | No
     return None
 
 
-def _expert_pause_reason(detail: str) -> PauseReason:
-    if "weekly" in detail.lower():
-        return "weekly"
-    return "daily"
+def _expert_limit(detail: str) -> tuple[PauseReason, SpendWindow | None]:
+    """The window named by the gate's breach clause.
+
+    Daily and 5-hour refusals also mention the weekly budget in their reset
+    guidance, so the match is the breach clause, not any "weekly" substring.
+    """
+    lowered = detail.lower()
+    if "weekly credit budget" in lowered:
+        return "weekly", "week"
+    if "5-hour credit limit" in lowered:
+        return "daily", "fivehour"
+    if "daily credit limit" in lowered:
+        return "daily", "day"
+    return "daily", None
+
+
+def _expert_reset(window: SpendWindow | None) -> datetime | None:
+    if window is None:
+        return None
+    return window_end(window, spend_now())
+
+
+async def _check_expert_chat_budget(user_id: str, expert_id: str) -> None:
+    """Run the chat-budget gate where this process can reach the database.
+
+    The copilot executor has no Prisma connection, so it asks the database
+    manager. The API process calls the gate directly.
+    """
+    from backend.data.db import is_connected
+
+    if is_connected():
+        from backend.api.features.experts.scheduling import (
+            enforce_expert_chat_budget,
+        )
+
+        await enforce_expert_chat_budget(user_id, expert_id)
+        return
+    from backend.util.clients import get_database_manager_async_client
+
+    await get_database_manager_async_client().enforce_expert_chat_budget(
+        user_id, expert_id
+    )
 
 
 async def expert_refusal_for(
@@ -111,17 +151,18 @@ async def expert_refusal_for(
     """
     if not user_id or not expert_id:
         return None
-    from backend.api.features.experts.scheduling import enforce_expert_chat_budget
     from backend.util.exceptions import ExpertRunPausedError
 
     try:
-        await enforce_expert_chat_budget(user_id, expert_id)
+        await _check_expert_chat_budget(user_id, expert_id)
     except ExpertRunPausedError as exc:
+        reason, window = _expert_limit(str(exc))
         return TurnPause(
-            reason=_expert_pause_reason(str(exc)),
-            resets_at=None,
+            reason=reason,
+            resets_at=_expert_reset(window),
             checkpoint_saved=False,
             started=False,
+            expert_id=expert_id,
         )
     return None
 
@@ -131,6 +172,20 @@ async def record_refusal(session: ChatSession, pause: TurnPause) -> None:
 
     Best effort: the live stream carries the pause even if this fails.
     """
+    # A weekly breach posts into this chat and drops the cached copy. The
+    # session this turn already holds can miss that post, and caching it
+    # again would hide the message until the entry expires.
+    try:
+        fresh = await get_chat_session(session.session_id, session.user_id)
+    except Exception:
+        logger.warning(
+            f"Could not reload session {session.session_id[:12]} before "
+            "recording a pause",
+            exc_info=True,
+        )
+        fresh = None
+    if fresh is not None:
+        session.messages = fresh.messages
     if not append_pause_marker(session, pause):
         return
     try:
