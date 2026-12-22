@@ -48,4 +48,17 @@ describe("CustomInterval", () => {
     });
     expect(onChange).toHaveBeenCalledWith({ value: "7", unit: "minutes" });
   });
+
+  it("keeps a range error on one line under the narrow Every field", () => {
+    const { container } = render(
+      <CustomInterval
+        value={{ value: "31", unit: "days" }}
+        onChange={vi.fn()}
+      />,
+    );
+    const error = container.querySelector("[data-slot=input-error]");
+    expect(error?.textContent).toContain("Enter 1 to 30 days");
+    const field = container.querySelector("[data-slot=input-field]");
+    expect(field?.className).toContain("whitespace-nowrap");
+  });
 });

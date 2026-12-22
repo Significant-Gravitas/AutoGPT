@@ -36,6 +36,7 @@ export function CustomInterval({ value, onChange }: Props) {
           error={error}
           aria-invalid={error ? true : undefined}
           size="small"
+          wrapperClassName="[&_[data-slot=input-error]]:whitespace-nowrap"
         />
       </div>
       <div className="w-40 min-w-0 shrink">
