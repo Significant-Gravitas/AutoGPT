@@ -379,9 +379,11 @@ async def list_library_agents(
         list[prisma.models.LibraryAgent],
         dict[LibraryAgentScopeKey, int],
         dict[tuple[str, int], str],
+        set[str],
     ]:
-        """The page, then its run counts and store versions, beside the total
-        and the schedules: the counts and versions need only the page."""
+        """The page, then its run counts, store versions and what the reader
+        may delete, beside the total and the schedules: those need only the
+        page."""
         agents = await prisma.models.LibraryAgent.prisma().find_many(
             where=where_clause,
             include=library_agent_include(
@@ -393,14 +395,15 @@ async def list_library_agents(
             skip=(page - 1) * page_size,
             take=page_size,
         )
-        execution_counts, store_version_ids = await asyncio.gather(
+        execution_counts, store_version_ids, deletable = await asyncio.gather(
             _fetch_execution_counts(user_id, agents),
             _fetch_matching_store_version_ids(agents),
+            shared_entries.deletable_entry_ids(agents, user_id),
         )
-        return agents, execution_counts, store_version_ids
+        return agents, execution_counts, store_version_ids, deletable
 
     (
-        (library_agents, execution_counts, store_version_ids),
+        (library_agents, execution_counts, store_version_ids, deletable),
         agent_count,
         schedule_info,
     ) = await asyncio.gather(
@@ -425,6 +428,7 @@ async def list_library_agents(
                 store_listing_version_id=store_version_ids.get(
                     (agent.agentGraphId, agent.agentGraphVersion)
                 ),
+                can_delete=agent.id in deletable,
             )
             valid_library_agents.append(library_agent)
         except Exception as e:
@@ -606,10 +610,11 @@ async def _get_checked_library_agent(
     if not library_agent.AgentGraph:
         raise NotFoundError(f"Agent graph for library agent #{candidate.id} not found")
 
-    store_listing, store_version_ids, sub_graphs = await asyncio.gather(
+    store_listing, store_version_ids, sub_graphs, deletable = await asyncio.gather(
         _fetch_store_listing(library_agent.AgentGraph.id),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
+        shared_entries.deletable_entry_ids([library_agent], user_id),
     )
 
     def with_schedules(
@@ -623,6 +628,7 @@ async def _get_checked_library_agent(
             store_listing_version_id=store_version_ids.get(
                 (library_agent.agentGraphId, library_agent.agentGraphVersion)
             ),
+            can_delete=library_agent.id in deletable,
         )
 
     return with_schedules

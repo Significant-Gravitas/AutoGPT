@@ -86,7 +86,16 @@ async def test_a_teams_entry_is_its_members_to_use_by_their_role(
             stored, colleague, organization_id=org.id, team_id=team
         )
 
-    # Taking it out of the library takes it out of everyone's: team admins only.
+    # Taking it out of the library takes it out of everyone's: team admins only,
+    # and each reader is told whether they may, listed or opened.
+    for reader, may in ((teammate, False), (maker, False), (team_admin, True)):
+        assert (await library_db.get_library_agent(entry.id, reader)).can_delete is may
+        listed = await library_db.list_library_agents(
+            reader, organization_id=org.id, team_id_restriction=team
+        )
+        assert [(agent.id, agent.can_delete) for agent in listed.agents] == [
+            (entry.id, may)
+        ]
     with pytest.raises(NotAuthorizedError, match=re.escape(ownership.ROLE_REFUSES)):
         await library_db.delete_library_agent(entry.id, teammate)
     await library_db.delete_library_agent(entry.id, team_admin)
@@ -130,6 +139,8 @@ async def test_giving_a_workflow_to_its_team_takes_what_it_runs_and_its_entry(
         }
     )
 
+    # Still the maker's own, so theirs to delete with no role in the team.
+    assert (await library_db.get_library_agent(entry.id, maker)).can_delete is True
     with pytest.raises(NotFoundError):
         await graph_db.give_graph_to_team(
             parent.id, user_id=teammate, organization_id=org.id

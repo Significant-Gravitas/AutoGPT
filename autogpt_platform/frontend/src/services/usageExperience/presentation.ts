@@ -7,6 +7,9 @@ import {
 } from "./helpers";
 import { formatPaymentDue } from "./payment";
 
+const TEAM_USAGE_NOTE =
+  "Your organization's plan sets this limit. Its owner can ask AutoGPT for more.";
+
 export function usagePresentation(
   experience: UsageExperience,
   usageMultiplier?: number,
@@ -37,6 +40,21 @@ export function usagePresentation(
       supportLabel: "Contact support",
       secondary: "Back to my work",
       trialSpent: false,
+      teamNote: null,
+    };
+  }
+  if (experience.isTeamPlan && (!tier || tier === "NO_TIER")) {
+    const title = "Your organization needs an active plan";
+    return {
+      eyebrow: "No active plan",
+      title,
+      noticeTitle: title,
+      description:
+        "Its owner can contact AutoGPT to start or renew one. Your chats, workflows and results are saved.",
+      supportLabel: "Contact support",
+      secondary: "Back to my work",
+      trialSpent: false,
+      teamNote: null,
     };
   }
   const trialSpent = isActiveTrial && window === "trial";
@@ -82,5 +100,7 @@ export function usagePresentation(
         ? "Wait for reset"
         : "Back to my work",
     trialSpent,
+    // In place of the upgrade a person would be offered.
+    teamNote: experience.isTeamPlan ? TEAM_USAGE_NOTE : null,
   };
 }

@@ -24,6 +24,8 @@ import {
   trackTrialCheckoutAbandoned,
 } from "@/services/analytics/monetization-analytics";
 
+import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+
 import { AutomationCreditsTab } from "./components/AutomationCreditsTab/AutomationCreditsTab";
 import { CheckoutAbandonedPrompt } from "./components/CheckoutAbandonedPrompt/CheckoutAbandonedPrompt";
 import {
@@ -55,6 +57,7 @@ function SettingsBillingPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
+  const { isTeamOrg } = useActiveOrgWallet();
   const topupStatus = searchParams.get("topup");
   const subscriptionStatus = searchParams.get("subscription");
   const trialStatus = searchParams.get("trial");
@@ -138,7 +141,9 @@ function SettingsBillingPage() {
           />
         </div>
         <Text variant="body" tone="secondary">
-          Everything you need to manage your plan.
+          {isTeamOrg
+            ? "Your organization's plan and credits, and your usage."
+            : "Everything you need to manage your plan."}
         </Text>
       </header>
 

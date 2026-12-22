@@ -78,6 +78,8 @@ async def get_library_agents_by_ids(
                 execution_count_override=execution_counts.get(
                     _library_agent_scope_key(detail.row)
                 ),
+                # Only the user's own entries are read above.
+                can_delete=True,
             )
         except Exception as e:
             logger.error(f"Error parsing LibraryAgent #{detail.row.id}: {e}")

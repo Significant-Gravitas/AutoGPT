@@ -40,6 +40,7 @@ export function getUsageExperience(
   usage?: Usage | null,
   trial?: Trial | null,
   subscriptionTier?: string | null,
+  { isTeamPlan = false }: { isTeamPlan?: boolean } = {},
 ) {
   const tier = subscriptionTier ?? usage?.tier ?? null;
   const isActiveTrial =
@@ -83,8 +84,12 @@ export function getUsageExperience(
     usage?.state === "exhausted" && usage.limiting_window
       ? usage.limiting_window
       : clientWindow;
+  // A team organization's plan is no one person's to upgrade.
   const isTopTier =
-    tier === "MAX" || tier === "BUSINESS" || tier === "ENTERPRISE";
+    isTeamPlan ||
+    tier === "MAX" ||
+    tier === "BUSINESS" ||
+    tier === "ENTERPRISE";
   // The server knows when a window allows nothing (no plan, or a trial that
   // is over): it reports no reset, and none is shown.
   const refills = !(usage?.state === "exhausted" && usage.resets_at === null);
@@ -115,6 +120,7 @@ export function getUsageExperience(
           ? ("MAX" as const)
           : ("PRO" as const),
     isTopTier,
+    isTeamPlan,
   };
 }
 

@@ -187,7 +187,12 @@ export function RateLimitResetDialog({
                   Review billing details
                 </Button>
               ))}
-            {isBillingEnabled && model.isTopTier && (
+            {copy.teamNote && (
+              <Text variant="small" tone="muted">
+                {copy.teamNote}
+              </Text>
+            )}
+            {isBillingEnabled && model.isTopTier && !model.isTeamPlan && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-base p-4">
                 <div>
                   <Text variant="small" weight="medium">

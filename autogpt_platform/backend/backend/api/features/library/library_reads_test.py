@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import prisma.models
 import pytest
+from prisma.enums import OwnerType
 
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
@@ -60,6 +61,8 @@ async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None
         agentGraphVersion=2,
         organizationId="org-1",
         teamId="team-1",
+        userId=USER_ID,
+        ownerType=OwnerType.USER,
     )
     agents = MagicMock()
     agents.find_many = AsyncMock(return_value=[row])
@@ -91,6 +94,7 @@ async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None
         execution_count_override=7,
         schedule_info={},
         store_listing_version_id="listing-version-1",
+        can_delete=True,
     )
 
 

@@ -55,6 +55,7 @@ export function CreateOrgDialog({ open, onOpenChange }: Props) {
                     id={field.name}
                     label="Name"
                     placeholder="Acme Inc."
+                    textSize="body-lg"
                     wrapperClassName="!mb-0"
                     onChange={(e) => handleNameChange(e.target.value)}
                   />
@@ -75,6 +76,7 @@ export function CreateOrgDialog({ open, onOpenChange }: Props) {
                     id={field.name}
                     label="URL slug"
                     placeholder="acme-inc"
+                    textSize="body-lg"
                     wrapperClassName="!mb-0"
                   />
                 </FormControl>
@@ -94,6 +96,7 @@ export function CreateOrgDialog({ open, onOpenChange }: Props) {
                     id={field.name}
                     label="Description (optional)"
                     placeholder="What is this organization for?"
+                    textSize="body-lg"
                     wrapperClassName="!mb-0"
                   />
                 </FormControl>

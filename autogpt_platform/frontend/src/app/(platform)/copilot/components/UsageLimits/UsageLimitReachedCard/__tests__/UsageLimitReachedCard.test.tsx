@@ -8,6 +8,8 @@ import {
   fireEvent,
   waitFor,
 } from "@/tests/integrations/test-utils";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { UsageLimitReachedCard } from "../UsageLimitReachedCard";
 import {
   setTrialUser,
@@ -41,7 +43,15 @@ vi.mock("@/hooks/usePlatformPayment", () => ({
 afterEach(() => {
   cleanup();
   setTrialUser(null);
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
 });
+function openAcme() {
+  useOrgTeamStore.setState({
+    activeOrgID: ACME.id,
+    orgs: [PERSONAL, ACME],
+    isLoaded: true,
+  });
+}
 function setup(tier = "PRO", daily = 100, weekly = 40) {
   server.use(
     http.get("*/api/chat/usage", () =>
@@ -62,6 +72,31 @@ function setup(tier = "PRO", daily = 100, weekly = 40) {
   );
 }
 describe("Usage notice", () => {
+  it("offers no personal upgrade in a team organization, and says who can ask for more", async () => {
+    openAcme();
+    setup("PRO");
+    render(<UsageLimitReachedCard />);
+
+    expect(
+      await screen.findByText(
+        "Your organization's plan sets this limit. Its owner can ask AutoGPT for more.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/upgrade|start pro/i)).toBeNull();
+    expect(screen.queryByRole("link", { name: /contact/i })).toBeNull();
+  });
+
+  it("asks for the organization's plan, not a personal one, where it has none", async () => {
+    openAcme();
+    setup("NO_TIER");
+    render(<UsageLimitReachedCard />);
+
+    expect(
+      await screen.findByText("Your organization needs an active plan"),
+    ).toBeDefined();
+    expect(screen.queryByText(/choose a plan|start pro/i)).toBeNull();
+  });
+
   it("shows the accepted trial price and its automatic Pro start date", async () => {
     setTrialUser();
     setup("TRIAL");

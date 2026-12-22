@@ -58,7 +58,7 @@ function viewForError(error: unknown): InviteView {
   return "error";
 }
 
-function invitePath(token: string) {
+export function invitePath(token: string) {
   return `/org/invite/${token}`;
 }
 

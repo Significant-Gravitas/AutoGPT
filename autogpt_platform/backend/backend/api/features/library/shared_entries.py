@@ -7,6 +7,8 @@ changes it. It sits in no folder, folders being a person's. Every other entry
 is a person's own.
 """
 
+import asyncio
+
 import prisma
 from prisma.enums import OwnerType
 from prisma.models import AgentGraph, LibraryAgent
@@ -41,6 +43,36 @@ async def may_use_entry(
     if refusal is not None:
         raise NotAuthorizedError(refusal)
     return True
+
+
+async def deletable_entry_ids(entries: list[LibraryAgent], user_id: str) -> set[str]:
+    """Which of *entries* *user_id* may delete, by the rule deleting one asks
+    (`may_use_entry`), read once per team or organization home."""
+    places = list(
+        {
+            (entry.organizationId, entry.teamId)
+            for entry in entries
+            if ownership.is_shared(entry.ownerType)
+        }
+    )
+    refusals = await asyncio.gather(
+        *(
+            ownership.shared_role_refusal(
+                user_id, organization_id, team_id, ownership.SharedAction.DELETE
+            )
+            for organization_id, team_id in places
+        )
+    )
+    allowed = {place for place, refusal in zip(places, refusals) if refusal is None}
+    return {
+        entry.id
+        for entry in entries
+        if (
+            (entry.organizationId, entry.teamId) in allowed
+            if ownership.is_shared(entry.ownerType)
+            else entry.userId == user_id
+        )
+    }
 
 
 def entry_owner_where(entry: LibraryAgent) -> LibraryAgentWhereInput:
