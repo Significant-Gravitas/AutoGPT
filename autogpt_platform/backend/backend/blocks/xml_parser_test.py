@@ -1,3 +1,4 @@
+import re
 from unittest.mock import Mock
 
 import pytest
@@ -318,6 +319,29 @@ def test_tags_are_parsed_with_their_given_names(xml, expected):
 def test_a_tag_name_with_a_slash_is_refused(xml):
     with pytest.raises(ValueError, match="Invalid XML tag name"):
         XMLParserBlock._normalize_tokenizer_input(xml)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "xml, tag",
+    [
+        ("<a|b>x</a|b>", "a|b"),
+        ("<a|no_parse><b>v</b></a>", "a|no_parse"),
+        ("<r><a | no_parse>x</a></r>", "a | no_parse"),
+        ("<r><a|b/></r>", "a|b"),
+        ("<r><a>1</a|b></r>", "a|b"),
+    ],
+)
+async def test_a_tag_name_with_a_pipe_is_refused(xml, tag):
+    with pytest.raises(ValueError, match=re.escape(f"Invalid XML tag name: <{tag}>")):
+        await _parse(xml)
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_outside_a_tag_name_is_kept():
+    xml = "<r><!-- <a|no_parse> --><a>x | y</a></r>"
+
+    assert await _parse(xml) == [("parsed_xml", {"r": {"a": "x | y"}})]
 
 
 def test_an_empty_closing_tag_is_refused():
