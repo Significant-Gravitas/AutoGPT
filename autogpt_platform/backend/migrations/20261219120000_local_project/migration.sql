@@ -19,5 +19,8 @@ CREATE TABLE "LocalProject" (
 -- CreateIndex
 CREATE INDEX "LocalProject_userId_idx" ON "LocalProject"("userId");
 
+-- Fail rather than queue every query on a table behind a long transaction.
+SET LOCAL lock_timeout = '5s';
+
 -- AddForeignKey
 ALTER TABLE "LocalProject" ADD CONSTRAINT "LocalProject_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;

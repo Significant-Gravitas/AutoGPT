@@ -386,6 +386,7 @@ async def list_local_projects(
     response_model=LocalProject,
     status_code=status.HTTP_201_CREATED,
     tags=["copilot"],
+    dependencies=[Depends(enforce_payment_paywall)],
 )
 async def create_local_project(
     body: LocalProjectInput,
@@ -418,6 +419,7 @@ async def get_local_project(
     "/api/copilot/local-projects/{project_id}",
     response_model=LocalProject,
     tags=["copilot"],
+    dependencies=[Depends(enforce_payment_paywall)],
 )
 async def update_local_project(
     project_id: ProjectID,

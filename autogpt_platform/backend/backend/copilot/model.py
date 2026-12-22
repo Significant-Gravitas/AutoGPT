@@ -2748,22 +2748,32 @@ async def record_folder_notice(
     roots: list[str],
     unavailable: list[str],
 ) -> None:
-    """Store the folder state a follow-up notice just reported."""
-    await chat_db().update_chat_session_folder_notice(
-        session_id, user_id, roots, unavailable
-    )
-    try:
-        cached = await _get_session_from_cache(session_id)
-        if cached:
-            cached.metadata.folder_notice_roots = list(roots)
-            cached.metadata.folder_notice_unavailable = list(unavailable)
-            await cache_chat_session(cached)
-    except Exception as e:
-        logger.warning(
-            f"Cache folder-notice update failed for session {session_id}; "
-            f"evicting so the next read takes the database's list: {e}"
+    """Store the folder state a follow-up notice just reported.
+
+    The cache write holds the session lock, so a folder change that lands
+    while the notice is recorded cannot be overwritten by this stale copy.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            await invalidate_session_cache(session_id)
+            raise RedisError(
+                f"Could not serialize folder-notice update for session {session_id}"
+            )
+        await chat_db().update_chat_session_folder_notice(
+            session_id, user_id, roots, unavailable
         )
-        await invalidate_session_cache(session_id)
+        try:
+            cached = await _get_session_from_cache(session_id)
+            if cached:
+                cached.metadata.folder_notice_roots = list(roots)
+                cached.metadata.folder_notice_unavailable = list(unavailable)
+                await cache_chat_session(cached)
+        except Exception as e:
+            logger.warning(
+                f"Cache folder-notice update failed for session {session_id}; "
+                f"evicting so the next read takes the database's list: {e}"
+            )
+            await invalidate_session_cache(session_id)
 
 
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:

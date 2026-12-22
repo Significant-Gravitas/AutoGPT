@@ -11,13 +11,12 @@ computer does not offer to this user's account.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 from prisma.models import LocalProject as PrismaLocalProject
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.data import db
 from backend.util.json import SafeJson
@@ -183,9 +182,10 @@ async def delete_project(user_id: str, project_id: str) -> bool:
 # ---- Finding a project's folders on the computer ---- #
 
 
-@dataclass(frozen=True)
-class FoundFolder:
+class FoundFolder(BaseModel):
     """A saved folder, found in a browse of the computer."""
+
+    model_config = ConfigDict(frozen=True)
 
     path: str
     browse_id: str

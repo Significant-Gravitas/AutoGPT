@@ -148,6 +148,13 @@ async def _turn_on(
                 service, "approval_mode_supplement", MagicMock(side_effect=_WENT_ON)
             )
         )
+        stack.enter_context(
+            patch.object(
+                service,
+                "get_chat_session_metadata",
+                AsyncMock(return_value=session),
+            )
+        )
         async for event in stream_chat_completion_sdk(
             session_id=session.session_id,
             message="hello",

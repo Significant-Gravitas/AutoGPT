@@ -396,6 +396,10 @@ def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
     workdir = get_workdir(sandbox)
     allowed = get_allowed_dirs(sandbox)
     windows = is_local_pc_executor(sandbox) and sandbox.platform.lower() == "windows"
+    macos = is_local_pc_executor(sandbox) and sandbox.platform.lower() in (
+        "darwin",
+        "macos",
+    )
     path_module = ntpath if windows else posixpath
     candidate = path if path_module.isabs(path) else path_module.join(workdir, path)
     normalized = path_module.normpath(candidate)
@@ -409,6 +413,21 @@ def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
             if ntpath.normcase(common) == ntpath.normcase(normalized_root):
                 return normalized
         elif common == normalized_root:
+            return normalized
+    # A case-insensitive macOS volume can name the same folder with a
+    # different case. Accept that alias only when exactly one root matches,
+    # so two POSIX folders that differ only by case stay distinct. Linux
+    # stays case-sensitive.
+    if macos:
+        folded = normalized.casefold()
+        matches = []
+        for root in allowed:
+            folded_root = path_module.normpath(root).casefold()
+            if folded == folded_root or folded.startswith(
+                folded_root.rstrip("/") + "/"
+            ):
+                matches.append(root)
+        if len(matches) == 1:
             return normalized
     raise ValueError(
         f"Path must be within {' or '.join(allowed)}: {path_module.basename(path)}"

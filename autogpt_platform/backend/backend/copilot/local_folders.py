@@ -10,7 +10,8 @@ covers one folder and nothing else, and no code here widens one.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+
+from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.model import (
     MAX_LOCAL_FOLDERS,
@@ -23,8 +24,9 @@ MAX_FOLDER_ID = 999
 _FOLDER_SESSION_ID = re.compile(r"^(?P<chat>.+)-(?P<folder>f[1-9][0-9]{0,2})$")
 
 
-@dataclass(frozen=True)
-class LocalFolder:
+class LocalFolder(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     folder_id: str
     session_id: str
     directory_ref: str

@@ -89,17 +89,20 @@ describe("useChatFolders removal", () => {
 
   function sessionClient(root: string | null) {
     const client = new QueryClient();
-    client.setQueryData(["session", "s1"], {
-      status: 200,
-      data: {
-        metadata: {
-          execution_target: {
-            folders:
-              root === null ? [] : [{ folder_id: "f1", allowed_root: root }],
+    client.setQueryData(
+      ["session", "s1", { organizationId: "org-1", teamId: "team-1" }],
+      {
+        status: 200,
+        data: {
+          metadata: {
+            execution_target: {
+              folders:
+                root === null ? [] : [{ folder_id: "f1", allowed_root: root }],
+            },
           },
         },
       },
-    });
+    );
     vi.spyOn(client, "refetchQueries").mockResolvedValue();
     return client;
   }

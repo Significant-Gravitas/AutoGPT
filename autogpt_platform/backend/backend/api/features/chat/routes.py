@@ -3,7 +3,7 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from autogpt_libs import auth
 from fastapi import (
     APIRouter,
+    Depends,
     HTTPException,
     Path,
     Query,
@@ -274,7 +275,7 @@ from backend.data.db_accessors import (
     credit_db,
     require_exact_chat_session_scope,
 )
-from backend.data.entitlement import is_user_paywalled
+from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
 from backend.data.entitlement_limits import (
     check_rate_limit,
     get_global_rate_limits,
@@ -2192,7 +2193,10 @@ def _public_folders(
 
 @router.post(
     "/sessions/{session_id}/folders",
-    dependencies=[Security(auth.requires_user)],
+    dependencies=[
+        Security(auth.requires_user),
+        Depends(enforce_payment_paywall),
+    ],
     responses={
         404: {"description": "Session not found or not a Local PC session"},
         409: {"description": "The folder cannot be added"},
@@ -2202,10 +2206,12 @@ async def add_local_folder(
     session_id: str,
     request: AddLocalFolderRequest,
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(_execute_resource_context)],
 ) -> LocalFoldersResponse:
     """Add a folder on the chat's computer; the expert can use it from the
     chat's next message."""
-    session = await _validate_and_get_writable_session(session_id, user_id)
+    session = await _validate_and_get_writable_session(session_id, user_id, ctx)
+    session = await _recover_removing_folders(session, user_id, ctx)
     target = session.metadata.execution_target
     if target.kind != "local" or not await is_local_executor_enabled(user_id):
         raise HTTPException(status_code=404, detail="Not a Local PC session")
@@ -2310,10 +2316,17 @@ async def remove_local_folder(
     folder_id: Annotated[str, Path(pattern=r"^f[0-9]{1,3}$")],
     user_id: Annotated[str, Security(auth.get_user_id)],
     expected_root: Annotated[str, Query(min_length=1, max_length=32_767)],
+    ctx: Annotated[auth.RequestContext, Security(_execute_resource_context)],
 ) -> LocalFoldersResponse:
     """Remove a folder added after the first. A command still running in it
     is stopped; the chat's other folders are untouched."""
-    session = await _validate_and_get_writable_session(session_id, user_id)
+    session = await _validate_and_get_writable_session(session_id, user_id, ctx)
+    held = next(
+        (f for f in session.metadata.local_folders if f.folder_id == folder_id),
+        None,
+    )
+    retrying = held is not None and held.removing and held.allowed_root == expected_root
+    session = await _recover_removing_folders(session, user_id, ctx)
     target = session.metadata.execution_target
     if target.kind != "local":
         raise HTTPException(status_code=404, detail="Not a Local PC session")
@@ -2321,6 +2334,10 @@ async def remove_local_folder(
         raise HTTPException(
             status_code=409, detail="The first folder of a conversation stays"
         )
+    if retrying and not any(
+        f.folder_id == folder_id for f in session.metadata.local_folders
+    ):
+        return _public_folders(session_id, session.metadata)
 
     def same_folder(folder: LocalFolderGrant) -> bool:
         return folder.folder_id == folder_id and folder.allowed_root == expected_root
@@ -2355,11 +2372,74 @@ async def remove_local_folder(
         raise HTTPException(status_code=404, detail="Session not found")
 
     extra_session_id = folder_session_id(session_id, folder_id)
+    cleanup = asyncio.create_task(
+        _finish_removing_folder(
+            session_id, user_id, target.machine_id, extra_session_id, drop
+        )
+    )
+    try:
+        stored = await asyncio.shield(cleanup)
+    except asyncio.CancelledError:
+        stored = await cleanup
+        raise
+    return LocalFoldersResponse(
+        folders=[
+            *_public_folders(session_id, session.metadata).folders[:1],
+            *(
+                PublicLocalFolder(folder_id=f.folder_id, allowed_root=f.allowed_root)
+                for f in stored
+                if not f.removing
+            ),
+        ]
+    )
+
+
+async def _recover_removing_folders(
+    session: ChatSessionInfo, user_id: str, ctx: auth.RequestContext
+) -> ChatSessionInfo:
+    """Finish grants left marked removing after an interrupted cleanup.
+
+    Those grants are hidden from the folder list, so the next add or remove
+    is the retry. The id stays reserved until the drop persists.
+    """
+    target = session.metadata.execution_target
+    if target.kind != "local":
+        return session
+    pending = [folder for folder in session.metadata.local_folders if folder.removing]
+    if not pending:
+        return session
+    for folder in pending:
+        folder_id = folder.folder_id
+
+        def drop(
+            current: list[LocalFolderGrant], folder_id: str = folder_id
+        ) -> list[LocalFolderGrant]:
+            return [item for item in current if item.folder_id != folder_id]
+
+        await _finish_removing_folder(
+            session.session_id,
+            user_id,
+            target.machine_id,
+            folder_session_id(session.session_id, folder_id),
+            drop,
+        )
+    return await _validate_and_get_writable_session(session.session_id, user_id, ctx)
+
+
+async def _finish_removing_folder(
+    session_id: str,
+    user_id: str,
+    machine_id: str,
+    extra_session_id: str,
+    drop: Callable[[list[LocalFolderGrant]], list[LocalFolderGrant]],
+) -> list[LocalFolderGrant]:
+    """Detach the folder and drop its grant. The id stays reserved until this
+    finishes, so a cancelled request cannot leave a hidden grant behind."""
     try:
         presence = await get_machine_presence(
             user_id,
             ChatConfig().local_pc_executor_oauth_client_id,
-            target.machine_id,
+            machine_id,
         )
         await _best_effort_detach_local_session(presence, extra_session_id)
     except Exception:
@@ -2376,16 +2456,7 @@ async def remove_local_folder(
         raise HTTPException(status_code=404, detail=exc.detail) from exc
     if stored is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    return LocalFoldersResponse(
-        folders=[
-            *_public_folders(session_id, session.metadata).folders[:1],
-            *(
-                PublicLocalFolder(folder_id=f.folder_id, allowed_root=f.allowed_root)
-                for f in stored
-                if not f.removing
-            ),
-        ]
-    )
+    return stored
 
 
 @router.delete(

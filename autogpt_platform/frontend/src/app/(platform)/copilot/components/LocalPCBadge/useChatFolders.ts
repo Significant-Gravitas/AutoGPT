@@ -109,16 +109,19 @@ export function useChatFolders({ sessionID, machineID }: Props) {
     if (!sessionID) return undefined;
     const queryKey = getGetV2GetSessionQueryKey(sessionID);
     await queryClient.refetchQueries({ queryKey }, { throwOnError: true });
-    const cached = queryClient.getQueryData<{
-      status: number;
-      data?: {
-        metadata?: {
-          execution_target?: {
-            folders?: { folder_id: string; allowed_root: string }[];
+    const cached = queryClient
+      .getQueriesData<{
+        status: number;
+        data?: {
+          metadata?: {
+            execution_target?: {
+              folders?: { folder_id: string; allowed_root: string }[];
+            };
           };
         };
-      };
-    }>(queryKey);
+      }>({ queryKey })
+      .map(([, data]) => data)
+      .find((data) => data?.status === 200);
     if (cached?.status !== 200) return undefined;
     return cached.data?.metadata?.execution_target?.folders?.find(
       (folder) => folder.folder_id === folderID,

@@ -3634,3 +3634,26 @@ async def test_a_refused_back_fill_leaves_its_message_pending(
         "tool calls": message.tool_calls_pending_save,
         "stamps": message.stamps_pending_save,
     } == {"tool calls": refused == "tool calls", "stamps": refused == "stamps"}
+
+
+@pytest.mark.asyncio
+async def test_folder_notice_cache_write_needs_the_session_lock(
+    mocker: MockerFixture,
+) -> None:
+    @asynccontextmanager
+    async def unavailable_lock(_session_id: str):
+        yield False
+
+    db = mocker.MagicMock()
+    db.update_chat_session_folder_notice = mocker.AsyncMock()
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+    mocker.patch("backend.copilot.model._get_session_lock", new=unavailable_lock)
+    evict = mocker.patch(
+        "backend.copilot.model.invalidate_session_cache", mocker.AsyncMock()
+    )
+
+    with pytest.raises(RedisError, match="folder-notice"):
+        await chat_model.record_folder_notice("session-1", "user-1", ["/work"], [])
+
+    db.update_chat_session_folder_notice.assert_not_awaited()
+    evict.assert_awaited_once_with("session-1")

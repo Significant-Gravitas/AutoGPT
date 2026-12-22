@@ -117,6 +117,11 @@ def restored():
             new_callable=AsyncMock,
         ),
         patch.object(LocalPCShim, "for_session", side_effect=_for_session),
+        patch(
+            "backend.copilot.sdk.service.get_chat_session_metadata",
+            new_callable=AsyncMock,
+            return_value=_session("f1", "f2"),
+        ),
     ):
         yield asked, shims
 
@@ -299,6 +304,15 @@ async def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
     assert query.startswith("<folder_update>")
     assert "additional_folder: /work/f1" in query
     assert query.endswith("next")
+    record.assert_not_awaited()
+    rebuilt = await service._maybe_prepend_folder_update(
+        session, True, shim, "next", "user-1", force=True
+    )
+    assert rebuilt.startswith("<folder_update>")
+    with patch.object(
+        service, "record_folder_notice", new_callable=AsyncMock
+    ) as record:
+        await service._commit_folder_notice(session, shim, "user-1", query)
     record.assert_awaited_once()
     assert (
         await service._maybe_prepend_folder_update(session, False, shim, "next")
@@ -324,6 +338,29 @@ async def test_a_folder_being_removed_is_not_restored(restored):
 
     assert shim is not None
     assert asked == [CHAT]
+    assert shim.folder_shims == {}
+
+
+@pytest.mark.asyncio
+async def test_a_folder_marked_removing_after_restore_is_not_attached(restored):
+    asked, _shims = restored
+    session = _session("f1")
+    stored = _session("f1")
+    stored.metadata.local_folders[0] = stored.metadata.local_folders[0].model_copy(
+        update={"removing": True}
+    )
+
+    with patch(
+        "backend.copilot.sdk.service.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=stored,
+    ):
+        shim = await _setup_local_pc_executor(
+            CHAT, "user-1", MagicMock(), _target(), _extras(session)
+        )
+
+    assert shim is not None
+    assert f"{CHAT}-f1" in asked
     assert shim.folder_shims == {}
 
 

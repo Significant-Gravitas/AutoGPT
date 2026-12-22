@@ -6,6 +6,7 @@ import { settingsNavItems } from "./helpers";
 export function useSettingsSidebar() {
   const pathname = usePathname();
   const isOrgSettingsEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
+  const isLocalPcEnabled = useGetFlag(Flag.LOCAL_PC_EXECUTOR);
   const isBillingEnabled = useIsBillingEnabled();
 
   const items = settingsNavItems
@@ -13,6 +14,7 @@ export function useSettingsSidebar() {
     .filter(
       (item) => item.flag !== Flag.SHOW_ORG_SETTINGS || isOrgSettingsEnabled,
     )
+    .filter((item) => item.flag !== Flag.LOCAL_PC_EXECUTOR || isLocalPcEnabled)
     .map((item) => ({
       ...item,
       isActive:

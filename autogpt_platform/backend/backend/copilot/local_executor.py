@@ -99,6 +99,8 @@ def build_folder_update_notice(
     unavailable_roots: Sequence[str] = (),
     last_reported_roots: Sequence[str] | None = None,
     last_reported_unavailable: Sequence[str] | None = None,
+    *,
+    force: bool = False,
 ) -> str:
     """The per-turn ``<folder_update>`` notice for a follow-up Local PC message.
 
@@ -123,9 +125,11 @@ def build_folder_update_notice(
         baseline if last_reported_roots is None else last_reported_roots
     )
     previous_unavailable = list(last_reported_unavailable or ())
-    if set(previous_roots) == set(current_extra_roots) and set(
-        previous_unavailable
-    ) == set(unavailable_roots):
+    if (
+        not force
+        and set(previous_roots) == set(current_extra_roots)
+        and set(previous_unavailable) == set(unavailable_roots)
+    ):
         return ""
     lines = [
         "The folders you can reach on this machine changed since the first "

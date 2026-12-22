@@ -64,3 +64,22 @@ def test_a_folder_that_is_reachable_again_gets_a_correcting_notice():
     assert notice.startswith("<folder_update>")
     assert "additional_folder: /work/f2" in notice
     assert "unavailable_folder" not in notice
+
+
+def test_a_rebuilt_query_keeps_the_current_folder_list():
+    first = _first_message("/work/f2")
+    assert (
+        build_folder_update_notice(
+            first, ["/work/f2"], [], last_reported_roots=["/work/f2"]
+        )
+        == ""
+    )
+    notice = build_folder_update_notice(
+        first,
+        ["/work/f2"],
+        [],
+        last_reported_roots=["/work/f2"],
+        force=True,
+    )
+    assert notice.startswith("<folder_update>")
+    assert "additional_folder: /work/f2" in notice

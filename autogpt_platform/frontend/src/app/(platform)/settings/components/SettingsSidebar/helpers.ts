@@ -44,7 +44,12 @@ export const settingsNavItems: SettingsNavItem[] = [
     href: "/settings/integrations",
     Icon: PlugSocketIcon,
   },
-  { label: "Projects", href: "/settings/projects", Icon: Folder01Icon },
+  {
+    label: "Projects",
+    href: "/settings/projects",
+    Icon: Folder01Icon,
+    flag: Flag.LOCAL_PC_EXECUTOR,
+  },
   { label: "Bots", href: "/settings/bots", Icon: MessageMultiple01Icon },
   { label: "AutoGPT API Keys", href: "/settings/api-keys", Icon: Key01Icon },
   {
