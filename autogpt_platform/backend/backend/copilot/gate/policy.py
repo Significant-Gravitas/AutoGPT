@@ -30,7 +30,8 @@ class Effect(str, Enum):
     EXTERNAL_JUDGED = "external_judged"
     EXTERNAL = "external"
     # Never gated: the call is itself a question to the user, finishes a
-    # review that is already open, or runs nothing.
+    # review that is already open, runs nothing, or applies only what the
+    # user's own Approve on its card allows.
     UNGATED = "ungated"
 
 
@@ -132,8 +133,6 @@ _PLATFORM = frozenset(
         "schedule_routine",
         "setup_agent_webhook_trigger",
         "create_feature_request",
-        "confirm_expert_change",
-        "confirm_expert_soul_update",
         "grant_expert_credential",
         "install_expert_workflow",
         "remove_expert_workflow",
@@ -164,12 +163,14 @@ _UNGATED = frozenset(
         # Closes the onboarding interview it is called in, and reaches nothing
         # outside that chat.
         "end_interview",
-        # Previews: they only park a proposal and put it to the user on its own
-        # card. The confirm that applies it is what the gate holds.
+        # A preview parks a proposal on its own card, and its confirm applies
+        # it only on the user's Approve there (``card_approval``): one answer.
         "hire_expert",
         "raise_expert",
         "update_expert",
         "update_expert_soul",
+        "confirm_expert_change",
+        "confirm_expert_soul_update",
     }
 )
 
@@ -208,7 +209,7 @@ _EFFECTS: dict[str, Effect] = {
 # decides for some call: this table, an effect, what can be parked, or a step
 # of ``check_action``. ``policy_test.py`` fails a change to this table until
 # the version moves with it.
-POLICY_VERSION = 1
+POLICY_VERSION = 2
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a

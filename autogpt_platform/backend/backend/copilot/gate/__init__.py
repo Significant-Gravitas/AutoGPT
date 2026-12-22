@@ -5,8 +5,7 @@ Ordering is the design, cheapest and most certain first:
 1. gate inactive                          -> ALLOW (today's behaviour); in
    shadow the steps below are judged after the call is let through, and
    recorded instead of enforced (``action_shadow.py``)
-2. an approval for exactly these args     -> ALLOW, consumed single-use;
-   a proposal card's Approve of the id a confirm applies counts as one
+2. an approval for exactly these args     -> ALLOW, consumed single-use
 3. what the call acts on: a block, workflow or MCP tool's own effect, or
    the tool's; a call that runs nothing never asks
 4. the user's rule on that subject in this chat -> allow, judge or ask
@@ -35,7 +34,6 @@ from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 from . import action_shadow, chat_rules, held
 from . import review as review_store
 from . import shadow_arms
-from .card_approval import approved_on_card
 from .classifier import DecidedBy, Judgement, supervise
 from .headline import Headline
 from .policy import (
@@ -235,7 +233,6 @@ async def check_action(
                 _shadow_inputs,
                 tool_name,
                 args,
-                user_id,
                 session,
                 subject_of,
                 context_of,
@@ -279,8 +276,6 @@ async def check_action(
         # The first call's card and stored call stand; re-storing would
         # re-point the late result at the retry's tool call id.
         return Decision(allowed=False, reason=_ALREADY_HELD, review_id=review_id)
-    if await approved_on_card(tool_name, args, user_id, session_id):
-        return Decision(allowed=True, approved=True, decided=True)
 
     subject = await subject_of() if subject_of is not None else None
     effect = subject.effect if subject is not None else effect_for(tool_name)
@@ -458,18 +453,15 @@ def _never_gated(tool_name: str) -> bool:
 async def _shadow_inputs(
     tool_name: str,
     args: dict[str, Any],
-    user_id: str,
     session: ChatSession,
     subject_of: Callable[[], Awaitable[Subject | None]] | None,
     context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
     tool_call_id: str = "",
 ) -> action_shadow.Inputs:
     """What shadow judges a call on that the call's own run could change, read
-    before it runs as the enforcing gate reads it: what the user had typed, a
-    proposal card's approval, what the call acts on and the files it runs, and
-    for the judges beside it the chat so far (``shadow_arms``). Nothing is read
-    for a call no mode gates, and nothing past the approval for an approved
-    one. The approval is only looked at, never spent."""
+    before it runs as the enforcing gate reads it: what the user had typed, what
+    the call acts on and the files it runs, and for the judges beside it the
+    chat so far (``shadow_arms``). Nothing is read for a call no mode gates."""
     if _never_gated(tool_name):
         return action_shadow.Inputs(user_messages=[])
     effect = effect_for(tool_name)
@@ -477,10 +469,6 @@ async def _shadow_inputs(
     # turn can change what the judge reads.
     user_messages = _typed_messages(session)
     chat = shadow_arms.snapshot(session, tool_name, tool_call_id)
-    if await approved_on_card(
-        tool_name, args, user_id, session.session_id, spend=False
-    ):
-        return action_shadow.Inputs(user_messages=user_messages, approved=True)
     subject = await subject_of() if subject_of is not None else None
     effect = subject.effect if subject is not None else effect
     files = None
@@ -513,14 +501,12 @@ async def _shadow_finding(
     inputs: action_shadow.Inputs,
 ) -> action_shadow.Finding:
     """What the enforcing gate would decide about this call in each mode, on
-    ``inputs`` as they were before it ran, with nothing spent: a card approval
-    is only looked at, no review is read, as shadow never opens one, and the
-    spend ceiling is not read, which would open the chat's ledger."""
+    ``inputs`` as they were before it ran, with nothing spent: no review is
+    read, as shadow never opens one, and the spend ceiling is not read, which
+    would open the chat's ledger."""
     effect = effect_for(tool_name)
     if _never_gated(tool_name):
         return action_shadow.unjudged(effect, None)
-    if inputs.approved:
-        return action_shadow.unjudged(effect, None, approved=True)
     subject = inputs.subject
     effect = subject.effect if subject is not None else effect
     if effect is Effect.UNGATED:
