@@ -96,7 +96,7 @@ class OrgResponse(BaseModel):
     memory_hold_buffer: bool = True
 
     @staticmethod
-    def from_db(org, member_count: int = 0) -> "OrgResponse":
+    def from_db(org, member_count: int) -> "OrgResponse":
         return OrgResponse(
             id=org.id,
             name=org.name,
