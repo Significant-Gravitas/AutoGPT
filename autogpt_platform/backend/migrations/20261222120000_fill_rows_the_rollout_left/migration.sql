@@ -582,12 +582,15 @@ WHERE s."id" = v."skillListingId"
 --
 -- An app's tokens act in its organization, for active members there only
 -- (backend/api/external/middleware.py, _refuse_former_member): in a gone
--- organization each one is refused. After the move, the owner's own act in
--- their personal organization and other accounts' are still refused. What the
--- move keeps is the app (its client ID, secret and redirect URIs) with its
--- owner, rather than deleting it and every token for good; clearing its
--- organization instead would let each holder's token act in their own
--- personal organization, which none of them granted.
+-- organization each one is refused. After the move other accounts' are still
+-- refused, and the owner's own, issued for the gone organization, are revoked
+-- in the same statement, their unused authorization codes deleted: acting in
+-- the personal organization takes a fresh consent. What the move keeps is the
+-- app (its client ID, secret and redirect URIs) with its owner, rather than
+-- deleting it and every token for good; clearing its organization instead
+-- would let each holder's token act in their own personal organization,
+-- which none of them granted.
+WITH moved AS (
 UPDATE "OAuthApplication" a
 SET "organizationId" = home."orgId", "teamIdRestriction" = NULL
 FROM (
@@ -614,7 +617,23 @@ WHERE a."ownerId" = home."userId"
           WHERE t."applicationId" = a."id"
             AND t."revokedAt" IS NULL AND t."expiresAt" > now()
       )
-  );
+  )
+RETURNING a."id", a."ownerId"
+), owners_access AS (
+    UPDATE "OAuthAccessToken" t SET "revokedAt" = now()
+    FROM moved
+    WHERE t."applicationId" = moved."id" AND t."userId" = moved."ownerId"
+      AND t."revokedAt" IS NULL
+), owners_refresh AS (
+    UPDATE "OAuthRefreshToken" t
+    SET "revokedAt" = COALESCE(t."revokedAt", now()), "familyRevokedAt" = now()
+    FROM moved
+    WHERE t."applicationId" = moved."id" AND t."userId" = moved."ownerId"
+      AND t."familyRevokedAt" IS NULL
+)
+DELETE FROM "OAuthAuthorizationCode" c
+USING moved
+WHERE c."applicationId" = moved."id" AND c."userId" = moved."ownerId";
 DELETE FROM "OAuthApplication" a
 WHERE a."organizationId" IN (SELECT "id" FROM gone_organization)
   AND NOT (

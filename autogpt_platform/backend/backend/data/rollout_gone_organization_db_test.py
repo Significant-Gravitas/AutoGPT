@@ -5,7 +5,8 @@ cleared the other members' parts first, what a suspended or removed member
 had in one stayed, its team gone: a workflow someone outside still uses
 moves, with the sub-workflow it runs, to its owner's personal organization
 and default team, its store listing's versions with it; so does an OAuth app
-someone holds a live token for, out of any team; the rest goes; nothing names
+someone holds a live token for, out of any team, its owner's own tokens and
+codes for it revoked and deleted; the rest goes; nothing names
 the organization after, and what the owner and the outsider have elsewhere
 stays. On the test database, in a transaction rolled back."""
 
@@ -110,12 +111,23 @@ async def test_the_clean_up_clears_what_names_an_organization_that_is_gone(
                     (a.id, a.ownerId, a.organizationId, a.teamIdRestriction)
                     for a in apps
                 } == {(app_id, member, home, None) for app_id in kept_apps}
-                tokens = await tx.oauthaccesstoken.count(
-                    where={"applicationId": {"in": kept_apps}}
-                ) + await tx.oauthrefreshtoken.count(
+                access = await tx.oauthaccesstoken.find_many(
                     where={"applicationId": {"in": kept_apps}}
                 )
-                assert tokens == len(kept_apps)
+                refresh = await tx.oauthrefreshtoken.find_many(
+                    where={"applicationId": {"in": kept_apps}}
+                )
+                # The outsider's still live; the owner's own revoked.
+                assert sorted(
+                    (t.userId == outsider, t.revokedAt is None) for t in access
+                ) == [(False, False), (True, True)]
+                assert [
+                    (t.userId, t.revokedAt is None, t.familyRevokedAt is None)
+                    for t in refresh
+                ] == [(member, False, False)]
+                assert not await tx.oauthauthorizationcode.count(
+                    where={"applicationId": {"in": kept_apps}}
+                )
                 for table, row_id in deleted:
                     assert not await tx.query_raw(
                         f'SELECT 1 FROM "{table}" WHERE "id" = $1', row_id
@@ -365,7 +377,8 @@ async def _member_apps(
     that someone holds a live token for (the outsider's access token, the
     member's own refresh token), which stay theirs, and two nobody can use
     any more (only an expired and a revoked token, or disabled), which go.
-    Returns the IDs: kept, unused."""
+    The member also holds an access token and an authorization code for the
+    first. Returns the IDs: kept, unused."""
     now = datetime.now(UTC)
 
     async def app(active: bool = True) -> str:
@@ -393,6 +406,7 @@ async def _member_apps(
     later, earlier = now + timedelta(hours=1), now - timedelta(minutes=1)
     for app_id, holder, expires in (
         (used_by_another, outsider, later),
+        (used_by_another, member, later),
         (unused, outsider, earlier),
         (disabled, outsider, later),
     ):
@@ -419,6 +433,16 @@ async def _member_apps(
                 "scopes": [],
             }
         )
+    await tx.oauthauthorizationcode.create(
+        data={
+            "code": f"code-{uuid4()}",
+            "expiresAt": now + timedelta(minutes=10),
+            "applicationId": used_by_another,
+            "userId": member,
+            "scopes": [],
+            "redirectUri": "https://example.com/callback",
+        }
+    )
     return [used_by_another, used_by_its_owner], [unused, disabled]
 
 

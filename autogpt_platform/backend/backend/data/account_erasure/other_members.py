@@ -142,16 +142,36 @@ _APPS_OTHERS_USE = f"""
 # act in its organization, for active members there only
 # (`api/external/middleware._refuse_former_member`): another account's token
 # was refused in the organization that goes, where nobody but the account is
-# active, and stays refused in the member's personal organization, where the
-# member's own acts. What the move keeps is the app (its client ID, secret and
-# redirect URIs) with the member who registered it, rather than deleting it
-# and every token with it; clearing its organization instead would let each
-# holder's token act in their own personal organization, which none of them
-# granted.
+# active, and stays refused in the member's personal organization. The
+# member's own, issued for the organization that goes, are revoked in the
+# same statement and their unused authorization codes deleted, so acting in
+# the personal organization takes a fresh consent. What the move keeps is the
+# app (its client ID, secret and redirect URIs) with the member who registered
+# it, rather than deleting it and every token with it; clearing its
+# organization instead would let each holder's token act in their own
+# personal organization, which none of them granted. Returns how many moved.
 _APPS_TO_PERSONAL_ORG = """
-    UPDATE {schema_prefix}"OAuthApplication"
-       SET "organizationId" = $3, "teamIdRestriction" = NULL
-     WHERE "id" = ANY($4::text[]) AND "ownerId" = $1 AND "organizationId" = $2
+    WITH moved AS (
+        UPDATE {schema_prefix}"OAuthApplication"
+           SET "organizationId" = $3, "teamIdRestriction" = NULL
+         WHERE "id" = ANY($4::text[]) AND "ownerId" = $1
+           AND "organizationId" = $2
+        RETURNING "id"
+    ), own_access AS (
+        UPDATE {schema_prefix}"OAuthAccessToken" SET "revokedAt" = NOW()
+         WHERE "applicationId" IN (SELECT "id" FROM moved) AND "userId" = $1
+           AND "revokedAt" IS NULL
+    ), own_refresh AS (
+        UPDATE {schema_prefix}"OAuthRefreshToken"
+           SET "revokedAt" = COALESCE("revokedAt", NOW()),
+               "familyRevokedAt" = NOW()
+         WHERE "applicationId" IN (SELECT "id" FROM moved) AND "userId" = $1
+           AND "familyRevokedAt" IS NULL
+    ), own_codes AS (
+        DELETE FROM {schema_prefix}"OAuthAuthorizationCode"
+         WHERE "applicationId" IN (SELECT "id" FROM moved) AND "userId" = $1
+    )
+    SELECT COUNT(*)::int AS "moved" FROM moved
 """
 # A dry run clears nothing, so the steps after it still see these members'
 # part: the account's own hand-over, say, may count a workflow that only they
@@ -233,8 +253,8 @@ async def _keep_apps_others_use(
 ) -> int:
     """Move the member's OAuth apps in the organization that another account
     holds a live grant to into the member's own personal org, so they stay
-    the member's (`_APPS_TO_PERSONAL_ORG` says what that means for their
-    tokens). `delete_org_segment` would give them to the organization's
+    the member's, and revoke the member's own tokens for them
+    (`_APPS_TO_PERSONAL_ORG` says why). `delete_org_segment` would give them to the organization's
     owner, here the account being erased, whose delete takes them. Returns
     how many moved; the rest go with the member's part."""
     rows = await query_raw_with_schema(_APPS_OTHERS_USE, user_id, organization_id)
@@ -243,7 +263,7 @@ async def _keep_apps_others_use(
     home_org_id, _ = await personal_org_tenancy(user_id)
     async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
         await hold(tx)
-        return await execute_raw_with_schema(
+        moved = await query_raw_with_schema(
             _APPS_TO_PERSONAL_ORG,
             user_id,
             organization_id,
@@ -251,3 +271,4 @@ async def _keep_apps_others_use(
             [row["id"] for row in rows],
             client=tx,
         )
+    return moved[0]["moved"]

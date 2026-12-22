@@ -93,7 +93,6 @@ from backend.data.user import find_orphaned_auth_identities, get_or_create_user
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer, erase_account_rows
 
-
 async def _account() -> str:
     user_id = str(uuid.uuid4())
     email = f"deletion-{user_id[:8]}@example.com"
@@ -1738,10 +1737,12 @@ async def test_a_leaving_members_oauth_app_others_use_stays_theirs(
     """A suspended member of a team organization that goes with the account
     registered OAuth apps there. One another account holds a live grant to
     stays the member's, moved to their own personal organization with that
-    grant, rather than given to the account and deleted with it; one only
-    they use goes with their part, as their removal would take it. Preflight
-    refuses only for the account's own apps others use, so neither stops the
-    erasure."""
+    grant, rather than given to the account and deleted with it; the member's
+    own tokens and authorization codes for it, issued for the organization
+    that goes, are revoked and deleted, so it acts in the personal
+    organization only after a fresh consent. One only they use goes with
+    their part, as their removal would take it. Preflight refuses only for
+    the account's own apps others use, so neither stops the erasure."""
     user_id, member_id, outsider = await _account(), await _account(), await _account()
     org = await _org(user_id, (member_id, "ACTIVE"))
     team = await _team(org, user_id, member_id)
@@ -1752,6 +1753,20 @@ async def test_a_leaving_members_oauth_app_others_use_stays_theirs(
     )
     await _grant(used, outsider)
     await _grant(own, member_id)
+    await _grant(used, member_id)
+    own_access = await create_access_token(
+        used, member_id, [prisma.enums.APIKeyPermission.EXECUTE_GRAPH]
+    )
+    await prisma.models.OAuthAuthorizationCode.prisma().create(
+        data={
+            "code": f"deletion-{uuid.uuid4()}",
+            "expiresAt": datetime.now(UTC) + timedelta(minutes=10),
+            "applicationId": used,
+            "userId": member_id,
+            "scopes": [prisma.enums.APIKeyPermission.EXECUTE_GRAPH],
+            "redirectUri": "https://example.com/callback",
+        }
+    )
     await prisma.models.OrgMember.prisma().update_many(
         where={"orgId": org, "userId": member_id},
         data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
@@ -1773,6 +1788,19 @@ async def test_a_leaving_members_oauth_app_others_use_stays_theirs(
     assert await prisma.models.OAuthRefreshToken.prisma().count(
         where={"applicationId": used, "userId": outsider, "revokedAt": None}
     )
+    members_refresh = await prisma.models.OAuthRefreshToken.prisma().find_many(
+        where={"applicationId": used, "userId": member_id}
+    )
+    assert [
+        (t.revokedAt is None, t.familyRevokedAt is None) for t in members_refresh
+    ] == [(False, False)]
+    members_access = await prisma.models.OAuthAccessToken.prisma().find_unique_or_raise(
+        where={"id": own_access.id}
+    )
+    assert members_access.revokedAt is not None
+    assert not await prisma.models.OAuthAuthorizationCode.prisma().count(
+        where={"applicationId": used}
+    )
     for account in (outsider, member_id):
         await erase_account_rows(account)
 
@@ -1786,10 +1814,11 @@ async def test_a_moved_oauth_apps_tokens_act_only_for_the_member_who_registered_
     organization, for active members there only
     (`api/external/middleware._refuse_former_member`). An outsider's token is
     refused while the app is in the organization the account is alone in,
-    and still refused after the move; the member's own token, refused while
-    they are suspended there, acts in their personal organization after it.
-    The move keeps the app and every token, and makes no other account's
-    token work."""
+    and still refused after the move. The member's own token, refused while
+    they are suspended there, is revoked by the move: it was issued for the
+    organization that goes, so acting in their personal organization takes a
+    fresh consent. The move keeps the app, and makes no token work that
+    didn't before."""
     user_id, member_id, outsider = await _account(), await _account(), await _account()
     org = await _org(user_id, (member_id, "ACTIVE"))
     identity = [prisma.enums.APIKeyPermission.IDENTITY]
@@ -1842,7 +1871,7 @@ async def test_a_moved_oauth_apps_tokens_act_only_for_the_member_who_registered_
     )
     assert (moved.ownerId, moved.organizationId) == (member_id, member_home)
     assert before == {outsider: 403, member_id: 403}
-    assert after == {outsider: 403, member_id: 200}
+    assert after == {outsider: 403, member_id: 401}
     for account in (outsider, member_id):
         await erase_account_rows(account)
 
