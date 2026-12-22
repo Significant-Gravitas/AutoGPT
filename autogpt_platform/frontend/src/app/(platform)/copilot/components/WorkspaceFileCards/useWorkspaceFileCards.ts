@@ -1,15 +1,12 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
+  deleteWorkspaceFile,
   getListWorkspaceFilesQueryKey,
-  useDeleteWorkspaceFile,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
-import {
-  getTeamScopedQueryKey,
-  getTenantRequestInit,
-} from "@/components/contextual/TeamPicker/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useCopilotUIStore } from "../../store";
 import { downloadArtifact } from "../ArtifactPanel/downloadArtifact";
@@ -25,7 +22,6 @@ import {
 export function useWorkspaceFileCards(sessionId: string | null) {
   const queryClient = useQueryClient();
   const openArtifact = useCopilotUIStore((s) => s.openArtifact);
-  const tenantScope = useCopilotUIStore((s) => s.artifactTenantScope);
   // Session-scoped on purpose: the card is this chat's drawer — only files
   // uploaded to or created in this session. The artifacts side panel carries
   // the workspace-wide library.
@@ -34,36 +30,22 @@ export function useWorkspaceFileCards(sessionId: string | null) {
   const [pendingDelete, setPendingDelete] = useState<SessionFile | null>(null);
   const [isZipping, setIsZipping] = useState(false);
 
-  const { mutateAsync: deleteFile, isPending: isDeleting } =
-    useDeleteWorkspaceFile({
-      mutation: {
-        onSuccess: () => {
-          queryClient.invalidateQueries({
-            predicate: ({ queryKey }) => {
-              const listRoot = getListWorkspaceFilesQueryKey()[0];
-              const scopedSuffix = getTeamScopedQueryKey(
-                [],
-                tenantScope?.organizationId,
-                tenantScope?.teamId,
-              )[0];
-              return (
-                queryKey[0] === listRoot &&
-                JSON.stringify(queryKey[queryKey.length - 1]) ===
-                  JSON.stringify(scopedSuffix)
-              );
-            },
-          });
-          toast({ title: "File deleted", variant: "success" });
-        },
-        onError: () =>
-          toast({ title: "Failed to delete file", variant: "destructive" }),
-      },
-      request: getTenantRequestInit(
-        tenantScope?.organizationId,
-        tenantScope?.teamId,
-        tenantScope !== null,
+  const { mutateAsync: deleteFile, isPending: isDeleting } = useMutation({
+    // Where the file is kept: an expert's documents come from every team.
+    mutationFn: ({ item }: SessionFile) =>
+      deleteWorkspaceFile(
+        item.id,
+        getTenantRequestInit(item.organization_id, item.team_id),
       ),
-    });
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: getListWorkspaceFilesQueryKey(),
+      });
+      toast({ title: "File deleted", variant: "success" });
+    },
+    onError: () =>
+      toast({ title: "Failed to delete file", variant: "destructive" }),
+  });
 
   const files = [...generated, ...uploaded];
 
@@ -80,7 +62,7 @@ export function useWorkspaceFileCards(sessionId: string | null) {
   async function handleConfirmDelete() {
     if (!pendingDelete) return;
     try {
-      await deleteFile({ fileId: pendingDelete.item.id });
+      await deleteFile(pendingDelete);
     } catch {
       // onError already toasted; swallow so the dialog closes either way.
     }

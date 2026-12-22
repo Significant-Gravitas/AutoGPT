@@ -1,9 +1,9 @@
 "use client";
 
-import { setMemberTeams } from "@/services/org-team/member-teams";
+import { syncMemberTeams } from "@/services/org-team/member-teams";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect } from "react";
-import { fetchMemberTeams } from "./workspace-lookup";
+import { fetchTeams, shareTeamList } from "./workspace-lookup";
 
 interface Args {
   // Organizations are on and the user is known: only then is the active
@@ -27,10 +27,19 @@ export function useMemberTeams({ enabled }: Args) {
     const store = useOrgTeamStore.getState();
     store.setTeams([]);
     store.setLoaded(false);
+    const askedAt = Date.now();
 
-    void fetchMemberTeams(activeOrgID).then((teams) => {
+    void fetchTeams(activeOrgID).then((teams) => {
       if (cancelled) return;
-      if (teams.ok) setMemberTeams(activeOrgID, teams.value);
+      // Teams in the store by now came from a screen that changed them since
+      // (joined one, say): that list is newer than this answer.
+      const hasNewerTeams = useOrgTeamStore.getState().teams.length > 0;
+      if (teams.ok && !hasNewerTeams) {
+        syncMemberTeams(
+          activeOrgID,
+          shareTeamList(activeOrgID, teams.value, askedAt),
+        );
+      }
       useOrgTeamStore.getState().setLoaded(true);
     });
 

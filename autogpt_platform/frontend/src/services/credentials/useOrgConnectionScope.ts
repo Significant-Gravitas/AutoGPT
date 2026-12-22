@@ -1,4 +1,4 @@
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 const queryPaths = {
   credentials: "/api/integrations/credentials",
@@ -18,7 +18,7 @@ export function useOrgConnectionScope(
   organizationOverride?: string | null,
 ) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
-  const ready = useOrgTeamStore((state) => state.isLoaded);
+  const ready = useOrgTeamStore(isWorkspaceOpen);
   const organizationID =
     organizationOverride === undefined ? activeOrgID : organizationOverride;
   return {

@@ -1558,6 +1558,21 @@ class GraphModel(Graph, GraphMeta):
         """
         return GraphModelWithoutNodes.model_validate(self, from_attributes=True)
 
+    def owned_as(self, saved: GraphMeta) -> Self:
+        """This graph with the owner and place *saved*, its stored version,
+        has. A graph built from a request only knows who sent it; who owns it
+        and where it lives are decided as it is saved."""
+        return self.model_copy(
+            update={
+                "user_id": saved.user_id,
+                "owner_type": saved.owner_type,
+                "created_by_user_id": saved.created_by_user_id,
+                "created_at": saved.created_at,
+                "organization_id": saved.organization_id,
+                "team_id": saved.team_id,
+            }
+        )
+
     def shared_copy(
         self, stripped_sub_graphs: dict[int, BaseGraph] | None = None
     ) -> Self:

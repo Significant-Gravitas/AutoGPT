@@ -32,6 +32,7 @@ export function SelectionBar({
     handleDelete,
     moveSubject,
     sharedFolderId,
+    sharedScope,
   } = useSelectionBar(selectedFiles, onClear);
   const count = selectedFiles.length;
 
@@ -92,6 +93,7 @@ export function SelectionBar({
       </div>
       {isMoveOpen && (
         <MoveToFolderDialog
+          scope={sharedScope}
           move={{
             kind: "files",
             fileIds: selectedFiles.map((file) => file.id),

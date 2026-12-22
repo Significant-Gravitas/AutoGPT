@@ -22,6 +22,7 @@ export function useMyInvitationsSection() {
   const { mutateAsync: acceptInvitation } = usePostV2AcceptInvitationById();
   const { mutateAsync: declineInvitation } = usePostV2DeclineInvitationById();
   const [answeringId, setAnsweringId] = useState<string | null>(null);
+  const [enteringId, setEnteringId] = useState<string | null>(null);
   const [refusals, setRefusals] = useState<Record<string, string>>({});
 
   async function answer(
@@ -47,7 +48,9 @@ export function useMyInvitationsSection() {
   async function handleAccept(invitation: UserInvitationResponse) {
     if (!(await answer(invitation, acceptInvitation))) return;
     toast({ title: `You joined ${invitation.org_name}`, variant: "success" });
+    setEnteringId(invitation.id);
     await enterJoinedOrganization(invitation.org_id);
+    setEnteringId(null);
   }
 
   async function handleDecline(invitation: UserInvitationResponse) {
@@ -61,7 +64,7 @@ export function useMyInvitationsSection() {
 
   return {
     invitations: invitationsQuery.data ?? [],
-    answeringId,
+    answeringId: answeringId ?? enteringId,
     refusals,
     handleAccept,
     handleDecline,

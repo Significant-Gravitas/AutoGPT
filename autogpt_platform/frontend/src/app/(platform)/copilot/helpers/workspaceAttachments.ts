@@ -12,6 +12,9 @@ export interface WorkspaceFileAttachment {
   fileId: string;
   name: string;
   mimeType: string;
+  /** Where the file is kept. */
+  organizationId?: string | null;
+  teamId?: string | null;
 }
 
 /**
@@ -70,6 +73,8 @@ export function workspaceItemToAttachment(item: WorkspaceFileItem): Attachment {
     fileId: item.id,
     name: item.name,
     mimeType: item.mime_type,
+    organizationId: item.organization_id,
+    teamId: item.team_id,
   };
 }
 

@@ -28,7 +28,7 @@ import {
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
 import { getTenantEntityKey } from "@/services/org-team/identity";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 function deriveHealth(
   status: AgentStatus,
@@ -112,7 +112,7 @@ export function useAgentStatusMap(
 ): Map<string, AgentStatusInfo> {
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const executionsQueryKey = getTeamScopedQueryKey(
     getGetV1ListAllExecutionsQueryKey(),
     activeOrgID,
@@ -189,7 +189,7 @@ export function getAgentStatus(
 export function useFleetSummary(agents: LibraryAgent[]): FleetSummary {
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const executionsQueryKey = getTeamScopedQueryKey(
     getGetV1ListAllExecutionsQueryKey(),
     activeOrgID,
