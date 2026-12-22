@@ -103,7 +103,7 @@ class DelegateToExpertTool(BaseTool):
             f"work. Waits up to wait_for_result sec (max "
             f"{MAX_SUB_SESSION_WAIT_SECONDS}); if not done, returns "
             "status=running + sub_session_id. Nothing wakes this chat; "
-            "poll with get_sub_session_result."
+            "poll with tool:get_sub_session_result."
         )
 
     @property
