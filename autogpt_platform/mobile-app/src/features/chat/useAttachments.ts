@@ -88,8 +88,9 @@ export function useAttachments(sessionID: string | null) {
   }
 
   async function attach() {
+    const selection = active.current;
     const source = await chooseAttachSource();
-    if (!source) return;
+    if (!source || selection !== active.current) return;
     const room = MAX_ATTACHMENTS - items.length;
     if (room <= 0) {
       setNotice(TOO_MANY_MESSAGE);
@@ -99,11 +100,13 @@ export function useAttachments(sessionID: string | null) {
     try {
       picked = await pickFrom(source, room);
     } catch (error) {
+      if (selection !== active.current) return;
       setNotice(
         error instanceof CameraBlockedError ? CAMERA_BLOCKED_MESSAGE : null,
       );
       return;
     }
+    if (selection !== active.current) return;
     const { accepted, notice: limitNotice } = admitPicks(items.length, picked);
     setNotice(limitNotice);
     const fresh: Item[] = accepted.map((file) => ({
@@ -135,7 +138,7 @@ export function useAttachments(sessionID: string | null) {
 
   function clear() {
     setNotice(null);
-    active.current.clear();
+    active.current = new Set();
     setItems([]);
   }
 

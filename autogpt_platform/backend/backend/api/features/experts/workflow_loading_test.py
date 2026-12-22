@@ -12,23 +12,33 @@ from backend.api.features.experts.models import Expert
 @pytest.mark.parametrize("with_metrics", [True, False])
 async def test_roster_skips_nodes_but_detail_loads_workflow_chain(with_metrics):
     graph = prisma.models.AgentGraph.model_construct(
-        name="My workflow", description="Created in the library", Nodes=None
+        name="My workflow",
+        description="Created in the library",
+        Nodes=None,
+        organizationId="org-1",
     )
     workflow = prisma.models.ExpertWorkflow.model_construct(
         id="workflow-1",
         storeListingVersionId=None,
         libraryAgentId="library-1",
         LibraryAgent=prisma.models.LibraryAgent.model_construct(
-            agentGraphId="graph-1", name=None, description=None, AgentGraph=graph
+            agentGraphId="graph-1",
+            name=None,
+            description=None,
+            AgentGraph=graph,
+            organizationId="org-1",
         ),
         StoreListingVersion=None,
     )
-    row = prisma.models.Expert.model_construct(id="expert-1", Workflows=[workflow])
+    # Hired into the owner's organization, which they may still view.
+    row = prisma.models.Expert.model_construct(
+        id="expert-1", organizationId="org-1", Workflows=[workflow]
+    )
     client = SimpleNamespace(
         find_many=AsyncMock(return_value=[row]), find_first=AsyncMock(return_value=row)
     )
 
-    def convert(expert, *_args):
+    def convert(expert, *_args, **_kwargs):
         return Expert.model_construct(
             id=expert.id,
             workflows=[experts_db._to_workflow_ref(w) for w in expert.Workflows],
@@ -36,6 +46,9 @@ async def test_roster_skips_nodes_but_detail_loads_workflow_chain(with_metrics):
 
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=client),
+        patch.object(
+            experts_db, "has_live_resource_access", new=AsyncMock(return_value=True)
+        ),
         patch.object(experts_db, "_latest_runs", new=AsyncMock(return_value={})),
         patch.object(experts_db, "_weekly_spends", new=AsyncMock(return_value={})),
         patch.object(experts_db, "get_weekly_spend", new=AsyncMock(return_value=0)),
@@ -44,7 +57,9 @@ async def test_roster_skips_nodes_but_detail_loads_workflow_chain(with_metrics):
         ),
         patch.object(experts_db, "_to_model", side_effect=convert),
     ):
-        roster = await experts_db.list_experts("owner-1", with_metrics=with_metrics)
+        roster = await experts_db.list_experts(
+            "owner-1", with_metrics=with_metrics, organization_id="org-1"
+        )
         graph.Nodes = [
             prisma.models.AgentNode.model_construct(
                 agentBlockId="c0a8e994-ebf1-4a9c-a4d8-89d09c86741b",

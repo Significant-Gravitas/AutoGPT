@@ -24,7 +24,8 @@ import asyncio
 import logging
 import threading
 from collections.abc import Collection, Mapping
-from typing import cast
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, cast
 
 import aiohttp
 from cachetools import TTLCache
@@ -33,6 +34,8 @@ from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.data.db_accessors import experts_db
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.redis_client import get_redis_async
+from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credential_scope import credential_organization_id
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.creds_events import listen_creds_changed
 from backend.integrations.creds_manager import (
@@ -120,11 +123,13 @@ class _LockedTTLCache(TTLCache):
                 super().pop(key, None)
 
 
-# (user_id, provider) → token string, or (user_id, provider, required_scopes,
-# credential_id, allowed_ids) when the caller narrowed the candidates.
-_CacheKey = (
-    tuple[str, str] | tuple[str, str, frozenset[str], str | None, frozenset[str] | None]
-)
+# (user_id, provider, organization_id, required_scopes, credential_id,
+# allowed_ids) → token string.  The organization is the credential scope the
+# lookup ran in: the same user has different connections in each of their
+# organizations.  TTLCache handles expiry + eviction.
+_CacheKey = tuple[
+    str, str, str | None, frozenset[str], str | None, frozenset[str] | None
+]
 _token_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
@@ -138,13 +143,13 @@ _credential_id_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
 
-# GitHub user identity caches, keyed (user_id, credential_id, allowed_ids): a
-# user with two GitHub accounts has two identities, and a chat that picked one
-# must not be served the other's. credential_id is None when no account was
-# picked, allowed_ids None outside an expert.
+# GitHub user identity caches, keyed (user_id, organization_id, credential_id,
+# allowed_ids): a user with two GitHub accounts has two identities, and a chat
+# that picked one must not be served the other's. credential_id is None when
+# no account was picked, allowed_ids None outside an expert.
 # Declared here so invalidate_user_provider_cache() can reference them.
 _GH_IDENTITY_CACHE_TTL = 600.0  # 10 min — profile data rarely changes
-_IdentityKey = tuple[str, str | None, frozenset[str] | None]
+_IdentityKey = tuple[str, str | None, str | None, frozenset[str] | None]
 _gh_identity_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
@@ -204,9 +209,14 @@ def _cache_key(
     credential_id: str | None,
     allowed_ids: frozenset[str] | None,
 ) -> _CacheKey:
-    if required or credential_id or allowed_ids is not None:
-        return (user_id, provider, required, credential_id, allowed_ids)
-    return (user_id, provider)
+    return (
+        user_id,
+        provider,
+        credential_organization_id(),
+        required,
+        credential_id,
+        allowed_ids,
+    )
 
 
 async def expert_allowed_ids(
@@ -616,6 +626,83 @@ async def get_integration_env_vars(
     return env
 
 
+@asynccontextmanager
+async def leased_integration_env_vars(
+    user_id: str,
+    lease_sink: list[CredentialLease] | None = None,
+    required_scopes: Mapping[str, frozenset[str]] | None = None,
+    selected: Mapping[str, str] | None = None,
+    providers: Collection[str] | None = None,
+    *,
+    allowed_ids: frozenset[str] | None,
+) -> AsyncIterator[dict[str, str]]:
+    """``get_integration_env_vars``, with each injected credential held under
+    a lease for as long as the context is open.
+
+    The same candidates as ``get_integration_env_vars``: the chat's pick when
+    there is one, only an expert's grants (*allowed_ids*, system credentials
+    never filtered), and no provider outside the run's ceiling *providers*.
+    """
+    leases = []
+    env: dict[str, str] = {}
+    try:
+        for provider, var_names in _permitted(providers):
+            credentials = await _manager.store.get_creds_by_provider(user_id, provider)
+            selected_id = (selected or {}).get(provider)
+            if selected_id is not None:
+                credentials = [c for c in credentials if c.id == selected_id]
+            if allowed_ids is not None:
+                credentials = [
+                    c
+                    for c in credentials
+                    if c.id in allowed_ids or is_system_credential(c.id)
+                ]
+            scopes = (required_scopes or {}).get(provider, frozenset())
+            candidates = sorted(
+                credentials,
+                key=lambda item: (
+                    item.type != "oauth2",
+                    (
+                        0
+                        if item.type == "oauth2"
+                        and scopes <= set(cast(OAuth2Credentials, item).scopes or [])
+                        else 1
+                    ),
+                    (
+                        0
+                        if item.type == "oauth2"
+                        and "repo" in (cast(OAuth2Credentials, item).scopes or [])
+                        else 1
+                    ),
+                ),
+            )
+            lease = None
+            for candidate in candidates:
+                try:
+                    lease = await _manager.acquire_lease(user_id, candidate.id)
+                    break
+                except ValueError:
+                    continue
+            if lease is None:
+                continue
+            leases.append(lease)
+            if lease_sink is not None:
+                lease_sink.append(lease)
+            leased = lease.credentials
+            if leased.type == "oauth2":
+                token = cast(OAuth2Credentials, leased).access_token.get_secret_value()
+            elif leased.type == "api_key":
+                token = cast(APIKeyCredentials, leased).api_key.get_secret_value()
+            else:
+                continue
+            for var_name in var_names:
+                env[var_name] = token
+        yield env
+    finally:
+        for lease in reversed(leases):
+            await lease.release()
+
+
 # ---------------------------------------------------------------------------
 # GitHub user identity (for git committer env vars)
 # ---------------------------------------------------------------------------
@@ -626,6 +713,7 @@ async def get_github_user_git_identity(
     credential_id: str | None = None,
     *,
     allowed_ids: frozenset[str] | None,
+    access_token: str | None = None,
 ) -> dict[str, str] | None:
     """Fetch the GitHub user's name and email for git committer env vars.
 
@@ -641,13 +729,18 @@ async def get_github_user_git_identity(
     Results are cached for 10 minutes; "not connected" results are cached for
     60 s (same as null-token cache).
     """
-    key: _IdentityKey = (user_id, credential_id, allowed_ids)
+    key: _IdentityKey = (
+        user_id,
+        credential_organization_id(),
+        credential_id,
+        allowed_ids,
+    )
     if key in _gh_identity_null_cache:
         return None
     if cached := _gh_identity_cache.get(key):
         return cached
 
-    token = await get_provider_token(
+    token = access_token or await get_provider_token(
         user_id, "github", frozenset(), credential_id, allowed_ids=allowed_ids
     )
     if not token:

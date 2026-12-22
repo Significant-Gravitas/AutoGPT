@@ -1,34 +1,52 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { useExternalWorkflowTab } from "../useExternalWorkflowTab";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { uploadFileDirectMock, pushMock } = vi.hoisted(() => ({
-  uploadFileDirectMock: vi.fn(),
-  pushMock: vi.fn(),
+const push = vi.fn();
+const toast = vi.fn();
+const uploadFileDirect = vi.fn();
+const fetchWorkflowFromUrl = vi.fn();
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push }),
+}));
+
+vi.mock("@/components/molecules/Toast/use-toast", () => ({
+  useToast: () => ({ toast }),
 }));
 
 vi.mock("@/lib/direct-upload", () => ({
-  uploadFileDirect: uploadFileDirectMock,
+  uploadFileDirect: (file: File) => uploadFileDirect(file),
 }));
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: pushMock }),
+vi.mock("../fetchWorkflowFromUrl", () => ({
+  fetchWorkflowFromUrl: (url: string) => fetchWorkflowFromUrl(url),
 }));
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.clearAllMocks();
+import { useExternalWorkflowTab } from "../useExternalWorkflowTab";
+
+beforeEach(() => {
+  push.mockReset();
+  toast.mockReset();
+  uploadFileDirect.mockReset();
+  fetchWorkflowFromUrl.mockReset();
   sessionStorage.clear();
 });
 
-// Chrome before 92 and plain-HTTP origins have no crypto.randomUUID.
-describe("useExternalWorkflowTab where crypto.randomUUID is missing", () => {
-  it("uploads a workflow file and opens Otto with it", async () => {
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("useExternalWorkflowTab", () => {
+  it("imports on a LAN HTTP origin without crypto.randomUUID", async () => {
     const originalCrypto = globalThis.crypto;
     vi.stubGlobal("crypto", {
       getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto),
     });
-    uploadFileDirectMock.mockResolvedValue({
+    fetchWorkflowFromUrl.mockResolvedValue({
+      ok: true,
+      json: JSON.stringify({ nodes: [] }),
+    });
+    uploadFileDirect.mockResolvedValue({
       file_id: "file-1",
       name: "workflow.json",
       mime_type: "application/json",
@@ -36,17 +54,20 @@ describe("useExternalWorkflowTab where crypto.randomUUID is missing", () => {
     const { result } = renderHook(() => useExternalWorkflowTab());
 
     act(() => {
-      result.current.setFileValue(
-        `data:application/json;base64,${btoa('{"nodes":[]}')}`,
-      );
+      result.current.setUrlValue("https://n8n.io/workflows/6270");
     });
     await act(async () => {
-      await result.current.submitWithMode("file");
+      await result.current.submitWithMode("url");
     });
 
-    const file: File = uploadFileDirectMock.mock.calls[0][0];
-    expect(file.name).toMatch(/^workflow-[0-9a-f-]{36}\.json$/);
-    expect(pushMock).toHaveBeenCalledWith("/copilot?source=import");
+    const file = uploadFileDirect.mock.calls[0][0] as File;
+    expect(file.name).toMatch(
+      /^workflow-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i,
+    );
+    expect(push).toHaveBeenCalledWith(
+      "/copilot?organizationId=__personal__&teamId=__org_home__&source=import",
+    );
+    expect(toast).not.toHaveBeenCalled();
     expect(sessionStorage.getItem("importWorkflowAutosubmit")).toBe("true");
   });
 });

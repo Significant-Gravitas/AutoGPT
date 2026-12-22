@@ -17,6 +17,7 @@ from redis.asyncio.lock import Lock as AsyncRedisLock
 from redis.exceptions import LockNotOwnedError
 
 from backend.data.redis_client import get_redis_async
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,14 @@ async def _acquire(job_id: str) -> AsyncRedisLock | None:
 
 async def _keep_renewed(lock: AsyncRedisLock, job_id: str) -> None:
     """Reset the lock's expiry while its holder works, so a slow scheduler
-    call doesn't let it lapse under the holder."""
+    call doesn't let it lapse under the holder.
+
+    Ends when the lock is lost, or when it is cancelled, even by a cancel a
+    renewal dropped: if the release after that cancel failed, a renewal that
+    went on would keep the job locked for ever instead of letting it
+    expire."""
     while True:
+        raise_a_dropped_cancel()
         await asyncio.sleep(_LOCK_RENEW_EVERY_SECONDS)
         try:
             async with asyncio.timeout(_REDIS_DEADLINE_SECONDS):

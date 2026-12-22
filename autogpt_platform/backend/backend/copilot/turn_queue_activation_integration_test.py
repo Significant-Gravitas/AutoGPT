@@ -35,7 +35,7 @@ async def test_persisted_trial_turn_keeps_trial_costs_after_activation_and_retry
 ):
     user_id, session_id, generation = enrollment.user_id, str(uuid4()), str(uuid4())
     await _start_trial(enrollment.id, user_id)
-    await chat_db.create_chat_session(session_id, user_id)
+    chat = await chat_db.create_chat_session(session_id, user_id)
     monkeypatch.setattr(turn_queue, "track_user_message", MagicMock())
     monkeypatch.setattr(
         rate_limit, "get_feature_flag_value", AsyncMock(return_value=None)
@@ -56,8 +56,13 @@ async def test_persisted_trial_turn_keeps_trial_costs_after_activation_and_retry
     ]
     try:
         await rate_limit.record_cost_usage(user_id, 40)
+        # Queued in the chat's workspace, as every caller queues a turn.
         await turn_queue.enqueue_turn(
-            user_id=user_id, session_id=session_id, message="Queued during trial"
+            user_id=user_id,
+            session_id=session_id,
+            organization_id=chat.organization_id,
+            team_id=chat.team_id,
+            message="Queued during trial",
         )
         pending = await chat_db.get_latest_user_message_in_session(session_id)
         assert pending is not None and pending.metadata is not None

@@ -5,7 +5,8 @@ import aiohttp
 import fastapi
 import fastapi.testclient
 import pytest
-from autogpt_libs.auth import get_optional_user_id
+from autogpt_libs.auth import get_optional_user_id, get_request_context
+from autogpt_libs.auth.models import RequestContext
 from pydantic import SecretStr
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import LockError, RedisClusterException
@@ -43,8 +44,20 @@ _CLUSTER = "127.0.0.1:17000, 127.0.0.1:17001"
 TEST_USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
 
 
+async def _run_with_credential_lease(action, _leases):
+    return await action
+
+
 @pytest.fixture(autouse=True)
 def setup_auth(mocker):
+    mocker.patch(
+        "backend.api.features.integrations.router.get_all_webhooks_by_creds",
+        AsyncMock(return_value=[]),
+    )
+    mocker.patch(
+        "backend.api.features.integrations.router.run_with_credential_lease_guard",
+        _run_with_credential_lease,
+    )
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = lambda: {
@@ -53,6 +66,17 @@ def setup_auth(mocker):
         "email": "test@example.com",
     }
     app.dependency_overrides[get_optional_user_id] = lambda: TEST_USER_ID
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=TEST_USER_ID,
+        org_id=None,
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     mocker.patch(
         "backend.api.features.integrations.router.has_codex_access_for_discovery",
         new=AsyncMock(return_value=True),
@@ -639,8 +663,14 @@ def test_codex_rate_limits_returns_safe_snapshot():
 
 def test_codex_delete_logs_out_then_deletes_even_if_logout_fails():
     credentials = _credentials()
+    lease = MagicMock(credentials=credentials)
+    lease.release = AsyncMock()
     with (
         patch("backend.api.features.integrations.router.creds_manager") as manager,
+        patch(
+            "backend.api.features.integrations.router.get_all_webhooks_by_creds",
+            new=AsyncMock(return_value=[]),
+        ),
         patch(
             "backend.api.features.integrations.router.remove_all_webhooks_for_credentials",
             new=AsyncMock(),
@@ -649,16 +679,25 @@ def test_codex_delete_logs_out_then_deletes_even_if_logout_fails():
             "backend.api.features.integrations.router.revoke_codex_credentials",
             new=AsyncMock(return_value=False),
         ) as revoke,
+        patch(
+            "backend.api.features.integrations.router.run_with_credential_lease_guard",
+            new=_run_with_credential_lease,
+        ),
     ):
         manager.store.get_creds_by_id = AsyncMock(return_value=credentials)
-        manager.delete = AsyncMock()
+        manager.acquire_lease = AsyncMock(return_value=lease)
 
         response = client.delete("/codex/credentials/codex-credential?force=true")
 
     assert response.status_code == 200
     assert response.json() == {"deleted": True, "revoked": False}
-    revoke.assert_awaited_once_with(manager, TEST_USER_ID, "codex-credential")
-    manager.delete.assert_not_awaited()
+    manager.acquire_lease.assert_awaited_once_with(
+        TEST_USER_ID, "codex-credential", refresh=False
+    )
+    revoke.assert_awaited_once_with(
+        manager, TEST_USER_ID, "codex-credential", lease=lease
+    )
+    lease.release.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -882,6 +921,9 @@ def test_codex_delete_never_reports_deleted_when_row_remains(error, expected_sta
         ),
     ):
         manager.store.get_creds_by_id = AsyncMock(return_value=credentials)
+        lease = MagicMock(credentials=credentials)
+        lease.release = AsyncMock()
+        manager.acquire_lease = AsyncMock(return_value=lease)
 
         response = client.delete("/codex/credentials/codex-credential?force=true")
 

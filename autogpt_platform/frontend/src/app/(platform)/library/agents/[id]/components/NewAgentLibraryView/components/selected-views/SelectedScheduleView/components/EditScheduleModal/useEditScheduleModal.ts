@@ -3,6 +3,7 @@
 import { getGetV1ListGraphExecutionsQueryKey } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { usePatchV1UpdateExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
@@ -55,6 +56,10 @@ export function useEditScheduleModal(
 
   const { mutate: updateSchedule, isPending } =
     usePatchV1UpdateExecutionSchedule({
+      request: getTenantRequestInit(
+        schedule.organization_id ?? null,
+        schedule.team_id ?? null,
+      ),
       mutation: {
         onSuccess: async () => {
           invalidateAllScheduleQueries(queryClient, graphId);

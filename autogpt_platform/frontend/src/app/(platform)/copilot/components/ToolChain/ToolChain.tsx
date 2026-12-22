@@ -40,7 +40,7 @@ import {
 } from "./chainActions";
 import { useCredentialFailureCounters } from "./useCredentialFailureCounters";
 import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContext";
-import { ChainRowView } from "./ChainRowView";
+import { ChainRowView, rowHasContent } from "./ChainRowView";
 import { useNoteRunningSteps } from "./StepClock";
 import { applyHeldOutcome } from "./heldRow";
 import { useHeldAnswersStore } from "../ApprovalQueue/heldAnswersStore";
@@ -114,6 +114,21 @@ export function ToolChain({
   isLatestAnswer = true,
 }: Props) {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  // Rows the user opened, not rows that opened themselves. The collapsed
+  // window only shows the newest rows, and a row that slides out unmounts
+  // and forgets it was open, so these stay on screen until closed.
+  const [userOpenedKeys, setUserOpenedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  function setUserOpened(key: string, isOpen: boolean) {
+    setUserOpenedKeys((prev) => {
+      if (prev.has(key) === isOpen) return prev;
+      const next = new Set(prev);
+      if (isOpen) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
   const panelId = useId();
   const reducedMotion = useReducedMotion();
 
@@ -314,13 +329,19 @@ export function ToolChain({
   const actionOnly = !open && hasRequiredAction && manualExpanded !== false;
   const panelOpen = open || actionOnly;
   // Rows stay mounted while closed so the 0fr collapse can animate — but
-  // only the streaming window's rows. Mounting the full list the moment the
-  // stream ends would flood the collapsing panel with entering rows; the
-  // rest mount when the user actually expands.
+  // only the streaming window's rows, plus rows the user opened that still
+  // have a card (one a later poll took over has no toggle to close it).
+  // Mounting the full list the moment the stream ends would flood the
+  // collapsing panel with entering rows; the rest mount when the user
+  // actually expands.
   const visible = actionOnly
     ? shownRows.filter((row) => row.requiresAction)
     : windowMode || !panelOpen
-      ? shownRows.slice(-COLLAPSED_WINDOW)
+      ? shownRows.filter(
+          (row, i) =>
+            i >= shownRows.length - COLLAPSED_WINDOW ||
+            (userOpenedKeys.has(row.key) && rowHasContent(row)),
+        )
       : shownRows;
 
   // A finished chain closes with a "Done" step, so the rail always ends on
@@ -446,6 +467,10 @@ export function ToolChain({
                               row={row}
                               isLast={i === visible.length - 1 && !showDone}
                               readOnly={readOnly}
+                              userOpened={userOpenedKeys.has(row.key)}
+                              onToggle={(isOpen) =>
+                                setUserOpened(row.key, isOpen)
+                              }
                             />
                           </ChainActionsContext.Provider>
                         </m.div>

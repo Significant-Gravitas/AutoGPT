@@ -1,5 +1,6 @@
 import {
   BrainIcon,
+  Building03Icon,
   Calculator01Icon,
   Database01Icon,
   DollarSignIcon,
@@ -46,6 +47,11 @@ export function getAdminNavItems(): AdminNavItem[] {
     : [];
   return [
     { label: "Users", href: ADMIN_HOME_HREF, Icon: UserIcon },
+    {
+      label: "Organization Access",
+      href: "/admin/organizations",
+      Icon: Building03Icon,
+    },
     ...cloudOnly,
     {
       label: "System Diagnostics",

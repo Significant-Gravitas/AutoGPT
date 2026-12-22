@@ -118,7 +118,7 @@ async def test_briefing_chat_preserves_interactive_origin_and_default_route(
     assert created.metadata.dry_run is False
     assert created.metadata.llm_auth_provider == "codex"
     assert created.metadata.llm_credential_id == "user-codex-credential"
-    route.assert_awaited_once_with(user_id)
+    route.assert_awaited_once_with(user_id, organization_id=None)
     session = ChatSession.new(user_id, dry_run=False, session_id=session_id)
     session.metadata = created.metadata
     assert autopilot_session_guard(user_id, session) is None
