@@ -10,6 +10,7 @@ from starlette import status
 
 from backend.api.features.library import db as library_db
 from backend.api.features.library.model import LibraryFolderTree as InternalFolderTree
+from backend.data.tenancy import live_resource_delete_barrier
 
 from ..models import (
     LibraryFolder,
@@ -178,15 +179,20 @@ async def delete_folder(
 ) -> None:
     """
     Delete a folder and its subfolders. Agents in this folder will be moved to root.
+
+    Needs the role that deletes it in the web app, where the folder lives.
     """
     current = await folder_in_tenant(folder_id, auth)
 
-    await library_db.delete_folder(
-        folder_id=folder_id,
-        user_id=auth.user_id,
-        organization_id=current.organization_id,
-        team_id_restriction=current.team_id,
-    )
+    async with live_resource_delete_barrier(
+        auth.user_id, current.organization_id, current.team_id
+    ):
+        await library_db.delete_folder(
+            folder_id=folder_id,
+            user_id=auth.user_id,
+            organization_id=current.organization_id,
+            team_id_restriction=current.team_id,
+        )
 
 
 def _reached_tree(

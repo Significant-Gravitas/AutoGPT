@@ -4,7 +4,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { signOutIfRefused } from "@/lib/auth/account-banned";
 import {
   organizationRefusalMessage,
-  withLostOrganizationHandling,
+  withRefusedScopeHandling,
 } from "@/services/org-team/lost-organization";
 import { DefaultChatTransport } from "ai";
 import type { ChatTransport, FileUIPart, UIMessage } from "ai";
@@ -80,7 +80,7 @@ export function createCopilotTransport({
     // Tee the raw SSE into the stream converter's shadow, and in dev into the
     // token devtool, which reads the `: usage {...}` comments the SDK drops.
     fetch: keepRefusalStatus(
-      withLostOrganizationHandling(
+      withRefusedScopeHandling(
         createShadowFetch(
           sessionId,
           isTokenDevtoolEnabled()
