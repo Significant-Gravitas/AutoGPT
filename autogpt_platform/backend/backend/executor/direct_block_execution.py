@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from pydantic_core import PydanticUndefined
@@ -38,12 +39,13 @@ from backend.executor.direct_block_run_parent import (
     REQUEST,
     RUN_ORDER,
 )
+from backend.integrations.credentials_store import provider_matches
 from backend.util import posthog_client
 from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 if TYPE_CHECKING:
     from backend.blocks._base import AnyBlockSchema
-    from backend.data.model import CredentialsFieldInfo
+    from backend.data.model import Credentials, CredentialsFieldInfo
 
 logger = logging.getLogger(__name__)
 
@@ -88,38 +90,48 @@ class DirectBlockExecutionBusyError(DirectBlockExecutionLimitError):
         )
 
 
-class DirectBlockNeedsCredentialsError(Exception):
-    """The block needs a credential for this input, and a direct run passes none.
+class DirectBlockNeedsCredentialsError(ValueError):
+    """The block needs a credential for this input, and the caller's stored
+    credentials filled none it can use. Raised before the charge, so it costs
+    nothing."""
 
-    Raised before the run is charged, so a call that can't work costs nothing.
-    """
-
-    def __init__(self, block_id: str):
+    def __init__(self, block_id: str, field_name: str, provider: str | None = None):
+        source = f" from {provider}" if provider else ""
         super().__init__(
-            f"Block #{block_id} needs credentials, which a direct block run "
-            "can't use. Run it inside a workflow or through Otto."
+            f"Block #{block_id} needs credentials{source} in field '{field_name}': "
+            "pass the id, provider and type of one of your stored credentials."
         )
 
 
 def check_direct_block_credentials(
-    block: "AnyBlockSchema", input_data: BlockInput
+    block: "AnyBlockSchema",
+    input_data: BlockInput,
+    provided: "Mapping[str, Credentials] | None" = None,
 ) -> None:
-    """Refuse a block that needs a credential for *input_data*.
+    """Refuse a block that needs a credential for *input_data* that *provided*,
+    the caller's stored credentials by field, doesn't supply. A stored credential
+    supplies its field only if it is from the provider the field's selection takes.
 
-    The block-execute routes pass no credentials, so such a block always fails,
-    and only after it was charged. A field needs a credential when it is
-    required, or when the selection it is discriminated by (the input's, or the
-    schema default) isn't credential-free: an Ollama model on the LLM blocks
-    runs without one. A picker field (Google Drive) always does. A field the
-    block reads from its own input (``credential_reference_only``) never does.
+    Such a block would fail only after it was charged. A field needs a credential
+    when it is required, or when the selection it is discriminated by (the
+    input's, or the schema default) isn't credential-free: an Ollama model on the
+    LLM blocks runs without one. A picker field (Google Drive) always does. A
+    field the block reads from its own input (``credential_reference_only``)
+    never does.
 
     Raises:
         DirectBlockNeedsCredentialsError: A field needs a credential.
     """
+    provided = provided or {}
     schema = block.input_schema
     required = schema.get_required_fields()
     for field_name, field_info in schema.get_credentials_fields_info().items():
-        if field_info.credential_reference_only:
+        if stored := provided.get(field_name):
+            wanted = _selected_provider(block, field_info, input_data)
+            if wanted and not provider_matches(stored.provider, wanted):
+                raise DirectBlockNeedsCredentialsError(block.id, field_name, wanted)
+            needed = False
+        elif field_info.credential_reference_only:
             # The block reads this one from its input (AutoPilot's ChatGPT
             # connection), so a direct run passes it as it does any input.
             needed = False
@@ -132,7 +144,7 @@ def check_direct_block_credentials(
         else:
             needed = False  # An optional credential: the block runs without it.
         if needed:
-            raise DirectBlockNeedsCredentialsError(block.id)
+            raise DirectBlockNeedsCredentialsError(block.id, field_name)
 
 
 def _selection_requires_credentials(
@@ -140,16 +152,42 @@ def _selection_requires_credentials(
     field_info: "CredentialsFieldInfo",
     input_data: BlockInput,
 ) -> bool:
+    try:
+        return field_info.requires_credentials(
+            _selection(block, field_info, input_data)
+        )
+    except TypeError:  # An unhashable selection is invalid input; refuse it.
+        return True
+
+
+def _selected_provider(
+    block: "AnyBlockSchema",
+    field_info: "CredentialsFieldInfo",
+    input_data: BlockInput,
+) -> str | None:
+    """The provider a discriminated field's selection takes; None if it names none."""
+    if not (field_info.discriminator and field_info.discriminator_mapping):
+        return None
+    try:
+        provider = field_info.discriminator_mapping.get(
+            _selection(block, field_info, input_data)
+        )
+    except TypeError:  # An unhashable selection; validation reports it.
+        return None
+    return provider.value if provider else None
+
+
+def _selection(
+    block: "AnyBlockSchema", field_info: "CredentialsFieldInfo", input_data: BlockInput
+) -> Any:
+    """The field's discriminator value: the input's, else the schema default."""
     discriminator = field_info.discriminator or ""
     value = input_data.get(discriminator)
     if value is None:
         field = block.input_schema.model_fields.get(discriminator)
         if field is not None and field.default is not PydanticUndefined:
             value = field.default
-    try:
-        return field_info.requires_credentials(value)
-    except TypeError:  # An unhashable selection is invalid input; refuse it.
-        return True
+    return value
 
 
 _runs_per_user: dict[str, int] = defaultdict(int)
