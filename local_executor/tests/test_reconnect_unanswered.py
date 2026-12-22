@@ -294,7 +294,7 @@ async def test_an_oserror_after_a_real_handshake_keeps_the_long_backoff(
                 }
             )
         )
-        await asyncio.sleep(30)
+        await ws.wait_closed()
 
     async with serve(platform, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
