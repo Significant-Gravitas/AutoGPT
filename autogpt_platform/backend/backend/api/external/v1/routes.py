@@ -287,7 +287,7 @@ async def create_graph(
             # Dual-write org/team tenancy to BOTH the graph and the library entry,
             # matching the internal create route. An org- or team-scoped API key must
             # not leave the graph untenanted while its library row is org-tagged.
-            await graph_db.create_graph(
+            saved = await graph_db.create_graph(
                 graph_model,
                 user_id=auth.user_id,
                 organization_id=auth.organization_id,
@@ -300,7 +300,7 @@ async def create_graph(
                 team_id=auth.team_id_restriction,
             )
 
-    return graph_model
+    return graph_model.owned_as(saved)
 
 
 @v1_router.post(

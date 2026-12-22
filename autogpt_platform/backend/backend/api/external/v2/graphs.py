@@ -146,7 +146,7 @@ async def create_graph(
     else:
         await clear_unowned_auto_credentials(graph, auth.user_id)
 
-    await graph_db.create_graph(
+    saved = await graph_db.create_graph(
         graph,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
@@ -159,7 +159,7 @@ async def create_graph(
         team_id=auth.team_id,
     )
 
-    return Graph.from_internal(graph)
+    return Graph.from_internal(graph.owned_as(saved))
 
 
 @graphs_router.put(
