@@ -53,10 +53,15 @@ import { useExpertKickoff } from "./useExpertKickoff";
 import { resolveExpertIdentity, useExpertMap } from "./useExpertMap";
 import { useLoadMoreMessages } from "./useLoadMoreMessages";
 import { useReplyTiming } from "./useReplyTiming";
-import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
+import {
+  recoverFailedDeferredSend,
+  type SendOptions,
+  useSendMessage,
+} from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
+import { useKeepWithOttoSend } from "./components/AutoRoutedChip/useKeepWithOttoSend";
 
 function trimVisibleMessagesForActiveRestore(messages: UIMessage[]) {
   const lastUserIndex = messages.findLastIndex(
@@ -172,6 +177,7 @@ function useCopilotPageSession() {
     sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
+    sessionAutoRouted,
     sessionAutopilotMode,
     isInterviewSession,
   } = useChatSession({
@@ -244,6 +250,7 @@ function useCopilotPageSession() {
     sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
+    sessionAutoRouted,
     sessionAutopilotMode,
     isInterviewSession,
     chatLlmAuthProvider,
@@ -293,6 +300,7 @@ function useCopilotPageChat(
     sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
+    sessionAutoRouted,
     sessionAutopilotMode,
     isInterviewSession,
     chatLlmAuthProvider,
@@ -507,6 +515,7 @@ function useCopilotPageChat(
     files?: File[],
     workspaceFiles?: WorkspaceAttachment[],
     metadata?: ExpertKickoffMetadata,
+    options?: SendOptions,
   ) {
     const trimmed = message.trim();
     const hasAttachments =
@@ -530,9 +539,16 @@ function useCopilotPageChat(
         onError: () => undefined,
       });
     }
-    if (takeIntroAwaitingFollowup()) {
+    // A reply to Otto's onboarding intro is meant for Otto.
+    const isIntroReply = takeIntroAwaitingFollowup();
+    if (isIntroReply) {
       trackBrainDump("intro_followup_sent", { chars: trimmed.length });
     }
+    // Only a send that opts out of routing carries options.
+    const sendOptions: SendOptions | undefined =
+      options?.autoRoute === false || isIntroReply
+        ? { autoRoute: false }
+        : undefined;
 
     let heldForLocalSettle = false;
     // A loop, not an `if`: a held follow-up re-checks the in-flight ref once
@@ -595,6 +611,7 @@ function useCopilotPageChat(
         workspaceFiles,
         metadata,
         timing,
+        sendOptions,
       ).catch((err: unknown) => recoverFailedDeferredSend(trimmed, [], err));
       return;
     }
@@ -604,6 +621,7 @@ function useCopilotPageChat(
       workspaceFiles,
       metadata,
       timing,
+      sendOptions,
     );
   }
   // One function for the host's lifetime that runs the latest `sendOrQueue`,
@@ -636,6 +654,11 @@ function useCopilotPageChat(
     onSend: sendOrQueue,
     setPendingFileParts,
     isSendLocked: isExpertSendLocked,
+  });
+
+  useKeepWithOttoSend({
+    canSend: !sessionId && !session.activeExpertId,
+    onSend,
   });
 
   const { isKickoffStarting } = useExpertKickoff({
@@ -716,6 +739,7 @@ function useCopilotPageChat(
     sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
+    sessionAutoRouted,
     sessionAutopilotMode,
     isInterviewSession,
     chatLlmAuthProvider,
