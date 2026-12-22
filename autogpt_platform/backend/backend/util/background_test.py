@@ -1,5 +1,7 @@
 import asyncio
 import logging
+from collections.abc import Mapping
+from types import MappingProxyType
 
 import pytest
 
@@ -66,3 +68,32 @@ async def test_spawn_background_task_does_not_log_cancellation():
     await asyncio.sleep(0)
 
     assert task not in _background_tasks
+
+
+@pytest.mark.asyncio
+async def test_spawn_background_task_drops_inherited_live_tenancy_scopes():
+    from backend.data import tenancy
+
+    live_token = tenancy._active_live_scopes.set(
+        MappingProxyType({("user", "org", "team"): tenancy._HeldRead(None)})
+    )
+    actor_token = tenancy._active_actor_scopes.set(frozenset({("user", "org")}))
+    graph_token = tenancy._active_graph_scopes.set(frozenset({"graph"}))
+    seen: tuple[Mapping, frozenset, frozenset] | None = None
+
+    async def work() -> None:
+        nonlocal seen
+        seen = (
+            tenancy._active_live_scopes.get(),
+            tenancy._active_actor_scopes.get(),
+            tenancy._active_graph_scopes.get(),
+        )
+
+    try:
+        await spawn_background_task(work(), name="scope-free-task")
+    finally:
+        tenancy._active_graph_scopes.reset(graph_token)
+        tenancy._active_actor_scopes.reset(actor_token)
+        tenancy._active_live_scopes.reset(live_token)
+
+    assert seen == ({}, frozenset(), frozenset())

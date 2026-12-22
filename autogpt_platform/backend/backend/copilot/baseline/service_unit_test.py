@@ -141,6 +141,8 @@ async def test_fetch_graphiti_context_uses_expert_session_scope() -> None:
         "user-1",
         "first prompt",
         expert_id="expert-1",
+        organization_id=None,
+        team_id=None,
     )
 
 
@@ -169,6 +171,7 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
         "session-1",
         "private prompt",
         expert_id="expert-1",
+        organization_id=None,
         bridge_origin=False,
     )
 
@@ -1594,6 +1597,8 @@ class TestBuilderContextSplit:
 
         session = MagicMock(spec=ChatSession)
         session.session_id = "s"
+        session.organization_id = None
+        session.team_id = None
         session.metadata = MagicMock()
         session.metadata.builder_graph_id = "graph-1"
 
@@ -3333,7 +3338,12 @@ class TestRefreshFollowUpWarmContext:
         assert out == "<temporal_context>fresh</temporal_context>"
         # The baseline cannot tell it compacted, so it never forces.
         mock_refresh.assert_awaited_once_with(
-            "u-1", "deploy the staging environment now", expert_id=None, force=False
+            "u-1",
+            "deploy the staging environment now",
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
         )
 
     @pytest.mark.asyncio
@@ -4011,7 +4021,9 @@ async def _run_baseline_turn(
     return turn
 
 
-async def _refresh_nothing(user_id, message, *, expert_id=None, force=False):
+async def _refresh_nothing(
+    user_id, message, *, expert_id=None, organization_id=None, team_id=None, force=False
+):
     return None
 
 
@@ -4057,7 +4069,15 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
         fact is in nothing turn 2 sends the model, nor in what it uploads."""
         forgotten: list[bool] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             if forgotten:
                 return _block(_NOVA_KEPT)
             return _block(_NOVA_FORGOTTEN, _NOVA_KEPT)

@@ -1,5 +1,5 @@
-"""What the RPC layer counts about its calls, as Prometheus metrics. Nothing
-here changes how a call behaves.
+"""What the RPC layer counts about its calls, as Prometheus metrics, and which
+attempt of a call a server is answering.
 
 - Every client attempt, by method, whether it was the first or a retry, and
   how it ended (`count_attempt`). Each carries its number in
@@ -7,7 +7,10 @@ here changes how a call behaves.
 - On the server: the calls sent again (an attempt after the first), the calls
   in flight now and when the server is told to stop (`CallsInFlight`), the
   calls answered busy by the lock that was busy (`count_busy_answer`), and
-  how late its event loop runs (`watch_loop_lag`).
+  how late its event loop runs (`watch_loop_lag`). While it answers a call,
+  the attempt the call is (`answering_attempt`): a write keyed by its caller
+  reads it to tell its own resend from a second request
+  (`backend.data.keyed_writes`).
 - The database connection pool's timeouts are counted where the query engine
   answers (`backend.data.db_errors`)."""
 
@@ -28,6 +31,11 @@ CALL_ATTEMPT_HEADER = "X-Call-Attempt"
 call_attempt: ContextVar[int] = ContextVar("rpc_call_attempt", default=1)
 # The HTTP status of the answer the attempt got; None while it has none.
 answer_status: ContextVar[int | None] = ContextVar("rpc_answer_status", default=None)
+# On a server, the attempt the call it is answering is, from the call's
+# `CALL_ATTEMPT_HEADER`: 1 for a first send, and for a call that names none or
+# isn't a call at all, such as a function a process with its own database
+# calls in process.
+answering_attempt: ContextVar[int] = ContextVar("rpc_answering_attempt", default=1)
 
 # Routes that aren't calls: a health check or a metrics scrape.
 _NOT_CALLS = frozenset({"health_check", "health_check_async", "metrics"})
@@ -113,7 +121,8 @@ def count_attempt(
 def count_busy_answer(service: str, method: str, lock: str) -> None:
     """Count a call answered busy because a lock it needed was held, by that
     lock: for locks a service holds across its calls, such as an
-    organization's. No caller yet."""
+    organization's. Each `ScopeLocksBusyError` a server answers is counted
+    here (`AppService._handle_internal_http_error`)."""
     BUSY_ANSWERS.labels(service, method, lock).inc()
 
 
@@ -121,7 +130,8 @@ class CallsInFlight:
     """ASGI middleware counting a server's calls: those sent again
     (`CALL_ATTEMPT_HEADER` past 1), and those in flight, kept by method in
     *in_flight* for the count made when the server is told to stop
-    (`report_calls_in_flight_at_shutdown`)."""
+    (`report_calls_in_flight_at_shutdown`). Each call is answered with its
+    attempt in `answering_attempt`."""
 
     def __init__(
         self,
@@ -149,9 +159,11 @@ class CallsInFlight:
             REPLAYED_CALLS.labels(self.service, method).inc()
         self.in_flight[method] += 1
         CALLS_IN_FLIGHT.labels(self.service).inc()
+        answering = answering_attempt.set(attempt)
         try:
             await self.app(scope, receive, send)
         finally:
+            answering_attempt.reset(answering)
             self.in_flight[method] -= 1
             if not self.in_flight[method]:
                 del self.in_flight[method]

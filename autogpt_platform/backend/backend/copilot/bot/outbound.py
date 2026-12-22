@@ -17,16 +17,26 @@ The adapter owns everything platform-specific (enumerating channels, sending,
 thread creation); this module never imports ``discord``.
 """
 
+import asyncio
 import logging
-from typing import Literal, Optional
+from collections.abc import Awaitable
+from typing import Literal, Optional, TypeVar
 
 from pydantic import BaseModel
 
 from backend.copilot.bot.adapters.base import ChannelInfo, EditOutcome, PlatformAdapter
-from backend.copilot.bot.bot_backend import BotBackend
+from backend.copilot.bot.bot_backend import BotBackend, platform_link_guard
 from backend.copilot.bot.sent_messages import record_sent, sender_of
+from backend.data.db_accessors import LiveResourceAccessRevoked, PlatformLinkOwnerGuard
 
 logger = logging.getLogger(__name__)
+OUTBOUND_ACTION_TIMEOUT_SECONDS = 30
+T = TypeVar("T")
+
+
+class PlatformLinkLostError(RuntimeError):
+    pass
+
 
 # Maps an adapter's EditOutcome to the stable error code a tool/LLM can relay.
 _EDIT_OUTCOME_ERRORS: dict[EditOutcome, str] = {
@@ -66,18 +76,23 @@ async def list_channels(
     user_id: str,
 ) -> list[ChannelInfo]:
     """List channels ``user_id`` may post to via the bot on ``platform``."""
-    server_ids = tuple(await api.list_linked_server_ids(platform, user_id))
+    server_ids = tuple(sorted(set(await api.list_linked_server_ids(platform, user_id))))
     if not server_ids:
         return []
-    # Re-filter the adapter's output against the linked-server allowlist so the
-    # picker can never surface a channel from an unlinked server, even if an
-    # adapter over-returns. Mirrors the same guard in `_resolve_target`.
-    allowed = set(server_ids)
-    return [
-        channel
-        for channel in await adapter.list_text_channels(server_ids)
-        if channel.server_id in allowed
-    ]
+    channels: list[ChannelInfo] = []
+    for server_id in server_ids:
+        link = await _outbound_link(api, platform, user_id, server_id, None)
+        if link is None:
+            continue
+        try:
+            listed = await _run_outbound_action(
+                link, adapter.list_text_channels((server_id,))
+            )
+        except (TimeoutError, PlatformLinkLostError) as error:
+            logger.warning("Channel enumeration aborted: %s", error)
+            continue
+        channels.extend(channel for channel in listed if channel.server_id == server_id)
+    return channels
 
 
 async def deliver_message(
@@ -91,10 +106,22 @@ async def deliver_message(
     """Post ``content`` to ``channel`` (name or ID) as a standalone message."""
     if not content or not content.strip():
         return DeliveryResult(ok=False, kind="message", error="empty_content")
-    channel_id, error = await _resolve_target(adapter, api, platform, user_id, channel)
+    channel_id, server_id, error = await _resolve_target(
+        adapter, api, platform, user_id, channel
+    )
     if channel_id is None:
         return DeliveryResult(ok=False, kind="message", error=error)
-    ref = await adapter.post_channel_message(channel_id, content)
+    assert server_id is not None
+    link = await _outbound_link(api, platform, user_id, server_id, None)
+    if link is None:
+        return DeliveryResult(ok=False, kind="message", error="not_authorized")
+    try:
+        ref = await _send_outbound(
+            link, adapter.post_channel_message(channel_id, content)
+        )
+    except (TimeoutError, PlatformLinkLostError) as error:
+        logger.warning("Outbound platform message aborted: %s", error)
+        ref = None
     if ref is None:
         return DeliveryResult(
             ok=False, kind="message", channel_id=channel_id, error="send_failed"
@@ -130,10 +157,25 @@ async def deliver_dm(
     platform_user_id = await api.get_dm_user_id(platform, user_id)
     if platform_user_id is None:
         return DeliveryResult(ok=False, kind="dm", error="no_dm_link")
-    channel_id = await adapter.open_dm_channel(platform_user_id)
+    link = await _outbound_link(api, platform, user_id, None, platform_user_id)
+    if link is None:
+        return DeliveryResult(ok=False, kind="dm", error="no_dm_link")
+    try:
+        channel_id = await _run_outbound_action(
+            link, adapter.open_dm_channel(platform_user_id)
+        )
+    except (TimeoutError, PlatformLinkLostError) as error:
+        logger.warning("Outbound DM channel open aborted: %s", error)
+        channel_id = None
     if channel_id is None:
         return DeliveryResult(ok=False, kind="dm", error="dm_unavailable")
-    ref = await adapter.post_channel_message(channel_id, content)
+    try:
+        ref = await _send_outbound(
+            link, adapter.post_channel_message(channel_id, content)
+        )
+    except (TimeoutError, PlatformLinkLostError) as error:
+        logger.warning("Outbound DM delivery aborted: %s", error)
+        ref = None
     if ref is None:
         return DeliveryResult(
             ok=False, kind="dm", channel_id=channel_id, error="send_failed"
@@ -163,10 +205,22 @@ async def create_thread(
     """Create a standalone thread in ``channel`` and post ``content`` in it."""
     if not content or not content.strip():
         return DeliveryResult(ok=False, kind="thread", error="empty_content")
-    channel_id, error = await _resolve_target(adapter, api, platform, user_id, channel)
+    channel_id, server_id, error = await _resolve_target(
+        adapter, api, platform, user_id, channel
+    )
     if channel_id is None:
         return DeliveryResult(ok=False, kind="thread", error=error)
-    ref = await adapter.create_channel_thread(channel_id, thread_name, content)
+    assert server_id is not None
+    link = await _outbound_link(api, platform, user_id, server_id, None)
+    if link is None:
+        return DeliveryResult(ok=False, kind="thread", error="not_authorized")
+    try:
+        ref = await _send_outbound(
+            link, adapter.create_channel_thread(channel_id, thread_name, content)
+        )
+    except (TimeoutError, PlatformLinkLostError) as error:
+        logger.warning("Outbound platform thread creation aborted: %s", error)
+        ref = None
     if ref is None:
         return DeliveryResult(
             ok=False, kind="thread", channel_id=channel_id, error="thread_failed"
@@ -270,7 +324,7 @@ async def _resolve_target(
     platform: str,
     user_id: str,
     channel: str,
-) -> tuple[Optional[str], Optional[str]]:
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """Resolve a channel reference to an authorized channel ID.
 
     Returns ``(channel_id, None)`` on success or ``(None, error_code)``. Both
@@ -279,19 +333,19 @@ async def _resolve_target(
     """
     server_ids = tuple(await api.list_linked_server_ids(platform, user_id))
     if not server_ids:
-        return None, "no_linked_servers"
+        return None, None, "no_linked_servers"
 
     ref = channel.strip().lstrip("#").strip()
     if not ref:
-        return None, "channel_not_found"
+        return None, None, "channel_not_found"
 
     if adapter.looks_like_channel_id(ref):
         guild_id = await adapter.get_channel_server_id(ref)
         if guild_id is None:
-            return None, "channel_not_found"
+            return None, None, "channel_not_found"
         if guild_id not in server_ids:
-            return None, "not_authorized"
-        return ref, None
+            return None, None, "not_authorized"
+        return ref, guild_id, None
 
     # `c.server_id in server_ids` is redundant with passing `server_ids` to
     # the adapter, but re-asserting it here keeps authorization correct even
@@ -302,7 +356,63 @@ async def _resolve_target(
         if c.name.lower() == ref.lower() and c.server_id in server_ids
     ]
     if not matches:
-        return None, "channel_not_found"
+        return None, None, "channel_not_found"
     if len(matches) > 1:
-        return None, "ambiguous_channel"
-    return matches[0].id, None
+        return None, None, "ambiguous_channel"
+    return matches[0].id, matches[0].server_id, None
+
+
+async def _outbound_link(
+    api: BotBackend,
+    platform: str,
+    user_id: str,
+    platform_server_id: str | None,
+    platform_user_id: str | None,
+) -> PlatformLinkOwnerGuard | None:
+    """A guard on the link a proactive post goes through, checked just now
+    to be *user_id*'s; None when it isn't. Nothing is held, so an unlink
+    waits for no post; the guard stops one within a check of it."""
+    if platform_server_id is not None:
+        active = platform_server_id in await api.list_linked_server_ids(
+            platform, user_id
+        )
+    else:
+        active = await api.get_dm_user_id(platform, user_id) == platform_user_id
+    if not active:
+        return None
+    return platform_link_guard(
+        api, platform, platform_server_id, platform_user_id or "", user_id
+    )
+
+
+async def _run_outbound_action(link: PlatformLinkOwnerGuard, action: Awaitable[T]) -> T:
+    """*action*, stopped once its link is no longer its owner's
+    (`PlatformLinkLostError`) or once it outlasts
+    `OUTBOUND_ACTION_TIMEOUT_SECONDS` (`TimeoutError`)."""
+    try:
+        async with asyncio.timeout(OUTBOUND_ACTION_TIMEOUT_SECONDS):
+            return await link.run(action, validated=True)
+    except LiveResourceAccessRevoked as lost:
+        raise PlatformLinkLostError("platform link authorization expired") from lost
+
+
+async def _send_outbound(link: PlatformLinkOwnerGuard, send: Awaitable[T]) -> T:
+    """*send* run as `_run_outbound_action` runs any action, but answered
+    once the platform has taken it, even when the check after it then fails
+    or times out: no check can take a post back, so it is recorded and
+    reported as sent, and Otto doesn't send it again."""
+    taken: list[T] = []
+
+    async def kept() -> T:
+        taken.append(result := await send)
+        return result
+
+    try:
+        return await _run_outbound_action(link, kept())
+    except (TimeoutError, PlatformLinkLostError) as error:
+        if not taken:
+            raise
+        logger.warning(
+            "Platform link check failed after the platform took a post: %s", error
+        )
+        return taken[0]
