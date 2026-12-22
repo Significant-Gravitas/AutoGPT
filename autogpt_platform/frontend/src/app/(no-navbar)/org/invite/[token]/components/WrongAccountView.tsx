@@ -3,7 +3,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { AuthCard } from "@/components/auth/AuthCard";
 
-import { wrongAccountAdvice } from "../copy";
+import { WRONG_ACCOUNT_ADVICE } from "../copy";
 
 interface Props {
   details: InvitationDetailsResponse;
@@ -20,12 +20,11 @@ export function WrongAccountView({
     <AuthCard title="This invitation is for another account">
       <div className="flex w-full flex-col items-center gap-6">
         <Text variant="body" tone="muted" className="text-center">
-          {details.invited_by ?? "Someone"} invited {details.email} to join{" "}
-          {details.org_name}
+          An invitation to join {details.org_name} was sent to {details.email}
           {userEmail ? `, and you're signed in as ${userEmail}` : ""}.
         </Text>
         <Text variant="small" tone="muted" className="text-center">
-          {wrongAccountAdvice(details)}
+          {WRONG_ACCOUNT_ADVICE}
         </Text>
         <Button className="w-full" onClick={onSwitchAccount}>
           Sign in with another account

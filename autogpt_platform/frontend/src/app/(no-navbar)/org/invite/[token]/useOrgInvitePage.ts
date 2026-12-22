@@ -52,7 +52,7 @@ export function useOrgInvitePage() {
       return;
     }
     toast({ title: `You joined ${details.org_name}`, variant: "success" });
-    await enterJoinedOrganization(details.org_id);
+    if (details.org_id) await enterJoinedOrganization(details.org_id);
   }
 
   async function handleDecline() {
@@ -82,7 +82,7 @@ export function useOrgInvitePage() {
   }
 
   function handleOpenOrganization() {
-    if (details) void enterJoinedOrganization(details.org_id);
+    if (details?.org_id) void enterJoinedOrganization(details.org_id);
   }
 
   return {

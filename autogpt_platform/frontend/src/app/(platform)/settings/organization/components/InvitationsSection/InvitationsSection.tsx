@@ -17,8 +17,10 @@ import { MultiToggle } from "@/components/molecules/MultiToggle/MultiToggle";
 import { OrgRoleSelect } from "../OrgRoleSelect/OrgRoleSelect";
 import { flagsToRole, roleLabel } from "../OrgRoleSelect/roleAccess";
 import { InvitationLinkNotice } from "./components/InvitationLinkNotice/InvitationLinkNotice";
-import { assignedTeamLabels } from "./helpers";
+import { assignedTeamLabels, ROLE_INVITATION_HINT } from "./helpers";
 import { useInvitationsSection } from "./useInvitationsSection";
+
+const ROLE_HINT_ID = "invite-role-hint";
 
 interface Props {
   orgId: string;
@@ -37,6 +39,7 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
     isInviting,
     seatRefusal,
     sent,
+    roleNeedsVerifiedAddress,
     revokingId,
     resendingId,
     handleInvite,
@@ -94,6 +97,9 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
                     <OrgRoleSelect
                       id="invite-role"
                       ariaLabel="Role"
+                      ariaDescribedBy={
+                        roleNeedsVerifiedAddress ? ROLE_HINT_ID : undefined
+                      }
                       value={field.value}
                       onChange={field.onChange}
                       size="medium"
@@ -107,6 +113,12 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
             Invite
           </Button>
         </div>
+
+        {roleNeedsVerifiedAddress ? (
+          <Text id={ROLE_HINT_ID} variant="small" tone="muted">
+            {ROLE_INVITATION_HINT}
+          </Text>
+        ) : null}
 
         {seatRefusal ? (
           <Text variant="small" tone="danger" role="alert">
