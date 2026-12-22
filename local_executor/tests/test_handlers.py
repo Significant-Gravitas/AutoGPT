@@ -1360,6 +1360,23 @@ async def test_the_wait_for_a_place_counts_against_the_commands_timeout(
 
 
 @pytest.mark.asyncio
+async def test_a_command_is_turned_away_when_the_wait_leaves_too_little_time(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+
+    with patch.object(handler, "_execute") as execute:
+        response = await handler.handle(_cmd_msg(argv=["make"], timeout_seconds=1))
+
+    execute.assert_not_called()
+    assert isinstance(response, ErrorMessage)
+    assert response.payload.code == ErrorCode.SHIM_OVERLOADED
+    assert response.payload.details == {"reason": "command_wait_limit"}
+
+
+@pytest.mark.asyncio
 async def test_a_command_is_turned_away_with_a_reason_while_the_processor_is_busy(
     tmp_path: Path,
 ) -> None:

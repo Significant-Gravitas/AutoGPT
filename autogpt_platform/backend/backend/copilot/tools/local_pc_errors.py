@@ -228,6 +228,22 @@ def _capability_not_granted(
 def _shim_overloaded(
     code: str, message: str, details: dict, shim: "LocalPCShim | None"
 ) -> str:
+    reason = details.get("reason")
+    if reason == "command_load_limit":
+        return (
+            "This computer's processor is over the load limit its owner set, "
+            "so the command did not start. Retry in a moment."
+        )
+    if reason == "command_commands_limit":
+        return (
+            "This computer is already running as many commands as its owner "
+            "allows. Retry in a moment, or send fewer commands at once."
+        )
+    if reason == "command_wait_limit":
+        return (
+            "This computer held the command until too little of its time "
+            "limit remained to run it. Retry in a moment."
+        )
     max_concurrent = details.get("max_concurrent") or "the"
     return (
         f"The shim is at its concurrency cap ({max_concurrent} concurrent "

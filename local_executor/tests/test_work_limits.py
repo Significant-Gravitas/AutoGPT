@@ -276,6 +276,72 @@ async def test_commands_start_in_the_order_they_came_through_the_load_wait() -> 
 
 
 @pytest.mark.asyncio
+async def test_a_granted_waiter_is_not_overtaken_by_a_later_spare_slot() -> None:
+    """A place granted to an earlier waiter must keep that waiter's place in
+    the load line, even if a later command takes a spare slot first."""
+    load = _Fixed(10)
+    limits = _limits(2, wait_seconds=5, max_cpu_percent=80, load=load)
+    assert await limits.acquire() is None
+    assert await limits.acquire() is None
+    load.value = 95
+    started: list[str] = []
+
+    async def command(name: str) -> None:
+        assert await limits.acquire() is None
+        started.append(name)
+
+    first = asyncio.create_task(command("a"))
+    await asyncio.sleep(0.02)
+    limits.release()
+    limits.release()
+    second = asyncio.create_task(command("c"))
+    await asyncio.sleep(0.02)
+    assert started == []
+    load.value = 10
+    await asyncio.wait_for(asyncio.gather(first, second), 2)
+    assert started == ["a", "c"]
+    limits.release()
+    limits.release()
+
+
+@pytest.mark.asyncio
+async def test_the_next_command_does_not_start_on_the_reading_that_admitted_the_last() -> None:
+    class _Climbing:
+        def __init__(self) -> None:
+            self.value = 10.0
+
+        def percent(self) -> float:
+            return self.value
+
+        def invalidate(self) -> None:
+            self.value = 95.0
+
+    load = _Climbing()
+    limits = _limits(2, wait_seconds=5, max_cpu_percent=80, load=load)
+    assert await limits.acquire() is None
+    waiting = asyncio.create_task(limits.acquire())
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+    load.value = 10.0
+    assert await asyncio.wait_for(waiting, 2) is None
+    limits.release()
+    limits.release()
+
+
+@pytest.mark.asyncio
+async def test_a_later_command_is_told_about_the_load_when_places_are_held_for_it() -> None:
+    load = _Fixed(95)
+    limits = _limits(1, wait_seconds=5, max_cpu_percent=80, load=load)
+    waiting = asyncio.create_task(limits.acquire())
+    await asyncio.sleep(0.02)
+    turned = await limits.acquire(max_wait=0.05)
+    assert turned is not None and turned.reason == "load"
+    load.value = 10
+    assert await asyncio.wait_for(waiting, 2) is None
+    limits.release()
+
+
+@pytest.mark.asyncio
 async def test_two_commands_the_load_allows_start_together() -> None:
     limits = _limits(2, wait_seconds=5, max_cpu_percent=80, load=_Fixed(10))
     results = await asyncio.wait_for(asyncio.gather(limits.acquire(), limits.acquire()), 1)
@@ -337,6 +403,18 @@ def test_a_reading_is_not_taken_twice_in_a_moment() -> None:
     load.percent()
     load.percent()
     assert len(calls) == 1
+
+
+def test_the_first_counters_reading_does_not_warn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = _Clock()
+    counters = iter([(0.0, 0.0), (50.0, 100.0)])
+    load = CpuLoad(counters=lambda: next(counters), average=lambda: None, clock=clock)
+    assert load.percent() is None
+    assert not any("can't be read" in r.message for r in caplog.records)
+    clock.now += 1
+    assert load.percent() == 50.0
 
 
 def test_an_unreadable_load_is_none_and_said_once(caplog: pytest.LogCaptureFixture) -> None:

@@ -833,7 +833,10 @@ class CommandHandler:
             self.config.command_timeout_seconds,
         )
         arrived = time.monotonic()
-        turned = await self._concurrency.acquire(max_wait=budget)
+        wait_budget = float(budget)
+        if self._concurrency.wait_seconds > 0:
+            wait_budget = max(budget - MIN_COMMAND_RUN_SECONDS, 0.0)
+        turned = await self._concurrency.acquire(max_wait=wait_budget)
         if turned is not None:
             await self._audit(
                 msg.id,
@@ -849,8 +852,22 @@ class CommandHandler:
             )
         waited = time.monotonic() - arrived if self._concurrency.wait_seconds > 0 else 0.0
         if waited > 0:
-            # What is left of the time the caller was given.
-            left = max(budget - waited, MIN_COMMAND_RUN_SECONDS)
+            left = budget - waited
+            if left < MIN_COMMAND_RUN_SECONDS:
+                self._concurrency.release()
+                await self._audit(
+                    msg.id,
+                    msg.payload,
+                    cwd=msg.payload.cwd or str(self.config.allowed_root),
+                    result=_err_result(0, ErrorCode.SHIM_OVERLOADED.value),
+                )
+                return make_error(
+                    msg.id,
+                    ErrorCode.SHIM_OVERLOADED,
+                    "This computer held the command until too little of its "
+                    "time limit remained to run it. Try again shortly.",
+                    details={"reason": "command_wait_limit"},
+                )
             msg = msg.model_copy(
                 update={"payload": msg.payload.model_copy(update={"timeout_seconds": left})}
             )

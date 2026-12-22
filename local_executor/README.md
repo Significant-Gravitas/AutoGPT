@@ -1212,7 +1212,7 @@ did.
 |---|---|---|
 | `max_concurrent_commands` | `AUTOGPT_SHIM_MAX_CONCURRENT_COMMANDS` | At most this many commands run at once (10 by default). |
 | `max_cpu_percent` | `AUTOGPT_SHIM_MAX_CPU_PERCENT` | New commands wait while the processor's load, smoothed over a few seconds, is above this many percent (1 to 100; off by default). |
-| `command_wait_seconds` | `AUTOGPT_SHIM_COMMAND_WAIT_SECONDS` | How long a command that can't start yet waits, in the order it came, before it is turned away (0 to 300; 0 turns it away at once, as before). |
+| `command_wait_seconds` | `AUTOGPT_SHIM_COMMAND_WAIT_SECONDS` | How long a command that can't start yet waits, in the order it came, before it is turned away (0 to 300; 0 turns it away at once, as before). The wait counts against the command's timeout, and a command is turned away rather than started with less than a second left to run. |
 
 Both limits apply together: a new command needs a free place and a load under
 the ceiling. A command that waits too long is turned away with a message that
