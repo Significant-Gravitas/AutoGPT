@@ -10,6 +10,8 @@ on:
       - ".github/scripts/validate_cobertura.py"
       - ".github/scripts/test_validate_cobertura.py"
       - ".github/scripts/test_frontend_cobertura_contract.py"
+      - ".github/scripts/check_lockfile_unchanged.py"
+      - ".github/scripts/test_check_lockfile_unchanged.py"
       - ".github/scripts/run_unittest_junit.py"
       - "autogpt_platform/frontend/**"
       # The Better Auth tables are Prisma's; auth-schema.test.ts checks them.
@@ -27,6 +29,8 @@ on:
       - ".github/scripts/validate_cobertura.py"
       - ".github/scripts/test_validate_cobertura.py"
       - ".github/scripts/test_frontend_cobertura_contract.py"
+      - ".github/scripts/check_lockfile_unchanged.py"
+      - ".github/scripts/test_check_lockfile_unchanged.py"
       - ".github/scripts/run_unittest_junit.py"
       - "autogpt_platform/frontend/**"
       # The Better Auth tables are Prisma's; auth-schema.test.ts checks them.
@@ -150,8 +154,12 @@ jobs:
         run: >-
           pnpm install --resolution-only --no-frozen-lockfile
           --store-dir "$RUNNER_TEMP/pnpm-trust-check-store"
+      # pnpm 10's peer resolver can race on mutual peer cycles and flip between
+      # short and expanded peer suffixes; reject every other lockfile change.
       - name: Check the lockfile is unchanged
-        run: git diff --exit-code -- pnpm-lock.yaml package.json
+        run: |
+          python3 -m unittest discover -s ../../.github/scripts -p 'test_check_lockfile_unchanged.py'
+          python3 ../../.github/scripts/check_lockfile_unchanged.py
 
   knip:
     runs-on: ubuntu-latest
