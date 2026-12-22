@@ -3,6 +3,9 @@ from collections.abc import Iterator
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from starlette.requests import Request
+from starlette.responses import HTMLResponse
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +58,28 @@ def sort_openapi(app: FastAPI, *, drops_expected: bool = False) -> None:
         return openapi_schema
 
     app.openapi = custom_openapi
+
+
+def serve_docs(app: FastAPI) -> None:
+    """
+    Serve Swagger UI at `/docs` and ReDoc at `/redoc`, for an app created with
+    `docs_url=None` and `redoc_url=None`.
+
+    FastAPI's own pages name the spec by its path from the server root, which is
+    wrong behind a proxy that strips a prefix, such as the single container's
+    `/_agpt`. These name it relative to the page, so they work at any address.
+    """
+    assert app.openapi_url
+    spec = app.openapi_url.removeprefix("/")
+
+    async def swagger_ui(_: Request) -> HTMLResponse:
+        return get_swagger_ui_html(openapi_url=spec, title=f"{app.title} - Swagger UI")
+
+    async def redoc(_: Request) -> HTMLResponse:
+        return get_redoc_html(openapi_url=spec, title=f"{app.title} - ReDoc")
+
+    app.add_route("/docs", swagger_ui, include_in_schema=False)
+    app.add_route("/redoc", redoc, include_in_schema=False)
 
 
 def _drop_unreachable_schemas(openapi_schema: dict[str, Any]) -> list[str]:

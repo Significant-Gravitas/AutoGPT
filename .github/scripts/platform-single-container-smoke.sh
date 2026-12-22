@@ -1059,8 +1059,7 @@ assert_internal_tooling_is_private() {
   local status
   for path in \
     /_agpt/docs /_agpt/redoc /_agpt/openapi.json /_agpt/metrics \
-    /_agpt/external-api/docs /_agpt/external-api/redoc \
-    /_agpt/external-api/openapi.json /_agpt/external-api/metrics; do
+    /_agpt/external-api/metrics; do
     status="$(
       curl --silent --show-error --max-time 30 \
         --output /dev/null --write-out '%{http_code}' "${PUBLIC_URL}${path}"
