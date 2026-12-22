@@ -436,6 +436,7 @@ async def expert_activity(
     floor: datetime,
     count_automation: bool = False,
     exclude_session_id: str | None = None,
+    exclude_session_ids: tuple[str, ...] = (),
 ) -> tuple[datetime, bool]:
     """``(last_activity_at, busy)`` for an expert.
 
@@ -471,7 +472,7 @@ async def expert_activity(
             take=_ACTIVITY_PAGE,
         )
         for row in rows:
-            if row.id == exclude_session_id:
+            if row.id == exclude_session_id or row.id in exclude_session_ids:
                 continue
             if count_automation or _origin(row.metadata) != "automation":
                 return max(row.updatedAt, floor), busy
@@ -676,6 +677,7 @@ async def instruction_still_due(
     expert_id: str,
     observed_last_run_at: datetime | None,
     now: datetime | None = None,
+    current_session_id: str | None = None,
 ) -> bool:
     """Whether this instruction is still due, judged at ``now``.
 
@@ -702,6 +704,7 @@ async def instruction_still_due(
         floor=row.Expert.createdAt,
         count_automation=row.countAutomationActivity,
         exclude_session_id=row.lastRunSessionId,
+        exclude_session_ids=(current_session_id,) if current_session_id else (),
     )
     return is_due(
         now=now,

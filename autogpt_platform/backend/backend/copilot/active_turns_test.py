@@ -14,6 +14,7 @@ import pytest
 from backend.copilot import active_turns
 from backend.copilot.active_turns import (
     ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
     SessionNotIdle,
     acquire_turn_slot,
     release_turn_slot,
@@ -264,7 +265,7 @@ async def test_an_owner_admit_refuses_when_the_expert_lock_times_out() -> None:
             not_held,
         ),
     ):
-        with pytest.raises(ConcurrentTurnLimitError, match="starting another turn"):
+        with pytest.raises(ExpertAdmitLockTimeout, match="starting another turn"):
             async with acquire_turn_slot(
                 "user-1",
                 "session-a",
@@ -291,7 +292,14 @@ async def test_an_idle_admit_refuses_when_the_quiet_interval_has_reset() -> None
         set_idle_due_snapshot,
     )
 
-    token = set_idle_due_snapshot(IdleDueSnapshot("idle-1", "user-1", "expert-1", None))
+    token = set_idle_due_snapshot(
+        IdleDueSnapshot(
+            instruction_id="idle-1",
+            user_id="user-1",
+            expert_id="expert-1",
+            observed_last_run_at=None,
+        )
+    )
     try:
         with (
             patch.object(active_turns, "chat_db", return_value=db),
@@ -314,6 +322,7 @@ async def test_an_idle_admit_refuses_when_the_quiet_interval_has_reset() -> None
     db.admit_chat_session_turn.assert_not_awaited()
     experts.instruction_still_due.assert_awaited_once()
     assert experts.instruction_still_due.await_args.args[3] is None
+    assert experts.instruction_still_due.await_args.args[5] == "session-a"
 
 
 @pytest.mark.asyncio

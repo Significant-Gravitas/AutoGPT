@@ -475,6 +475,28 @@ async def test_the_owner_can_count_automation_chats_as_activity():
     assert last == NOW - timedelta(minutes=1)
 
 
+async def test_the_chat_being_admitted_does_not_count_as_activity():
+    floor = NOW - timedelta(days=30)
+    sessions = _sessions(
+        [
+            _session(NOW - timedelta(minutes=1), "automation", id="new-idle-chat"),
+            _session(NOW - timedelta(hours=3), None),
+        ]
+    )
+    with patch.object(prisma.models.ChatSession, "prisma", return_value=sessions):
+        last, _ = await idle.expert_activity(
+            "user-1",
+            "expert-1",
+            now=NOW,
+            floor=floor,
+            count_automation=True,
+            exclude_session_id="idle-chat",
+            exclude_session_ids=("new-idle-chat",),
+        )
+
+    assert last == NOW - timedelta(hours=3)
+
+
 async def test_the_idle_runs_own_chat_never_counts_as_activity():
     floor = NOW - timedelta(days=30)
     sessions = _sessions(
@@ -657,6 +679,26 @@ async def test_admission_rechecks_due_with_the_pre_claim_last_run():
         assert (
             await idle.instruction_still_due("idle-1", "user-1", "expert-1", None, NOW)
             is True
+        )
+        row.countAutomationActivity = True
+        row.lastRunSessionId = "idle-chat"
+        assert (
+            await idle.instruction_still_due(
+                "idle-1",
+                "user-1",
+                "expert-1",
+                None,
+                NOW,
+                "new-idle-chat",
+            )
+            is True
+        )
+        assert idle.expert_activity.await_args.kwargs["count_automation"] is True
+        assert (
+            idle.expert_activity.await_args.kwargs["exclude_session_id"] == "idle-chat"
+        )
+        assert idle.expert_activity.await_args.kwargs["exclude_session_ids"] == (
+            "new-idle-chat",
         )
 
 

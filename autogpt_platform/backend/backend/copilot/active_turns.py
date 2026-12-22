@@ -98,6 +98,14 @@ def spawn_limit_message() -> str:
     )
 
 
+class ExpertAdmitLockTimeout(Exception):
+    """The expert admission lock stayed held for the whole owner wait.
+
+    This is contention, not the running-turn cap, so the chat route must
+    refuse the message instead of queueing it.
+    """
+
+
 class ConcurrentTurnLimitError(Exception):
     """User has reached the configured running Otto turn cap.
 
@@ -226,7 +234,7 @@ async def acquire_turn_slot(
             user_id, expert_id, wait_seconds=wait_seconds
         ) as held:
             if not held and not refuse_if_expert_busy:
-                raise ConcurrentTurnLimitError(
+                raise ExpertAdmitLockTimeout(
                     "This expert is starting another turn. Try again in a moment."
                 )
             if refuse_if_expert_busy:
@@ -266,6 +274,7 @@ async def _refuse_busy_expert(
         snapshot.expert_id,
         snapshot.observed_last_run_at,
         now,
+        session_id,
     ):
         raise SessionNotIdle(session_id)
 

@@ -12,10 +12,11 @@ from asyncio import sleep
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
 from datetime import datetime
 from time import monotonic
 from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict
 
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
@@ -31,9 +32,10 @@ OWNER_WAIT_SECONDS = float(_LOCK_TTL_SECONDS)
 _POLL_SECONDS = 0.05
 
 
-@dataclass(frozen=True)
-class IdleDueSnapshot:
+class IdleDueSnapshot(BaseModel):
     """The due row an idle admit is about to start, for the locked recheck."""
+
+    model_config = ConfigDict(frozen=True)
 
     instruction_id: str
     user_id: str
