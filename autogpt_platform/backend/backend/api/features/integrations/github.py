@@ -10,10 +10,11 @@ from autogpt_libs.auth import get_user_id
 from fastapi import APIRouter, Depends, HTTPException, Path, Security, status
 from pydantic import BaseModel
 
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import Credentials, OAuth2Credentials, is_sdk_default
 from backend.integrations.credentials_store import provider_matches
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.util.request import HTTPClientError, HTTPServerError, Requests
 from backend.util.settings import Settings
 
@@ -158,6 +159,9 @@ async def _github_credential(user_id: str, cred_id: str) -> Credentials:
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_THROTTLED
             )
         # Refreshing the token failed: GitHub no longer accepts this sign-in.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_RECONNECT)
+    except OAuthTokenRequestError:
+        # GitHub reports refresh failures in a 200 body, not as HTTPClientError.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_RECONNECT)
     except _UNREACHABLE:
         raise HTTPException(

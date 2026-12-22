@@ -381,9 +381,18 @@ set_env_value() {
     esac
     tmp="$(mktemp "$file.XXXXXX")" || return 1
     if SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
+        function escape(s,    i, c, out) {
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (c == "\\") out = out "\\\\"
+                else if (c == "\"") out = out "\\\""
+                else out = out c
+            }
+            return out
+        }
         BEGIN {
-            key = ENVIRON["SET_ENV_KEY"]; value = ENVIRON["SET_ENV_VALUE"]
-            gsub(/\\/, "\\\\", value); gsub(/"/, "\\\"", value)
+            key = ENVIRON["SET_ENV_KEY"]; value = escape(ENVIRON["SET_ENV_VALUE"])
         }
         !done && index($0, key "=") == 1 { print key "=\"" value "\""; done = 1; next }
         { print }

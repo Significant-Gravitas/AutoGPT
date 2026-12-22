@@ -147,6 +147,12 @@ class GitHubOAuthHandler(BaseOAuthHandler):
             new_credentials.id = current_credentials.id
         return new_credentials
 
+    # Permissions the installer asks the GitHub App to grant. A user token
+    # cannot use OAuth scopes outside this set (notifications, webhooks, …).
+    _APP_TOKEN_SCOPES = frozenset(
+        {"repo", "public_repo", "repo:status", "read:user", "user:email"}
+    )
+
     @staticmethod
     def _app_token_scopes(
         token_data: dict, requested_scopes: Optional[list[str]]
@@ -155,11 +161,16 @@ class GitHubOAuthHandler(BaseOAuthHandler):
 
         A GitHub App user token (`ghu_...`) comes back with no scopes at all:
         what it can reach is set by the app's permissions and by the repos the
-        app is installed on. Recording the scopes the block asked for keeps it
-        selectable. An OAuth App token reports its real scopes, which are kept.
+        app is installed on. Recording only the requested scopes the app can
+        serve keeps a credential from being offered to a block it cannot run.
+        An OAuth App token reports its real scopes, which are kept.
         """
         if str(token_data.get("access_token", "")).startswith("ghu_"):
-            return list(requested_scopes or [])
+            return [
+                scope
+                for scope in (requested_scopes or [])
+                if scope in GitHubOAuthHandler._APP_TOKEN_SCOPES
+            ]
         return []
 
     async def _request_username(self, access_token: str) -> str | None:

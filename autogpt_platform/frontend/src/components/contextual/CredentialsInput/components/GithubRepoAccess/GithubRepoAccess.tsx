@@ -3,7 +3,9 @@
 import { useGetV1ListGithubInstallations } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { Link } from "@/components/atoms/Link/Link";
 import { Text } from "@/components/atoms/Text/Text";
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { okData } from "@/app/api/helpers";
+import { useEffect } from "react";
 
 interface Props {
   credentialId: string;
@@ -15,9 +17,42 @@ interface Props {
 // It renders nothing for a personal token or an OAuth App, which have no
 // installs, and for servers set up without an app.
 export function GithubRepoAccess({ credentialId, className }: Props) {
-  const { data } = useGetV1ListGithubInstallations(credentialId, {
-    query: { select: okData, retry: false, refetchOnWindowFocus: "always" },
-  });
+  const { data, isError, error, refetch } = useGetV1ListGithubInstallations(
+    credentialId,
+    {
+      query: { select: okData, retry: false, refetchOnWindowFocus: "always" },
+    },
+  );
+
+  // React Query's focus manager listens for visibilitychange, which does not
+  // fire when the user installs the app in another window and clicks back.
+  useEffect(() => {
+    function refreshOnFocus() {
+      void refetch();
+    }
+    window.addEventListener("focus", refreshOnFocus);
+    return () => window.removeEventListener("focus", refreshOnFocus);
+  }, [refetch]);
+
+  if (isError) {
+    return (
+      <div className={className}>
+        <ErrorCard
+          context="GitHub installations"
+          httpError={{
+            message:
+              error instanceof Error
+                ? error.message
+                : "Could not load GitHub installations.",
+          }}
+          hint="Reconnect GitHub if this connection is no longer accepted."
+          onRetry={() => {
+            void refetch();
+          }}
+        />
+      </div>
+    );
+  }
 
   if (!data?.is_app_connection || !data.install_url) return null;
 

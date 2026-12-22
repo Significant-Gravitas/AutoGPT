@@ -26,12 +26,19 @@ type Installations = {
 
 // The hook is given `select: okData`, so the data the component sees is the
 // response body; this applies the same select to a 200 response.
-function respondWith(body: Installations | undefined, status = 200) {
+function respondWith(
+  body: Installations | undefined,
+  status = 200,
+  extra: { isError?: boolean; error?: Error; refetch?: () => void } = {},
+) {
   vi.mocked(useGetV1ListGithubInstallations).mockImplementation(((
     _id: string,
     options?: { query?: { select?: (r: unknown) => unknown } },
   ) => ({
     data: body ? options?.query?.select?.({ status, data: body }) : undefined,
+    isError: extra.isError ?? false,
+    error: extra.error,
+    refetch: extra.refetch ?? vi.fn(),
   })) as never);
 }
 
@@ -45,11 +52,14 @@ function renderIt() {
 
 describe("GithubRepoAccess", () => {
   it("looks again when the user comes back from installing the app", () => {
-    respondWith(undefined);
+    const refetch = vi.fn();
+    respondWith(undefined, 200, { refetch });
     renderIt();
     const options = vi.mocked(useGetV1ListGithubInstallations).mock
       .calls[0][1] as { query?: { refetchOnWindowFocus?: unknown } };
     expect(options.query?.refetchOnWindowFocus).toBe("always");
+    window.dispatchEvent(new Event("focus"));
+    expect(refetch).toHaveBeenCalled();
   });
 
   it("links to the install page and lists where the app is installed", () => {
@@ -111,5 +121,18 @@ describe("GithubRepoAccess", () => {
     respondWith(undefined);
     const { container } = renderIt();
     expect(container.innerHTML).toBe("");
+  });
+
+  it("shows a lookup error and lets the user retry", () => {
+    const refetch = vi.fn();
+    respondWith(undefined, 200, {
+      isError: true,
+      error: new Error("GitHub refused this connection"),
+      refetch,
+    });
+    renderIt();
+    expect(screen.getByText(/GitHub refused this connection/)).toBeDefined();
+    screen.getByRole("button", { name: /try again/i }).click();
+    expect(refetch).toHaveBeenCalled();
   });
 });

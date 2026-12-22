@@ -210,10 +210,10 @@ async def test_github_app_sign_in_records_the_requested_scopes():
         get=[{"login": "alice"}],
     ):
         credentials = await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
-            "code", ["repo", "gist"], None
+            "code", ["repo", "gist", "notifications"], None
         )
 
-    assert credentials.scopes == ["repo", "gist"]
+    assert credentials.scopes == ["repo"]
     assert credentials.refresh_token is not None
 
 

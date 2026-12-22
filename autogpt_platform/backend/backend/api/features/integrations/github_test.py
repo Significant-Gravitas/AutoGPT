@@ -12,8 +12,9 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from pydantic import SecretStr
 
 from backend.api.features.integrations.github import install_url, router
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
+from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.util.request import HTTPClientError
 
 app = fastapi.FastAPI()
@@ -246,7 +247,26 @@ def test_every_page_of_installations_is_fetched():
 
 def test_a_refused_token_refresh_says_to_reconnect():
     with patch(_CREDS) as creds:
-        creds.get = AsyncMock(side_effect=HTTPClientError("bad_refresh_token", 400))
+        creds.get = AsyncMock(
+            side_effect=OAuthTokenRequestError(
+                "github", status_code=200, error_code="bad_refresh_token"
+            )
+        )
+        resp = client.get(URL)
+
+    assert resp.status_code == 409
+    assert "Reconnect GitHub" in resp.json()["detail"]
+
+
+def test_a_rotated_client_secret_asks_the_user_to_reconnect():
+    with patch(_CREDS) as creds:
+        creds.get = AsyncMock(
+            side_effect=OAuthTokenRequestError(
+                "github",
+                status_code=200,
+                error_code="incorrect_client_credentials",
+            )
+        )
         resp = client.get(URL)
 
     assert resp.status_code == 409
