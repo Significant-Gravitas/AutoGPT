@@ -542,11 +542,15 @@ def _nothing_answered(exc: BaseException) -> bool:
     and keeps the long backoff."""
     if isinstance(exc, TimeoutError):
         return False
+    # websockets 14 raises the handshake EOFError directly; 17 wraps it in
+    # InvalidMessage. A reset after a partial HTTP answer is still an answer.
+    if isinstance(exc, EOFError):
+        return _closed_before_any_answer(exc)
     if isinstance(exc, websockets.exceptions.InvalidMessage):
         cause = exc.__cause__
         if isinstance(cause, EOFError):
             return _closed_before_any_answer(cause)
-        return isinstance(cause, ConnectionError)
+        return False
     # A rejected certificate or a failed TLS handshake is an OSError too, but
     # it is not a missing server: it does not clear by waiting a few seconds.
     if isinstance(exc, ssl.SSLError):
@@ -1555,7 +1559,7 @@ class ShimDaemon:
         then is a connect nothing answered a server that is restarting here;
         a remote platform that refuses or is unreachable keeps the long
         backoff, so a fleet of shims does not come back in a storm."""
-        host = urllib.parse.urlsplit(self.config.derived_ws_url).hostname or ""
+        host = (urllib.parse.urlsplit(self.config.derived_ws_url).hostname or "").rstrip(".")
         if host == "localhost" or host.endswith(".localhost"):
             return True
         try:

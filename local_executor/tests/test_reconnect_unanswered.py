@@ -10,6 +10,7 @@ long backoff.
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 import ssl
 from pathlib import Path
@@ -19,10 +20,13 @@ import pytest
 import websockets
 from pydantic import ValidationError
 from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
 
 import autogpt_local_executor.daemon as daemon_module
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.daemon import ShimDaemon, _nothing_answered
+from autogpt_local_executor.local_state import CONNECTED
+from autogpt_local_executor.protocol import now_ts
 
 
 def _invalid_message(cause: BaseException | None) -> websockets.exceptions.InvalidMessage:
@@ -49,9 +53,9 @@ def _eof(what: str, after_bytes: int) -> EOFError:
         OSError(65, "No route to host"),
         socket.gaierror(8, "nodename nor servname provided"),
         _invalid_message(_eof("HTTP status line", 0)),
-        _invalid_message(ConnectionResetError("reset")),
+        _eof("HTTP status line", 0),
     ],
-    ids=["refused", "two-addresses", "no-route", "dns", "closed-unheard", "reset"],
+    ids=["refused", "two-addresses", "no-route", "dns", "closed-unheard", "eof-direct"],
 )
 def test_a_connect_nothing_answered(exc: BaseException) -> None:
     assert _nothing_answered(exc)
@@ -69,6 +73,8 @@ def test_a_connect_nothing_answered(exc: BaseException) -> None:
         _invalid_message(_eof("HTTP headers", 0)),
         _invalid_message(EOFError("stream ends after 4 bytes, expected 10 bytes")),
         _invalid_message(EOFError("connection closed while reading HTTP status line")),
+        _invalid_message(ConnectionResetError("reset")),
+        EOFError("connection closed while reading HTTP headers"),
         ssl.SSLError("handshake failure"),
         ssl.SSLCertVerificationError("certificate verify failed"),
         websockets.exceptions.ConnectionClosedError(None, None),
@@ -84,6 +90,8 @@ def test_a_connect_nothing_answered(exc: BaseException) -> None:
         "half-the-headers",
         "cut-off-body",
         "eof-with-no-byte-count",
+        "reset-after-handshake-start",
+        "direct-eof-mid-headers",
         "tls-failure",
         "rejected-certificate",
         "closed-after-handshake",
@@ -122,7 +130,7 @@ async def test_a_real_truncated_http_answer_is_an_answer() -> None:
     server = await asyncio.start_server(cut_off, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:
-        with pytest.raises(websockets.exceptions.InvalidMessage) as caught:
+        with pytest.raises((websockets.exceptions.InvalidMessage, EOFError)) as caught:
             await connect(f"ws://127.0.0.1:{port}", open_timeout=5)
     finally:
         server.close()
@@ -141,7 +149,7 @@ async def test_a_real_connection_closed_unheard_is_nothing_answered() -> None:
     server = await asyncio.start_server(close_at_once, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:
-        with pytest.raises(websockets.exceptions.InvalidMessage) as caught:
+        with pytest.raises((websockets.exceptions.InvalidMessage, EOFError)) as caught:
             await connect(f"ws://127.0.0.1:{port}", open_timeout=5)
     finally:
         server.close()
@@ -265,6 +273,59 @@ async def test_an_error_in_a_connection_that_opened_keeps_the_long_backoff(
     assert waits == [1, 2, 4, 8, 16, 32, 60]
 
 
+async def test_an_oserror_after_a_real_handshake_keeps_the_long_backoff(
+    shim_config: ShimConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The production session marks the socket open; an OSError after that
+    handshake is not a connect nothing answered."""
+
+    async def platform(ws: Any) -> None:
+        hello = json.loads(await ws.recv())
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "HELLO_ACK",
+                    "id": hello["id"],
+                    "ts": now_ts(),
+                    "payload": {
+                        "session_id": "test-session",
+                        "granted_capabilities": hello["payload"].get("capabilities") or [],
+                    },
+                }
+            )
+        )
+        await asyncio.sleep(30)
+
+    async with serve(platform, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        shim_config.platform_url = f"http://127.0.0.1:{port}"
+        daemon = ShimDaemon(shim_config, token_store=None, audit=_Audit())
+        waits: list[float] = []
+
+        async def token(**_kwargs: Any) -> str:
+            return "test-token"
+
+        orig_report = daemon._report
+
+        def report(*args: Any, **kwargs: Any) -> None:
+            orig_report(*args, **kwargs)
+            if args and args[0] == CONNECTED:
+                raise OSError(28, "No space left on device")
+
+        async def wait(delay: float) -> bool:
+            waits.append(delay)
+            if len(waits) >= 7:
+                daemon._running = False
+            return False
+
+        monkeypatch.setattr(daemon, "_get_access_token", token)
+        monkeypatch.setattr(daemon, "_report", report)
+        monkeypatch.setattr(daemon, "_wait_to_reconnect", wait)
+        await asyncio.wait_for(daemon.run(), timeout=30)
+
+    assert waits == [1, 2, 4, 8, 16, 32, 60]
+
+
 async def test_a_failed_connect_after_a_failed_session_is_judged_by_itself(
     shim_config: ShimConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -352,6 +413,8 @@ async def test_a_tls_failure_keeps_the_long_backoff(
         ("https://192.168.1.20:8006", False),
         ("https://localhost.example.com", False),
         ("https://127.0.0.1.example.com", False),
+        ("https://localhost.:8006", True),
+        ("https://LOCALHOST.:8006", True),
     ],
 )
 def test_the_platform_is_on_this_computer_only_at_a_loopback_host(
