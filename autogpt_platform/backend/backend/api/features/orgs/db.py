@@ -348,6 +348,7 @@ _DEFAULT_TEAM_ORDER: list[TeamOrderByInput] = [{"createdAt": "asc"}, {"id": "asc
 _WITH_DEFAULT_TEAM: OrgMemberInclude = {
     "Org": {
         "include": {
+            "Members": {"where": {"status": OrgMemberStatus.ACTIVE}},
             "Teams": {
                 "where": _DEFAULT_TEAM,
                 "order_by": _DEFAULT_TEAM_ORDER,
@@ -358,7 +359,7 @@ _WITH_DEFAULT_TEAM: OrgMemberInclude = {
                         "include": {"Use": True},
                     }
                 },
-            }
+            },
         }
     }
 }
@@ -387,12 +388,13 @@ async def get_personal_org_context(
     if member is None or member.Org is None:
         return None
     org = member.Org
+    org_response = OrgResponse.from_db(org, member_count=len(org.Members or []))
     team = next(iter(org.Teams or []), None)
     if team is None:
-        return OrgResponse.from_db(org), None
+        return org_response, None
     members = team.Members or []
     mine = next((row for row in members if row.userId == user_id), None)
-    return OrgResponse.from_db(org), TeamResponse.from_db(
+    return org_response, TeamResponse.from_db(
         team,
         member_count=len(members),
         is_member=mine is not None,
@@ -615,8 +617,40 @@ async def list_user_orgs(user_id: str) -> list[OrgResponse]:
         # default-org lookup; id only breaks exact ties.
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
-    orgs = [OrgResponse.from_db(m.Org) for m in memberships if m.Org is not None]
+    counts = await _active_member_counts(
+        [m.Org.id for m in memberships if m.Org is not None]
+    )
+    orgs = [
+        OrgResponse.from_db(m.Org, member_count=counts.get(m.Org.id, 0))
+        for m in memberships
+        if m.Org is not None
+    ]
     return sorted(orgs, key=lambda org: not org.is_personal)
+
+
+async def _active_member_count(org_id: str) -> int:
+    """How many active members the organization has, as its member list
+    shows them (`list_org_members`)."""
+    return await prisma.orgmember.count(
+        where={"orgId": org_id, "status": OrgMemberStatus.ACTIVE}
+    )
+
+
+async def _active_member_counts(org_ids: list[str]) -> dict[str, int]:
+    """`_active_member_count` for each of *org_ids*, in one grouped read; an
+    organization with none is left out."""
+    if not org_ids:
+        return {}
+    rows = await prisma.orgmember.group_by(
+        by=["orgId"],
+        where={"orgId": {"in": org_ids}, "status": OrgMemberStatus.ACTIVE},
+        count=True,
+    )
+    return {
+        row["orgId"]: (row.get("_count") or {}).get("_all") or 0
+        for row in rows
+        if "orgId" in row
+    }
 
 
 async def is_org_member(org_id: str, user_id: str) -> bool:
@@ -636,7 +670,7 @@ async def get_org(org_id: str) -> OrgResponse:
     org = await prisma.organization.find_unique(where={"id": org_id})
     if org is None or org.deletedAt is not None:
         raise NotFoundError(f"Organization {org_id} not found")
-    return OrgResponse.from_db(org)
+    return OrgResponse.from_db(org, member_count=await _active_member_count(org_id))
 
 
 async def update_org(
