@@ -333,7 +333,7 @@ async def test_a_review_landing_mid_edit_keeps_the_package_it_was_given_on(
     )
     version_id = submission.skill_listing_version_id
 
-    async def approve_then_read(user_id, slug):
+    async def approve_then_read(user_id, slug, **_scope):
         await skill_submission_db.review_skill_submission(
             version_id, is_approved=True, reviewer_id=reviewer, comments="ok"
         )

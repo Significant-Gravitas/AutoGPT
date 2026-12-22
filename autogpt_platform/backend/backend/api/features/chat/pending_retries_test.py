@@ -45,6 +45,7 @@ from backend.data.redis_helpers import RedisListCapacityExceeded
 @pytest_asyncio.fixture
 async def pending_client(
     monkeypatch: pytest.MonkeyPatch,
+    chat_access_holds: None,
 ) -> AsyncIterator[tuple[AsyncClient, str, str]]:
     user_id, session_id = str(uuid4()), str(uuid4())
     now = datetime.now(timezone.utc)
@@ -62,11 +63,22 @@ async def pending_client(
     monkeypatch.setattr(
         routes, "chat_message_has_assistant_reply", AsyncMock(return_value=None)
     )
-    monkeypatch.setattr(routes, "enforce_payment_paywall", AsyncMock())
     monkeypatch.setattr(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
         AsyncMock(),
     )
+
+    # Queueing re-checks live, against the membership tables, that the sender
+    # may still run things in the chat's workspace; that access holds here.
+    monkeypatch.setattr(
+        "backend.copilot.pending_message_helpers.credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
+    monkeypatch.setattr(
+        "backend.copilot.pending_message_helpers.require_exact_chat_session_scope",
+        AsyncMock(),
+    )
+    # A stream's own live checks hold too (`chat_access_holds`).
     redis = await get_redis_async()
     await redis.hset(get_session_meta_key(session_id), mapping={"status": "running"})
     await redis.expire(get_session_meta_key(session_id), 120)

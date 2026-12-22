@@ -1,4 +1,6 @@
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import {
+  getGetV2ListSessionsQueryKey,
   useGetV2ListChatTransports,
   useGetV2ListSessions,
 } from "@/app/api/__generated__/endpoints/chat/chat";
@@ -15,6 +17,7 @@ import { latestExpertSessionParams } from "./expertSessionQuery";
 import { useReadEveryRender } from "@/hooks/useReadEveryRender";
 
 interface Args {
+  organizationId?: string | null;
   userId: string | null;
   expertId: string | null;
   kickoff: boolean;
@@ -32,6 +35,7 @@ interface Args {
 }
 
 export function useExpertKickoff({
+  organizationId,
   userId,
   expertId,
   kickoff,
@@ -59,11 +63,17 @@ export function useExpertKickoff({
   const wantsCreatePath =
     wantsSession && !!userId && !!expertId && kickoffStatus === "idle";
 
+  const transportsScope = useOrgConnectionScope("transports", organizationId);
   const sessionsQuery = useGetV2ListSessions(
     latestExpertSessionParams(expertId),
     {
+      request: transportsScope.request,
       query: {
-        enabled: wantsSession,
+        queryKey: [
+          ...getGetV2ListSessionsQueryKey(latestExpertSessionParams(expertId)),
+          transportsScope.request.headers,
+        ],
+        enabled: transportsScope.ready && wantsSession,
         refetchOnWindowFocus: false,
         // A kickoff link opened again must find the chat the first visit
         // made, not the empty list cached from before it existed. The page
@@ -78,7 +88,11 @@ export function useExpertKickoff({
     },
   );
   const transportsQuery = useGetV2ListChatTransports({
-    query: { enabled: wantsCreatePath },
+    request: transportsScope.request,
+    query: {
+      queryKey: transportsScope.queryKey,
+      enabled: transportsScope.ready && wantsCreatePath,
+    },
   });
 
   const onKickoffRef = useRef(onKickoff);

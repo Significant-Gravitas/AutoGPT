@@ -19,6 +19,12 @@ import {
 import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
 import { useOAuthServer } from "@/components/contextual/OAuthServerField/useOAuthServer";
 
+import {
+  getOrgContextHeaders,
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/headers";
+
 import { getOAuthErrorMessage } from "./helpers";
 
 interface Args {
@@ -30,6 +36,7 @@ interface Args {
   /** Existing account to upgrade. The backend unions its scopes with the
    *  requested ones, so a re-auth cannot narrow what the user already had. */
   credentialID?: string;
+  request?: RequestInit;
   onError?: (error: unknown) => void;
 }
 
@@ -58,6 +65,7 @@ export function useOAuthConnect({
   onSuccess,
   scopes,
   credentialID,
+  request,
   onError,
 }: Args) {
   const queryClient = useQueryClient();
@@ -89,11 +97,11 @@ export function useOAuthConnect({
     return run();
   }
 
-  function connectWith(request: ConnectRequest) {
-    return run(request);
+  function connectWith(connectRequest: ConnectRequest) {
+    return run(connectRequest);
   }
 
-  async function run(request?: ConnectRequest) {
+  async function run(connectRequest?: ConnectRequest) {
     // Ignore re-entry while a flow is in flight: a rapid double-click fires
     // again before the pending state re-renders the button, and a second
     // concurrent flow would overwrite preOpenedWindowRef/abortRef. State
@@ -104,7 +112,7 @@ export function useOAuthConnect({
     // may target a different credential). Reconcile the two explicitly if
     // this lifecycle is ever extracted into a shared hook.
     if (isPendingRef.current) return;
-    const requested = request?.credentialID ?? credentialID;
+    const requested = connectRequest?.credentialID ?? credentialID;
     // An upgrade whose connection turned out to be gone signs in afresh.
     const upgradeID =
       requested && requested !== server.goneID ? requested : undefined;
@@ -112,6 +120,7 @@ export function useOAuthConnect({
       server.markTouched();
       return;
     }
+    const flowRequest = snapshotRequest(request);
     isPendingRef.current = true;
     setIsPending(true);
     // Open the sign-in window synchronously, before the first await — iOS
@@ -125,7 +134,7 @@ export function useOAuthConnect({
       // a credential missing a required scope never satisfies the caller.
       const initiateResponse = await initiateLogin({
         provider,
-        scopes: request?.scopes ?? scopes,
+        scopes: connectRequest?.scopes ?? scopes,
         credentialID: upgradeID,
         // An upgrade signs in on its connection's own server, which the
         // backend reads from the connection; a typed one would only clash.
@@ -134,6 +143,7 @@ export function useOAuthConnect({
         // The list that produced the dead id is stale; refresh it now so a
         // cancelled popup does not make every later click pay the retry too.
         onStaleCredential: () => credentialsActions?.reload(),
+        request: flowRequest,
       });
       // customMutator rejects non-2xx, so this branch is unreachable at
       // runtime — it exists only to narrow the discriminated union so the
@@ -179,10 +189,14 @@ export function useOAuthConnect({
       const { code, state } = await promise;
       abortRef.current = null;
 
-      const exchanged = await postV1ExchangeOauthCodeForTokens(provider, {
-        code,
-        state_token: state,
-      });
+      const exchanged = await postV1ExchangeOauthCodeForTokens(
+        provider,
+        {
+          code,
+          state_token: state,
+        },
+        flowRequest,
+      );
 
       toast({ title: "Connected via OAuth", variant: "success" });
       await invalidateConnectionQueries(queryClient);
@@ -232,6 +246,25 @@ export function useOAuthConnect({
   return { connect, connectWith, isPending, server };
 }
 
+function snapshotRequest(request?: RequestInit): RequestInit {
+  const headers = new Headers(getOrgContextHeaders());
+  new Headers(request?.headers).forEach((value, key) =>
+    headers.set(key, value),
+  );
+  const organizationID = headers.get(ORG_HEADER_NAME) ?? "";
+  const teamID = headers.get(TEAM_HEADER_NAME) ?? "";
+  headers.delete(ORG_HEADER_NAME);
+  headers.delete(TEAM_HEADER_NAME);
+  return {
+    ...request,
+    headers: {
+      ...Object.fromEntries(headers),
+      [ORG_HEADER_NAME]: organizationID,
+      [TEAM_HEADER_NAME]: teamID,
+    },
+  };
+}
+
 function buildLoginParams(
   scopes?: string[],
   credentialID?: string,
@@ -253,6 +286,8 @@ interface LoginRequest {
   /** The provider signs in on each account's own server. */
   needsServer: boolean;
   onStaleCredential?: () => void;
+  /** The flow's request options, with the organization it started in. */
+  request?: RequestInit;
 }
 
 /** The upgrade target comes from an in-memory list that can be stale — the
@@ -269,11 +304,13 @@ async function initiateLogin({
   server,
   needsServer,
   onStaleCredential,
+  request,
 }: LoginRequest) {
   try {
     return await getV1InitiateOauthFlow(
       provider,
       buildLoginParams(scopes, credentialID, server),
+      request,
     );
   } catch (error) {
     if (!credentialID || !isMissingUpgradeTarget(error)) throw error;
@@ -282,6 +319,7 @@ async function initiateLogin({
     return getV1InitiateOauthFlow(
       provider,
       buildLoginParams(scopes, undefined, server),
+      request,
     );
   }
 }

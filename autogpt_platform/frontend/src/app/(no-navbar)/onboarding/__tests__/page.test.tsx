@@ -540,7 +540,9 @@ describe("onboarding before payment", () => {
     });
     params = new URLSearchParams("step=preparing&subscription=success");
     render(<OnboardingPage />);
-    expect(screen.getByText("Confirming your subscription…")).toBeDefined();
+    expect(
+      await screen.findByText("Confirming your subscription…"),
+    ).toBeDefined();
     expect(completeStep).not.toHaveBeenCalled();
     expect(screen.queryByTestId("step-preparing")).toBeNull();
   });
@@ -823,7 +825,9 @@ it("holds a paid-checkout return until its webhook updates entitlement", async (
   atPaywall();
   params = new URLSearchParams("subscription=success&step=preparing");
   const view = render(<OnboardingPage />);
-  expect(screen.getByText("Confirming your subscription…")).toBeDefined();
+  expect(
+    await screen.findByText("Confirming your subscription…"),
+  ).toBeDefined();
   expect(screen.queryByTestId("step-subscription")).toBeNull();
   tier = "PRO";
   view.rerender(<OnboardingPage />);
