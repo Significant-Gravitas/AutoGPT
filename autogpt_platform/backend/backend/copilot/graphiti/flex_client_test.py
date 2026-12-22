@@ -43,7 +43,10 @@ async def test_structured_completion_sends_service_tier_in_extra_body():
     create_mock.assert_awaited_once()
     kwargs = create_mock.await_args.kwargs
     assert kwargs["extra_body"] == {"service_tier": "flex"}
-    assert "format" in kwargs["text"]
+    schema = kwargs["text"]["format"]
+    assert schema["name"] == "_DummyResponseModel"
+    assert schema["schema"]["properties"]["answer"]["type"] == "string"
+    assert schema["schema"]["required"] == ["answer"]
 
 
 @pytest.mark.asyncio
