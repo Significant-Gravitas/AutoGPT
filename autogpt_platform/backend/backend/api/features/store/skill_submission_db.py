@@ -20,6 +20,7 @@ from backend.copilot.tools.skills import (
     SkillFile,
     parse_skill_markdown,
     read_user_skill_package,
+    shared_refs,
 )
 from backend.data.db import transaction
 from backend.data.personal_scope import personal_org_ids
@@ -75,6 +76,12 @@ async def submit_skill_package(
     """
     slug = request.skill_name.strip().lower()
     await _require_profile(user_id)
+    if shared_refs(skill.extra):
+        raise PreconditionFailed(
+            "This skill lists shared files, which cannot be published yet. "
+            "Copy those files into the skill, or remove the 'shared' list, "
+            "and submit again."
+        )
     return await _create_pending_version(
         user_id,
         slug,
@@ -385,6 +392,12 @@ async def _read_library_package(
     )
     if package is None or skill is None:
         raise NotFoundError(f"Skill '{slug}' is not in your library")
+    if shared_refs(skill.extra):
+        raise PreconditionFailed(
+            "This skill lists shared files, which cannot be published yet. "
+            "Copy those files into the skill, or remove the 'shared' list, "
+            "and submit again."
+        )
     return skill, package.files
 
 

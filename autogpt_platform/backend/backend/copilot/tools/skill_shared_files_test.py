@@ -277,7 +277,15 @@ async def test_a_skill_cannot_carry_its_own_file_under_the_shared_name(
 
 
 @pytest.mark.parametrize(
-    "shared", ["style.md", [1], ["../up.md"], ["/abs.md"], ["a.md"] * 0 + [""]]
+    "shared",
+    [
+        "style.md",
+        [1],
+        ["../up.md"],
+        ["/abs.md"],
+        ["a.md"] * 0 + [""],
+        ["_shared/x.md"],
+    ],
 )
 @pytest.mark.asyncio
 async def test_a_malformed_shared_list_is_refused_when_the_skill_is_saved(
@@ -285,6 +293,75 @@ async def test_a_malformed_shared_list_is_refused_when_the_skill_is_saved(
 ):
     with pytest.raises(ValueError, match="shared"):
         await _skill("alpha", shared)
+
+
+@pytest.mark.asyncio
+async def test_a_shared_file_that_cannot_be_copied_fails_the_load(
+    world, fake_learning_store
+):
+    manager, patched = world
+    await skills.store_shared_file(USER, "style.md", b"v1")
+    await _skill("alpha", ["style.md"])
+    original = manager.read_file
+
+    async def missing_blob(path: str) -> bytes:
+        if path.endswith("/_shared/style.md"):
+            raise OSError("blob gone")
+        return await original(path)
+
+    manager.read_file = missing_blob
+    response = await _load("alpha")
+
+    assert isinstance(response, ErrorResponse)
+    assert response.error == "skill_shared_unavailable"
+    assert "style.md" in response.message
+    assert not os.path.exists(_on_disk(patched, "alpha", "_shared", "style.md"))
+
+
+@pytest.mark.asyncio
+async def test_delete_sees_shared_refs_when_root_metadata_is_missing(
+    world, fake_learning_store
+):
+    manager, _ = world
+    await skills.store_shared_file(USER, "style.md", b"v1")
+    await _skill("alpha", ["style.md"])
+    manager.metadata["/skills/alpha/SKILL.md"].pop("shared", None)
+
+    with pytest.raises(skills.SharedFileInUseError) as blocked:
+        await skills.delete_shared_file(USER, "style.md")
+    assert blocked.value.skills == ["alpha"]
+    assert "/skills/_shared/style.md" in manager.files
+
+
+@pytest.mark.asyncio
+async def test_the_shared_library_has_a_total_size_cap(world, monkeypatch):
+    monkeypatch.setattr(skills, "MAX_PACKAGE_BYTES", 8)
+    await skills.store_shared_file(USER, "a.md", b"12345")
+    with pytest.raises(skills.SkillPackageError) as over:
+        await skills.store_shared_file(USER, "b.md", b"12345")
+    assert over.value.over_limit
+    await skills.store_shared_file(USER, "a.md", b"12345678")
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_lands_over_the_count_cap_is_rolled_back(world, monkeypatch):
+    manager, _ = world
+    monkeypatch.setattr(skills, "MAX_SHARED_FILES", 1)
+    await skills.store_shared_file(USER, "a.md", b"1")
+    manager.files["/skills/_shared/b.md"] = b"2"
+    manager.metadata["/skills/_shared/b.md"] = {}
+
+    with pytest.raises(skills.SkillPackageError) as over:
+        await skills._rollback_shared_overflow(
+            manager,
+            None,
+            full="/skills/_shared/b.md",
+            previous=None,
+            previous_meta=None,
+        )
+    assert over.value.over_limit
+    assert "/skills/_shared/b.md" not in manager.files
+    assert "/skills/_shared/a.md" in manager.files
 
 
 def test_references_are_read_in_order_once_each():

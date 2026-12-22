@@ -341,12 +341,15 @@ async def put_copilot_shared_file(
         )
     except SkillPackageError as exc:
         raise HTTPException(status_code=413 if exc.over_limit else 400, detail=str(exc))
+    except (VirusDetectedError, VirusScanError) as exc:
+        logger.warning(f"[skills] virus scan rejected a shared file: {exc}")
+        raise HTTPException(
+            status_code=400, detail="Skill content rejected by virus scan"
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except SkillWriteLockError as exc:
         raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc))
-    except (VirusDetectedError, VirusScanError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
     return CopilotSharedFile(**stored.model_dump())
 
 

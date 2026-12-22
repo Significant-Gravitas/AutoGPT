@@ -597,7 +597,7 @@ def shared_refs_error(extra: Mapping[str, Any]) -> str | None:
     if len(set(raw)) > MAX_SHARED_FILES:
         return f"'shared' lists {len(set(raw))} files; the limit is {MAX_SHARED_FILES}"
     for ref in raw:
-        error = _package_path_error(ref)
+        error = _package_file_path_error(ref)
         if error:
             return f"'shared': {error}"
     return None
@@ -4127,6 +4127,13 @@ async def materialise_skill_package(
     """
     folder = skill_folder(expert_id)
     shared_files = await _resolve_shared_refs(manager, expert_id, shared)
+    shared_bytes = sum(f.size_bytes for f in shared_files)
+    if shared_bytes > MAX_PACKAGE_BYTES:
+        raise SkillPackageLoadError(
+            "skill_shared_too_large",
+            f"The shared files this skill uses are {shared_bytes} bytes; "
+            f"the limit is {MAX_PACKAGE_BYTES}. The skill was not loaded.",
+        )
     listed = True
     try:
         package_files = await _list_package_files(manager, folder, name)
@@ -4157,6 +4164,13 @@ async def materialise_skill_package(
     if listed and not complete:
         package_files = package_files[:MAX_PACKAGE_FILES]
         notes.append(f"Only the first {MAX_PACKAGE_FILES} package files are listed.")
+    package_bytes = sum(f.size_bytes for f in package_files) + shared_bytes
+    if package_bytes > MAX_PACKAGE_BYTES:
+        raise SkillPackageLoadError(
+            "skill_package_too_large",
+            f"This skill and the shared files it uses are {package_bytes} bytes; "
+            f"the limit is {MAX_PACKAGE_BYTES}. The skill was not loaded.",
+        )
 
     # Runs even for a skill with no files: a package deleted and re-stored
     # under the same slug leaves its old files in the working directory.
@@ -4716,9 +4730,10 @@ async def _sync_skill_package(
     longer lists is pruned.
 
     Returns ``(package_dir, warning)``, the directory being ``None`` when the
-    skill carries no files.  A skill's body is worth having without its
-    resources, so every failure here is a warning the model reads rather than
-    an error that withholds the skill.
+    skill carries no files.  A skill's body is worth having without its own
+    optional files, so a failure copying those is a warning. A shared file
+    the skill lists is required: a read or copy failure raises
+    :class:`SkillPackageLoadError` instead of loading without it.
 
     *complete* says whether *files* is the whole package: a truncated listing
     cannot tell a removed file from an unlisted one, so it prunes nothing.
@@ -4800,16 +4815,21 @@ async def _sync_skill_package(
             return None
         return _CopiedFile(relative, digest, executable, target)
 
-    copied = [
-        c
-        for c in await asyncio.gather(
-            *(
-                copy(info, relative, from_shared)
-                for info, relative, from_shared in entries
-            )
-        )
-        if c
+    results = await asyncio.gather(
+        *(copy(info, relative, from_shared) for info, relative, from_shared in entries)
+    )
+    shared_failed = [
+        relative
+        for (_, relative, from_shared), result in zip(entries, results)
+        if from_shared and result is None
     ]
+    if shared_failed:
+        raise SkillPackageLoadError(
+            "skill_shared_unavailable",
+            "This skill uses shared file(s) that could not be loaded: "
+            f"{', '.join(shared_failed)}. The skill was not loaded.",
+        )
+    copied = [c for c in results if c]
     written = {
         c.relative: {_MANIFEST_SHA: c.digest, _MANIFEST_EXEC: c.executable}
         for c in copied
@@ -5011,6 +5031,28 @@ async def _resolve_shared_refs(
     return [by_path[ref] for ref in wanted]
 
 
+async def _refs_for_skill_root(
+    manager: WorkspaceManager, row: Any, meta: Mapping[str, Any]
+) -> Sequence[str]:
+    """Cached ``shared`` metadata, or the SKILL.md frontmatter when it is missing.
+
+    A workspace rename can turn a package sibling into SKILL.md without
+    writing ``_META_SHARED``. Loading reads the file, so delete must too.
+    """
+    refs = meta.get(_META_SHARED)
+    if isinstance(refs, list):
+        return [ref for ref in refs if isinstance(ref, str)]
+    try:
+        raw = await manager.read_file(row.path)
+        parsed = parse_skill_markdown(raw.decode("utf-8"), fallback_name="")
+    except Exception:
+        logger.warning("[skills] failed to read shared refs from %s", row.path)
+        return ()
+    if parsed is None:
+        return ()
+    return shared_refs(parsed.extra)
+
+
 async def _shared_usage(
     manager: WorkspaceManager, expert_id: str | None
 ) -> dict[str, list[str]]:
@@ -5018,12 +5060,8 @@ async def _shared_usage(
     usage: dict[str, list[str]] = {}
     for row, slug in await _list_skill_roots(manager, skill_folder(expert_id)):
         meta = row.metadata if isinstance(row.metadata, dict) else {}
-        refs = meta.get(_META_SHARED)
-        if not isinstance(refs, list):
-            continue
-        for ref in refs:
-            if isinstance(ref, str):
-                usage.setdefault(ref, []).append(slug)
+        for ref in await _refs_for_skill_root(manager, row, meta):
+            usage.setdefault(ref, []).append(slug)
     return {ref: sorted(set(slugs)) for ref, slugs in usage.items()}
 
 
@@ -5098,13 +5136,26 @@ async def store_shared_file(
     try:
         folder = shared_folder(expert_id)
         existing = await _list_package_files(
-            manager, skill_folder(expert_id), SHARED_DIR, cap=MAX_SHARED_FILES
+            manager, skill_folder(expert_id), SHARED_DIR, cap=None
         )
         full = f"{folder}/{path}"
-        if len(existing) >= MAX_SHARED_FILES and all(f.path != full for f in existing):
+        replacing = next((f for f in existing if f.path == full), None)
+        if replacing is None and len(existing) >= MAX_SHARED_FILES:
             raise SkillPackageError(
                 f"the shared files are full ({MAX_SHARED_FILES} files); delete "
                 "one first",
+                over_limit=True,
+            )
+        previous = await manager.read_file(full) if replacing is not None else None
+        total = (
+            sum(f.size_bytes for f in existing)
+            - (replacing.size_bytes if replacing is not None else 0)
+            + len(content)
+        )
+        if total > MAX_PACKAGE_BYTES:
+            raise SkillPackageError(
+                f"the shared files would be {total} bytes; the limit is "
+                f"{MAX_PACKAGE_BYTES}",
                 over_limit=True,
             )
         row = await manager.write_file(
@@ -5115,6 +5166,17 @@ async def store_shared_file(
             overwrite=True,
             metadata={_META_EXECUTABLE: True} if is_executable else None,
         )
+        await _rollback_shared_overflow(
+            manager,
+            expert_id,
+            full=full,
+            previous=previous,
+            previous_meta=(
+                {_META_EXECUTABLE: True}
+                if replacing and replacing.is_executable
+                else None
+            ),
+        )
     finally:
         await _release_skill_write_lock(lock, user_id)
     return SharedFile(
@@ -5122,6 +5184,45 @@ async def store_shared_file(
         size_bytes=getattr(row, "size_bytes", None) or len(content),
         is_executable=is_executable,
         used_by=(await _shared_usage(manager, expert_id)).get(path, []),
+    )
+
+
+async def _rollback_shared_overflow(
+    manager: WorkspaceManager,
+    expert_id: str | None,
+    *,
+    full: str,
+    previous: bytes | None,
+    previous_meta: dict[str, Any] | None,
+) -> None:
+    """Undo a write that left the shared folder over its count or size cap.
+
+    The lock can expire during the virus scan inside ``write_file``, so a
+    second upload can pass the same pre-write count. Recounting after the
+    write and rolling this file back keeps the folder within the limits.
+    """
+    listed = await _list_package_files(
+        manager, skill_folder(expert_id), SHARED_DIR, cap=None
+    )
+    total = sum(f.size_bytes for f in listed)
+    if len(listed) <= MAX_SHARED_FILES and total <= MAX_PACKAGE_BYTES:
+        return
+    if previous is None:
+        info = await manager.get_file_info_by_path(full)
+        if info is not None:
+            await manager.delete_file(info.id)
+    else:
+        await manager.write_file(
+            content=previous,
+            filename=posixpath.basename(full),
+            path=full,
+            mime_type=None,
+            overwrite=True,
+            metadata=previous_meta,
+        )
+    raise SkillPackageError(
+        "the shared files are over their count or size limit; try again",
+        over_limit=True,
     )
 
 

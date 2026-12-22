@@ -973,6 +973,18 @@ def test_a_shared_file_over_the_limits_is_413(
     assert _put_shared("a.md").status_code == 413
 
 
+def test_a_shared_file_rejected_by_virus_scan_is_400(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.skills.routes.store_shared_file",
+        AsyncMock(side_effect=VirusDetectedError("eicar")),
+    )
+    response = _put_shared("a.md")
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Skill content rejected by virus scan"
+
+
 def test_a_shared_file_with_a_secret_is_400() -> None:
     with _patch_skills_path(_FakeWorkspaceManager()):
         response = _put_shared(
