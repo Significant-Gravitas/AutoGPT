@@ -294,7 +294,7 @@ class TestOpenDesktopFromUI:
                     organization_id="saved-org",
                 )
             allowance.assert_awaited_once_with(_USER, "saved-org", surface="chat")
-            attribution.assert_awaited_once_with("saved-org")
+            attribution.assert_awaited_once_with(_USER, "saved-org")
             assert charged.await_args.kwargs["org_id"] == "saved-org"
         finally:
             await (await get_redis_async()).delete(

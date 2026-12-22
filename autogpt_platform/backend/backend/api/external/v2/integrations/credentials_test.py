@@ -1,5 +1,7 @@
 """v2 credential creation checks a login's scope and refuses blank secrets."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import fastapi
@@ -36,6 +38,15 @@ def _auth(mocker: pytest_mock.MockFixture):
         "backend.api.external.v2.tenancy.enforce_entitlement",
         new_callable=AsyncMock,
     )
+
+    # The live checks a credential read or change takes, letting it through;
+    # `api/request_path/v2_credential_scope_test.py` runs them for real.
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs) -> AsyncIterator[bool]:
+        yield True
+
+    mocker.patch.object(credentials_mod, "live_resource_access_barrier", allowed)
+    mocker.patch.object(credentials_mod, "live_resource_permission_barrier", allowed)
     yield
     app.dependency_overrides.clear()
 

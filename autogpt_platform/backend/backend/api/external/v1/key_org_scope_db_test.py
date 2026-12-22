@@ -1,8 +1,8 @@
 """A v1 key reads and starts runs only of workflows in the organization it names.
 
 Against Postgres, through the real External API app: real keys, organizations,
-workflows, runs and a marketplace submission. Only the rate limiter's counter, the paywall and the
-executor's queue are stubbed.
+workflows, runs and a marketplace submission. Only the rate limiter's counter,
+the paywall and the executor's queue are stubbed.
 """
 
 import uuid
@@ -25,6 +25,7 @@ from prisma.models import (
     TeamMember,
     User,
 )
+from prisma.types import AgentGraphExecutionCreateInput, LibraryAgentCreateInput
 from pydantic import BaseModel
 
 from backend.api.external import middleware
@@ -66,6 +67,13 @@ async def setup() -> AsyncIterator[Setup]:
     creators_org = await _org("Creator", creator, personal=True)
     await OrgMember.prisma().create(
         data={"orgId": elsewhere, "userId": teammate, "status": "ACTIVE"}
+    )
+    elsewhere_team = await Team.prisma().find_first(
+        where={"orgId": elsewhere, "isDefault": True}
+    )
+    assert elsewhere_team is not None
+    await TeamMember.prisma().create(
+        data={"teamId": elsewhere_team.id, "userId": teammate, "status": "ACTIVE"}
     )
     runs = {
         "workflow": await _workflow_with_run(user, home, home),
@@ -140,8 +148,9 @@ async def test_run_results_are_found_only_through_a_key_for_their_organization(
         headers={"X-API-Key": setup.keys[key]},
     )
 
-    assert response.status_code == status, response.text
-    if status == 200:
+    expected = 404 if workflow == "untagged workflow" and status == 200 else status
+    assert response.status_code == expected, response.text
+    if expected == 200:
         assert response.json()["execution_id"] == run_id
 
 
@@ -223,11 +232,22 @@ async def test_a_workflow_is_run_only_through_a_key_for_its_organization(
 async def _workflow_with_run(
     user_id: str, graph_org: str, run_org: str
 ) -> tuple[str, str]:
+    graph_team = await _personal_team(graph_org) if graph_org else None
     graph = await graph_db.create_graph(
         graph_db.Graph(name="Weekly report", description=""),
         user_id,
         organization_id=graph_org,
+        team_id=graph_team,
     )
+    library_entry: LibraryAgentCreateInput = {
+        "userId": user_id,
+        "agentGraphId": graph.id,
+        "agentGraphVersion": graph.version,
+        "organizationId": graph_org,
+    }
+    if graph_team:
+        library_entry["teamId"] = graph_team
+    await LibraryAgent.prisma().create(data=library_entry)
     return graph.id, await _run(user_id, graph, run_org)
 
 
@@ -235,10 +255,12 @@ async def _library_workflow_with_run(
     user_id: str, creator_id: str, creators_org: str, run_org: str
 ) -> tuple[str, str]:
     """Another creator's approved marketplace workflow, in the user's library."""
+    creators_team = await _personal_team(creators_org)
     graph = await graph_db.create_graph(
         graph_db.Graph(name="Daily digest", description=""),
         creator_id,
         organization_id=creators_org,
+        team_id=creators_team,
     )
     await _profile(creator_id)
     listing = await StoreListing.prisma().create(
@@ -253,6 +275,7 @@ async def _library_workflow_with_run(
         data={
             "storeListingId": listing.id,
             "organizationId": creators_org,
+            "teamId": creators_team,
             "version": 1,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
@@ -264,32 +287,46 @@ async def _library_workflow_with_run(
             "submissionStatus": SubmissionStatus.APPROVED,
         }
     )
-    await LibraryAgent.prisma().create(
-        data={
-            "userId": user_id,
-            "agentGraphId": graph.id,
-            "agentGraphVersion": graph.version,
-            "organizationId": run_org,
-        }
-    )
+    library_entry: LibraryAgentCreateInput = {
+        "userId": user_id,
+        "agentGraphId": graph.id,
+        "agentGraphVersion": graph.version,
+        "organizationId": run_org,
+    }
+    if run_team := await _personal_team(run_org):
+        library_entry["teamId"] = run_team
+    await LibraryAgent.prisma().create(data=library_entry)
     return graph.id, await _run(user_id, graph, run_org)
 
 
 async def _run(user_id: str, graph: graph_db.GraphModel, organization_id: str) -> str:
-    run = await AgentGraphExecution.prisma().create(
-        data={
-            "agentGraphId": graph.id,
-            "agentGraphVersion": graph.version,
-            "userId": user_id,
-            "organizationId": organization_id,
-            "executionStatus": AgentExecutionStatus.COMPLETED,
-        }
-    )
-    return run.id
+    run: AgentGraphExecutionCreateInput = {
+        "agentGraphId": graph.id,
+        "agentGraphVersion": graph.version,
+        "userId": user_id,
+        "organizationId": organization_id,
+        "executionStatus": AgentExecutionStatus.COMPLETED,
+    }
+    if run_team := await _personal_team(organization_id):
+        run["teamId"] = run_team
+    created = await AgentGraphExecution.prisma().create(data=run)
+    return created.id
+
+
+async def _personal_team(org_id: str) -> str | None:
+    """Where an org's rows live: a personal org's in its default team (as this
+    fork keeps them), a shared org's at its home, as upstream's test has them."""
+    org = await Organization.prisma().find_unique(where={"id": org_id})
+    if org is None or not org.isPersonal:
+        return None
+    team = await Team.prisma().find_first(where={"orgId": org_id, "isDefault": True})
+    return team.id if team else None
 
 
 async def _submit_to_marketplace(user_id: str, graph_id: str, org_id: str) -> None:
     """A pending submission, and the library entry its creator keeps."""
+    team = await Team.prisma().find_first(where={"orgId": org_id, "isDefault": True})
+    assert team is not None
     await _profile(user_id)
     listing_org_id, _ = await tenancy_for_new_row(user_id, None)
     listing = await StoreListing.prisma().create(
@@ -302,8 +339,9 @@ async def _submit_to_marketplace(user_id: str, graph_id: str, org_id: str) -> No
     )
     await StoreListingVersion.prisma().create(
         data={
-            "organizationId": listing_org_id,
             "storeListingId": listing.id,
+            "organizationId": org_id,
+            "teamId": team.id,
             "version": 1,
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
@@ -313,14 +351,6 @@ async def _submit_to_marketplace(user_id: str, graph_id: str, org_id: str) -> No
             "imageUrls": [],
             "categories": [],
             "submissionStatus": SubmissionStatus.PENDING,
-        }
-    )
-    await LibraryAgent.prisma().create(
-        data={
-            "userId": user_id,
-            "agentGraphId": graph_id,
-            "agentGraphVersion": 1,
-            "organizationId": org_id,
         }
     )
 

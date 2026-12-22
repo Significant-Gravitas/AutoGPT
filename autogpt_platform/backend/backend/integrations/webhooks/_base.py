@@ -27,6 +27,14 @@ class BaseWebhooksManager(ABC, Generic[WT]):
 
     WebhookType: WT
 
+    # Whether finding or making a webhook can change one already live with its
+    # provider, as Telegram updates a bot's one webhook in place. A triggered
+    # preset sets up such a webhook inside its write's check, so a write the
+    # check refuses changes nothing with the provider
+    # (`backend.api.features.library.triggers`); any other registers first,
+    # holding none of the scope's locks while the provider answers.
+    CHANGES_LIVE_WEBHOOK_IN_PLACE: ClassVar[bool] = False
+
     async def get_suitable_auto_webhook(
         self,
         user_id: str,
@@ -280,19 +288,30 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         else:
             provider_webhook_id, config = "", {}
 
-        return await integrations.create_webhook(
-            integrations.Webhook(
-                id=id,
-                user_id=user_id,
-                provider=provider_name,
-                credentials_id=credentials.id if credentials else "",
-                webhook_type=webhook_type,
-                resource=resource,
-                events=events,
-                provider_webhook_id=provider_webhook_id,
-                config=config,
-                secret=secret,
-                organization_id=organization_id,
-                team_id=team_id,
-            )
+        webhook = integrations.Webhook(
+            id=id,
+            user_id=user_id,
+            provider=provider_name,
+            credentials_id=credentials.id if credentials else "",
+            webhook_type=webhook_type,
+            resource=resource,
+            events=events,
+            provider_webhook_id=provider_webhook_id,
+            config=config,
+            secret=secret,
+            organization_id=organization_id,
+            team_id=team_id,
         )
+        try:
+            return await integrations.create_webhook(webhook)
+        except Exception:
+            if register and credentials:
+                try:
+                    await self._deregister_webhook(webhook, credentials)
+                except Exception:
+                    logger.error(
+                        "Failed to compensate provider webhook registration for %s",
+                        id,
+                        exc_info=True,
+                    )
+            raise

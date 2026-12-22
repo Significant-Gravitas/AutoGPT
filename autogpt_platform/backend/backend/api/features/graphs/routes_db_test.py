@@ -111,24 +111,29 @@ async def test_saving_a_graph_id_that_belongs_to_somebody_else_saves_a_copy(
 ) -> None:
     """A graph ID belongs to its creator; anyone else's save is their own copy."""
     creator, editor = await _new_user(), await _new_user()
+    org_id, team_id = await get_user_default_team(editor)
+    assert org_id
     created = await graph_db.create_graph(
         graph_db.Graph(name="Workflow", description=""), creator
     )
+    # The editor's version sits in their own workspace, where their library
+    # entry for it is.
     await AgentGraph.prisma().create(
         data={
-            "organizationId": "org-test",
             "id": created.id,
             "version": 2,
             "name": "Workflow",
             "description": "",
             "isActive": True,
             "userId": editor,
+            "organizationId": org_id,
+            "teamId": team_id,
         }
     )
     [in_library] = await graph_db.get_graph_all_versions(created.id, editor)
-    await library_db.create_library_agent(in_library, editor)
-    org_id, team_id = await get_user_default_team(editor)
-    assert org_id
+    await library_db.create_library_agent(
+        in_library, editor, organization_id=org_id, team_id=team_id
+    )
     ctx = _request_context(editor, org_id=org_id, team_id=team_id)
 
     saved = await update_graph(
@@ -136,6 +141,7 @@ async def test_saving_a_graph_id_that_belongs_to_somebody_else_saves_a_copy(
         graph_db.Graph(id=created.id, name="Workflow, edited", description=""),
         editor,
         ctx,
+        target_team_id=team_id,
     )
 
     copy = saved.graph

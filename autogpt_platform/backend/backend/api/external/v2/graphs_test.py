@@ -17,7 +17,6 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.code_executor import ExecuteCodeBlock
 from backend.blocks.generic_webhook.triggers import GenericWebhookTriggerBlock
 from backend.data import graph as graph_db
-from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.integrations.webhooks.graph_lifecycle_hooks import GraphActivationError
 from backend.util.exceptions import NotAuthorizedError
@@ -55,6 +54,11 @@ _REQUEST = GraphCreateRequest(name="Agent", nodes=[], links=[])
 @pytest.fixture
 def graph_in_org_1(mocker: pytest_mock.MockFixture) -> AsyncMock:
     """The credential acts in org-1, where every version of the graph is."""
+    mocker.patch(
+        "backend.api.external.v2.graphs.writable_organization_ids",
+        new_callable=AsyncMock,
+        return_value=frozenset({"org-1"}),
+    )
     return mocker.patch(
         "backend.data.graph.get_graph_version_owners",
         new_callable=AsyncMock,
@@ -123,10 +127,10 @@ async def test_activating_moves_webhook_presets_only_for_a_credential_that_may_r
     )
 
     # Only the credential's organization's entry and presets follow it.
-    assert move_entry.await_args.kwargs["organization_id"] == "org-1"
+    assert move_entry.await_args.kwargs["organization_ids"] == {"org-1"}
     assert migrate.await_count == (1 if moves else 0)
     if moves:
-        assert migrate.await_args.kwargs["organization_id"] == "org-1"
+        assert migrate.await_args.kwargs["organization_ids"] == {"org-1"}
 
 
 @pytest.mark.parametrize(
@@ -318,10 +322,15 @@ async def test_a_version_change_returns_the_library_agent_a_fresh_read_does(
     user_id = str(uuid4())
     await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
     parent = await _parent_of_a_sub_graph(user_id)
-    await library_db.create_library_agent(parent, user_id)
+    [entry, *_] = await library_db.create_library_agent(parent, user_id)
 
+    # As the product callers do: an entry is matched by its exact scope.
     changed = await library_db.update_agent_version_in_library(
-        user_id, parent.id, parent.version
+        user_id,
+        parent.id,
+        parent.version,
+        organization_id=entry.organization_id,
+        team_id=entry.team_id,
     )
     fresh = await library_db.get_library_agent_by_graph_id(user_id, parent.id)
 
@@ -408,7 +417,10 @@ async def _preset_version_once_v2_is_active(
     monkeypatch.setattr(_base.app_config, "platform_base_url", "https://example.com")
     user_id = str(uuid4())
     await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
-    auth = auth.model_copy(update={"user_id": user_id})
+    personal = await _personal_auth(user_id)
+    auth = auth.model_copy(
+        update={"user_id": user_id, "organization_id": personal.organization_id}
+    )
     triggered = GraphCreateRequest(
         name="Triggered",
         nodes=[GraphNode(id="trigger", block_id=GenericWebhookTriggerBlock().id)],
@@ -417,7 +429,7 @@ async def _preset_version_once_v2_is_active(
     v1 = await create_graph(triggered, auth=auth)
     webhook = await prisma.models.IntegrationWebhook.prisma().create(
         data={
-            "organizationId": "org-test",
+            "organizationId": auth.organization_id,
             "userId": user_id,
             "provider": "generic_webhook",
             "credentialsId": "",
@@ -485,18 +497,21 @@ async def test_a_library_agent_saved_past_its_listed_version_lists_as_published(
     """As its single read reports it: a later save is still the listed agent."""
     auth = await _new_user_auth()
     v1 = await create_graph(_REQUEST, auth=auth)
+    # A listing and its versions carry the graph's stored scope.
+    stored = await prisma.models.AgentGraph.prisma().find_unique_or_raise(
+        where={"graphVersionId": {"id": v1.id, "version": 1}}
+    )
     listing = await prisma.models.StoreListing.prisma().create(
         data={
             "slug": f"listed-{v1.id}",
             "agentGraphId": v1.id,
             "owningUserId": auth.user_id,
-            "owningOrgId": (await tenancy_for_new_row(auth.user_id, None))[0],
+            "owningOrgId": stored.organizationId,
             "hasApprovedVersion": True,
         }
     )
     await prisma.models.StoreListingVersion.prisma().create(
         data={
-            "organizationId": "org-test",
             "agentGraphId": v1.id,
             "agentGraphVersion": 1,
             "name": "Agent",
@@ -507,6 +522,8 @@ async def test_a_library_agent_saved_past_its_listed_version_lists_as_published(
             "isAvailable": True,
             "imageUrls": [],
             "categories": [],
+            "organizationId": stored.organizationId,
+            "teamId": stored.teamId,
         }
     )
     await update_graph(v1.id, _REQUEST, auth=auth)
@@ -525,7 +542,7 @@ async def test_activating_a_draft_deactivates_the_version_that_was_active(
     """Left active, the old version's webhook triggers keep firing."""
     user_id = str(uuid4())
     await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
-    auth = _AUTH.model_copy(update={"user_id": user_id})
+    auth = await _personal_auth(user_id)
     v1 = await create_graph(_REQUEST, auth=auth)
     deactivate = mocker.patch(
         "backend.api.external.v2.graphs.on_graph_deactivate", new_callable=AsyncMock
@@ -539,7 +556,22 @@ async def test_activating_a_draft_deactivates_the_version_that_was_active(
 async def _new_user_auth() -> TenantContext:
     user_id = str(uuid4())
     await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
-    return _AUTH.model_copy(update={"user_id": user_id})
+    return await _personal_auth(user_id)
+
+
+async def _personal_auth(user_id: str) -> TenantContext:
+    """A key in the user's own personal organization, acting in its default
+    team as `resolve_tenant` resolves it. A made-up organization has no
+    members, and only an active member may own its graphs."""
+    organization_id, team_id = await get_user_default_team(user_id)
+    assert organization_id is not None
+    return _AUTH.model_copy(
+        update={
+            "user_id": user_id,
+            "organization_id": organization_id,
+            "team_id": team_id,
+        }
+    )
 
 
 async def _active_v1_and_a_newer_draft(auth: TenantContext) -> str:
@@ -555,6 +587,8 @@ async def _active_v1_and_a_newer_draft(auth: TenantContext) -> str:
 
 
 async def _parent_of_a_sub_graph(user_id: str) -> graph_db.GraphModel:
+    """Both saved in the user's personal default team, as the app saves them."""
+    organization_id, team_id = await get_user_default_team(user_id)
     sub = await graph_db.create_graph(
         graph_db.Graph(
             name="Sub",
@@ -562,6 +596,8 @@ async def _parent_of_a_sub_graph(user_id: str) -> graph_db.GraphModel:
             nodes=[graph_db.Node(block_id=ExecuteCodeBlock().id)],
         ),
         user_id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
     return await graph_db.create_graph(
         graph_db.Graph(
@@ -582,6 +618,8 @@ async def _parent_of_a_sub_graph(user_id: str) -> graph_db.GraphModel:
             ],
         ),
         user_id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
 
@@ -606,11 +644,9 @@ async def test_another_organizations_key_cannot_version_a_personal_graph(
     version."""
     user_id = str(uuid4())
     await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
-    personal_org, _ = await get_user_default_team(user_id)
-    assert personal_org
-    v1 = await _untagged_version(user_id, str(uuid4()), version=1)
+    v1 = await _saved_version(user_id, str(uuid4()), version=1)
     await library_db.create_library_agent(v1, user_id=user_id)
-    await _untagged_version(user_id, v1.id, version=2, is_active=False)
+    await _saved_version(user_id, v1.id, version=2, is_active=False)
     activate_v2 = GraphSetActiveVersionRequest(active_graph_version=2)
     elsewhere = _AUTH.model_copy(
         update={"user_id": user_id, "organization_id": str(uuid4())}
@@ -627,10 +663,7 @@ async def test_another_organizations_key_cannot_version_a_personal_graph(
     assert sorted(v.version for v in versions) == [1, 2]
     assert await _library_version(user_id, v1.id) == 1
 
-    personal = _AUTH.model_copy(
-        update={"user_id": user_id, "organization_id": personal_org}
-    )
-    await set_active_version(v1.id, activate_v2, auth=personal)
+    await set_active_version(v1.id, activate_v2, auth=await _personal_auth(user_id))
 
     assert await _library_version(user_id, v1.id) == 2
 
@@ -639,31 +672,25 @@ async def test_another_organizations_key_cannot_version_a_personal_graph(
 async def test_a_library_agent_is_not_pointed_at_another_organizations_version(
     server: SpinTestServer,
 ) -> None:
-    """The web app saves a version in whichever organization is selected, so a
-    graph can span two. A library agent pointed at the other one's version
-    would run it, billed to the first."""
+    """A library agent pointed at another organization's version would run
+    it, billed to the first. No such version can be saved: a graph's versions
+    all live in one organization and team."""
     user_id = str(uuid4())
     await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
-    personal_org, _ = await get_user_default_team(user_id)
-    assert personal_org
-    v1 = await _untagged_version(user_id, str(uuid4()), version=1)
-    [entry] = await library_db.create_library_agent(v1, user_id=user_id)
-    await _untagged_version(
-        user_id, v1.id, version=2, is_active=False, organization_id=str(uuid4())
-    )
-    await _untagged_version(user_id, v1.id, version=3, is_active=False)
-    personal = _AUTH.model_copy(
-        update={"user_id": user_id, "organization_id": personal_org}
-    )
+    v1 = await _saved_version(user_id, str(uuid4()), version=1)
+    [entry, *_] = await library_db.create_library_agent(v1, user_id=user_id)
 
     with pytest.raises(NotAuthorizedError):
-        await patch_library_agent(
-            LibraryAgentUpdateRequest(graph_version=2), entry.id, auth=personal
+        await _saved_version(
+            user_id, v1.id, version=2, is_active=False, organization_id=str(uuid4())
         )
-    assert await _library_version(user_id, v1.id) == 1
+    await _saved_version(user_id, v1.id, version=2, is_active=False)
+    await _saved_version(user_id, v1.id, version=3, is_active=False)
 
     await patch_library_agent(
-        LibraryAgentUpdateRequest(graph_version=3), entry.id, auth=personal
+        LibraryAgentUpdateRequest(graph_version=3),
+        entry.id,
+        auth=await _personal_auth(user_id),
     )
     assert await _library_version(user_id, v1.id) == 3
 
@@ -676,23 +703,23 @@ async def test_saving_a_graph_id_that_belongs_to_somebody_else_is_refused(
     creator, editor = str(uuid4()), str(uuid4())
     for user_id in (creator, editor):
         await get_or_create_user({"sub": user_id, "email": f"{user_id}@example.com"})
-    created = await _untagged_version(creator, str(uuid4()), version=1)
+    created = await _saved_version(creator, str(uuid4()), version=1)
+    auth = await _personal_auth(editor)
+    # A version only the database could hold, in the editor's own scope.
     await prisma.models.AgentGraph.prisma().create(
         data={
-            "organizationId": (await tenancy_for_new_row(editor, None))[0],
             "id": created.id,
             "version": 2,
             "name": "Agent",
             "description": "",
             "isActive": True,
             "userId": editor,
+            "organizationId": auth.organization_id,
+            "teamId": auth.team_id,
         }
     )
     [in_library] = await graph_db.get_graph_all_versions(created.id, editor)
     await library_db.create_library_agent(in_library, user_id=editor)
-    personal_org, _ = await get_user_default_team(editor)
-    assert personal_org
-    auth = _AUTH.model_copy(update={"user_id": editor, "organization_id": personal_org})
 
     with pytest.raises(NotAuthorizedError):
         await update_graph(created.id, _REQUEST, auth=auth)
@@ -706,7 +733,7 @@ async def test_saving_a_graph_id_that_belongs_to_somebody_else_is_refused(
     assert [(row.version, row.userId) for row in rows] == [(1, creator), (2, editor)]
 
 
-async def _untagged_version(
+async def _saved_version(
     user_id: str,
     graph_id: str,
     *,
@@ -714,24 +741,18 @@ async def _untagged_version(
     is_active: bool = True,
     organization_id: str | None = None,
 ) -> graph_db.GraphModel:
-    """A version saved with no organization, as the app's chat saves them, or
-    in *organization_id*."""
+    """A version saved in the user's personal default team, as the app saves
+    them, or at the org-home of *organization_id*."""
     internal = _REQUEST.model_copy(update={"is_active": is_active}).to_internal(
         id=graph_id, version=version
     )
     graph = graph_db.make_graph_model(internal, user_id)
     graph.reassign_ids(user_id=user_id, reassign_graph_id=False)
+    team_id = None
+    if organization_id is None:
+        organization_id, team_id = await get_user_default_team(user_id)
     return await graph_db.create_graph(
-        graph, user_id=user_id, organization_id=organization_id
-    )
-
-
-async def _personal_auth(user_id: str) -> TenantContext:
-    """A key in the user's personal org, where a graph saved without one goes."""
-    organization_id, _ = await get_user_default_team(user_id)
-    assert organization_id
-    return _AUTH.model_copy(
-        update={"user_id": user_id, "organization_id": organization_id}
+        graph, user_id=user_id, organization_id=organization_id, team_id=team_id
     )
 
 
@@ -765,7 +786,7 @@ async def test_a_graph_someone_else_owns_is_read_as_its_shared_copy(
         owner,
     ).model_copy(update={"organization_id": "org-1"})
     mocker.patch(
-        "backend.api.external.v2.graphs._get_graph_version",
+        "backend.api.external.v2.graphs._graph_version_in_tenant",
         new_callable=AsyncMock,
         return_value=graph,
     )

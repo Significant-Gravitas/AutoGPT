@@ -1,4 +1,5 @@
 import inspect
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -10,6 +11,7 @@ from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 
 from backend.data.model import TransactionHistory
+from backend.data.spend_view import SpendView
 
 from .credits import (
     _get_stripe_price_amount,
@@ -44,6 +46,11 @@ _AUTH = TenantContext(
 )
 
 
+BILLING_VIEW = SpendView(
+    user_id="user-1", organization_id="org-1", kind="billing", every_charge=True
+)
+
+
 @pytest.fixture
 def credit_model(mocker: pytest_mock.MockFixture) -> Mock:
     model = Mock(
@@ -60,6 +67,13 @@ def credit_model(mocker: pytest_mock.MockFixture) -> Mock:
         new_callable=AsyncMock,
         return_value=model,
     )
+
+    @asynccontextmanager
+    async def billing_view(user_id: str, organization_id: str, **_kwargs):
+        assert (user_id, organization_id) == ("user-1", "org-1")
+        yield BILLING_VIEW
+
+    mocker.patch("backend.api.live_auth.live_spend_view", billing_view)
     return model
 
 
@@ -80,6 +94,27 @@ async def test_transactions_page_by_the_historys_own_cursor(credit_model: Mock):
     assert kwargs["cursor"] == "history-cursor-2"
     assert kwargs["viewer_organization_id"] == "org-1"
     assert "transaction_time_ceiling" not in kwargs
+    # The key's holder reads the charges their role shows them, as in the app.
+    assert kwargs["spend_view"] == BILLING_VIEW
+
+
+async def test_a_caller_no_longer_in_the_org_reads_no_transactions(
+    credit_model: Mock, mocker: pytest_mock.MockFixture
+):
+    @asynccontextmanager
+    async def no_view(*_args, **_kwargs):
+        yield None
+
+    mocker.patch("backend.api.live_auth.live_spend_view", no_view)
+
+    with pytest.raises(HTTPException) as refused:
+        await get_transactions(
+            transaction_type=None, page=PageRequest(limit=10), auth=_AUTH
+        )
+
+    assert refused.value.status_code == 403
+    assert refused.value.detail == "Organization access is inactive"
+    credit_model.get_transaction_history.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

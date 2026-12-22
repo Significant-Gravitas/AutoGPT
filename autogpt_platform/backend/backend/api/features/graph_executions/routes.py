@@ -1,13 +1,8 @@
 import asyncio
-from datetime import datetime
-from typing import Annotated, Optional
+from datetime import datetime, timezone
+from typing import Annotated
 
-from autogpt_libs.auth import (
-    get_request_context,
-    get_user_id,
-    requires_resource_permission,
-    requires_user,
-)
+from autogpt_libs.auth import get_request_context, get_user_id, requires_user
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import APIRouter, Body, HTTPException, Path, Query, Response, Security
@@ -19,6 +14,9 @@ from backend.api.features.graph_executions.model import (
     ExecutionShareResponse,
 )
 from backend.api.features.workspace.routes import create_file_download_response
+from backend.api.live_auth import (
+    requires_live_resource_permission as requires_resource_permission,
+)
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.execution_cost_summary import (
@@ -30,8 +28,11 @@ from backend.data.onboarding import (
     complete_onboarding_step,
     get_user_onboarding,
 )
-from backend.data.sharing.tokens import SHARE_TOKEN_PATTERN
-from backend.data.workspace import get_workspace_file_by_id
+from backend.data.sharing.tokens import SHARE_TOKEN_PATTERN, generate_share_token
+from backend.data.tenancy import (
+    live_org_context_barrier,
+    live_resource_permission_barrier,
+)
 from backend.executor import utils as execution_utils
 from backend.util.exceptions import NotFoundError
 from backend.util.models import MAX_PAGE
@@ -45,27 +46,15 @@ router = APIRouter()
 # role, since it only takes exposure away.
 RunViewContext = Annotated[
     RequestContext,
-    Security(
-        requires_resource_permission(
-            OrgAction.VIEW_RESOURCES, TeamAction.VIEW_EXECUTIONS
-        )
-    ),
+    requires_resource_permission(OrgAction.VIEW_RESOURCES, TeamAction.VIEW_EXECUTIONS),
 ]
 RunChangeContext = Annotated[
     RequestContext,
-    Security(
-        requires_resource_permission(
-            OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
-        )
-    ),
+    requires_resource_permission(OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS),
 ]
 RunShareContext = Annotated[
     RequestContext,
-    Security(
-        requires_resource_permission(
-            OrgAction.SHARE_RESOURCES, TeamAction.VIEW_EXECUTIONS
-        )
-    ),
+    requires_resource_permission(OrgAction.SHARE_RESOURCES, TeamAction.VIEW_EXECUTIONS),
 ]
 
 
@@ -76,12 +65,22 @@ RunShareContext = Annotated[
     dependencies=[Security(requires_user)],
 )
 async def stop_graph_run(
-    graph_id: str, graph_exec_id: str, user_id: Annotated[str, Security(get_user_id)]
+    graph_id: str,
+    graph_exec_id: str,
+    user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[
+        RequestContext,
+        requires_resource_permission(
+            OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        ),
+    ],
 ) -> execution_db.GraphExecutionMeta | None:
     res = await _stop_graph_run(
         user_id=user_id,
         graph_id=graph_id,
         graph_exec_id=graph_exec_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
     if not res:
         return None
@@ -90,25 +89,56 @@ async def stop_graph_run(
 
 async def _stop_graph_run(
     user_id: str,
-    graph_id: Optional[str] = None,
-    graph_exec_id: Optional[str] = None,
+    graph_id: str,
+    graph_exec_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> list[execution_db.GraphExecutionMeta]:
-    graph_execs = await execution_db.get_graph_executions(
+    candidate = await execution_db.get_graph_execution(
         user_id=user_id,
-        graph_id=graph_id,
-        graph_exec_id=graph_exec_id,
-        statuses=[
-            execution_db.ExecutionStatus.INCOMPLETE,
-            execution_db.ExecutionStatus.QUEUED,
-            execution_db.ExecutionStatus.RUNNING,
-        ],
+        execution_id=graph_exec_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id_restriction,
     )
-    stopped_execs = [
-        execution_utils.stop_graph_execution(graph_exec_id=exec.id, user_id=user_id)
-        for exec in graph_execs
-    ]
-    await asyncio.gather(*stopped_execs)
-    return graph_execs
+    active_statuses = {
+        execution_db.ExecutionStatus.INCOMPLETE,
+        execution_db.ExecutionStatus.QUEUED,
+        execution_db.ExecutionStatus.RUNNING,
+    }
+    if (
+        candidate is None
+        or candidate.user_id != user_id
+        or candidate.graph_id != graph_id
+        or candidate.status not in active_statuses
+    ):
+        return []
+
+    async with live_resource_permission_barrier(
+        user_id,
+        organization_id,
+        candidate.team_id,
+        OrgAction.EXECUTE_RESOURCES,
+        TeamAction.EXECUTE_AGENTS,
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Resource scope is inactive")
+        execution = await execution_db.get_graph_execution_exact_scope(
+            user_id,
+            graph_exec_id,
+            organization_id,
+            candidate.team_id,
+        )
+        if (
+            execution is None
+            or execution.user_id != user_id
+            or execution.graph_id != graph_id
+            or execution.status not in active_statuses
+        ):
+            return []
+        await execution_utils.stop_graph_execution(
+            graph_exec_id=execution.id, user_id=user_id
+        )
+        return [execution]
 
 
 @router.get(
@@ -126,6 +156,7 @@ async def list_graphs_executions(
         page=1,
         page_size=250,
         organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
 
     return paginated_result.executions
@@ -139,6 +170,10 @@ async def list_graphs_executions(
 )
 async def get_executions_cost_summary(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[
+        RequestContext,
+        requires_resource_permission(OrgAction.VIEW_RESOURCES, TeamAction.VIEW_AGENTS),
+    ],
     since: datetime | None = Query(
         None,
         description="Window start (UTC). Defaults to start of current calendar month.",
@@ -165,6 +200,8 @@ async def get_executions_cost_summary(
         since=since,
         until=until,
         top_runs_limit=top_runs_limit,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
 
 
@@ -190,6 +227,7 @@ async def list_graph_executions(
             page=page,
             page_size=page_size,
             organization_id=ctx.org_id,
+            team_id_restriction=ctx.team_id,
         ),
         get_user_onboarding(user_id),
     )
@@ -223,6 +261,7 @@ async def get_graph_execution(
         execution_id=graph_exec_id,
         include_node_executions=True,
         organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
     if not result or result.graph_id != graph_id:
         raise HTTPException(
@@ -234,6 +273,7 @@ async def get_graph_execution(
         version=result.graph_version,
         user_id=user_id,
         organization_id=ctx.org_id,
+        team_id=ctx.team_id,
     ):
         raise HTTPException(
             status_code=HTTP_404_NOT_FOUND, detail=f"Graph #{graph_id} not found"
@@ -262,7 +302,41 @@ async def delete_graph_execution(
     user_id: Annotated[str, Security(get_user_id)],
     ctx: RunChangeContext,
 ) -> None:
-    await sharing.delete_execution(user_id, graph_exec_id)
+    candidate = await execution_db.get_graph_execution(
+        user_id=user_id,
+        execution_id=graph_exec_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
+    )
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    async with live_resource_permission_barrier(
+        user_id,
+        ctx.org_id,
+        candidate.team_id,
+        OrgAction.CREATE_RESOURCES,
+        TeamAction.DELETE_AGENTS,
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Resource scope is inactive")
+        execution = await execution_db.get_graph_execution_exact_scope(
+            user_id,
+            graph_exec_id,
+            ctx.org_id,
+            candidate.team_id,
+        )
+        if execution is None:
+            raise HTTPException(status_code=404, detail="Execution not found")
+        await execution_db.delete_graph_execution(
+            graph_exec_id=graph_exec_id,
+            user_id=user_id,
+            organization_id=ctx.org_id,
+            team_id_restriction=candidate.team_id,
+            exact_scope=True,
+        )
+        # The public file download checks only the allowlist, which would
+        # otherwise outlive the run (the same revocation as the v2 API's).
+        await execution_db.delete_shared_execution_files(execution_id=graph_exec_id)
 
 
 @router.post(
@@ -277,10 +351,46 @@ async def enable_execution_sharing(
     _body: ExecutionShareRequest = Body(default=ExecutionShareRequest()),
 ) -> ExecutionShareResponse:
     """Enable sharing for a graph execution."""
-    try:
-        share_token = await sharing.share_execution(user_id, graph_exec_id)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    candidate = await execution_db.get_graph_execution(
+        user_id=user_id,
+        execution_id=graph_exec_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
+    )
+    if not candidate or candidate.graph_id != graph_id:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    async with live_resource_permission_barrier(
+        user_id,
+        ctx.org_id,
+        candidate.team_id,
+        OrgAction.CREATE_RESOURCES,
+        TeamAction.CREATE_AGENTS,
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Resource scope is inactive")
+        execution = await execution_db.get_graph_execution_exact_scope(
+            user_id,
+            graph_exec_id,
+            ctx.org_id,
+            candidate.team_id,
+        )
+        if not execution or execution.graph_id != graph_id:
+            raise HTTPException(status_code=404, detail="Execution not found")
+
+        share_token = generate_share_token()
+        try:
+            await execution_db.replace_execution_share(
+                execution_id=graph_exec_id,
+                user_id=user_id,
+                organization_id=ctx.org_id,
+                team_id=candidate.team_id,
+                is_shared=True,
+                share_token=share_token,
+                shared_at=datetime.now(timezone.utc),
+                outputs=execution.outputs,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
 
     return ExecutionShareResponse(
         share_url=sharing.share_url(share_token), share_token=share_token
@@ -298,11 +408,43 @@ async def disable_execution_sharing(
     user_id: Annotated[str, Security(get_user_id)],
     ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> None:
-    """Disable sharing for a graph execution."""
-    try:
-        await sharing.unshare_execution(user_id, graph_exec_id)
-    except NotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    """Disable sharing for a graph execution.
+
+    Open to the run's owner whatever their role, as upstream: it only takes
+    exposure away. They must still be a member of the run's org."""
+    candidate = await execution_db.get_graph_execution(
+        user_id=user_id,
+        execution_id=graph_exec_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
+    )
+    if not candidate or candidate.graph_id != graph_id:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    async with live_org_context_barrier(user_id, ctx.org_id) as member:
+        if member is None:
+            raise HTTPException(status_code=403, detail="Resource scope is inactive")
+        execution = await execution_db.get_graph_execution_exact_scope(
+            user_id,
+            graph_exec_id,
+            ctx.org_id,
+            candidate.team_id,
+        )
+        if not execution or execution.graph_id != graph_id:
+            raise HTTPException(status_code=404, detail="Execution not found")
+
+        try:
+            await execution_db.replace_execution_share(
+                execution_id=graph_exec_id,
+                user_id=user_id,
+                organization_id=ctx.org_id,
+                team_id=candidate.team_id,
+                is_shared=False,
+                share_token=None,
+                shared_at=None,
+                outputs=execution.outputs,
+            )
+        except NotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.get("/public/shared/{share_token}")
@@ -341,17 +483,7 @@ async def download_shared_file(
     Validates that the file was explicitly exposed when sharing was enabled.
     Returns a uniform 404 for all failure modes to prevent enumeration attacks.
     """
-    # Single-query validation against the allowlist
-    execution_id = await execution_db.get_shared_execution_file(
-        share_token=share_token, file_id=file_id
-    )
-    if not execution_id:
-        raise HTTPException(status_code=404, detail="Not found")
-
-    # Look up the actual file (no workspace scoping needed — the allowlist
-    # already validated that this file belongs to the shared execution)
-    file = await get_workspace_file_by_id(file_id)
-    if not file:
-        raise HTTPException(status_code=404, detail="Not found")
-
-    return await create_file_download_response(file)
+    async with execution_db.shared_execution_file_access(share_token, file_id) as file:
+        if file is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        return await create_file_download_response(file)

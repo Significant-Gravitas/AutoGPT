@@ -158,6 +158,25 @@ def get_notification_manager_client() -> "NotificationManagerClient":
     return get_service_client(NotificationManagerClient)
 
 
+# How long a request waits on the notification service when it can go on
+# without it, rather than the RPC default meant for background work.
+QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS = 10
+
+
+@thread_cached
+def get_quick_notification_manager_client() -> "NotificationManagerClient":
+    """A thread-cached NotificationManagerClient whose calls give up after
+    ``QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS``, for a request that waits on
+    one and has a fallback when it fails."""
+    from backend.notifications.notifications import NotificationManagerClient
+    from backend.util.service import get_service_client
+
+    return get_service_client(
+        NotificationManagerClient,
+        call_timeout=QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS,
+    )
+
+
 @thread_cached
 def get_platform_linking_manager_client() -> "PlatformLinkingManagerClient":
     """Get a thread-cached PlatformLinkingManagerClient."""

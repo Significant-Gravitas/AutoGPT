@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -35,6 +36,12 @@ from backend.copilot.model import (
     get_chat_session,
     upsert_chat_session,
 )
+from backend.util.exceptions import NotAuthorizedError
+
+
+@asynccontextmanager
+async def _unlocked_session(_session_id: str):
+    yield
 
 
 def _make_msg(
@@ -80,6 +87,7 @@ def _make_session(
         metadata={},
         chatStatus="idle",
         isPinned=False,
+        isMultiplayer=False,
         # Sharing fields added by the chat-sharing PR — even with
         # ``model_construct`` Pydantic v2 still validates required
         # non-optional columns, so the mock needs them explicitly.
@@ -847,22 +855,16 @@ async def test_get_user_chat_sessions_orders_pinned_first():
         await get_user_chat_sessions("user-abc", limit=10, offset=0)
 
     query = raw.call_args.args[0]
-    assert 'ORDER BY "isPinned" DESC, "updatedAt" DESC' in query
+    assert 'ORDER BY ("isPinned" AND "userId" = $1) DESC, "updatedAt" DESC' in query
 
 
-# ---------- expert-session org-scope carve-out ----------
-#
-# Expert sessions are pinned to the owner's personal org at creation
-# (copilot/model.py::create_chat_session), so scoping them to the caller's
-# ACTIVE org would make them invisible/undeletable whenever a shared org is
-# active. The owner's expert sessions must stay listable, loadable, and
-# deletable regardless of the active organization.
+# ---------- exact org-home session scope ----------
 
-_EXPERT_CARVEOUT_SQL = '"organizationId" = $2 OR "expertId" IS NOT NULL'
+_EXACT_ORG_HOME_SCOPE_SQL = '"organizationId" = $2 AND "teamId" IS NULL'
 
 
 @pytest.mark.asyncio
-async def test_get_session_org_scope_exempts_expert_sessions(
+async def test_get_session_uses_exact_org_home_scope(
     mock_db: tuple[AsyncMock, AsyncMock],
 ):
     find_first, _ = mock_db
@@ -875,17 +877,13 @@ async def test_get_session_org_scope_exempts_expert_sessions(
     where = find_first.call_args.kwargs["where"]
     assert where["userId"] == "user-abc"
     assert where["AND"] == [
-        {
-            "OR": [
-                {"organizationId": "shared-org"},
-                {"expertId": {"not": None}},
-            ]
-        }
+        {"organizationId": "shared-org"},
+        {"teamId": None},
     ]
 
 
 @pytest.mark.asyncio
-async def test_delete_org_scope_exempts_expert_sessions():
+async def test_delete_uses_exact_org_home_scope():
     from backend.copilot.db import delete_chat_session
 
     delete_many = AsyncMock(return_value=1)
@@ -900,20 +898,62 @@ async def test_delete_org_scope_exempts_expert_sessions():
     where = delete_many.call_args.kwargs["where"]
     assert where["userId"] == "user-abc"
     assert where["AND"] == [
-        {
-            "OR": [
-                {"organizationId": "shared-org"},
-                {"expertId": {"not": None}},
-            ]
-        }
+        {"organizationId": "shared-org"},
+        {"teamId": None},
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_shared_chat_is_deleted_even_when_revoking_its_shares_fails():
+    """The user asked for the delete, so a failed revoke doesn't refuse it:
+    Sentry reports the shares to clean up, and a run the chat shared stops
+    being served once no shared chat links it."""
+    from backend.copilot.db import delete_chat_session
+
+    session = _make_session("shared-session", "user-abc").model_copy(
+        update={
+            "isShared": True,
+            "organizationId": "org-1",
+            "teamId": "team-a",
+        }
+    )
+    delete_many = AsyncMock(return_value=1)
+    client = AsyncMock(
+        delete_many=delete_many,
+        find_first=AsyncMock(return_value=session),
+    )
+    revoke = AsyncMock(side_effect=RuntimeError("temporary failure"))
+
+    @asynccontextmanager
+    async def transaction():
+        yield client
+
+    with (
+        patch.object(PrismaChatSession, "prisma", return_value=client),
+        patch("backend.copilot.db.db.transaction", transaction),
+        patch("backend.copilot.sharing.db.revoke_chat_session_share", revoke),
+        patch("backend.copilot.db.sentry_sdk.capture_exception") as reported,
+    ):
+        deleted = await delete_chat_session(
+            "shared-session",
+            user_id="user-abc",
+            organization_id="org-1",
+            team_id="team-a",
+        )
+
+    assert deleted is True
+    revoke.assert_awaited_once()
+    reported.assert_called_once()
+    where = delete_many.call_args.kwargs["where"]
+    assert where["userId"] == "user-abc"
+    assert where["AND"] == [{"organizationId": "org-1"}, {"teamId": "team-a"}]
 
 
 @pytest.mark.asyncio
 async def test_file_source_lookup_uses_the_chat_pages_org_scope():
     """A file links to its chat only where the chat page would open it: in
-    the page's org scope, and not archived. A reset expert's archived chat
-    still names its expert."""
+    the page's organization and team, and not archived. A reset expert's
+    archived chat still names its expert."""
     rows = [
         PrismaChatSession.model_construct(
             id="sess-1", expertId=None, title="Plan", archivedAt=None
@@ -929,7 +969,10 @@ async def test_file_source_lookup_uses_the_chat_pages_org_scope():
     client = AsyncMock(find_many=find_many)
     with patch.object(PrismaChatSession, "prisma", return_value=client):
         sources = await get_chat_session_sources(
-            "user-abc", ["sess-1", "sess-2"], organization_id="shared-org"
+            "user-abc",
+            ["sess-1", "sess-2"],
+            organization_id="shared-org",
+            team_id="team-a",
         )
 
     assert sources == {
@@ -939,18 +982,11 @@ async def test_file_source_lookup_uses_the_chat_pages_org_scope():
     where = find_many.call_args.kwargs["where"]
     assert where["id"] == {"in": ["sess-1", "sess-2"]}
     assert where["userId"] == "user-abc"
-    assert where["AND"] == [
-        {
-            "OR": [
-                {"organizationId": "shared-org"},
-                {"expertId": {"not": None}},
-            ]
-        }
-    ]
+    assert where["AND"] == [{"organizationId": "shared-org"}, {"teamId": "team-a"}]
 
 
 @pytest.mark.asyncio
-async def test_list_org_scope_exempts_expert_sessions():
+async def test_list_uses_exact_org_home_scope():
     raw = AsyncMock(return_value=[])
     with patch("backend.copilot.db.db.query_raw_with_schema", raw):
         await get_user_chat_sessions(
@@ -958,11 +994,11 @@ async def test_list_org_scope_exempts_expert_sessions():
         )
 
     query = raw.call_args.args[0]
-    assert _EXPERT_CARVEOUT_SQL in query
+    assert _EXACT_ORG_HOME_SCOPE_SQL in query
 
 
 @pytest.mark.asyncio
-async def test_session_count_org_scope_matches_list_carveout():
+async def test_session_count_matches_exact_org_home_scope():
     from backend.copilot.db import get_user_session_count
 
     raw = AsyncMock(return_value=[{"count": 0}])
@@ -970,7 +1006,7 @@ async def test_session_count_org_scope_matches_list_carveout():
         await get_user_session_count("user-abc", organization_id="shared-org")
 
     query = raw.call_args.args[0]
-    assert _EXPERT_CARVEOUT_SQL in query
+    assert _EXACT_ORG_HOME_SCOPE_SQL in query
 
 
 @pytest.mark.asyncio
@@ -985,7 +1021,7 @@ async def test_get_user_chat_sessions_can_order_by_strict_recency():
 
     query = raw.call_args.args[0]
     assert 'ORDER BY "updatedAt" DESC' in query
-    assert 'ORDER BY "isPinned"' not in query
+    assert 'ORDER BY ("isPinned"' not in query
 
 
 # NOTE: previously this file had a separate suite for ``db.get_chat_session``
@@ -1032,6 +1068,7 @@ async def test_list_chat_sessions_by_status_returns_app_models_oldest_first() ->
             totalPromptTokens=0,
             totalCompletionTokens=0,
             isPinned=False,
+            isMultiplayer=False,
             isShared=False,
             shareToken=None,
             sharedAt=None,
@@ -1052,6 +1089,7 @@ async def test_list_chat_sessions_by_status_returns_app_models_oldest_first() ->
             totalPromptTokens=0,
             totalCompletionTokens=0,
             isPinned=False,
+            isMultiplayer=False,
             isShared=False,
             shareToken=None,
             sharedAt=None,
@@ -1383,6 +1421,23 @@ async def test_update_chat_message_stamps_not_found_returns_false():
     assert ok is False
 
 
+# ---------- claim_chat_session ----------
+
+
+@pytest.mark.asyncio
+async def test_claim_chat_session_rejects_concurrent_other_user() -> None:
+    from backend.copilot.db import claim_chat_session
+
+    row = _make_session(session_id="sess-claim", user_id="other-user")
+    client = AsyncMock()
+    client.find_unique.return_value = row
+    with (
+        patch.object(PrismaChatSession, "prisma", return_value=client),
+        pytest.raises(NotAuthorizedError, match="Not authorized to claim session"),
+    ):
+        await claim_chat_session("sess-claim", "u1")
+
+
 # ---------- append_expert_run_message ----------
 
 
@@ -1399,7 +1454,12 @@ async def test_append_expert_run_message_dedupes_on_message_id() -> None:
         patch("backend.copilot.db.add_chat_message", new=add_message),
     ):
         result = await append_expert_run_message(
-            user_id="u1", expert_id="e1", content="done", message_id="m1"
+            user_id="u1",
+            expert_id="e1",
+            content="done",
+            message_id="m1",
+            organization_id="org-1",
+            team_id="team-1",
         )
 
     assert result is None
@@ -1424,13 +1484,28 @@ async def test_append_expert_run_message_uses_latest_expert_session() -> None:
         patch("backend.copilot.db.add_chat_message", new=add_message),
         patch("backend.copilot.db.create_chat_session", new=create_session),
         patch("backend.copilot.db.get_next_sequence", new=AsyncMock(return_value=7)),
+        patch("backend.copilot.db._get_session_lock", new=_unlocked_session),
     ):
         result = await append_expert_run_message(
-            user_id="u1", expert_id="e1", content="done", message_id="m1"
+            user_id="u1",
+            expert_id="e1",
+            content="done",
+            message_id="m1",
+            organization_id="org-1",
+            team_id="team-1",
         )
 
     assert result == "sess-latest"
     create_session.assert_not_awaited()
+    find_first.assert_awaited_once_with(
+        where={
+            "userId": "u1",
+            "expertId": "e1",
+            "organizationId": "org-1",
+            "teamId": "team-1",
+        },
+        order={"updatedAt": "desc"},
+    )
     call_kwargs = add_message.call_args.kwargs
     assert call_kwargs["session_id"] == "sess-latest"
     assert call_kwargs["role"] == "assistant"
@@ -1459,11 +1534,19 @@ async def test_append_expert_run_message_creates_session_when_none_exists() -> N
         patch("backend.copilot.db.add_chat_message", new=add_message),
         patch("backend.copilot.db.create_chat_session", new=created),
         patch("backend.copilot.db.get_next_sequence", new=AsyncMock(return_value=0)),
+        patch("backend.copilot.db._get_session_lock", new=_unlocked_session),
     ):
         result = await append_expert_run_message(
-            user_id="u1", expert_id="e1", content="done", message_id="m1"
+            user_id="u1",
+            expert_id="e1",
+            content="done",
+            message_id="m1",
+            organization_id="org-1",
+            team_id="team-1",
         )
 
     assert result == "sess-new"
     assert created.call_args.kwargs["expert_id"] == "e1"
+    assert created.call_args.kwargs["organization_id"] == "org-1"
+    assert created.call_args.kwargs["team_id"] == "team-1"
     assert add_message.call_args.kwargs["session_id"] == "sess-new"

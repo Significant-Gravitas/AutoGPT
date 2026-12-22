@@ -15,14 +15,28 @@ import {
 import { PermissionsCheckboxGroup } from "@/components/molecules/PermissionsCheckboxGroup/PermissionsCheckboxGroup";
 
 import { PERMISSION_GROUPS, type CreateAPIKeyFormValues } from "../schema";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 interface Props {
   form: UseFormReturn<CreateAPIKeyFormValues>;
   onSubmit: (values: CreateAPIKeyFormValues) => Promise<void> | void;
   isPending: boolean;
+  teamId: string | null;
+  setTeamId: (teamId: string | null) => void;
+  hasTeams: boolean;
+  isReady: boolean;
 }
 
-export function CreateAPIKeyForm({ form, onSubmit, isPending }: Props) {
+export function CreateAPIKeyForm({
+  form,
+  onSubmit,
+  isPending,
+  teamId,
+  setTeamId,
+  hasTeams,
+  isReady,
+}: Props) {
   return (
     <Form form={form} onSubmit={onSubmit} spacing="stack" focusInset>
       <FormField
@@ -63,6 +77,15 @@ export function CreateAPIKeyForm({ form, onSubmit, isPending }: Props) {
         )}
       />
 
+      <TeamPicker
+        surfaceKey={CreateSurface.ApiKey}
+        hasTeams={hasTeams}
+        value={teamId}
+        onChange={setTeamId}
+        label="Restrict to team"
+        wrapperClassName="!mb-0"
+      />
+
       <FormField
         control={form.control}
         name="permissions"
@@ -87,7 +110,7 @@ export function CreateAPIKeyForm({ form, onSubmit, isPending }: Props) {
         type="submit"
         variant="primary"
         size="large"
-        disabled={!form.formState.isValid || isPending}
+        disabled={!form.formState.isValid || isPending || !isReady}
         loading={isPending}
       >
         Create Key

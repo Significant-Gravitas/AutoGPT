@@ -4,12 +4,12 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import quote, urlencode
 
 import aiohttp
-from autogpt_libs.auth import get_user_id
 from fastapi import APIRouter, HTTPException, Path, Security, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from redis.exceptions import RedisClusterException, RedisError
 
+from backend.api.credential_scope import credential_user_id
 from backend.api.features.integrations.codex_device_page import render_device_login_page
 from backend.integrations.codex.access import enforce_codex_access_http
 from backend.integrations.codex.chatgpt_auth import CodexAuthError
@@ -53,7 +53,7 @@ class CodexLoginStatusResponse(BaseModel):
 )
 async def codex_account(
     credential_id: Annotated[str, Path(min_length=1)],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> CodexAccountSnapshot:
     await enforce_codex_access_http(user_id)
     lease = await _acquire_codex_lease(user_id, credential_id)
@@ -75,7 +75,7 @@ async def codex_account(
 )
 async def codex_rate_limits(
     credential_id: Annotated[str, Path(min_length=1)],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> CodexRateLimitsSnapshot:
     await enforce_codex_access_http(user_id)
     lease = await _acquire_codex_lease(user_id, credential_id)
@@ -98,7 +98,7 @@ async def codex_rate_limits(
 )
 async def device_login_page(
     login_id: Annotated[str, Path(min_length=1)],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> HTMLResponse:
     attempt = await codex_login_coordinator.get(user_id, login_id)
     if attempt is None:
@@ -114,7 +114,7 @@ async def device_login_page(
 )
 async def device_login_status(
     login_id: Annotated[str, Path(min_length=1)],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> CodexLoginStatusResponse:
     attempt = await codex_login_coordinator.get(user_id, login_id)
     if attempt is None:
@@ -129,7 +129,7 @@ async def device_login_status(
 )
 async def cancel_device_login(
     login_id: Annotated[str, Path(min_length=1)],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> None:
     try:
         found = await codex_login_coordinator.cancel(user_id, login_id)
@@ -173,6 +173,7 @@ async def revoke_codex_credentials(
     manager: IntegrationCredentialsManager,
     user_id: str,
     credential_id: str,
+    lease: CredentialLease | None = None,
 ) -> bool:
     """Delete a stored Codex credential, with a best-effort logout first.
 
@@ -184,11 +185,15 @@ async def revoke_codex_credentials(
     Raises ValueError if the credential doesn't exist or isn't a Codex one, and
     propagates any other error, so a False return always means "deleted".
     """
-    lease = await manager.acquire_lease(user_id, credential_id, refresh=False)
+    owns_lease = lease is None
+    if lease is None:
+        lease = await manager.acquire_lease(user_id, credential_id, refresh=False)
     try:
         # The DELETE route matches the provider the same way, so a row stored
         # as "ProviderName.CODEX" (the Python 3.13 str() form) is deleted too.
-        if not provider_matches(lease.credentials.provider, ProviderName.CODEX.value):
+        if lease.credentials.id != credential_id or not provider_matches(
+            lease.credentials.provider, ProviderName.CODEX.value
+        ):
             raise ValueError(f"Credentials #{credential_id} are not Codex credentials")
         if _is_codex_lease(lease):
             try:
@@ -199,7 +204,8 @@ async def revoke_codex_credentials(
         await lease.delete()
         return False
     finally:
-        await lease.release()
+        if owns_lease:
+            await lease.release()
 
 
 async def _acquire_codex_lease(

@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,7 +8,36 @@ import pytest
 from prisma.enums import ResourceVisibility
 
 from backend.api.features.experts import scheduling
-from backend.util.exceptions import ExpertRunPausedError
+from backend.util.exceptions import (
+    ExpertRunPausedError,
+    NotAuthorizedError,
+    ScheduleCreatorAccessRevoked,
+)
+
+
+@pytest.fixture(autouse=True)
+def attachment_boundary(mocker):
+    @asynccontextmanager
+    async def barrier(_graph_id):
+        yield
+
+    mocker.patch.object(scheduling, "agent_graph_attachment_barrier", barrier)
+
+
+@pytest.mark.asyncio
+async def test_workflow_credentials_use_saved_expert_org(mocker) -> None:
+    data = mocker.MagicMock()
+    data.resolve_private_expert_tenancy = AsyncMock(return_value=("denton", "home"))
+    mocker.patch.object(scheduling, "expert_data", return_value=data)
+    match = mocker.patch(
+        "backend.copilot.tools.utils.match_user_credentials_to_graph",
+        AsyncMock(return_value=({}, [])),
+    )
+    graph = mocker.MagicMock()
+    assert (
+        await scheduling._resolve_workflow_credentials("owner", "expert", graph) == {}
+    )
+    match.assert_awaited_once_with("owner", graph, "expert", organization_id="denton")
 
 
 @pytest.mark.asyncio
@@ -292,6 +322,117 @@ async def test_create_workflow_schedule_fills_credentials_from_the_allow_list(
     ] == {"notion_credentials": meta}
 
 
+def _schedule_steps(mocker, *, scheduler) -> dict[str, bool]:
+    """Stand-ins for the steps of `create_workflow_schedule`, each saying
+    whether the workflow's attachment lock was held when it ran; *scheduler*
+    stands in for the scheduler's call."""
+    held = [False]
+
+    @asynccontextmanager
+    async def barrier(_graph_id):
+        held[0] = True
+        try:
+            yield
+        finally:
+            held[0] = False
+
+    seen: dict[str, bool] = {}
+
+    def step(name: str, answer=None, error: Exception | None = None):
+        async def run(*_args, **_kwargs):
+            seen[name] = held[0]
+            if error is not None:
+                raise error
+            return answer
+
+        return AsyncMock(side_effect=run)
+
+    mocker.patch.object(scheduling, "agent_graph_attachment_barrier", barrier)
+    mocker.patch.object(
+        scheduling, "_load_workflow_graph", new=step("graph read", _graph([]))
+    )
+    mocker.patch.object(
+        scheduling, "_resolve_workflow_credentials", new=step("credentials read", {})
+    )
+    scheduler_client = mocker.MagicMock()
+    scheduler_client.add_execution_schedule = step("scheduler", **scheduler)
+    mocker.patch.object(
+        scheduling, "get_scheduler_client", return_value=scheduler_client
+    )
+    workflow_client = mocker.MagicMock()
+    workflow_client.update_many = step("recorded", 1)
+    mocker.patch.object(
+        scheduling.prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
+    )
+    return seen
+
+
+async def _create_schedule() -> bool:
+    return await scheduling.create_workflow_schedule(
+        workflow_row_id="wf-1",
+        expert_id="expert-1",
+        user_id="owner",
+        cron="0 9 * * 1",
+        graph_id="g1",
+        graph_version=1,
+        name="SEO Audit",
+        user_timezone="UTC",
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_workflows_lock_is_held_for_its_reads_and_record_not_the_scheduler(
+    mocker,
+) -> None:
+    """The workflow's attachment lock is held while its graph and credentials
+    are read and while the schedule is recorded, and let go across the call
+    to the scheduler, which checks the owner's access itself."""
+    seen = _schedule_steps(mocker, scheduler={"answer": SimpleNamespace(id="sched-1")})
+
+    assert await _create_schedule() is True
+    assert seen == {
+        "graph read": True,
+        "credentials read": True,
+        "scheduler": False,
+        "recorded": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_the_scheduler_refuses_is_logged_as_refused(mocker) -> None:
+    """The scheduler's refusal of the owner's access is logged as such, not
+    as a workflow that needs setup, and nothing is recorded."""
+    seen = _schedule_steps(
+        mocker,
+        scheduler={
+            "error": ScheduleCreatorAccessRevoked("Access to the team was revoked")
+        },
+    )
+    logger = mocker.patch.object(scheduling, "logger")
+
+    assert await _create_schedule() is False
+    assert "recorded" not in seen
+    logger.warning.assert_not_called()
+    [message] = [call.args[0] for call in logger.info.call_args_list]
+    assert "access refused" in message
+    assert "Access to the team was revoked" in message
+
+
+@pytest.mark.asyncio
+async def test_another_refusal_from_the_scheduler_still_needs_setup(mocker) -> None:
+    """Any other refusal from the scheduler is not taken for the owner's
+    lost access: logged, as before, as a workflow that needs setup."""
+    _schedule_steps(
+        mocker,
+        scheduler={"error": NotAuthorizedError("User ID does not match")},
+    )
+    logger = mocker.patch.object(scheduling, "logger")
+
+    assert await _create_schedule() is False
+    [message] = [call.args[0] for call in logger.warning.call_args_list]
+    assert "needs setup" in message
+
+
 @pytest.mark.asyncio
 async def test_pending_schedules_are_retried_per_workflow(mocker) -> None:
     workflow_client = mocker.MagicMock()
@@ -462,6 +603,8 @@ def _budget_row(**overrides):
     values = {
         "id": "expert-1",
         "name": "Maria",
+        "organizationId": "org-1",
+        "teamId": None,
         "isArchived": False,
         "schedulesPausedAt": None,
         "weeklyBudget": None,

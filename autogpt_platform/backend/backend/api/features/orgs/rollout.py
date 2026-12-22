@@ -44,6 +44,16 @@ async def org_collaboration_enabled(
     return recheck_refusal and await org_access_granted_now(user_id)
 
 
+async def org_collaboration_answer(user_id: str) -> tuple[bool, bool]:
+    """``(enabled, authoritative)``: whether *user_id* may use organizations,
+    as `org_collaboration_enabled` reads it without its recheck, and whether
+    that answer is a real one. A no is authoritative unless the rollout flag
+    gave no answer and its default stood in (`evaluate_feature_flag`)."""
+    if await org_access_granted(user_id):
+        return True, True
+    return await evaluate_feature_flag(Flag.SHOW_ORG_SETTINGS, user_id, default=False)
+
+
 async def org_access_granted(user_id: str) -> bool:
     """An admin's grant applies unless an env override decides for everyone."""
     if _env_flag_override(Flag.SHOW_ORG_SETTINGS) is not None:

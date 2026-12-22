@@ -166,7 +166,11 @@ class _StopTheTurn(Exception):
 async def test_the_stream_route_runs_its_checks_in_one_block():
     read = AsyncMock(return_value=_trial())
 
-    async def first_checks(session_id: str, user_id: str) -> None:
+    # The route's session check, which also takes the request's organization
+    # context and whether a multiplayer chat's participants may write.
+    async def first_checks(
+        session_id: str, user_id: str, ctx=None, *, participants: bool = False
+    ) -> None:
         await shared_trial_read(user_id, read)
         await shared_trial_read(user_id, read)
         raise _StopTheTurn

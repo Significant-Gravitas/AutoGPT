@@ -1,3 +1,4 @@
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import {
@@ -21,7 +22,12 @@ export async function findDeletedKeys(
   if (missing.length === 0) {
     return { deletedKeys: missing, unlistedKeys: [], keysUnread: false };
   }
-  const saved = await readSavedKeys();
+  const saved = await readSavedKeys(
+    getTenantRequestInit(
+      schedule.organization_id ?? null,
+      schedule.team_id ?? null,
+    ),
+  );
   // Unread, a key the page doesn't list may still exist: the form keeps every
   // key and lets none change, rather than call one deleted
   if (!saved) return { deletedKeys: [], unlistedKeys: [], keysUnread: true };
