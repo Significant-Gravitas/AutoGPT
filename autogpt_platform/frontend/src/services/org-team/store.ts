@@ -78,6 +78,12 @@ interface OrgTeamState {
   // named that, requests go out with none. A refusal for an organization
   // already left, or for the personal one, changes nothing.
   loseOrg(orgID: string): void;
+  // The server refused the open team of the open organization: the caller
+  // left it or was taken out of it, or it was archived. In one update,
+  // before any other request can name it, the organization's home opens in
+  // its place and the list drops it; the organization stays open. A refusal
+  // for a team that isn't the open one changes nothing.
+  loseTeam(orgID: string, teamID: string): void;
   // Records the caller's own personal organization, and opens it if a lost
   // organization left the app waiting for it.
   setPersonalOrgID(orgID: string): void;
@@ -210,6 +216,18 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
       // nothing waits.
       isLoaded: personalID === null,
       awaitingPersonalOrg: personalID === null,
+    });
+  },
+
+  loseTeam(orgID: string, teamID: string) {
+    const state = get();
+    if (state.activeOrgID !== orgID || state.activeTeamID !== teamID) return;
+    storage.clean(Key.ACTIVE_TEAM);
+    const teams = state.teams.filter((team) => team.id !== teamID);
+    set({
+      activeTeamID: null,
+      teams,
+      listedTeamIDs: listTeams(state.listedTeamIDs, teams),
     });
   },
 

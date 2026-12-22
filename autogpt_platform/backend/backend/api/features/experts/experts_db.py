@@ -782,7 +782,7 @@ async def owns_private_active_expert(
 ) -> bool:
     """True iff *user_id* owns *expert_id* as a live, private hire.
 
-    A TEAM/ORG expert has no sharing rules yet, so writing its folder would
+    A TEAM/ORG expert has no sharing rules, so writing its folder would
     mutate an expert the chat side resolves to no grants at all.
     """
     expert = await _owned_active_expert(user_id, expert_id)

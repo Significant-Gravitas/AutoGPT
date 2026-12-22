@@ -29,10 +29,12 @@ export async function GET(
   });
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
+  // Each is sent only with a value: an empty one names no scope, as the
+  // backend reads it.
   const organizationId = request.nextUrl.searchParams.get("organizationId");
   const teamId = request.nextUrl.searchParams.get("teamId");
   if (organizationId) headers.set(ORG_HEADER_NAME, organizationId);
-  if (teamId !== null) headers.set(TEAM_HEADER_NAME, teamId);
+  if (teamId) headers.set(TEAM_HEADER_NAME, teamId);
 
   // Served as the proxy serves a workspace download: the backend's redirect
   // followed by hand, a passing failure tried again, and the answer relayed

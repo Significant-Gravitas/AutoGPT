@@ -13,9 +13,10 @@ import pytest_asyncio
 from prisma.models import UserWorkspaceFile
 
 from backend.api.features.workspace import routes as workspace_routes
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.conftest import Account, Accounts, waiting_on
 from backend.data.db import prisma
 from backend.data.workspace import get_or_create_workspace
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -99,8 +100,18 @@ async def test_a_removal_waits_for_a_rename_under_way(
         response = await asyncio.wait_for(request, WAIT)
         raise AssertionError(f"The rename never reached its write: {response.text}")
     removal = asyncio.create_task(team_file.remove_member())
-    await asyncio.sleep(0.2)
-    waited = not removal.done()
+    # The removal waits for the scope's lock the rename holds: Postgres shows
+    # it asked for and not granted. Had it gone through, it is done first.
+    blocked = asyncio.create_task(
+        waiting_on([f"tenancy:org-user:{team_file.org_id}:{team_file.member.user_id}"])
+    )
+    try:
+        done, _ = await asyncio.wait(
+            {removal, blocked}, timeout=WAIT, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        await cancel_left_running(blocked)
+    waited = blocked in done and removal not in done
     release.set()
     response = await asyncio.wait_for(request, WAIT)
     await asyncio.wait_for(removal, WAIT)
