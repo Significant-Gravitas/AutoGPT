@@ -301,7 +301,8 @@ async def handle_subscribe(
         if not {"organization_id", "team_id"} & sub_req.model_fields_set:
             # A tab of the web app from before organizations, open while this
             # release rolls out, names no scope at all: all its work is in the
-            # personal organization's default team.
+            # personal organization's default team. Remove with data step 4
+            # (release D).
             organization_id, team_id = await orgs_db().get_user_default_team(user_id)
         channel_key = await connection_manager.subscribe_graph_execs(
             user_id=user_id,
