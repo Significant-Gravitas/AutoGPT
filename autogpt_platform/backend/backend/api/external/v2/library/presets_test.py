@@ -103,19 +103,56 @@ async def test_a_new_trigger_config_re_registers_the_webhook_with_saved_credenti
 async def test_deleting_a_trigger_cleans_up_its_webhook(
     mocker: pytest_mock.MockFixture,
 ):
+    preset = _preset(webhook=True)
     mocker.patch(
         "backend.api.features.library.db.get_preset",
         new_callable=AsyncMock,
-        return_value=_preset(webhook=True),
+        return_value=preset,
     )
-    cleanup = mocker.patch(
-        "backend.api.features.library.triggers.delete_preset_with_webhook_cleanup",
+    steps: list[str] = []
+
+    async def detached(**_kwargs) -> str:
+        steps.append("deleted")
+        return "hook-1"
+
+    async def pruned(*_args) -> None:
+        steps.append("pruned")
+
+    delete = mocker.patch(
+        "backend.api.features.library.triggers.delete_preset_detaching_webhook",
         new_callable=AsyncMock,
+        side_effect=detached,
+    )
+    prune = mocker.patch(
+        "backend.api.features.library.triggers._prune_dangling_webhook",
+        new_callable=AsyncMock,
+        side_effect=pruned,
+    )
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        steps.append("checked")
+        yield
+        steps.append("let go")
+
+    mocker.patch(
+        "backend.api.external.v2.library.presets.live_resource_delete_barrier",
+        allowed,
     )
 
     await presets.delete_preset(preset_id="p-1", auth=_key())
 
-    cleanup.assert_awaited_once_with(user_id=USER_ID, preset_id="p-1")
+    # Deleted where the preset lives, checked there as the web app checks it;
+    # its webhook pruned once the check has let go of the scope's locks.
+    delete.assert_awaited_once_with(
+        user_id=USER_ID,
+        preset_id="p-1",
+        organization_id=preset.organization_id,
+        team_id=preset.team_id,
+        enforce_team_scope=True,
+    )
+    prune.assert_awaited_once_with(USER_ID, "hook-1")
+    assert steps == ["checked", "deleted", "let go", "pruned"]
 
 
 async def test_a_run_from_an_expert_preset_counts_against_that_expert(

@@ -303,14 +303,22 @@ InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
 
 
 class InvitationDetailsResponse(BaseModel):
-    """An invitation as its link shows it to a signed-in account."""
+    """An invitation as its link shows it to a signed-in account. An account
+    it wasn't sent to gets only the organization's name and, partly hidden,
+    the address it went to; the rest is None for it."""
 
-    org_id: str
+    org_id: str | None = Field(
+        description=(
+            "None for an account the invitation wasn't sent to, unless it is "
+            "already a member of the org."
+        )
+    )
     org_name: str
     invited_by: str | None = Field(
         description=(
             "Who sent it, as the members list shows them: name, else email. "
-            "None once their account is gone."
+            "None once their account is gone, and for an account it wasn't "
+            "sent to."
         )
     )
     email: str = Field(
@@ -320,13 +328,21 @@ class InvitationDetailsResponse(BaseModel):
         )
     )
     email_matches: bool
-    status: InvitationStatus
+    status: InvitationStatus | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
     is_member: bool = Field(
         description="Whether the signed-in account is already a member of the org."
     )
-    is_admin: bool
-    is_billing_manager: bool
-    expires_at: datetime
+    is_admin: bool | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
+    is_billing_manager: bool | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
+    expires_at: datetime | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
 
 
 class UserInvitationResponse(BaseModel):
