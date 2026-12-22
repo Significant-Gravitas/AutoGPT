@@ -76,16 +76,12 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
             ]
             for passage in passages
         ]
+        responses: list[Any] = []
         try:
             responses = await self._request_responses(
                 model, options, openai_messages_list
             )
-            await report_rerank(
-                self.usage_sink,
-                model=model,
-                base_url=self.config.base_url,
-                responses=responses,
-            )
+            await self._record_rerank(model, responses)
 
             responses_top_logprobs = [
                 (
@@ -129,11 +125,28 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
             ]
             results.sort(reverse=True, key=lambda x: x[1])
             return results
+        except _PartialRerankError as e:
+            await self._record_rerank(model, e.responses)
+            cause = e.__cause__ or e
+            if isinstance(cause, openai.RateLimitError):
+                raise RateLimitError from cause
+            logger.error(f"Error in generating LLM response: {cause}")
+            raise cause
         except openai.RateLimitError as e:
+            await self._record_rerank(model, responses)
             raise RateLimitError from e
         except Exception as e:
+            await self._record_rerank(model, responses)
             logger.error(f"Error in generating LLM response: {e}")
             raise
+
+    async def _record_rerank(self, model: str, responses: list[Any]) -> None:
+        await report_rerank(
+            self.usage_sink,
+            model=model,
+            base_url=self.config.base_url,
+            responses=responses,
+        )
 
     async def _request_responses(
         self,
@@ -170,13 +183,22 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
         ]
         try:
             await asyncio.gather(*tasks)
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as exc:
             stopped.set()
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+            completed = [response for response in responses if response is not None]
+            raise _PartialRerankError(completed) from exc
         return responses
+
+
+class _PartialRerankError(Exception):
+    """A rerank pass failed after some classifier calls had already billed."""
+
+    def __init__(self, responses: list[Any]) -> None:
+        super().__init__("rerank pass failed")
+        self.responses = responses
 
 
 __all__ = ["MIN_COMPLETION_TOKENS", "CompatOpenAIRerankerClient", "LLMConfig"]

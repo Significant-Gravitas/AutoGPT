@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlparse
 
 from graphiti_core.embedder import OpenAIEmbedder
 from graphiti_core.llm_client.token_tracker import TokenUsageTracker
 
 from backend.copilot.price_card import compute_cost_usd, price_for
 from backend.copilot.token_tracking import persist_and_record_usage
+from backend.data.platform_cost import usd_to_microdollars
 from backend.util.background import spawn_background_task
 from backend.util.clients import OPENROUTER_BASE_URL
 
@@ -53,6 +55,13 @@ _EMBEDDING_USD_PER_MTOK: dict[str, float] = {
     "text-embedding-ada-002": 0.10,
 }
 
+# OpenRouter ``:nitro`` is the priority/throughput tier, documented as twice
+# the standard token price (graphiti config). ``:floor`` stays at list.
+_VARIANT_MULTIPLIER = {"nitro": 2.0, "floor": 1.0}
+
+# OpenAI flex is billed at about half the list rate.
+_FLEX_DISCOUNT = 0.5
+
 
 def provider_for(base_url: str | None) -> str:
     """The cost row's provider label for an endpoint: OpenAI itself (no base
@@ -60,11 +69,23 @@ def provider_for(base_url: str | None) -> str:
     among them, whose calls bill nobody)."""
     if not base_url:
         return "openai"
-    if base_url.rstrip("/") == OPENROUTER_BASE_URL.rstrip("/"):
+    host = (urlparse(base_url).hostname or "").lower()
+    if host == "openrouter.ai" or base_url.rstrip("/") == OPENROUTER_BASE_URL.rstrip(
+        "/"
+    ):
         return "open_router"
-    if "api.openai.com" in base_url:
+    if host == "api.openai.com":
         return "openai"
     return "custom"
+
+
+def _priced_model(model: str) -> tuple[str, float]:
+    """Catalog slug and the OpenRouter variant multiplier, if any."""
+    for variant, multiplier in _VARIANT_MULTIPLIER.items():
+        suffix = f":{variant}"
+        if model.endswith(suffix):
+            return model[: -len(suffix)], multiplier
+    return model, 1.0
 
 
 def cost_usd_for(
@@ -74,23 +95,71 @@ def cost_usd_for(
     model: str,
     input_tokens: int,
     output_tokens: int,
+    cache_read_tokens: int = 0,
+    discount: float = 0.0,
+    reported_cost: float | None = None,
 ) -> float | None:
     """What a call cost, or ``None`` when that cannot be known: a ``custom``
     endpoint may be a local model that bills nobody, and a model neither the
-    catalog nor the embedding table prices is unknown, never zero."""
+    catalog nor the embedding table prices is unknown, never zero.
+
+    A provider-reported cost wins when it is present. Cached prompt tokens
+    are priced at the cache-read rate; ``prompt_tokens`` includes them."""
     if provider == "custom":
         return None
+    if reported_cost is not None:
+        return reported_cost
     if kind == "embedding":
         rate = _EMBEDDING_USD_PER_MTOK.get(model.rsplit("/", 1)[-1])
         if rate is None:
             return None
         return input_tokens * rate / 1_000_000
-    card = price_for(model)
+    priced, multiplier = _priced_model(model)
+    card = price_for(priced)
     if card is None:
         return None
-    return compute_cost_usd(
-        price=card, input_tokens=input_tokens, output_tokens=output_tokens
+    cached = max(0, cache_read_tokens)
+    uncached = max(0, input_tokens - cached)
+    return (
+        compute_cost_usd(
+            price=card,
+            input_tokens=uncached,
+            output_tokens=output_tokens,
+            cache_read_tokens=cached,
+            discount=discount,
+        )
+        * multiplier
     )
+
+
+def usage_from_response(
+    response: Any,
+) -> tuple[int, int, int, float | None, str | None]:
+    """Tokens, cached tokens, provider cost and service tier from a raw reply."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return 0, 0, 0, None, getattr(response, "service_tier", None)
+    input_tokens = int(
+        getattr(usage, "prompt_tokens", None)
+        or getattr(usage, "input_tokens", None)
+        or 0
+    )
+    output_tokens = int(
+        getattr(usage, "completion_tokens", None)
+        or getattr(usage, "output_tokens", None)
+        or 0
+    )
+    details = getattr(usage, "prompt_tokens_details", None) or getattr(
+        usage, "input_tokens_details", None
+    )
+    cached = int(getattr(details, "cached_tokens", 0) or 0) if details else 0
+    reported = getattr(usage, "cost", None)
+    try:
+        reported_cost = float(reported) if reported is not None else None
+    except (TypeError, ValueError):
+        reported_cost = None
+    tier = getattr(response, "service_tier", None)
+    return input_tokens, output_tokens, cached, reported_cost, tier
 
 
 class MemoryUsageSink:
@@ -106,6 +175,10 @@ class MemoryUsageSink:
         self.group_id = group_id
         self._scope: MemoryScope | None = None
         self._warned = False
+        self._embed_tokens = 0
+        self._embed_cost = 0.0
+        self._embed_model = ""
+        self._embed_base_url: str | None = None
 
     def bind(self, scope: MemoryScope) -> None:
         if scope.group_id != self.group_id:
@@ -130,6 +203,9 @@ class MemoryUsageSink:
         base_url: str | None,
         input_tokens: int,
         output_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        discount: float = 0.0,
+        reported_cost: float | None = None,
     ) -> None:
         """Record a call from synchronous code (graphiti's token tracker):
         the cost row is written by a background task on the running loop."""
@@ -141,6 +217,9 @@ class MemoryUsageSink:
             base_url=base_url,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            cache_read_tokens=cache_read_tokens,
+            discount=discount,
+            reported_cost=reported_cost,
         )
         try:
             spawn_background_task(coro, name=f"memory-usage-{kind}")
@@ -156,6 +235,9 @@ class MemoryUsageSink:
         base_url: str | None,
         input_tokens: int,
         output_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        discount: float = 0.0,
+        reported_cost: float | None = None,
     ) -> None:
         """Record a call: one cost row, charged to the scope's account and
         expert. Never raises."""
@@ -172,20 +254,31 @@ class MemoryUsageSink:
         if input_tokens <= 0 and output_tokens <= 0:
             return
         provider = provider_for(base_url)
+        cost = cost_usd_for(
+            kind,
+            provider=provider,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_read_tokens=cache_read_tokens,
+            discount=discount,
+            reported_cost=reported_cost,
+        )
+        if kind == "embedding" and cost is not None:
+            flushed = self._accumulate_embedding(model, base_url, input_tokens, cost)
+            if flushed is None:
+                return
+            input_tokens, cost = flushed
+        cached = max(0, cache_read_tokens)
         try:
             await persist_and_record_usage(
                 session=None,
                 user_id=scope.owner_user_id,
-                prompt_tokens=input_tokens,
+                prompt_tokens=max(0, input_tokens - cached),
                 completion_tokens=output_tokens,
+                cache_read_tokens=cached,
                 log_prefix=f"[memory:{kind}]",
-                cost_usd=cost_usd_for(
-                    kind,
-                    provider=provider,
-                    model=model,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                ),
+                cost_usd=cost,
                 model=model,
                 provider=provider,
                 block_name_override=_BLOCK_NAMES[kind],
@@ -200,6 +293,22 @@ class MemoryUsageSink:
                 self.group_id[:16],
                 exc_info=True,
             )
+
+    def _accumulate_embedding(
+        self, model: str, base_url: str | None, tokens: int, cost: float
+    ) -> tuple[int, float] | None:
+        """Hold sub-microdollar embedding cost until it rounds to a charge."""
+        self._embed_tokens += tokens
+        self._embed_cost += cost
+        self._embed_model = model
+        self._embed_base_url = base_url
+        micro = usd_to_microdollars(self._embed_cost) or 0
+        if micro < 1:
+            return None
+        flushed = (self._embed_tokens, self._embed_cost)
+        self._embed_tokens = 0
+        self._embed_cost = 0.0
+        return flushed
 
 
 class MeteredTokenTracker(TokenUsageTracker):
@@ -220,14 +329,9 @@ class MeteredTokenTracker(TokenUsageTracker):
     def record(
         self, prompt_name: str | None, input_tokens: int, output_tokens: int
     ) -> None:
+        # Usage is reported from each raw provider response, including
+        # attempts graphiti later rejects. The tracker only keeps stats.
         super().record(prompt_name, input_tokens, output_tokens)
-        self._sink.report(
-            "extraction",
-            model=self._model,
-            base_url=self._base_url,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-        )
 
 
 class MeteredOpenAIEmbedder(OpenAIEmbedder):
@@ -245,7 +349,7 @@ class MeteredOpenAIEmbedder(OpenAIEmbedder):
             tokens = getattr(usage, "prompt_tokens", None)
             if tokens is None:
                 tokens = getattr(usage, "total_tokens", 0)
-            await sink.report_async(
+            sink.report(
                 "embedding",
                 model=str(self.config.embedding_model),
                 base_url=self.config.base_url,
@@ -275,18 +379,27 @@ async def report_rerank(
         return
     input_tokens = 0
     output_tokens = 0
+    cache_read_tokens = 0
+    reported_cost = 0.0
+    saw_cost = False
     for response in responses:
-        usage = getattr(response, "usage", None)
-        if usage is None:
+        if response is None:
             continue
-        input_tokens += int(getattr(usage, "prompt_tokens", 0) or 0)
-        output_tokens += int(getattr(usage, "completion_tokens", 0) or 0)
-    await sink.report_async(
+        prompt, completion, cached, cost, _tier = usage_from_response(response)
+        input_tokens += prompt
+        output_tokens += completion
+        cache_read_tokens += cached
+        if cost is not None:
+            reported_cost += cost
+            saw_cost = True
+    sink.report(
         "rerank",
         model=model,
         base_url=base_url,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        cache_read_tokens=cache_read_tokens,
+        reported_cost=reported_cost if saw_cost else None,
     )
 
 
@@ -297,4 +410,5 @@ __all__ = [
     "cost_usd_for",
     "provider_for",
     "report_rerank",
+    "usage_from_response",
 ]

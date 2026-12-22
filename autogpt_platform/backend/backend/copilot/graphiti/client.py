@@ -266,6 +266,7 @@ def _build_graphiti(
         model=getattr(llm_config, "model", None) or graphiti_config.llm_model,
         base_url=getattr(llm_config, "base_url", None),
     )
+    llm_client.usage_sink = sink
 
     if embedder is None:
         embedder_config = OpenAIEmbedderConfig(

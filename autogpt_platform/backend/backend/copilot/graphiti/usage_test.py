@@ -29,6 +29,11 @@ USER_ID = str(uuid.uuid4())
 EXPERT_ID = str(uuid.uuid4())
 
 
+async def _drain() -> None:
+    for _ in range(8):
+        await asyncio.sleep(0)
+
+
 @pytest.fixture
 def persist(mocker) -> AsyncMock:
     return mocker.patch.object(usage, "persist_and_record_usage", AsyncMock())
@@ -52,6 +57,7 @@ class TestProviderAndCost:
             (None, "openai"),
             ("", "openai"),
             ("https://api.openai.com/v1", "openai"),
+            ("https://proxy.example/api.openai.com/v1", "custom"),
             (OPENROUTER_BASE_URL, "open_router"),
             (OPENROUTER_BASE_URL + "/", "open_router"),
             ("http://localhost:11434/v1", "custom"),
@@ -115,6 +121,46 @@ class TestProviderAndCost:
             )
             is None
         )
+
+    def test_nitro_rerank_is_priced_at_twice_the_list_rate(self):
+        standard = cost_usd_for(
+            "rerank",
+            provider="open_router",
+            model="gpt-6-luna",
+            input_tokens=1_000_000,
+            output_tokens=0,
+        )
+        nitro = cost_usd_for(
+            "rerank",
+            provider="open_router",
+            model="gpt-6-luna:nitro",
+            input_tokens=1_000_000,
+            output_tokens=0,
+        )
+        assert standard == pytest.approx(0.10)
+        assert nitro == pytest.approx(0.20)
+
+    def test_cached_prompt_tokens_use_the_cache_read_rate(self):
+        cost = cost_usd_for(
+            "extraction",
+            provider="openai",
+            model="gpt-6-luna",
+            input_tokens=1_000_000,
+            output_tokens=0,
+            cache_read_tokens=1_000_000,
+        )
+        assert cost == pytest.approx(0.01)
+
+    def test_flex_calls_take_the_half_price_discount(self):
+        cost = cost_usd_for(
+            "extraction",
+            provider="openai",
+            model="gpt-6-luna",
+            input_tokens=1_000_000,
+            output_tokens=0,
+            discount=0.5,
+        )
+        assert cost == pytest.approx(0.05)
 
 
 class TestSink:
@@ -199,20 +245,16 @@ class TestSink:
 
 
 class TestTokenTracker:
-    async def test_record_keeps_graphiti_stats_and_reports(self, persist):
+    async def test_record_keeps_graphiti_stats_without_charging(self, persist):
         tracker = MeteredTokenTracker(
             _sink(expert=True), model="gpt-4.1-mini", base_url=OPENROUTER_BASE_URL
         )
 
         tracker.record("extract_nodes", 100, 20)
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await _drain()
 
         assert tracker.get_usage()["extract_nodes"].total_input_tokens == 100
-        kwargs = persist.await_args.kwargs
-        assert kwargs["expert_id"] == EXPERT_ID
-        assert kwargs["provider"] == "open_router"
-        assert kwargs["model"] == "gpt-4.1-mini"
+        persist.assert_not_awaited()
 
     def test_record_outside_a_loop_does_not_raise(self):
         tracker = MeteredTokenTracker(_sink(), model="m", base_url=None)
@@ -248,6 +290,7 @@ class TestEmbedder:
         embedder.usage_sink = _sink()
 
         vector = await embedder.create("hello")
+        await _drain()
 
         assert vector == [1.0, 2.0]
         assert persist.await_args.kwargs["prompt_tokens"] == 42
@@ -260,6 +303,7 @@ class TestEmbedder:
         embedder.usage_sink = _sink()
 
         vectors = await embedder.create_batch(["a", "b"])
+        await _drain()
 
         assert vectors == [[1.0, 2.0], [1.0, 2.0]]
         persist.assert_awaited_once()
@@ -274,6 +318,21 @@ class TestEmbedder:
     async def test_without_a_sink_it_is_the_stock_embedder(self, persist):
         assert await self._embedder().create("hello") == [1.0, 2.0]
         persist.assert_not_awaited()
+
+    async def test_tiny_embeddings_accumulate_until_a_microdollar(self, persist):
+        embedder = self._embedder(tokens=10)
+        embedder.usage_sink = _sink()
+
+        await embedder.create("a")
+        await _drain()
+        persist.assert_not_awaited()
+
+        await embedder.create("a")
+        await embedder.create("a")
+        await _drain()
+
+        persist.assert_awaited_once()
+        assert persist.await_args.kwargs["prompt_tokens"] == 30
 
 
 class TestRerank:
@@ -290,6 +349,7 @@ class TestRerank:
             base_url=None,
             responses=[self._response(50, 1), self._response(60, 2), object()],
         )
+        await _drain()
 
         persist.assert_awaited_once()
         kwargs = persist.await_args.kwargs
@@ -322,8 +382,27 @@ class TestRerank:
         reranker.client.chat.completions.create = AsyncMock(return_value=response)
 
         await reranker.rank("q", ["p1", "p2"])
+        await _drain()
 
         assert persist.await_args.kwargs["prompt_tokens"] == 60
+
+    async def test_a_failed_pass_still_charges_completed_classifiers(self, persist):
+        reranker = CompatOpenAIRerankerClient(
+            config=MagicMock(model="gpt-4.1-mini", base_url=None, api_key="k")
+        )
+        reranker.usage_sink = _sink()
+        ok = self._response(30, 1)
+        reranker.client = MagicMock()
+        reranker.client.chat.completions.create = AsyncMock(
+            side_effect=[ok, RuntimeError("classifier down")]
+        )
+
+        with pytest.raises(RuntimeError, match="classifier down"):
+            await reranker.rank("q", ["p1", "p2"])
+        await _drain()
+
+        persist.assert_awaited()
+        assert persist.await_args.kwargs["prompt_tokens"] == 30
 
 
 class TestClientWiring:
@@ -397,8 +476,61 @@ class TestIngestScope:
         )
         mocker.patch.object(ingest, "_register_dream_schedules")
         mocker.patch.object(ingest, "_ingestion_worker", AsyncMock())
+        mocker.patch.object(
+            ingest,
+            "capture_org_cost_context",
+            AsyncMock(return_value=None),
+        )
         payload: dict = {"name": "n"}
 
         assert await ingest._enqueue_payload(scope, payload) is True
 
         assert payload["_scope"] == scope
+        assert "_cost_context" in payload
+
+    async def test_enqueue_still_queues_when_cost_capture_fails(self, mocker):
+        scope = MemoryScope.for_user(USER_ID)
+        mocker.patch.object(ingest, "_register_dream_schedules")
+        mocker.patch.object(ingest, "_ingestion_worker", AsyncMock())
+        mocker.patch.object(
+            ingest,
+            "capture_org_cost_context",
+            AsyncMock(side_effect=RuntimeError("usage state unavailable")),
+        )
+        payload: dict = {"name": "n"}
+
+        assert await ingest._enqueue_payload(scope, payload) is True
+        assert payload["_cost_context"] is None
+
+    async def test_write_locked_passes_the_payload_scope_to_the_client(self, mocker):
+        scope = MemoryScope.for_expert(USER_ID, EXPERT_ID)
+        client = MagicMock()
+        get_client = mocker.patch.object(
+            ingest, "get_graphiti_client", AsyncMock(return_value=client)
+        )
+        mocker.patch.object(ingest, "ensure_indices_once", AsyncMock())
+        mocker.patch.object(ingest.marked_write, "marked", AsyncMock(return_value=None))
+        mocker.patch.object(
+            ingest, "_dropped_as_forgotten", AsyncMock(return_value=True)
+        )
+        mocker.patch.object(ingest.marked_write, "withdrawn", AsyncMock())
+
+        from contextlib import asynccontextmanager
+
+        from backend.copilot.graphiti.scope_lock import LockState
+
+        @asynccontextmanager
+        async def held(_group_id, wait_seconds):
+            yield LockState.HELD
+
+        mocker.patch.object(ingest, "graph_write_lock", held)
+
+        written = await ingest._write_locked(
+            USER_ID,
+            scope.group_id,
+            {"_scope": scope, "name": "n"},
+            None,
+        )
+
+        assert written is True
+        get_client.assert_awaited_once_with(scope.group_id, scope=scope)

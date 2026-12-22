@@ -1,5 +1,6 @@
 import json
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -170,3 +171,32 @@ async def test_a_gpt_6_model_gets_a_reasoning_request_without_flex(structured):
         body = create.await_args.kwargs
     assert "temperature" not in body
     assert "extra_body" not in body
+
+
+@pytest.mark.asyncio
+async def test_a_billed_completion_is_metered_before_graphiti_parses_it():
+    client = GraphitiOpenAIClient(
+        config=LLMConfig(
+            api_key="test", model="gpt-4.1-mini", small_model="gpt-4.1-mini"
+        )
+    )
+    sink = MagicMock()
+    client.usage_sink = sink
+    client.client = MagicMock()
+    client.client.chat.completions.create = AsyncMock(
+        return_value=SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=11, completion_tokens=3),
+            choices=[SimpleNamespace(message=SimpleNamespace(content="not-json"))],
+        )
+    )
+
+    await client._create_completion(
+        model="gpt-4.1-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0,
+        max_tokens=16,
+    )
+
+    sink.report.assert_called_once()
+    assert sink.report.call_args.kwargs["input_tokens"] == 11
+    assert sink.report.call_args.kwargs["output_tokens"] == 3
