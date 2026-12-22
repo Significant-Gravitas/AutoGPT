@@ -79,9 +79,8 @@ address is kept after it. The applying code locks the account, then the row
   someone an admin or a billing manager (`backend/data/proven_email.py`): a
   verified auth identity, which a Google sign-up gets too. An installation that
   doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
-  password sign-up as "Email not verified" and gives it nothing. Someone there
-  signs in with Google, or an admin cancels the setup and uses the steps below
-  on the account.
+  password sign-up as "Email not verified" and gives it nothing. An
+  admin cancels the setup there and uses the steps below on the account.
 - **When it is applied.** `POST /api/auth/user`, which every sign-in calls once
   the account and its personal organization exist. A failure there is logged,
   leaves the setup whole and never fails the sign-in; the next sign-in tries

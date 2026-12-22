@@ -118,7 +118,7 @@ export function describeState(setup: PendingCustomerSetup): StateView {
       return {
         label: "Email not verified",
         variant: "warning",
-        detail: `They signed up but haven't shown this email is theirs. Once they verify it, or sign in with Google, ${gets}.`,
+        detail: `They signed up but haven't shown this email is theirs. Once they verify it, ${gets}.`,
       };
     case PendingCustomerSetupState.next_sign_in:
       return {

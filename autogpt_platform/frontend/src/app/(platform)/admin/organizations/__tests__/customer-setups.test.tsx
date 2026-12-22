@@ -338,7 +338,7 @@ describe("Set up a customer", () => {
 
     const row = await screen.findByTestId("customer-setup");
     expect(within(row).getByText("Email not verified")).toBeDefined();
-    expect(within(row).getByText(/sign in with Google/)).toBeDefined();
+    expect(within(row).getByText(/Once they verify it/)).toBeDefined();
   });
 
   it("says when an account is closed, and when the credits were there already", async () => {
