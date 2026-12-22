@@ -497,7 +497,7 @@ async def _promote_restated(client: Graphiti, result: AddEpisodeResults) -> None
     episode = result.episode.uuid
     for edge in result.edges:
         if episode in edge.episodes:
-            await _promote_if_tentative(client.driver, edge.uuid)
+            await _promote_if_tentative(client.driver, edge.uuid, restated=True)
 
 
 async def _undo_extracted_retractions(

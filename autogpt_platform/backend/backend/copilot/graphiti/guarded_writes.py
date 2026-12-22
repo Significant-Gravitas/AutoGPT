@@ -33,7 +33,7 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel, Field
 
 from .falkordb_driver import AutoGPTFalkorDriver
-from .recall import live_fact_predicate
+from .recall import awaits_the_user_predicate, live_fact_predicate
 from .recall_stamp import RecallProtection, spared_by_recall
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,7 @@ async def supersede_unless_recalled(
     protection: RecallProtection,
     user_id: str | None = None,
     expected_status: str | None = None,
+    spare_awaiting_user: bool = False,
 ) -> list[WriteOutcome]:
     """Retire each live fact in *uuids* (``expired_at``, ``status`` and
     ``expiration_reason``; ``invalid_at`` is left alone), unless *protection*
@@ -92,7 +93,10 @@ async def supersede_unless_recalled(
     ``group_id`` must match the edge's own, so a caller holding the wrong
     driver cannot touch another scope's facts. With ``expected_status`` the
     fact must also still be in that status (ratification supersedes only a
-    still-tentative proposal).
+    still-tentative proposal), and with ``spare_awaiting_user`` it must not
+    be one only the user may ratify (``recall.awaits_the_user_predicate``),
+    checked in the same statement, so a fact labelled after the caller
+    chose it is still left alone.
 
     One outcome per uuid, in order: ``UNMATCHED`` when the statement matched
     no fact to write, ``UNKNOWN`` when it raised.
@@ -102,6 +106,7 @@ async def supersede_unless_recalled(
         "new_status": new_status,
         "group_id": group_id,
         "expected_status": expected_status,
+        "spare_awaiting_user": spare_awaiting_user,
         **protection.params(),
     }
     return [await _supersede_one(driver, uuid, params, user_id) for uuid in uuids]
@@ -230,6 +235,7 @@ _GUARDED_SUPERSEDE_QUERY = f"""
 MATCH ()-[e:RELATES_TO {{uuid: $uuid, group_id: $group_id}}]->()
 WHERE {live_fact_predicate("e")}
   AND ($expected_status IS NULL OR e.status = $expected_status)
+  AND NOT ($spare_awaiting_user AND {awaits_the_user_predicate("e")})
 WITH e, {spared_by_recall("e")} AS spared
 FOREACH (_ IN CASE WHEN spared THEN [] ELSE [1] END |
     SET e.expired_at = $now,
