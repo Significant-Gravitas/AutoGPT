@@ -5,6 +5,7 @@ import {
   selectIsSessionUnknown,
   useAuthStore,
 } from "@/lib/auth/hooks/useAuthStore";
+import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
 import { resetScopedQueries } from "@/services/org-team/scoped-queries";
 import {
   type Org,
@@ -12,7 +13,6 @@ import {
   useOrgTeamStore,
 } from "@/services/org-team/store";
 import { useEffect, useRef, useState } from "react";
-import { useCollaborationStatus } from "./useCollaborationStatus";
 import { useMemberTeams } from "./useMemberTeams";
 import { useResetOnScopeSwitch } from "./useResetOnScopeSwitch";
 import {
@@ -57,7 +57,7 @@ export function useOrgTeamProvider() {
     enabled: collaborationEnabled,
     ready: collaborationReady,
     answered: collaborationAnswered,
-  } = useCollaborationStatus(userID);
+  } = useFlagStatus(Flag.SHOW_ORG_SETTINGS);
   const isSessionUnknown = useAuthStore(selectIsSessionUnknown);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
@@ -70,6 +70,8 @@ export function useOrgTeamProvider() {
   // The lookup that failed, by user and retry: a later attempt starts clear.
   const [failedLookup, setFailedLookup] = useState<string | null>(null);
   const personalScope = useRef<PersonalScope | null>(null);
+  // Whose workspace the store holds.
+  const openedFor = useRef<string | null>(null);
   // One lookup of the personal workspace per user and retry, asked for as
   // soon as the user is known so it runs beside the flag request, not after.
   // With organizations on, only a device with nothing saved reads it, for the
@@ -112,6 +114,14 @@ export function useOrgTeamProvider() {
       }
       return;
     }
+    // Another account took over this tab with no sign-out in between: what is
+    // open was the last one's, so it closes before anything is asked.
+    if (openedFor.current !== null && openedFor.current !== userID) {
+      personalScope.current = null;
+      useOrgTeamStore.getState().dropScope();
+      useOrgTeamStore.getState().clearContext();
+    }
+    openedFor.current = userID;
     // An unanswered flag is not a disabled cohort: nothing opens until it
     // answers or times out. The personal lookup starts meanwhile, for when
     // it answers off.

@@ -1,8 +1,9 @@
-import {
-  getGetFeatureFlagsQueryKey,
-  type getFeatureFlagsResponse,
-} from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
+import { getGetFeatureFlagsQueryKey } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags";
 import { getQueryClient } from "@/lib/react-query/queryClient";
+import {
+  type FlagsResponse,
+  readFlag,
+} from "@/services/feature-flags/last-answer";
 import { Flag } from "@/services/feature-flags/use-get-flag";
 
 const FLAG_QUERIES = { queryKey: getGetFeatureFlagsQueryKey() };
@@ -21,7 +22,8 @@ export function resetScopedQueries() {
 }
 
 /**
- * Whether the server's last answer has organizations off for the account.
+ * Whether the server's last answer has organizations off for the account, read
+ * as every screen reads it.
  * False while it hasn't answered: not knowing is not off.
  */
 export function areOrganizationsOff() {
@@ -29,11 +31,11 @@ export function areOrganizationsOff() {
     .getQueryCache()
     .findAll({ ...FLAG_QUERIES, type: "active" })
     .some((query) => {
-      const response = query.state.data as getFeatureFlagsResponse | undefined;
-      if (response?.status !== 200) return false;
-      const { flags, configured } = response.data;
-      const isAnswered = Flag.SHOW_ORG_SETTINGS in flags || !configured;
-      return isAnswered && flags[Flag.SHOW_ORG_SETTINGS] !== true;
+      const { value, resolved } = readFlag(
+        query.state.data as FlagsResponse | undefined,
+        Flag.SHOW_ORG_SETTINGS,
+      );
+      return resolved && value !== true;
     });
 }
 
