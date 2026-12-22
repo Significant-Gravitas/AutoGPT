@@ -3193,22 +3193,10 @@
       "get": {
         "tags": ["admin", "admin"],
         "summary": "List waiting customer setups",
-        "description": "The setups not applied yet, newest first, with what each waits for.\nAdmin-only.",
+        "description": "The setups not applied yet, newest first, with what each waits for.\nNo search by email, which would put it in the URL and so in access logs.\nAdmin-only.",
         "operationId": "getAdminList waiting customer setups",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
-          {
-            "name": "search",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                { "type": "string", "maxLength": 320 },
-                { "type": "null" }
-              ],
-              "title": "Search"
-            }
-          },
           {
             "name": "page",
             "in": "query",
