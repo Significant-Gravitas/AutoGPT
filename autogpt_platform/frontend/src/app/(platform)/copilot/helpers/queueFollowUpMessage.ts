@@ -3,7 +3,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
 import {
   organizationRefusalMessage,
-  withLostOrganizationHandling,
+  withRefusedScopeHandling,
 } from "@/services/org-team/lost-organization";
 import { v4 as uuidv4 } from "uuid";
 
@@ -41,7 +41,7 @@ export async function queueFollowUpMessage(
   scope?: CopilotTenantScope,
 ): Promise<QueueFollowUpResult> {
   const url = `${environment.getAGPTServerBaseUrl()}/api/chat/sessions/${sessionId}/messages/pending`;
-  const res = await withLostOrganizationHandling(fetch)(url, {
+  const res = await withRefusedScopeHandling(fetch)(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

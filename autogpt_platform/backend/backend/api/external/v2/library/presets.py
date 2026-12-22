@@ -25,6 +25,7 @@ from backend.api.features.library.model import (
 )
 from backend.blocks import get_blocks
 from backend.data import graph as graph_db
+from backend.data.tenancy import live_resource_delete_barrier
 from backend.executor import utils as execution_utils
 from backend.util.exceptions import (
     ConflictError,
@@ -267,12 +268,24 @@ async def delete_preset(
     preset_id: str,
     auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_LIBRARY)),
 ) -> None:
-    """Delete a preset. A webhook trigger's webhook is deregistered with it."""
-    await _preset_in_tenant(preset_id, auth)
+    """Delete a preset. A webhook trigger's webhook is deregistered with it.
 
-    await triggers.delete_preset_with_webhook_cleanup(
-        user_id=auth.user_id, preset_id=preset_id
-    )
+    Needs the role that deletes it in the web app, where the preset lives."""
+    preset = await _preset_in_tenant(preset_id, auth)
+
+    async with live_resource_delete_barrier(
+        auth.user_id, preset.organization_id, preset.team_id
+    ):
+        detached = await triggers.delete_preset_detaching_webhook(
+            user_id=auth.user_id,
+            preset_id=preset_id,
+            organization_id=preset.organization_id,
+            team_id=preset.team_id,
+            enforce_team_scope=True,
+        )
+    # Deregistering the webhook calls its provider, so it waits until the
+    # scope's locks are let go: a membership change there doesn't wait on it.
+    await triggers.prune_detached_webhook(auth.user_id, detached)
 
 
 @presets_router.post(

@@ -1404,6 +1404,28 @@ def _require_role(
 
 
 @asynccontextmanager
+async def live_resource_delete_barrier(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> AsyncIterator[None]:
+    """A delete of a workflow's run, folder or preset where it lives, by the
+    role the web app deletes with there (`OrgAction.CREATE_RESOURCES`,
+    `TeamAction.DELETE_AGENTS`), checked under that scope's locks and held
+    until the delete is done (`live_resource_permission_barrier`): a
+    membership change waits for it, and once the caller's place there is gone
+    the delete is refused with `NotAuthorizedError`."""
+    async with live_resource_permission_barrier(
+        user_id,
+        organization_id,
+        team_id,
+        OrgAction.CREATE_RESOURCES,
+        TeamAction.DELETE_AGENTS,
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        yield
+
+
+@asynccontextmanager
 async def agent_graph_attachment_barrier(graph_id: str) -> AsyncIterator[None]:
     async with agent_graph_attachment_barriers([graph_id]):
         yield

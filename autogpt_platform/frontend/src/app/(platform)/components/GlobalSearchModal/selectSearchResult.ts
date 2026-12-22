@@ -1,9 +1,9 @@
 import type { SearchResultItem } from "@/app/api/__generated__/models/searchResultItem";
-import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import {
   getCopilotHref,
   getLibraryAgentHref,
 } from "@/services/org-team/builder";
+import { getWorkspaceDownloadHref } from "@/services/org-team/workspace";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 
 // Routes a selected global-search result to its destination. Chat sessions
@@ -47,32 +47,17 @@ export function selectSearchResult(
       return;
     }
     case "workspace_file":
-      // No dedicated viewer route — open the file's download URL in a new tab
-      // so the user gets the content immediately.
-      void openWorkspaceFile(
-        item.id,
-        item.organization_id ?? null,
-        item.team_id ?? null,
+      // No dedicated viewer route: the new tab opens the file's download
+      // route, which serves it as a download, in the file's own workspace.
+      window.open(
+        getWorkspaceDownloadHref(
+          item.id,
+          item.organization_id ?? null,
+          item.team_id ?? null,
+        ),
+        "_blank",
+        "noopener,noreferrer",
       );
       return;
   }
-}
-
-async function openWorkspaceFile(
-  fileId: string,
-  organizationId: string | null,
-  teamId: string | null,
-) {
-  const target = window.open("about:blank", "_blank", "noopener,noreferrer");
-  const response = await fetch(
-    `/api/proxy/api/workspace/files/${encodeURIComponent(fileId)}/download`,
-    getTenantRequestInit(organizationId, teamId),
-  );
-  if (!response.ok) {
-    target?.close();
-    return;
-  }
-  const objectUrl = URL.createObjectURL(await response.blob());
-  target?.location.replace(objectUrl);
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
 }
