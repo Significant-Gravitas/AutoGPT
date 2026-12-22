@@ -273,6 +273,31 @@ describe("OrganizationSettingsPage", () => {
     });
   });
 
+  it("tells the owner an admin or billing invitation needs a verified address to accept", async () => {
+    const hint =
+      "They'll need a verified email address to accept. If they can't verify one, invite them as a member and give them the role once they've joined.";
+    mockOrg();
+    render(<OrganizationSettingsPage />);
+
+    await goToTab("Invitations");
+    await screen.findByPlaceholderText("teammate@example.com");
+    expect(screen.queryByText(hint)).toBeNull();
+
+    for (const role of ["Admin", "Billing manager", "Admin & billing"]) {
+      fireEvent.click(screen.getByRole("combobox", { name: "Role" }));
+      fireEvent.click(await screen.findByRole("option", { name: role }));
+      expect(await screen.findByText(hint)).toBeDefined();
+      // Read out with the select, not only shown beside it.
+      expect(
+        screen.getByRole("combobox", { name: "Role", description: hint }),
+      ).toBeDefined();
+
+      fireEvent.click(screen.getByRole("combobox", { name: "Role" }));
+      fireEvent.click(await screen.findByRole("option", { name: "Member" }));
+      await waitFor(() => expect(screen.queryByText(hint)).toBeNull());
+    }
+  });
+
   it("pre-assigns the selected teams when sending an invitation", async () => {
     let sentTeamIds: string[] | undefined;
     mockOrg();
@@ -457,7 +482,7 @@ describe("OrganizationSettingsPage", () => {
 
   it("says why an invitation can't be answered from the list", async () => {
     const refusal =
-      "Verify your email address to answer invitations here, or open the link in the invitation email.";
+      "Verify your email address to answer invitations here, or open the invitation's link. If it makes you an admin or billing manager and you can't verify your address, ask whoever invited you to invite you as a member and then give you the role.";
     mockOrg({ myInvitations: [PENDING_INVITATION_FROM_OTHER_ORG] });
     server.use(
       http.post("/api/proxy/api/invitations/by-id/:invitationId/accept", () =>

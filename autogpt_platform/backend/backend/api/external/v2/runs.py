@@ -259,7 +259,9 @@ async def delete_run(
     run_id: str = Path(description="Graph Execution ID"),
     auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_RUN)),
 ) -> None:
-    """Delete an agent run. A shared run stops being downloadable too."""
+    """Delete an agent run. A shared run stops being downloadable too.
+
+    Needs the role that deletes it in the web app, where the run lives."""
     await _assert_own_run_in_tenant(run_id, auth)
 
     await sharing.delete_execution(auth.user_id, run_id)
