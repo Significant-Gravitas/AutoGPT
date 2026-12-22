@@ -21,7 +21,12 @@ from openai.types.chat import (
 )
 
 from .models import DEFAULT_LLM_MODEL, is_luna_model
-from .usage import MemoryUsageSink, report_rerank
+from .usage import (
+    MemoryUsageSink,
+    report_rerank,
+    rerank_was_cancelled,
+    schedule_rerank_report,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -131,13 +136,24 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
             logger.error(f"Error in generating LLM response: {e}")
             raise
         finally:
-            await report_rerank(
-                self.usage_sink,
-                model=model,
-                base_url=self.config.base_url,
-                responses=[response for response in responses if response is not None],
-                provider=self.usage_provider,
-            )
+            paid = [response for response in responses if response is not None]
+            if rerank_was_cancelled():
+                # The warm-context timeout must not wait on the cost write.
+                schedule_rerank_report(
+                    self.usage_sink,
+                    model=model,
+                    base_url=self.config.base_url,
+                    responses=paid,
+                    provider=self.usage_provider,
+                )
+            else:
+                await report_rerank(
+                    self.usage_sink,
+                    model=model,
+                    base_url=self.config.base_url,
+                    responses=paid,
+                    provider=self.usage_provider,
+                )
 
     async def _request_responses(
         self,

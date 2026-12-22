@@ -352,11 +352,17 @@ class TestMakeFlexGraphitiClient:
         captured: dict = {}
 
         def _fake_build_graphiti(
-            group_id: str, llm_client, *, graph_driver, scope=None
+            group_id: str,
+            llm_client,
+            *,
+            graph_driver,
+            scope=None,
+            execution_path="sync",
         ):
             captured["llm_client"] = llm_client
             captured["group_id"] = group_id
             captured["graph_driver"] = graph_driver
+            captured["execution_path"] = execution_path
             return MagicMock(name="fake-graphiti")
 
         # Both clients have heavy constructor side effects (network
@@ -386,9 +392,9 @@ class TestMakeFlexGraphitiClient:
 
         # The regular (non-flex) client was constructed.
         assert regular_sentinel.called, "expected fallback to regular OpenAIClient"
-        assert (
-            not flex_sentinel.called
-        ), "flex client must not be constructed under local transport"
+        assert not flex_sentinel.called, (
+            "flex client must not be constructed under local transport"
+        )
         # And the constructed instance was passed into _build_graphiti, on a
         # driver built off the event loop.
         assert captured["llm_client"] is regular_sentinel.return_value
@@ -413,9 +419,15 @@ class TestMakeFlexGraphitiClient:
         captured: dict = {}
 
         def _fake_build_graphiti(
-            group_id: str, llm_client, *, graph_driver, scope=None
+            group_id: str,
+            llm_client,
+            *,
+            graph_driver,
+            scope=None,
+            execution_path="sync",
         ):
             captured["llm_client"] = llm_client
+            captured["execution_path"] = execution_path
             return MagicMock(name="fake-graphiti")
 
         flex_sentinel = MagicMock(name="FlexOpenAIClient")
@@ -440,6 +452,7 @@ class TestMakeFlexGraphitiClient:
         assert flex_sentinel.called, "expected FlexOpenAIClient under openrouter"
         assert not regular_sentinel.called
         assert captured["llm_client"] is flex_sentinel.return_value
+        assert captured["execution_path"] == "flex"
 
 
 class TestAnthropicProvider:
@@ -449,10 +462,18 @@ class TestAnthropicProvider:
     @staticmethod
     def _use(monkeypatch: pytest.MonkeyPatch, **kwargs) -> None:
         from .config import GraphitiConfig
+        from .models import DEFAULT_LLM_MODEL
 
-        monkeypatch.setattr(
-            client_mod, "graphiti_config", GraphitiConfig(llm_api_key="k", **kwargs)
-        )
+        pinned = {
+            "llm_api_key": "k",
+            "llm_provider": "openai_compatible",
+            "llm_model": DEFAULT_LLM_MODEL,
+            "reranker_model": DEFAULT_LLM_MODEL,
+            "embedder_model": "text-embedding-3-small",
+            "embedder_api_key": "k",
+        }
+        pinned.update(kwargs)
+        monkeypatch.setattr(client_mod, "graphiti_config", GraphitiConfig(**pinned))
 
     def test_anthropic_provider_builds_the_native_client(
         self, monkeypatch: pytest.MonkeyPatch
@@ -506,9 +527,15 @@ class TestAnthropicProvider:
         captured: dict = {}
 
         def _fake_build_graphiti(
-            group_id: str, llm_client, *, graph_driver, scope=None
+            group_id: str,
+            llm_client,
+            *,
+            graph_driver,
+            scope=None,
+            execution_path="sync",
         ):
             captured["llm_client"] = llm_client
+            captured["execution_path"] = execution_path
             return MagicMock(name="fake-graphiti")
 
         flex_sentinel = MagicMock(name="FlexOpenAIClient")

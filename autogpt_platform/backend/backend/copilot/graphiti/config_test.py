@@ -33,6 +33,10 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GRAPHITI_LLM_MODEL", DEFAULT_LLM_MODEL)
     monkeypatch.setenv("GRAPHITI_RERANKER_MODEL", DEFAULT_LLM_MODEL)
     monkeypatch.setenv("GRAPHITI_EMBEDDER_MODEL", "text-embedding-3-small")
+    # Empty beats a dotenv value; deleting the name does not.
+    monkeypatch.setenv("GRAPHITI_LLM_API_KEY", "")
+    monkeypatch.setenv("GRAPHITI_EMBEDDER_API_KEY", "")
+    monkeypatch.setenv("GRAPHITI_LLM_PROVIDER", "openai_compatible")
 
 
 def _patch_chat_cfg(monkeypatch: pytest.MonkeyPatch, cfg: ChatConfig) -> None:

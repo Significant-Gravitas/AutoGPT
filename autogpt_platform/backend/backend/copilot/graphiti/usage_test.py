@@ -24,6 +24,7 @@ from .usage import (
     provider_for,
     report_rerank,
     report_rerank_tokens,
+    using_usage_scope,
 )
 
 USER_ID = str(uuid.uuid4())
@@ -160,6 +161,8 @@ class TestSink:
         assert kwargs["skip_daily"] is True
         assert kwargs["session"] is None
         assert kwargs["extra_metadata"]["memory_call"] == "extraction"
+        assert kwargs["org_id"] is None
+        assert kwargs["execution_path"] == "sync"
 
     async def test_charges_the_expert_for_expert_memory(self, persist):
         await _sink(expert=True).report_async(
@@ -194,6 +197,62 @@ class TestSink:
 
         assert sink.scope is None
         persist.assert_not_awaited()
+
+    async def test_a_shared_write_charges_the_actor_without_binding(self, persist):
+        actor = MemoryScope.build(USER_ID, organization_id="org-1")
+        sink = MemoryUsageSink("org_org-1")
+        sink.bind(actor)
+        assert sink.scope is None
+
+        with using_usage_scope(actor):
+            await sink.report_async(
+                "extraction",
+                model="gpt-4.1-mini",
+                base_url=None,
+                input_tokens=10,
+                output_tokens=2,
+            )
+
+        kwargs = persist.await_args.kwargs
+        assert kwargs["user_id"] == USER_ID
+        assert kwargs["org_id"] == "org-1"
+
+    async def test_concurrent_shared_actors_keep_their_own_charge(self, persist):
+        first = MemoryScope.for_user(USER_ID)
+        second_id = str(uuid.uuid4())
+        second = MemoryScope.for_user(second_id)
+        sink = MemoryUsageSink("org_shared")
+
+        async def charge(scope: MemoryScope) -> None:
+            with using_usage_scope(scope):
+                await asyncio.sleep(0)
+                await sink.report_async(
+                    "embedding",
+                    model="text-embedding-3-small",
+                    base_url=None,
+                    input_tokens=4,
+                )
+
+        await asyncio.gather(charge(first), charge(second))
+
+        charged = {call.kwargs["user_id"] for call in persist.await_args_list}
+        assert charged == {USER_ID, second_id}
+        assert sink.scope is None
+
+    async def test_a_flex_sink_records_the_flex_path(self, persist):
+        scope = MemoryScope.for_user(USER_ID)
+        sink = MemoryUsageSink(scope.group_id, execution_path="flex")
+        sink.bind(scope)
+
+        await sink.report_async(
+            "extraction",
+            model="gpt-4.1-mini",
+            base_url=None,
+            input_tokens=3,
+            output_tokens=1,
+        )
+
+        assert persist.await_args.kwargs["execution_path"] == "flex"
 
     async def test_zero_tokens_record_nothing(self, persist):
         await _sink().report_async(

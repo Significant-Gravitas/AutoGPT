@@ -242,6 +242,7 @@ def _build_graphiti(
     embedder=None,
     cross_encoder=None,
     scope=None,
+    execution_path: str = "sync",
 ):
     """Construct a ``Graphiti`` instance on ``graph_driver``, the group's graph.
 
@@ -280,7 +281,7 @@ def _build_graphiti(
         meter_anthropic_generation,
     )
 
-    sink = MemoryUsageSink(group_id)
+    sink = MemoryUsageSink(group_id, execution_path=execution_path)
     if scope is not None:
         sink.bind(scope)
     llm_config = getattr(llm_client, "config", None)
@@ -479,6 +480,7 @@ async def make_flex_graphiti_client(group_id: str, scope=None):
     from .falkordb_driver import connect_driver
     from .flex_client import FlexOpenAIClient
 
+    execution_path = "sync"
     if graphiti_config.llm_provider == "anthropic":
         # Anthropic has no flex tier: run the rebuild at the regular price.
         llm_client = _new_llm_client()
@@ -493,11 +495,13 @@ async def make_flex_graphiti_client(group_id: str, scope=None):
         llm_client = GraphitiOpenAIClient(config=_build_llm_config())
     else:
         llm_client = FlexOpenAIClient(config=_build_llm_config())
+        execution_path = "flex"
     return _build_graphiti(
         group_id,
         llm_client,
         graph_driver=await connect_driver(group_id),
         scope=scope,
+        execution_path=execution_path,
     )
 
 

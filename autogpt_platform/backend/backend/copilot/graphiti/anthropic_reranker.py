@@ -18,7 +18,12 @@ import anthropic
 from graphiti_core.cross_encoder.client import CrossEncoderClient
 from graphiti_core.llm_client import LLMConfig, RateLimitError
 
-from .usage import MemoryUsageSink, report_rerank_tokens
+from .usage import (
+    MemoryUsageSink,
+    report_rerank_tokens,
+    rerank_was_cancelled,
+    schedule_rerank_tokens,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -158,13 +163,25 @@ class AnthropicRerankerClient(CrossEncoderClient):
             )
         finally:
             # Every batch has finished or failed; report what was paid for.
-            await report_rerank_tokens(
-                self.usage_sink,
-                model=self.config.model or "claude-haiku-4-5",
-                provider=self.usage_provider or "anthropic",
-                input_tokens=used[0],
-                output_tokens=used[1],
-            )
+            # A cancelled warm-context fetch must not wait on that write.
+            model = self.config.model or "claude-haiku-4-5"
+            provider = self.usage_provider or "anthropic"
+            if rerank_was_cancelled():
+                schedule_rerank_tokens(
+                    self.usage_sink,
+                    model=model,
+                    provider=provider,
+                    input_tokens=used[0],
+                    output_tokens=used[1],
+                )
+            else:
+                await report_rerank_tokens(
+                    self.usage_sink,
+                    model=model,
+                    provider=provider,
+                    input_tokens=used[0],
+                    output_tokens=used[1],
+                )
         batch_scores: list[list[float]] = []
         succeeded = 0
         rate_limit: anthropic.RateLimitError | None = None

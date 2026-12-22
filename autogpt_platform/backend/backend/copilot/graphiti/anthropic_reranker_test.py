@@ -1,5 +1,6 @@
 """Tests for the Anthropic score-based reranker."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -198,6 +199,7 @@ class TestUsageMetering:
             input_tokens=200,
             output_tokens=20,
             provider="anthropic",
+            scope=None,
         )
 
     @pytest.mark.asyncio
@@ -231,3 +233,34 @@ class TestUsageMetering:
     async def test_without_a_sink_ranking_is_unchanged(self) -> None:
         create = AsyncMock(return_value=_tool_answer([{"index": 0, "score": 0.5}]))
         assert await _client(create).rank("q", ["a"]) == [("a", 0.5)]
+
+    @pytest.mark.asyncio
+    async def test_cancelled_rerank_does_not_wait_for_the_usage_write(
+        self, mocker
+    ) -> None:
+        started = asyncio.Event()
+
+        async def create(**_kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        async def slow_report(*_args, **_kwargs):
+            await asyncio.sleep(30)
+
+        client = _client(AsyncMock(side_effect=create))
+        client.usage_sink = MagicMock()
+        mocker.patch(
+            "backend.copilot.graphiti.anthropic_reranker.report_rerank_tokens",
+            side_effect=slow_report,
+        )
+        scheduled = mocker.patch(
+            "backend.copilot.graphiti.anthropic_reranker.schedule_rerank_tokens"
+        )
+
+        task = asyncio.create_task(client.rank("q", ["a"]))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1)
+
+        scheduled.assert_called_once()

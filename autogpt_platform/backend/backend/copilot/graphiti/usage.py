@@ -19,7 +19,10 @@ Metering never fails a memory call: every error here is logged and dropped.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
@@ -63,6 +66,41 @@ _EMBEDDING_USD_PER_MTOK: dict[str, float] = {
 _anthropic_call_totals: ContextVar[tuple[int, int] | None] = ContextVar(
     "graphiti_anthropic_call_totals", default=None
 )
+
+# The actor whose write is in flight. A shared graph's cached client cannot
+# keep one bound scope: the next member would replace it. The write sets this
+# for its own task, and a report snapshots it before any background persist.
+_active_usage_scope: ContextVar["MemoryScope | None"] = ContextVar(
+    "graphiti_active_usage_scope", default=None
+)
+
+
+def push_usage_scope(scope: "MemoryScope"):
+    """Attribute this task's memory model calls to *scope* until reset."""
+    return _active_usage_scope.set(scope)
+
+
+def reset_usage_scope(token) -> None:
+    _active_usage_scope.reset(token)
+
+
+@contextmanager
+def using_usage_scope(scope: "MemoryScope | None") -> Iterator[None]:
+    """Attribute this task's memory model calls to *scope* for the block."""
+    if scope is None:
+        yield
+        return
+    token = push_usage_scope(scope)
+    try:
+        yield
+    finally:
+        reset_usage_scope(token)
+
+
+def rerank_was_cancelled() -> bool:
+    """True while the current task is unwinding a cancellation."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
 
 
 def _token_count(value: Any) -> int:
@@ -124,15 +162,21 @@ class MemoryUsageSink:
     """Where one Graphiti client reports what its model calls used.
 
     ``bind`` names the memory scope the client serves; calls before that
-    cannot be attributed to anyone and are dropped with a warning. A client
-    serves one graph, and a graph belongs to one account (and expert), so the
-    first scope bound is the right one for the client's life.
+    cannot be attributed to anyone and are dropped with a warning. A personal
+    graph belongs to one account, so the bound scope stays for the client's
+    life. A shared graph is written by many members: ``bind`` refuses a scope
+    whose group is not this graph, and the write names the actor with
+    ``using_usage_scope`` so concurrent members cannot replace each other.
     """
 
-    def __init__(self, group_id: str) -> None:
+    def __init__(self, group_id: str, execution_path: str = "sync") -> None:
         self.group_id = group_id
+        self.execution_path = execution_path
         self._scope: MemoryScope | None = None
         self._warned = False
+
+    def _scope_for_report(self) -> MemoryScope | None:
+        return _active_usage_scope.get() or self._scope
 
     def bind(self, scope: MemoryScope) -> None:
         if scope.group_id != self.group_id:
@@ -170,6 +214,7 @@ class MemoryUsageSink:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             provider=provider,
+            scope=self._scope_for_report(),
         )
         try:
             spawn_background_task(coro, name=f"memory-usage-{kind}")
@@ -186,10 +231,11 @@ class MemoryUsageSink:
         input_tokens: int,
         output_tokens: int = 0,
         provider: str | None = None,
+        scope: MemoryScope | None = None,
     ) -> None:
         """Record a call: one cost row, charged to the scope's account and
         expert. Never raises."""
-        scope = self._scope
+        scope = scope or self._scope_for_report()
         if scope is None:
             if not self._warned:
                 self._warned = True
@@ -222,6 +268,8 @@ class MemoryUsageSink:
                 extra_metadata={"source": "memory", "memory_call": kind},
                 skip_daily=True,
                 expert_id=scope.expert_id,
+                org_id=scope.organization_id,
+                execution_path=self.execution_path,
             )
         except Exception:
             logger.warning(
@@ -333,6 +381,7 @@ async def report_rerank(
     base_url: str | None,
     responses: list[Any],
     provider: str | None = None,
+    scope: "MemoryScope | None" = None,
 ) -> None:
     """Record one rerank pass: its classifier responses' tokens, summed into a
     single row so a 40-candidate rerank is one row, not forty."""
@@ -353,7 +402,34 @@ async def report_rerank(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         provider=provider,
+        scope=scope,
     )
+
+
+def schedule_rerank_report(
+    sink: MemoryUsageSink | None,
+    *,
+    model: str,
+    base_url: str | None,
+    responses: list[Any],
+    provider: str | None = None,
+) -> None:
+    """Record a cancelled rerank without holding the caller on the cost write."""
+    if sink is None:
+        return
+    coro = report_rerank(
+        sink,
+        model=model,
+        base_url=base_url,
+        responses=responses,
+        provider=provider,
+        scope=sink._scope_for_report(),
+    )
+    try:
+        spawn_background_task(coro, name="memory-usage-rerank")
+    except RuntimeError:
+        coro.close()
+        logger.warning("No running loop to record memory rerank usage")
 
 
 async def report_rerank_tokens(
@@ -363,6 +439,7 @@ async def report_rerank_tokens(
     provider: str,
     input_tokens: int,
     output_tokens: int,
+    scope: "MemoryScope | None" = None,
 ) -> None:
     """Record one rerank pass whose token totals the caller already summed
     (Anthropic's ``usage`` counts ``input_tokens``, not ``prompt_tokens``)."""
@@ -375,7 +452,34 @@ async def report_rerank_tokens(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         provider=provider,
+        scope=scope,
     )
+
+
+def schedule_rerank_tokens(
+    sink: MemoryUsageSink | None,
+    *,
+    model: str,
+    provider: str,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    """Record a cancelled Anthropic rerank without holding the caller."""
+    if sink is None:
+        return
+    coro = report_rerank_tokens(
+        sink,
+        model=model,
+        provider=provider,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        scope=sink._scope_for_report(),
+    )
+    try:
+        spawn_background_task(coro, name="memory-usage-rerank")
+    except RuntimeError:
+        coro.close()
+        logger.warning("No running loop to record memory rerank usage")
 
 
 __all__ = [
@@ -387,4 +491,8 @@ __all__ = [
     "provider_for",
     "report_rerank",
     "report_rerank_tokens",
+    "rerank_was_cancelled",
+    "schedule_rerank_report",
+    "schedule_rerank_tokens",
+    "using_usage_scope",
 ]
