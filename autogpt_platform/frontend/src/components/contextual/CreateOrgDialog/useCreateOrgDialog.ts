@@ -10,7 +10,12 @@ import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNa
 import { normalizeOrg } from "@/services/org-team/normalize";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { createOrgSchema, slugify, type CreateOrgFormValues } from "./schema";
+import {
+  createOrgSchema,
+  slugForRequiredName,
+  slugify,
+  type CreateOrgFormValues,
+} from "./schema";
 
 interface Args {
   onClose: () => void;
@@ -25,7 +30,7 @@ export function useCreateOrgDialog({ onClose, requiredName }: Args) {
     resolver: zodResolver(createOrgSchema),
     defaultValues: {
       name: requiredName,
-      slug: slugify(requiredName),
+      slug: slugForRequiredName(requiredName),
       description: "",
     },
     mode: "onChange",

@@ -23,6 +23,7 @@ from backend.data.org_customer_setup import (
     applied_setup,
     audit,
     has_ended,
+    known_tier,
     same_name,
 )
 from backend.data.org_plan import end_has_passed
@@ -42,6 +43,7 @@ from .customer_setup import (
     name_is_taken,
     org_to_fill,
     owned_team_orgs,
+    owned_team_orgs_of,
 )
 from .model import one_email_address
 
@@ -266,21 +268,19 @@ async def _with_states(setups: list[OrgCustomerSetup]) -> list[PendingCustomerSe
     proven = await accounts_with_proven_email(user_ids)
     refusals = await asyncio.gather(*(is_user_refused(user) for user in user_ids))
     refused = {user for user, is_refused in zip(user_ids, refusals) if is_refused}
-    named = [setup for setup in setups if setup.organizationName is not None]
-    taken = await asyncio.gather(
-        *(_names_a_taken_org(setup, owners[setup.id]) for setup in named)
-    )
-    name_taken = {setup.id for setup, is_taken in zip(named, taken) if is_taken}
+    orgs = await owned_team_orgs_of(user_ids)
+    name_taken = {
+        setup.id
+        for setup in setups
+        if name_is_taken(
+            [org for org in orgs if org.owner_id == owners[setup.id]],
+            setup.organizationName,
+        )
+    }
     return [
         _pending(setup, _state(setup, owners[setup.id], proven, refused, name_taken))
         for setup in setups
     ]
-
-
-async def _names_a_taken_org(setup: OrgCustomerSetup, user_id: str | None) -> bool:
-    if user_id is None:
-        return False
-    return name_is_taken(await owned_team_orgs(user_id), setup.organizationName)
 
 
 async def _account_of(setup: OrgCustomerSetup) -> str | None:
@@ -294,7 +294,7 @@ def _pending(setup: OrgCustomerSetup, state: SetupState) -> PendingCustomerSetup
         id=setup.id,
         email=setup.email,
         state=state,
-        tier=_known_tier(setup.planTier),
+        tier=known_tier(setup),
         seats=setup.seats,
         ends_at=setup.endsAt,
         note=setup.note,
@@ -303,10 +303,6 @@ def _pending(setup: OrgCustomerSetup, state: SetupState) -> PendingCustomerSetup
         organization_name=setup.organizationName,
         created_at=setup.createdAt,
     )
-
-
-def _known_tier(tier: str) -> SubscriptionTier | None:
-    return SubscriptionTier(tier) if tier in set(SubscriptionTier) else None
 
 
 def _state(
@@ -410,4 +406,12 @@ def _refuse_a_past_end(terms: CustomerSetupTerms) -> None:
 
 
 def _audited(terms: CustomerSetupTerms) -> dict[str, object]:
-    return terms.model_dump(mode="json", include=set(CustomerSetupTerms.model_fields))
+    """What was sold. Of the text an admin typed, which can name a person, only
+    whether there was any: the entry outlives the account's erasure."""
+    return {
+        **terms.model_dump(
+            mode="json", include={"tier", "seats", "ends_at", "credits"}
+        ),
+        "note_set": terms.note is not None,
+        "organization_named": terms.organization_name is not None,
+    }

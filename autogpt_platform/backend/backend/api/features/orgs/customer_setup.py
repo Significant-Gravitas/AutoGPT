@@ -22,7 +22,7 @@ from backend.data.org_customer_setup import (
     AppliedSetup,
     apply_setup,
     claim_setup,
-    has_ended,
+    is_held_back,
     lock_setup,
     same_name,
     setup_to_take,
@@ -47,6 +47,7 @@ class OwnedOrg(BaseModel):
     """A live team organization an account owns."""
 
     id: str
+    owner_id: str
     name: str
     created_by_owner: bool
     # A canceled or ended one counts, and so does a tier this version of the
@@ -106,7 +107,7 @@ async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
         setup = await lock_setup(tx, user_id)
         # Nobody is given an organization whose plan is already over; an admin
         # sets a later last day, or cancels it.
-        if setup is None or has_ended(setup):
+        if setup is None or is_held_back(setup):
             return False, None
         orgs = await owned_team_orgs(user_id, client=tx)
         if name_is_taken(orgs, setup.organizationName):
@@ -129,8 +130,15 @@ async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
 
 async def owned_team_orgs(user_id: str, client: Prisma | None = None) -> list[OwnedOrg]:
     """The live team organizations *user_id* owns, oldest first."""
+    return await owned_team_orgs_of([user_id], client=client)
+
+
+async def owned_team_orgs_of(
+    user_ids: list[str], client: Prisma | None = None
+) -> list[OwnedOrg]:
+    """:func:`owned_team_orgs` of several accounts, by ``owner_id``."""
     return await query_raw_with_schema(
-        _OWNED_TEAM_ORGS, user_id, model=OwnedOrg, client=client
+        _OWNED_TEAM_ORGS, user_ids, model=OwnedOrg, client=client
     )
 
 
@@ -157,14 +165,14 @@ def name_is_taken(orgs: list[OwnedOrg], name: str | None) -> bool:
 
 
 _OWNED_TEAM_ORGS = """
-    SELECT o."id", o."name",
-        o."bootstrapUserId" IS NOT DISTINCT FROM $1 AS created_by_owner,
+    SELECT o."id", owner."userId" AS owner_id, o."name",
+        o."bootstrapUserId" IS NOT DISTINCT FROM owner."userId" AS created_by_owner,
         plan."planTier" IS NOT NULL AS has_plan
     FROM {schema_prefix}"Organization" o
     JOIN {schema_prefix}"OrgMember" owner ON owner."orgId" = o."id"
     LEFT JOIN {schema_prefix}"OrganizationSubscription" plan
         ON plan."organizationId" = o."id"
-    WHERE owner."userId" = $1
+    WHERE owner."userId" = ANY($1::text[])
       AND owner."isOwner" = true
       AND owner."status" = 'ACTIVE'
       AND o."isPersonal" = false

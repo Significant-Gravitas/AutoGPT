@@ -220,8 +220,8 @@ async def grant_org_access(
         )
         if existing is None:
             await add_grant(tx, user_id, admin_user_id, clean_note)
-        # Theirs by an admin's own decision now, so canceling a customer setup
-        # that gave it first no longer takes it back.
+        # An admin's grant is the account's own: canceling a customer setup must
+        # not take it back.
         await OrgCustomerSetup.prisma(tx).update_many(
             where={"claimedByUserId": user_id}, data={"gaveAccess": False}
         )

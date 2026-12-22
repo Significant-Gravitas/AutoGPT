@@ -28,6 +28,7 @@ from backend.data import org_customer_setup, org_plan
 from backend.data.account_erasure import database
 from backend.data.account_erasure.preflight import load_subject
 from backend.data.db import execute_raw_with_schema, prisma
+from backend.data.org_access import forget_org_access
 from backend.data.user import forget_refusal
 
 pytestmark = [
@@ -133,7 +134,7 @@ class Shop:
         ]
 
     async def waiting(self, buyer: str) -> dict[str, Any] | None:
-        listed = await self.send(self.staff, "GET", SETUPS, params={"page_size": 200})
+        listed = await self.send(self.staff, "GET", SETUPS, params={"page_size": 50})
         assert listed.status_code == 200, listed.text
         email = f"{buyer}@example.com"
         return next((s for s in listed.json()["setups"] if s["email"] == email), None)
@@ -343,15 +344,17 @@ async def test_creating_an_organization_asks_for_the_same_address_too(
     assert await shop.waiting(buyer) is not None
 
 
-async def _until(reached: Callable[[], bool]) -> str | None:
+async def _until(tx: Any, reached: Callable[[], bool]) -> str | None:
     """Wait for the other side of a race to reach its point, or to be held back
-    by a lock on the way there; the kind of lock, if so. A race that gets to
-    neither fails its test."""
+    on the way there by a lock *tx* holds; the kind of lock, if so. A race that
+    gets to neither fails its test."""
+    (holder,) = await tx.query_raw("SELECT pg_backend_pid() AS pid")
     async with asyncio.timeout(WAIT_S):
         while not reached():
             waiting = await prisma.query_raw(
-                "SELECT locktype FROM pg_locks WHERE NOT granted AND pid IN "
-                "(SELECT pid FROM pg_stat_activity WHERE datname = current_database())"
+                "SELECT locktype FROM pg_locks WHERE NOT granted "
+                "AND $1::int = ANY(pg_blocking_pids(pid))",
+                holder["pid"],
             )
             if waiting:
                 return waiting[0]["locktype"]
@@ -382,7 +385,7 @@ def _race_for_the_setup(monkeypatch: pytest.MonkeyPatch, sign_ins: int) -> list[
     async def find_together(tx: Any, user_id: str) -> Any:
         setup = await lock(tx, user_id)
         found.append(user_id)
-        if held := await _until(lambda: len(found) > 1):
+        if held := await _until(tx, lambda: len(found) > 1):
             held_by.append(held)
         return setup
 
@@ -408,7 +411,7 @@ async def test_a_change_waits_for_the_setup_being_applied(
         found = await lock(tx, user_id)
         if not held.is_set():
             held.set()
-            await _until(lambda: bool(changes) and changes[0].done())
+            await _until(tx, lambda: bool(changes) and changes[0].done())
         return found
 
     monkeypatch.setattr(org_customer_setup, "lock_setup", hold)
@@ -666,8 +669,8 @@ async def test_the_buyer_is_told_the_name_the_plan_waits_for(shop: Shop) -> None
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
-async def test_a_tier_this_server_does_not_know_leaves_the_list_readable(
-    shop: Shop,
+async def test_a_setup_of_a_tier_this_server_does_not_know_waits(
+    shop: Shop, caplog: pytest.LogCaptureFixture
 ) -> None:
     buyer, newer = shop.buyer(), shop.buyer()
     await shop.saved(buyer)
@@ -676,10 +679,27 @@ async def test_a_tier_this_server_does_not_know_leaves_the_list_readable(
         where={"id": setup["id"]}, data={"planTier": "PLATINUM"}
     )
 
+    # Nor does it stop the buyer, whom a server that knows it sets up later.
+    caplog.clear()
+    await shop.sign_in(newer)
+    await prisma.orgaccessgrant.create(
+        data={"userId": newer, "grantedByUserId": shop.staff}
+    )
+    forget_org_access(newer)
+    assert (await shop.create_org(newer)).status_code == 200
+    assert [_plan(org) for org in await shop.orgs(newer)] == [BARE]
+    logged = [r.getMessage() for r in caplog.records if setup["id"] in r.getMessage()]
+    assert logged and not any("@" in line for line in logged)
+
     known, unknown = await shop.waiting(buyer), await shop.waiting(newer)
 
     assert known and known["tier"] == "BUSINESS"
     assert unknown and unknown["tier"] is None
+    await prisma.orgcustomersetup.update(
+        where={"id": setup["id"]}, data={"planTier": "BUSINESS"}
+    )
+    await shop.sign_in(newer)
+    assert [_plan(org) for org in await shop.orgs(newer)] == [WHOLE]
 
 
 async def test_changing_a_setup_asks_for_the_same_choice(shop: Shop) -> None:
@@ -961,6 +981,18 @@ async def test_an_account_stored_with_capitals_is_found_in_the_list(
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
+async def test_a_sign_in_stored_with_capitals_is_the_same_address(shop: Shop) -> None:
+    buyer = shop.buyer()
+    await shop.sign_in(buyer)
+    shouted = f"{buyer.upper()}@Example.com"
+    await prisma.authuser.update(where={"id": buyer}, data={"email": shouted})
+    await prisma.user.update(where={"id": buyer}, data={"email": shouted})
+
+    saved = await shop.saved(buyer, organization_name="Acme")
+
+    assert _plan(saved["organization"]) == WHOLE
+
+
 async def test_the_list_has_pages(shop: Shop) -> None:
     buyers = [shop.buyer() for _ in range(3)]
     for buyer in buyers:
@@ -1226,6 +1258,43 @@ async def _erase_setups_of(user_id: str) -> None:
         f'DELETE FROM {{schema_prefix}}"OrgCustomerSetup" WHERE {deletion.condition}',
         *deletion.args,
     )
+
+
+@pytest.mark.parametrize("applied", [True, False])
+async def test_no_record_keeps_what_the_admin_typed_after_an_erasure(
+    shop: Shop, applied: bool
+) -> None:
+    buyer = str(uuid.uuid4())  # As the erasure asks of an account's id.
+    shop.accounts._user_ids.append(buyer)
+    terms = {"note": "Typed for Maya", "credit_reference": "Typed INV-9"}
+    setup = (await shop.saved(buyer, **terms))["pending"]
+    named = {**terms, "organization_name": "Typed Ltd"} if applied else terms
+    if not applied:
+        await shop.sign_in(buyer)
+    await shop.send(
+        shop.staff,
+        "PUT",
+        f"{SETUPS}/{setup['id']}",
+        json={"tier": "MAX", "seats": 4, "credits": 700, **named},
+    )
+    await shop.sign_in(buyer)
+    assert len(await shop.orgs(buyer)) == int(applied)
+
+    await database.delete_rows(await load_subject(buyer), dry_run=False)
+
+    assert await prisma.user.find_unique(where={"id": buyer}) is None
+    records = await prisma.auditlog.find_many(where={"actorUserId": shop.staff})
+    kept = {record.action: record.afterJson for record in records}
+    assert "Typed" not in str([(r.beforeJson, r.afterJson) for r in records])
+    assert kept["org_customer_setup.change"] == {
+        "tier": "MAX",
+        "seats": 4,
+        "ends_at": None,
+        "credits": 700,
+        "note_set": True,
+        "organization_named": applied,
+    }
+    assert await prisma.orgcustomersetup.find_unique(where={"id": setup["id"]}) is None
 
 
 async def test_erasing_an_account_keeps_a_setup_for_an_address_it_never_proved(

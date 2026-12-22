@@ -3215,9 +3215,9 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 200,
+              "maximum": 50,
               "minimum": 1,
-              "default": 50,
+              "default": 25,
               "title": "Page Size"
             }
           }

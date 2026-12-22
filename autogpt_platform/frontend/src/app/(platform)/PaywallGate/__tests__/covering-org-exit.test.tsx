@@ -114,7 +114,11 @@ const COMPANY_ORG = {
   memberCount: 12,
 };
 
-function covering(orgID: string | null, teamPlanWaiting = false) {
+function covering(
+  orgID: string | null,
+  teamPlanWaiting = false,
+  teamPlanName = "Acme",
+) {
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
     http.get("*/api/orgs/default", () =>
@@ -124,7 +128,7 @@ function covering(orgID: string | null, teamPlanWaiting = false) {
           is_personal: true,
           covering_org_id: orgID,
           team_plan_waiting: teamPlanWaiting,
-          team_plan_organization_name: teamPlanWaiting ? "Acme" : null,
+          team_plan_organization_name: teamPlanWaiting ? teamPlanName : null,
         }),
       ),
     ),
@@ -222,6 +226,47 @@ describe("Choose your plan, in the personal organization of someone a company's 
     expect(name).toHaveProperty("value", "Acme");
     expect(name).toHaveProperty("readOnly", true);
     expect(dialog.getByLabelText("URL slug")).toHaveProperty("value", "acme");
+  });
+
+  it("creates the organization of a plan whose name has no Latin letters", async () => {
+    covering(null, true, "東京商事");
+    let created: unknown = null;
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        created = await request.json();
+        return HttpResponse.json({
+          id: "tokyo-org",
+          name: "東京商事",
+          slug: "team",
+          avatar_url: null,
+          description: null,
+          is_personal: false,
+          member_count: 1,
+          created_at: "2026-12-22T10:00:00Z",
+        });
+      }),
+    );
+    render(<PaywallGate>protected</PaywallGate>);
+    const notice = await screen.findByText(/Your team plan is ready/);
+    fireEvent.click(
+      within(notice.parentElement!).getByRole("button", {
+        name: "Create organization",
+      }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Create organization" }),
+    );
+    fireEvent.click(
+      dialog.getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() =>
+      expect(created).toEqual({
+        name: "東京商事",
+        slug: expect.stringMatching(/^team-[0-9a-f]{8}$/),
+        description: null,
+      }),
+    );
   });
 
   it("says nothing of a company to someone no company's plan covers", async () => {

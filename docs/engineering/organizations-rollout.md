@@ -97,7 +97,9 @@ address is kept after it. The applying code locks the account, then the row
 - **With organizations forced off** (`FORCE_FLAG_SHOW_ORG_SETTINGS=false`),
   setups wait.
 - **Personal details.** The note and the payment reference are kept with the
-  plan, the credits and the audit log, so keep names and addresses out of them.
+  organization's plan and credits, as long as the organization is, so keep names
+  and addresses out of them. The setup's own audit entries hold only what was
+  sold and whether a note was given.
 
 ### By hand
 

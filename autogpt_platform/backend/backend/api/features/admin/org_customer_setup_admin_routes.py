@@ -29,7 +29,7 @@ router = APIRouter(
 @router.get("", summary="List waiting customer setups")
 async def get_customer_setups(
     page: int = Query(default=1, ge=1, le=MAX_PAGE),
-    page_size: int = Query(default=50, ge=1, le=200),
+    page_size: int = Query(default=25, ge=1, le=50),
 ) -> PendingCustomerSetupPage:
     """The setups not applied yet, newest first, with what each waits for.
     No search by email, which would put it in the URL and so in access logs.

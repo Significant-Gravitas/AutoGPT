@@ -15,7 +15,6 @@ transaction's client when its answer must hold there.
 """
 
 from prisma import Prisma
-from prisma.models import AuthUser
 
 from backend.data.db import query_raw_with_schema
 
@@ -45,10 +44,18 @@ async def has_proven_email(
 
 
 async def accounts_signing_in_with(emails: list[str]) -> dict[str, str]:
-    """The account that signs in with each of *emails*, proved or not. They
-    are in lowercase, as the address a sign-in is kept under always is."""
-    identities = await AuthUser.prisma().find_many(where={"email": {"in": emails}})
-    return {identity.email: identity.id for identity in identities}
+    """The account that signs in with each of *emails*, which are in lowercase,
+    proved or not. One stored in lowercase itself comes before any other."""
+    rows = await query_raw_with_schema(
+        """
+        SELECT "id", lower("email") AS email
+        FROM {schema_prefix}"UserAuthIdentity"
+        WHERE lower("email") = ANY($1::text[])
+        ORDER BY "email" = lower("email")
+        """,
+        emails,
+    )
+    return {row["email"]: row["id"] for row in rows}
 
 
 async def accounts_with_proven_email(user_ids: list[str]) -> set[str]:

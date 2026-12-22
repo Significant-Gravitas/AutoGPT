@@ -50,6 +50,9 @@ from backend.util.text_limits import MAX_NAME_LENGTH
 logger = logging.getLogger(__name__)
 
 AUDIT_ENTITY = "OrgCustomerSetup"
+# Why the account and its organization have organizations on. Never the
+# setup's own note, as the access audit entries outlive the account.
+ACCESS_NOTE = "Set up as a customer"
 
 
 class CustomerSetupTerms(OrgPlanTerms):
@@ -128,7 +131,7 @@ async def fill_new_org(tx: Prisma, org_id: str, user_id: str) -> bool:
     """Put the setup waiting for *user_id* on the team organization *tx* just
     made for them; False when none waits, or it isn't meant for this one."""
     setup = await lock_setup(tx, user_id)
-    if setup is None or has_ended(setup):
+    if setup is None or is_held_back(setup):
         return False
     if setup.organizationName is not None:
         org = await Organization.prisma(tx).find_unique_or_raise(where={"id": org_id})
@@ -145,7 +148,7 @@ async def claim_setup(tx: Prisma, setup: OrgCustomerSetup, user_id: str) -> bool
     when they claimed it before."""
     if setup.claimedByUserId is not None:
         return False
-    gave_access = await add_grant(tx, user_id, setup.setByUserId, setup.note)
+    gave_access = await add_grant(tx, user_id, setup.setByUserId, ACCESS_NOTE)
     await OrgCustomerSetup.prisma(tx).update(
         where={"id": setup.id},
         data={"claimedByUserId": user_id, "gaveAccess": gave_access},
@@ -178,7 +181,7 @@ async def apply_setup(
             tx, org_id, admin_id, setup.credits, setup.creditReference, setup.note
         )
         credits_skipped = not granted.granted
-    await enable_for_owner(tx, org_id, user_id, admin_id, setup.note)
+    await enable_for_owner(tx, org_id, user_id, admin_id, ACCESS_NOTE)
     await OrgCustomerSetup.prisma(tx).delete(where={"id": setup.id})
     how = {"created": created, "credits_skipped": credits_skipped}
     await audit(tx, admin_id, setup.id, "apply", {"user_id": user_id, **how}, org_id)
@@ -210,6 +213,21 @@ def has_ended(setup: OrgCustomerSetup) -> bool:
     return end_has_passed(setup.endsAt)
 
 
+def known_tier(setup: OrgCustomerSetup) -> SubscriptionTier | None:
+    """None for a tier a newer server saved and this one doesn't know."""
+    tier = setup.planTier
+    return SubscriptionTier(tier) if tier in set(SubscriptionTier) else None
+
+
+def is_held_back(setup: OrgCustomerSetup) -> bool:
+    """Whether this server leaves the setup waiting: its last day has passed,
+    or a newer server has to apply it."""
+    if known_tier(setup) is None:
+        logger.warning(f"Customer setup {setup.id} waits: its tier isn't known here")
+        return True
+    return has_ended(setup)
+
+
 def same_name(one: str, other: str) -> bool:
     """Whether two organization names are the same to a reader."""
     return one.strip().casefold() == other.strip().casefold()
@@ -221,7 +239,7 @@ async def setup_waiting_for_org(user_id: str) -> OrgCustomerSetup | None:
     setup = await OrgCustomerSetup.prisma().find_first(
         where={"claimedByUserId": user_id}
     )
-    return None if setup is None or has_ended(setup) else setup
+    return None if setup is None or is_held_back(setup) else setup
 
 
 async def audit(
@@ -232,8 +250,8 @@ async def audit(
     after: dict[str, Any] | None = None,
     org_id: str | None = None,
 ) -> None:
-    """Record a step of a setup. Never give it the email: the row outlives the
-    setup, and the account's erasure."""
+    """Record a step of a setup. Never give it the email, or text an admin
+    typed: the row outlives the setup, and the account's erasure."""
     data: prisma.types.AuditLogCreateInput = {
         "actorUserId": admin_user_id,
         "entityType": AUDIT_ENTITY,
