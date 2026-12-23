@@ -1,14 +1,17 @@
 "use client";
 
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { TrialCard } from "@/components/organisms/TrialCard/TrialCard";
 import { TrialCheckoutConfirmation } from "@/components/organisms/TrialCard/TrialCheckoutConfirmation";
 import { PaymentRecoveryCard } from "@/components/organisms/UsageExperience/PaymentRecoveryCard";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
 
 import { BillingOffer } from "./BillingOffer";
 import { AutopilotUsageCard } from "./AutopilotUsageCard/AutopilotUsageCard";
 import { InvoicesCard } from "./InvoicesCard/InvoicesCard";
 import { PaymentMethodCard } from "./PaymentMethodCard/PaymentMethodCard";
+import { TeamPlan } from "./TeamPlan/TeamPlan";
 import { TrialPlanChoices } from "./TrialPlanChoices/TrialPlanChoices";
 import { useSubscriptionTab } from "./useSubscriptionTab";
 import { YourPlanCard } from "./YourPlanCard/YourPlanCard";
@@ -18,6 +21,15 @@ interface Props {
 }
 
 export function SubscriptionTab({ isPlanCheckoutReturn = false }: Props) {
+  const planScope = usePlanScope();
+  if (planScope === "team") return <TeamPlan />;
+  if (planScope === "personal")
+    return <PersonalPlan isPlanCheckoutReturn={isPlanCheckoutReturn} />;
+  // Whose plan counts isn't known yet; the page itself says when it can't be.
+  return <Skeleton className="h-40 rounded-2xl" />;
+}
+
+function PersonalPlan({ isPlanCheckoutReturn = false }: Props) {
   const {
     showPlan,
     showTrialCard,

@@ -88,6 +88,7 @@ export function AccountCard({ user, index = 0 }: Props) {
                   shape="pill"
                   withTooltip={false}
                   aria-label="Edit email"
+                  className="shrink-0"
                 >
                   <Icon icon={PencilIcon} size={14} />
                 </Button>
