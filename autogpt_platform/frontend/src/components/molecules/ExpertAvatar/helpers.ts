@@ -1,4 +1,5 @@
 import catalog from "./catalog.json";
+import { isKnownPicture, isOutsidePicture, withoutOwnHost } from "./sources";
 
 /** The managed Clay & Rock library: one identity per built-in Expert plus
  *  Otto and the General fallback, each served from a versioned
@@ -19,15 +20,26 @@ const MANAGED_URL =
 
 /** Stored defaults that no longer ship (Notion SVGs, the retired clay sheets)
  *  resolve to the identity they stood for; uploads, generated images and
- *  current managed URLs pass through unchanged. */
-export function resolveExpertAvatarUrl(url: string | null | undefined): string {
+ *  current managed URLs pass through unchanged, and so does a picture on
+ *  another site unless `allowOutside` is false. Any other address shows the
+ *  General fallback. */
+export function resolveExpertAvatarUrl(
+  url: string | null | undefined,
+  { allowOutside = true }: { allowOutside?: boolean } = {},
+): string {
   if (!url) return DEFAULT_EXPERT_AVATAR_URL;
+  const path = withoutOwnHost(url);
   const legacy: Record<string, string> = catalog.legacy;
-  if (legacy[url]) return legacy[url];
-  if (url.startsWith("/avatars/notion/") && url.endsWith(".svg")) {
+  if (legacy[path]) return legacy[path];
+  if (path.startsWith("/avatars/notion/") && path.endsWith(".svg")) {
     return DEFAULT_EXPERT_AVATAR_URL;
   }
-  return url;
+  // An upload keeps its address: the API may serve it from a host of its own.
+  if (isKnownPicture(url)) return url;
+  if (isKnownPicture(path)) return path;
+  return allowOutside && isOutsidePicture(url)
+    ? url
+    : DEFAULT_EXPERT_AVATAR_URL;
 }
 
 export function getManagedIdentity(
