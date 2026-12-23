@@ -10,6 +10,7 @@ import re
 import uuid
 from asyncio import sleep
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Annotated, Any, TypeVar
 
 import aiohttp
@@ -35,6 +36,9 @@ MAX_ATTEMPTS = 3
 # Xero's minute limit answers with a wait of up to a minute, which a run can
 # sit out; its daily limit answers with hours, which it can't.
 MAX_RETRY_AFTER_SECONDS = 60
+# Xero forgets an Idempotency-Key six minutes after its first call and would act
+# on a later repeat as a new write. This leaves half a minute for the send.
+KEY_LIFETIME_SECONDS = 330
 # Reconnecting is what fixes a connection that lost its organisation.
 NO_TENANT_STATUS = 401
 # Two decimal places by default; four keeps unit prices such as 0.1235.
@@ -548,27 +552,43 @@ async def send(
     before it acts, so this is safe for a write too. A read is sent again
     after a 5xx. A keyed write is sent again, with its key, after a lost
     reply, but not after a 5xx: Xero would only repeat the error it kept for
-    the key."""
+    the key. No keyed send starts after Xero may have forgotten the key, and a
+    429 that ends the retries raises an earlier lost reply, since that send may
+    have gone through."""
+    started = monotonic()
+    lost: Exception | None = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             response = await transport.request(method, url, **kwargs)
-        except _LOST_REPLY:
-            if not keyed or attempt == MAX_ATTEMPTS:
+        except _LOST_REPLY as e:
+            lost = e
+            if not keyed or attempt == MAX_ATTEMPTS or _key_expires(started, attempt):
                 raise
             await sleep(attempt)
             continue
-        if attempt == MAX_ATTEMPTS:
-            return response
         if response.status == 429:
             wait = _rate_limit_wait(response, attempt)
-            if wait is None or wait > MAX_RETRY_AFTER_SECONDS:
+            if (
+                attempt == MAX_ATTEMPTS
+                or wait is None
+                or wait > MAX_RETRY_AFTER_SECONDS
+                or (keyed and _key_expires(started, wait))
+            ):
+                if lost is not None:
+                    raise lost
                 return response
             await sleep(wait)
+        elif attempt == MAX_ATTEMPTS:
+            return response
         elif response.status in _RETRIED_STATUSES and not keyed:
             await sleep(attempt)
         else:
             return response
     raise AssertionError("unreachable")
+
+
+def _key_expires(started: float, wait: int) -> bool:
+    return monotonic() - started + wait > KEY_LIFETIME_SECONDS
 
 
 def _rate_limit_wait(response: Response, attempt: int) -> int | None:

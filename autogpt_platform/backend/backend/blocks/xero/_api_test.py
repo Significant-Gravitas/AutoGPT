@@ -35,6 +35,7 @@ from backend.blocks.xero.invoices import (
     invoice_payload,
 )
 from backend.blocks.xero.lookups import (
+    AccountKind,
     XeroFindAccountsBlock,
     XeroFindContactsBlock,
     XeroFindItemsBlock,
@@ -392,6 +393,49 @@ async def test_a_lost_reply_to_a_new_invoice_is_sent_again_with_the_same_key(
     assert second.kwargs["headers"]["Idempotency-Key"] == key
 
 
+@pytest.mark.parametrize(
+    "answers, sends",
+    [
+        ([TimeoutError(), TimeoutError(), _response(200, {"Invoices": [INVOICE]})], 2),
+        ([TimeoutError(), _response(429, b"", {"Retry-After": "60"})], 2),
+    ],
+    ids=["two_timeouts", "timeout_then_rate_limit"],
+)
+async def test_a_write_is_not_resent_once_xero_may_have_forgotten_its_key(
+    no_wait: AsyncMock, answers: list, sends: int
+):
+    """Xero keeps a key for six minutes from the first call; a send after that
+    is a new invoice."""
+    client, http = _client(*answers)
+    # Each lost reply takes the transport's five-minute timeout.
+    clock = [0.0]
+
+    async def slow(*args, **kwargs):
+        clock[0] += 300
+        return await reply(*args, **kwargs)
+
+    reply, http.request = http.request, AsyncMock(side_effect=slow)
+    with (
+        patch("backend.blocks.xero._api.monotonic", side_effect=lambda: clock[0]),
+        pytest.raises(HTTPServerError, match="Check Find Xero Invoices"),
+    ):
+        await client.create_invoice({"Type": "ACCREC"})
+
+    assert http.request.await_count == sends
+
+
+async def test_a_rate_limit_after_a_lost_reply_still_says_the_invoice_may_exist(
+    no_wait: AsyncMock,
+):
+    daily_limit = _response(429, b"", {"Retry-After": "40000"})
+    client, http = _client(aiohttp.ServerDisconnectedError(), daily_limit)
+
+    with pytest.raises(HTTPServerError, match="Check Find Xero Invoices"):
+        await client.create_invoice({"Type": "ACCREC"})
+
+    assert http.request.await_count == 2
+
+
 async def test_a_new_invoice_that_xero_never_answers_may_exist(no_wait: AsyncMock):
     client, http = _client(*[TimeoutError()] * 3)
 
@@ -580,8 +624,8 @@ def test_contact_search_parameters(fields: dict, expected: dict):
         ("bank", 'Status=="ACTIVE" AND Type=="BANK"'),
     ],
 )
-def test_account_kinds(kind: str, where: str):
-    assert account_params(kind) == {"where": where, "order": "Code"}  # type: ignore[arg-type]
+def test_account_kinds(kind: AccountKind, where: str):
+    assert account_params(kind) == {"where": where, "order": "Code"}
 
 
 def test_payment_filters_by_direction_contact_and_date():
@@ -879,23 +923,30 @@ async def test_an_invoice_and_a_bill_are_not_mistaken_for_each_other(
             pass
 
 
-async def test_a_sent_invoice_is_reported_sent_even_if_reading_it_back_fails():
+@pytest.mark.parametrize(
+    "read",
+    [
+        _response(400, {"Message": "Read failed"}),
+        _response(200, {"Invoices": []}),
+        _response(200, {"Invoices": [{**INVOICE, "Total": "unreadable"}]}),
+        aiohttp.ServerDisconnectedError(),
+        TimeoutError(),
+    ],
+    ids=["refused", "missing", "malformed", "dropped", "timeout"],
+)
+async def test_a_sent_invoice_succeeds_even_if_reading_it_back_fails(read):
+    """A failed run would invite a second run, which emails the customer again."""
     http = Mock()
-    http.request = AsyncMock(
-        side_effect=[_response(204), _response(400, {"Message": "Read failed"})]
-    )
-    outputs = []
-    with (
-        patch.object(XeroClient, "raw_requests", return_value=http),
-        pytest.raises(XeroError),
-    ):
-        async for output in XeroSendInvoiceBlock().run(
-            XeroSendInvoiceBlock.Input(
-                credentials=TEST_CREDENTIALS_INPUT, invoice_id=INVOICE_ID
-            ),
-            credentials=TEST_CREDENTIALS,
-        ):
-            outputs.append(output)
+    http.request = AsyncMock(side_effect=[_response(204), read])
+    with patch.object(XeroClient, "raw_requests", return_value=http):
+        outputs = [
+            output
+            async for output in XeroSendInvoiceBlock().execute(
+                {"credentials": TEST_CREDENTIALS_INPUT, "invoice_id": INVOICE_ID},
+                credentials=TEST_CREDENTIALS,
+                execution_context=ExecutionContext(),
+            )
+        ]
 
     assert outputs == [("sent", True)]
 

@@ -1,7 +1,9 @@
+import logging
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from aiohttp import ClientError
 from pydantic import BaseModel, Field, model_validator
 
 from backend.blocks.xero._api import (
@@ -33,6 +35,9 @@ from backend.sdk import (
     BlockSchemaOutput,
     SchemaField,
 )
+from backend.util.request import HTTPServerError
+
+logger = logging.getLogger(__name__)
 
 MAX_INVOICES = 1000
 SALES_INVOICE = "ACCREC"
@@ -432,7 +437,10 @@ class XeroSendInvoiceBlock(Block):
 
     class Output(BlockSchemaOutput):
         sent: bool = SchemaField(description="True once Xero has emailed it")
-        invoice: XeroInvoice = SchemaField(description="The invoice as sent")
+        invoice: XeroInvoice = SchemaField(
+            description="The invoice as sent; left out if Xero sent it but could "
+            "not be read again"
+        )
 
     def __init__(self):
         super().__init__(
@@ -474,7 +482,12 @@ class XeroSendInvoiceBlock(Block):
         self, input_data: Input, *, credentials: XeroCredentials, **kwargs
     ) -> BlockOutput:
         await self.send(credentials, input_data.invoice_id)
-        # Said before the re-read, so a failed read can't pass for an unsent
-        # email and get it sent twice.
         yield "sent", True
-        yield "invoice", await self.get_invoice(credentials, input_data.invoice_id)
+        try:
+            invoice = await self.get_invoice(credentials, input_data.invoice_id)
+        except (HTTPServerError, ClientError, TimeoutError, ValueError) as e:
+            # The email is out. Failing the run here would invite a second one,
+            # which emails the customer again.
+            logger.warning(f"Xero invoice sent but not read back: {type(e).__name__}")
+            return
+        yield "invoice", invoice

@@ -135,7 +135,7 @@ Email a Xero sales invoice to the customer's email address and to the contact pe
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Asks Xero to email the invoice; Xero chooses the recipients and wording, and the block takes no address or message of its own. The block does not check the invoice's status first, so a draft fails with Xero's error. Xero also caps invoice emails: 1,000 a day on a paid subscription, 20 on a trial and none for the demo company. A lost reply is retried with the same key so Xero does not send the email twice, and if the outcome is still unknown the error says to check the invoice's history in Xero; running the block again sends another email. `sent` is output before the invoice is read back, so it can be true even if that read fails.
+Asks Xero to email the invoice; Xero chooses the recipients and wording, and the block takes no address or message of its own. The block does not check the invoice's status first, so a draft fails with Xero's error. Xero also caps invoice emails: 1,000 a day on a paid subscription, 20 on a trial and none for the demo company. A lost reply is retried with the same key, only while Xero still remembers it, so Xero does not send the email twice; if the outcome is still unknown the error says to check the invoice's history in Xero. Running the block again sends another email. If the email went out but the invoice can't be read back, the block still succeeds with `sent` and leaves `invoice` out.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -150,7 +150,7 @@ Asks Xero to email the invoice; Xero chooses the recipients and wording, and the
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | sent | True once Xero has emailed it | bool |
-| invoice | The invoice as sent | XeroInvoice |
+| invoice | The invoice as sent; left out if Xero sent it but could not be read again | XeroInvoice |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

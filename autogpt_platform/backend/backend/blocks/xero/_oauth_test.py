@@ -116,8 +116,10 @@ async def test_code_exchange_stores_the_organisation_this_sign_in_connected():
         [_response(200, _tokens())],
         [_response(200, [_connection()])],
     )
+    before = int(time.time())
     with patch.object(XeroClient, "raw_requests", return_value=http):
         credentials = await _handler().exchange_code_for_tokens("code-1", [], None)
+    after = int(time.time())
 
     assert credentials.metadata == {
         "tenant_id": TENANT,
@@ -128,11 +130,12 @@ async def test_code_exchange_stores_the_organisation_this_sign_in_connected():
     assert credentials.refresh_token is not None
     assert credentials.refresh_token.get_secret_value() == "new-refresh-token"
     assert credentials.access_token_expires_at is not None
-    assert credentials.access_token_expires_at - int(time.time()) in range(1795, 1801)
+    assert before + 1800 <= credentials.access_token_expires_at <= after + 1800
     assert credentials.refresh_token_expires_at is not None
     assert (
-        credentials.refresh_token_expires_at - int(time.time())
-        > REFRESH_TOKEN_LIFETIME_SECONDS - 10
+        before + REFRESH_TOKEN_LIFETIME_SECONDS
+        <= credentials.refresh_token_expires_at
+        <= after + REFRESH_TOKEN_LIFETIME_SECONDS
     )
     token_call = http.post.await_args
     assert token_call.args == (TOKEN_URL,)
