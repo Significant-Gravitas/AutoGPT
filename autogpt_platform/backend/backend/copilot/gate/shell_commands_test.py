@@ -30,11 +30,14 @@ _KNOWN = [
     ("cd a && pwd >&2 & pwd >&2", ["a", ""]),
     ("cd a &&\ncd b && pwd >&2 & pwd >&2", ["a/b", ""]),
     ("cd a; { cd b; pwd >&2; } & pwd >&2", ["a/b", "a"]),
-    # A group and a loop share the shell they are in.
+    # A group shares the shell it is in, as does what comes before a `cd`.
     ("{ cd a; }; pwd >&2", ["a"]),
     ("time { cd a; pwd >&2\n}; pwd >&2", ["a", "a"]),
-    ("for d in 1; do cd a; pwd >&2; done; pwd >&2", ["a", "a"]),
-    ("n=0; until [ $n = 1 ]; do n=1; cd a; done; pwd >&2", ["a"]),
+    ("X=1 cd a; time cd b; pwd >&2; builtin cd ~; pwd >&2", ["a/b", ""]),
+    # A loop starts every turn where it began when no `cd` in it is its own, and a
+    # full path is the same one every time.
+    ("for d in 1 2; do pwd >&2; (cd a; pwd >&2); done; pwd >&2", ["", "a", ""]),
+    ("for d in 1 2; do cd ~/a; pwd >&2; done; cd ~; pwd >&2", ["a", ""]),
     # A branch's `cd` holds in that branch, and one that ends where it began
     # leaves the folder known.
     ("if cd a; then cd b; pwd >&2; fi", ["a/b"]),
@@ -84,6 +87,15 @@ def test_bash_runs_them_there(command, folders, tmp_path):
         "if [ -d a ]; then cd a; fi; pwd",
         "if x; then cd a; else cd b; fi; pwd",
         "case $1 in a) cd a ;; b) ;; esac; pwd",
+        "while x; do cd ~/a; done; pwd",
+        "until x; do { cd a; }; done; pwd",
+        # One that did, or may have, before this branch or this turn of the loop.
+        "if cd a && x; then :; else pwd; fi",
+        "if cd a; then :; elif x; then pwd; fi",
+        "case $1 in a) cd a ;& b) pwd ;; esac",
+        "for d in 1 2; do pwd; cd a; done",
+        "for d in 1 2; do cd a; pwd; done",
+        "go() { cd a; }; while x; do pwd; go; done",
         # One to a folder the command does not name.
         "cd $DIR; pwd",
         'cd "$(mktemp -d)" && pwd',

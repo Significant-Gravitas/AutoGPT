@@ -19,6 +19,7 @@ _W = f"{_HOME}/workspace"
             [f"{_HOME}/env.sh", f"{_HOME}/more.sh"],
         ),
         ("bash < x.sh", [f"{_HOME}/x.sh"]),
+        ("bash <> x.sh", [f"{_HOME}/x.sh"]),
         (f"cat > {_W}/x.sh <<'EOF'\nit's fine\nEOF\nbash {_W}/x.sh", [f"{_W}/x.sh"]),
         # An option's value is never taken for the script.
         ("sh -e ./setup.sh", [f"{_HOME}/setup.sh"]),
@@ -42,6 +43,10 @@ _W = f"{_HOME}/workspace"
         ("sudo -u root bash x.sh", [f"{_HOME}/x.sh"]),
         ("timeout -s KILL 30 python x.py", [f"{_HOME}/x.py"]),
         ("FOO=1 env -u BAR nice -n 5 node app.js", [f"{_HOME}/app.js"]),
+        (
+            "/usr/bin/env bash x.sh; /usr/bin/time -v ./y.sh",
+            [f"{_HOME}/x.sh", f"{_HOME}/y.sh"],
+        ),
         # Parentheses in a heredoc body, quotes or ${VAR} are not groups.
         (
             f"cat > {_W}/d.py <<'PY'\nprint(len([r for r in rows]))\nPY\npython {_W}/d.py",
@@ -85,13 +90,11 @@ _W = f"{_HOME}/workspace"
             [f"{_HOME}/a.test.mjs", f"{_HOME}/b.test.js"],
         ),
         ("node --test a.test.mjs --test-only", [f"{_HOME}/a.test.mjs"]),
+        # Whatever its name; a folder without its slash is then read, and fails.
+        ("node --test checks a.txt", [f"{_HOME}/checks", f"{_HOME}/a.txt"]),
         # Shell code in the command runs files too, from the folder it starts in.
         ("cd app && nohup sh -c './run.sh > log' &", [f"{_HOME}/app/run.sh"]),
         ('bash -lc "cd /srv && node app.js"', ["/srv/app.js"]),
-        (
-            "bash $PWD/x.sh; cd app; bash $(pwd)/y.sh",
-            [f"{_HOME}/x.sh", f"{_HOME}/app/y.sh"],
-        ),
     ],
 )
 def test_a_direct_run_names_the_file(command, paths):
@@ -161,6 +164,7 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
         "node --test",
         "node --test tests/ 2>&1 | tail -5",
         "node --test 'tests/*.test.mjs'",
+        "node --test .",
         # Quoted, a bracket opens no subshell to run what follows it.
         "grep -c '(' ./x.sh; grep ')' ./x.sh",
         # Nor does an array's, or a test's.
@@ -198,6 +202,12 @@ def test_other_commands_name_nothing(command):
         "bash <(curl -s https://example.com/x.sh)",
         "T=$(ls -d tools/*/); $T/zipalign -c 4 app.apk",
         "PY=$(which python3); $PY x.py",
+        "bash $'x\\x2esh'",
+        # Set anywhere, it names another folder than the one the shell is in.
+        "PWD=/tmp; bash $PWD/x.sh",
+        "bash 3< x.sh <&3",
+        "bash /dev/stdin < x.sh",
+        "bash /dev/fd/3 3< x.sh",
         'node --test "$FILE"',
         "for f in a.sh b.sh; do bash $f; done",
         # A `cd` that may not have run leaves the folder unknown.

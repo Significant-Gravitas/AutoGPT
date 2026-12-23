@@ -12,18 +12,19 @@ from pydantic import BaseModel
 
 Mark = Literal[
     "command",
-    # A shell of its own: a subshell or a substitution. "function" opens a function's
-    # body, which runs wherever it is called.
-    "(",
+    # What opens a block of commands, up to its "end". A subshell, or a substitution,
+    # is a shell of its own. The others run in the shell they are in: a group once, a
+    # loop any number of times, one of the branches or none, a function when called.
+    "subshell",
+    "group",
+    "loop",
+    "branches",
     "function",
-    ")",
-    # A group or a loop.
-    "{",
-    "}",
-    # Branches, of which one runs or none.
-    "if",
+    "end",
+    # Among branches: what comes next runs after what came before, a condition or a
+    # branch that falls through, and where the next one starts.
+    "then",
     "else",
-    "fi",
     # How one command follows another; ";" stands for a newline too.
     ";",
     "&",
@@ -49,15 +50,18 @@ _BACKTICKS = re.compile(r"`((?:[^`\\]++|\\.)*+)`", re.DOTALL)
 _BRACKET = re.compile(r"[()]")
 # How far past a `((` its end is looked for, as a run of them looks at each one.
 _MAX_ARITHMETIC_CHARS = 2_000
-# The word that closes what each keyword opens.
-_CLOSERS = {
-    "{": "}",
-    "if": "fi",
-    "case": "esac",
-    **dict.fromkeys(("for", "select", "while", "until"), "done"),
+# What each keyword opens, and the word that closes it.
+_BLOCKS: dict[str, tuple[Mark, str]] = {
+    "{": ("group", "}"),
+    "if": ("branches", "fi"),
+    "case": ("branches", "esac"),
+    "for": ("loop", "done"),
+    "select": ("loop", "done"),
+    "while": ("loop", "done"),
+    "until": ("loop", "done"),
 }
 # These, the ones a command comes right after, and the opening of a test.
-_KEYWORDS = frozenset({*_CLOSERS, "then", "do", "elif", "else", "!", "[["})
+_KEYWORDS = frozenset({*_BLOCKS, "then", "do", "elif", "else", "!", "[["})
 
 
 class SimpleCommand(BaseModel):
@@ -65,15 +69,16 @@ class SimpleCommand(BaseModel):
     text: str
     # Unquoted; what the shell fills in stays as written (``$DIR/x.sh``).
     words: list[str]
-    # The files that feed its stdin, None for text in the command itself.
+    # The files that feed its stdin, None for text in the command itself. Another
+    # descriptor stays as written (``<&3``).
     stdin: list[str | None]
 
 
 class Step(BaseModel):
     mark: Mark
     command: SimpleCommand | None = None
-    # The function whose body a "function" opens, where a call to it runs that in the
-    # caller's own shell.
+    # The function whose body a "function" opens; empty where that is a subshell, so a
+    # call to it leaves the caller's shell alone.
     name: str = ""
 
 
@@ -171,7 +176,7 @@ class _Reader:
                 name, closer = "", ")"
             self.steps.append(Step(mark="function", name=name))
             self.read(closer=closer)
-            self._mark(")")
+            self._mark("end")
         elif text[at] == "(" and level.words and text[at - 1] == "=":
             level.skip_to = ")"  # `x=(…)`
         elif text[at] == "(":
@@ -223,13 +228,15 @@ class _Reader:
     def _keyword(self, level: _Level, word: str) -> None:
         if word == "[[":
             level.skip_to = "]]"
-        elif closer := _CLOSERS.get(word):
-            branches = word in ("if", "case")
-            self._mark("if" if branches else "{")
+        elif word in _BLOCKS:
+            mark, closer = _BLOCKS[word]
+            self._mark(mark)
             self.read(word, closer)
-            self._mark("fi" if branches else "}")
+            self._mark("end")
         elif word in ("elif", "else"):
             self._mark("else")
+        elif word == "then":
+            self._mark("then")
 
     def _operator(self, level: _Level, operator: str) -> None:
         if operator == "\n":
@@ -240,6 +247,8 @@ class _Reader:
         level.joined = operator in _JOINS
         if level.closer == "esac" and operator in _BRANCH_ENDS:
             level.skip_to = ")"
+            if operator != ";;":
+                self._mark("then")
             self._mark("else")
         else:
             self._mark(_JOINS.get(operator, "&" if operator == "&" else ";"))
@@ -259,9 +268,9 @@ class _Reader:
 
     def _subshell(self) -> None:
         """Commands in a shell of their own, up to its ``)``."""
-        self._mark("(")
+        self._mark("subshell")
         self.read(closer=")")
-        self._mark(")")
+        self._mark("end")
 
     def _redirect(self, level: _Level, match: re.Match[str]) -> None:
         descriptor, operator = match.groups()
@@ -277,8 +286,9 @@ class _Reader:
             self.heredocs.append(
                 _Heredoc(tag=target, strip_tabs=operator == "<<-", literal=literal)
             )
-        if operator in ("<", "<<", "<<-", "<<<") and descriptor in ("", "0"):
-            level.stdin.append(target if operator == "<" else None)
+        if operator.startswith("<") and descriptor in ("", "0"):
+            fed_by = {"<": target, "<>": target, "<&": f"<&{target}"}
+            level.stdin.append(fed_by.get(operator))
 
     def _skip_heredocs(self) -> None:
         """Past the bodies of the heredocs opened on the line before."""
@@ -322,7 +332,8 @@ class _Reader:
                 parts.append(self._quoted('"'))
             elif match := _ANSI_QUOTED.match(text, self.at):
                 self.at = match.end()
-                parts.append(match[1])
+                # With an escape in it, which is not decoded, it stays as written.
+                parts.append(match[0] if "\\" in match[1] else match[1])
             elif char in "$`" or text.startswith(("<(", ">("), self.at):
                 parts.append(self._filled_in())
             else:
@@ -340,7 +351,10 @@ class _Reader:
                 return "".join(parts)
             if char == "\\":
                 following = text[self.at + 1 : self.at + 2]
-                parts.append(following if following in '$`"\\' else char + following)
+                if following != "\n":
+                    parts.append(
+                        following if following in '$`"\\' else char + following
+                    )
                 self.at += 2
             elif char == "`" or text.startswith(("$(", "${"), self.at):
                 parts.append(self._filled_in())
@@ -381,9 +395,9 @@ class _Reader:
         self.at = match.end()
         inside = _Reader(re.sub(r"\\([$`\\])", r"\1", match[1]))
         inside.read()
-        self._mark("(")
+        self._mark("subshell")
         self.steps += inside.steps
-        self._mark(")")
+        self._mark("end")
 
     def _parameter(self) -> None:
         self.at += 2

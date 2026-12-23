@@ -13,7 +13,9 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("a 'b c' \"d e\"f", ["a", "b c", "d ef"]),
         ("a\\ b 'it'\\''s' \"\\\"c\\\" \\d\"", ["a b", "it's", '"c" \\d']),
         ("a \\\n  b", ["a", "b"]),
-        ("a $'b\\'c' d", ["a", "b\\'c", "d"]),
+        ('a "b\\\nc" d\\\ne', ["a", "bc", "de"]),
+        # An escape is not decoded, so the word stays as written.
+        ("a $'b c' $'d\\'e' f", ["a", "b c", "$'d\\'e'", "f"]),
         # What the shell fills in stays as written, whatever is in it.
         ('a "$B/c" ${D:-"}"}', ["a", "$B/c", '${D:-"}"}']),
         ('a $((1 + (2))) x$(b "c)")', ["a", "$((1 + (2)))", 'x$(b "c)")']),
@@ -36,7 +38,10 @@ def test_the_words_of_a_command_are_unquoted(text, words):
         ("a 0<b > c", ["b"]),
         ("a <<E\nb\nE", [None]),
         ("a <<< b", [None]),
-        ("a 3< b <&4 >&2", []),
+        ("a <>b", ["b"]),
+        # Another descriptor is kept as written; one of its own feeds no stdin.
+        ("a 3< b <&3 >&2", ["<&3"]),
+        ("a 3< b 4<&3", []),
         ("a <<E < b\nE", [None, "b"]),
     ],
 )

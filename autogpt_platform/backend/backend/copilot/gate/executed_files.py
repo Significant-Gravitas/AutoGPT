@@ -2,7 +2,8 @@
 ``source x``, ``./x``), so the supervisor judges a script by what it does rather
 than by the line that starts it. A run whose file cannot be told for certain is
 reported as unclear, never guessed. One through ``make``, a test runner's own
-search, a pipe, ``eval``, a wrapper not listed here or another script is not found.
+search, ``eval``, a wrapper not listed here or another script is not found, nor is
+code an interpreter reads from a pipe, a heredoc or a redirect outside its command.
 """
 
 import posixpath
@@ -160,11 +161,13 @@ _PREFIXES = {
         flags="--preserve-status --foreground -v", valued="-s --signal -k --kill-after"
     ),
 }
+# Where the words above live, so `/usr/bin/env` is `env`.
+_BIN = re.compile(r"^/(usr/)?bin/")
 _PYTHON_NAME = re.compile(r"python(\d+(\.\d+)*)?")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
-# A test file by name. A folder or a pattern leaves the choice to the runner, as
-# naming nothing does.
-_TEST_FILE = re.compile(r"[^*?\[{]+\.[cm]?[jt]sx?")
+# A pattern, or a folder by its slash: the runner looks for the tests, as it does
+# when nothing is named.
+_TEST_SEARCH = re.compile(r".*[*?\[{].*|.*/|\.{1,2}", re.DOTALL)
 # What the shell fills in, so the word is not the name that runs.
 _FILLED_IN = re.compile(r"[$`]")
 
@@ -270,7 +273,7 @@ def _interpreted(args: list[str], options: _Options, stdin: list[str | None]) ->
             files=[
                 word
                 for word in given
-                if _TEST_FILE.fullmatch(word) or _FILLED_IN.search(word)
+                if not word.startswith("-") and not _TEST_SEARCH.fullmatch(word)
             ]
         )
     return _Run(files=given[:1]) if given else _from_stdin(stdin)
@@ -288,10 +291,11 @@ def _strip_prefixes(words: list[str]) -> list[str]:
         if _ASSIGNMENT.match(words[0]):
             words = words[1:]
             continue
-        options = _PREFIXES.get(words[0])
+        prefix = _BIN.sub("", words[0])
+        options = _PREFIXES.get(prefix)
         if options is None:
             return words
-        prefix, words = words[0], words[1:]
+        words = words[1:]
         while words and words[0].startswith("-") and words[0] != "--":
             kind = _option_kind(words[0], options)
             if kind == "inline":
