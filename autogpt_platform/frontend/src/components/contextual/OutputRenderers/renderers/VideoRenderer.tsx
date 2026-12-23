@@ -148,7 +148,7 @@ function renderVideo(
   }
 
   return (
-    <OutputMedia src={videoUrl} label={metadata?.filename}>
+    <OutputMedia src={videoUrl} kind="video" label={metadata?.filename}>
       <div className="group relative">
         <video
           controls
