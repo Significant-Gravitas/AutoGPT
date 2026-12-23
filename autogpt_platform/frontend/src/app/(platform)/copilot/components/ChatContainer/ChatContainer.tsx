@@ -97,6 +97,9 @@ export interface ChatContainerProps {
   sessionAutopilotMode?: AutopilotMode | null;
   isLoadingSession: boolean;
   isSessionError?: boolean;
+  /** The chat has been read, so its organization is known, even if a later
+   *  refresh failed. */
+  isSessionLoaded?: boolean;
   isSessionNotFound?: boolean;
   /** Set when the chat was removed by resetting its expert. */
   removedChat?: RemovedChat | null;
@@ -184,6 +187,7 @@ export const ChatContainer = ({
   sessionAutopilotMode = null,
   isLoadingSession,
   isSessionError,
+  isSessionLoaded = false,
   isSessionNotFound,
   removedChat = null,
   isCreatingSession,
@@ -648,7 +652,13 @@ export const ChatContainer = ({
                         ) : null
                       }
                     >
-                      <SharedChatNotice sessionId={sessionId} />
+                      {isSessionLoaded && (
+                        <SharedChatNotice
+                          sessionId={sessionId}
+                          organizationId={sessionOrganizationId}
+                          teamId={sessionTeamId}
+                        />
+                      )}
                       {hasComposerTab && (
                         <ComposerPanelTab expert={chatExpert} />
                       )}

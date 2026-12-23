@@ -43,19 +43,32 @@ export function useShareChatDialog({
   // authoritative DELETE.
   const [confirmingStop, setConfirmingStop] = useState(false);
 
-  const { data: stateResponse, isLoading: isLoadingState } =
-    useGetV2GetChatShareState(sessionId, {
-      query: {
-        enabled: open,
-        queryKey: getTeamScopedQueryKey(
-          getGetV2GetChatShareStateQueryKey(sessionId),
-          organizationId,
-          teamId,
-        ),
-        select: (res) => (res.status === 200 ? res.data : undefined),
-      },
-      request: getTenantRequestInit(organizationId, teamId),
-    });
+  // What the owner is about to share is read as the dialog opens: the chat's
+  // own notice keeps an earlier answer in the same cache entry.
+  const {
+    data: stateResponse,
+    isFetchedAfterMount,
+    isError: hasReadFailed,
+    isFetching: isReading,
+    refetch: readAgain,
+  } = useGetV2GetChatShareState(sessionId, {
+    query: {
+      enabled: open,
+      staleTime: 0,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetChatShareStateQueryKey(sessionId),
+        organizationId,
+        teamId,
+      ),
+      select: (res) => (res.status === 200 ? res.data : undefined),
+    },
+    request: getTenantRequestInit(organizationId, teamId),
+  });
+
+  const isLoadingState = open && !isFetchedAfterMount;
+  // An earlier answer can show the chat as shared: stopping waits for this
+  // read, so that two quick clicks can't end a share the person hasn't seen.
+  const canStop = !isLoadingState && !hasReadFailed;
 
   // Hydrate local state from the backend payload so the modal opens
   // in the right mode after a reload.
@@ -157,6 +170,7 @@ export function useShareChatDialog({
   const fileCount = stateResponse?.file_count ?? 0;
 
   function requestStop() {
+    if (!canStop) return;
     if (!confirmingStop) {
       setConfirmingStop(true);
       return;
@@ -176,6 +190,10 @@ export function useShareChatDialog({
     autoShareExecutions,
     setAutoShareExecutions,
     isLoadingState,
+    canStop,
+    hasReadFailed,
+    isReading,
+    readAgain: () => void readAgain(),
     enable: () =>
       enable({
         sessionId,
