@@ -5,8 +5,6 @@ types there later starts a turn of their own, which is not the delegator's to
 read.
 """
 
-from datetime import datetime
-
 from pydantic import BaseModel
 
 from backend.copilot.gate.held import is_answer_row
@@ -20,8 +18,8 @@ class DelegatedTurn(BaseModel):
     # False when the user's message came before an answer to the task, so what
     # follows can't be told apart.
     ended: bool
-    # When the user went on.
-    until: datetime | None
+    # The message the user went on with, when it is known.
+    went_on: ChatMessage | None
 
     def thread_then(self, thread: ChatSession) -> ChatSession:
         """*thread* as it was when the turn ended."""
@@ -41,17 +39,20 @@ def delegated_turn(
     rows = thread.messages
     start = _asked_at(rows, delegator_id)
     if start is None:
-        if any(row.role == "user" for row in rows):
-            return DelegatedTurn(messages=[], ended=False, until=None)
-        return None
+        if not rows:
+            return None
+        if not runs_last:
+            return DelegatedTurn(messages=[], ended=False, went_on=None)
+        # A turn so long that its task is no longer loaded: all of this is its own.
+        start = -1
     for index in range(start + 1, len(rows)):
         row = rows[index]
         if row.role != "user" or is_answer_row(row):
             continue
-        ended = _is_an_ending(rows[index - 1])
+        ended = index > 0 and _is_an_ending(rows[index - 1])
         if ended or not runs_last:
             return DelegatedTurn(
-                messages=rows[start:index], ended=ended, until=row.created_at
+                messages=rows[max(start, 0) : index], ended=ended, went_on=row
             )
     return None
 

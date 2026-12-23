@@ -20,6 +20,7 @@ re-verified on every call by loading the ChatSession and comparing its
 import json
 import logging
 import time
+from datetime import datetime
 from typing import Any
 
 from backend.copilot import stream_registry
@@ -32,6 +33,7 @@ from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_QUEUED,
+    ChatMessage,
     ChatSession,
     get_chat_session,
 )
@@ -44,7 +46,7 @@ from backend.copilot.sdk.session_waiter import (
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.tools.models import WorkspaceFileInfoData
 from backend.copilot.turn_queue import cancel_queued_turn, queued_turn_refusal
-from backend.data.db_accessors import background_task_db, experts_db
+from backend.data.db_accessors import background_task_db, chat_db, experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
@@ -260,6 +262,9 @@ class GetSubSessionResultTool(BaseTool):
             if borrowed
             else None
         )
+        # The queue holds a turn whose message isn't in the chat yet. It may be
+        # this chat's next task, so an earlier answer is not the one to give.
+        unseen = asked is not None and queued and sub.messages[-1].role != "user"
         if asked is not None:
             sub, queued = asked.thread_then(sub), False
             terminal_result = _already_terminal_result(sub)
@@ -271,7 +276,9 @@ class GetSubSessionResultTool(BaseTool):
                 ),
                 delegate,
             )
-        if (
+        if unseen:
+            outcome, result = "queued_for_slot", SessionResult(queued=True)
+        elif (
             refusal is not None
             and not queued
             and (recorded is None or recorded.outcome != "completed")
@@ -394,10 +401,11 @@ async def _sub_workspace_files(
     lists nothing rather than everything. In a thread the user went on in, the
     files written until then."""
     if asked is not None:
-        if asked.until is None:
-            return []
+        until = await _sent_at(inner_session_id, asked.went_on)
+        if until is None:
+            return None
         return await list_sub_workspace_files(
-            user_id, inner_session_id, written_until=asked.until
+            user_id, inner_session_id, written_until=until
         )
     if recorded is None:
         return await list_sub_workspace_files(user_id, inner_session_id)
@@ -409,6 +417,24 @@ async def _sub_workspace_files(
         written_from=recorded.written_from,
         written_until=recorded.written_until,
     )
+
+
+async def _sent_at(session_id: str, message: ChatMessage | None) -> datetime | None:
+    """When *message* was saved. A cached chat has no time on the messages saved
+    since it was cached, so theirs is read from the database."""
+    if message is None or message.created_at is not None or message.sequence is None:
+        return message.created_at if message is not None else None
+    try:
+        page = await chat_db().get_chat_messages_paginated(
+            session_id,
+            limit=1,
+            after_sequence=message.sequence,
+            before_sequence=message.sequence + 1,
+        )
+    except Exception:
+        logger.warning("Could not read when a message was sent", exc_info=True)
+        return None
+    return page.messages[0].created_at if page and page.messages else None
 
 
 def _recorded_result(

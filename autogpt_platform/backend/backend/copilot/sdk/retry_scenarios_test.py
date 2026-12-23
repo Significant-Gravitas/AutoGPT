@@ -3448,11 +3448,13 @@ class TestStreamChatCompletionRetryIntegration:
                 user_id="test-user",
                 session=session,
             )
-            async for event in turn:
-                if isinstance(event, StreamStatus) and "retrying" in event.message:
-                    break
-            assert "and Friday" not in [m.content for m in session.messages]
-            await turn.aclose()
+            try:
+                async for event in turn:
+                    if isinstance(event, StreamStatus) and "retrying" in event.message:
+                        break
+                assert "and Friday" not in [m.content for m in session.messages]
+            finally:
+                await turn.aclose()
 
         assert session.messages[-1].content == "and Friday"
 

@@ -265,6 +265,79 @@ class TestTheUserGoesOnInTheThread:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("found", [True, False])
+    async def test_a_cached_message_without_a_time_is_looked_up(
+        self, found, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="Done"),
+            ChatMessage(role="user", content="between us", sequence=2),
+        ]
+        went_on_at = datetime(2026, 12, 23, tzinfo=UTC)
+        saved = thread.messages[2].model_copy(update={"created_at": went_on_at})
+        read = AsyncMock(return_value=MagicMock(messages=[saved] if found else []))
+        monkeypatch.setattr(
+            f"{_POLL}.chat_db", lambda: MagicMock(get_chat_messages_paginated=read)
+        )
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("completed", "Done")
+        read.assert_awaited_once_with(
+            thread.session_id, limit=1, after_sequence=2, before_sequence=3
+        )
+        files = get_sub_session_result.list_sub_workspace_files
+        assert isinstance(files, AsyncMock)
+        # Never the whole thread's files when the time isn't known.
+        assert [call.kwargs for call in files.await_args_list] == (
+            [{"written_until": went_on_at}] if found else []
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_next_task_still_in_the_queue_is_not_given_the_last_answer(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The queue takes the chat a moment before it saves the message."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.chat_status = "queued"
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="The first answer"),
+            ChatMessage(role="user", content="between us"),
+            ChatMessage(role="assistant", content="Private"),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("queued", None)
+
+    @pytest.mark.asyncio
+    async def test_the_users_own_queued_message_leaves_the_answer_as_it_is(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.chat_status = "queued"
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="The answer you asked for"),
+            ChatMessage(
+                role="user", content="between us", created_at=datetime.now(UTC)
+            ),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            "completed",
+            "The answer you asked for",
+        )
+
+    @pytest.mark.asyncio
     async def test_a_turn_that_never_answered_gives_no_later_text(
         self, roster, mock_turn, mock_sessions, monkeypatch
     ):

@@ -56,14 +56,29 @@ def test_the_turn_ends_where_the_user_goes_on(rows, kept, runs_last):
     assert [row.content for row in turn.messages] == kept
 
 
-def test_a_task_older_than_the_loaded_messages_gives_nothing():
-    thread = ChatSession.new("user-1", dry_run=False)
-    thread.messages = [
-        _user("mine").model_copy(update={"sequence": 400}),
-        _said("c").model_copy(update={"sequence": 401}),
-    ]
-
-    turn = delegated_turn(thread, "delegator", runs_last=False)
+@pytest.mark.parametrize("rows", [[_user("mine"), _said("c")], [_said("c")]])
+def test_a_task_older_than_the_loaded_messages_gives_nothing(rows):
+    """A long chat is loaded from its end, maybe without any user message."""
+    turn = delegated_turn(_loaded_from(400, rows), "delegator", runs_last=False)
 
     assert turn is not None
     assert (turn.ended, turn.messages) == (False, [])
+
+
+def test_a_turn_longer_than_the_loaded_messages_is_its_own():
+    thread = _loaded_from(400, [_said("still looking"), _said("found it")])
+
+    assert delegated_turn(thread, "delegator", runs_last=True) is None
+
+
+def test_a_thread_without_messages_has_no_turn():
+    assert delegated_turn(_loaded_from(0, []), "delegator", runs_last=False) is None
+
+
+def _loaded_from(sequence: int, rows: list[ChatMessage]) -> ChatSession:
+    thread = ChatSession.new("user-1", dry_run=False)
+    thread.messages = [
+        row.model_copy(update={"sequence": sequence + index})
+        for index, row in enumerate(rows)
+    ]
+    return thread
