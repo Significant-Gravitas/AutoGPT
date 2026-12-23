@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useStableCallback } from "@/hooks/useStableCallback";
 import { isComposingEvent } from "@/lib/keyboard";
 import { useIsMobile } from "../../../../useIsMobile";
 
@@ -12,6 +13,11 @@ export function useTeamChip({ onSelect, composerID, onOpenChange }: Args) {
   const isMobile = useIsMobile();
   const [isOpen, setOpen] = useState(false);
   const hasPickedRef = useRef(false);
+
+  // A chip can go away while open, such as the composer's when a phone is
+  // turned: it must not count as open from then on.
+  const handleRemoved = useStableCallback(() => onOpenChange?.(false));
+  useEffect(() => handleRemoved, [handleRemoved]);
 
   function setIsOpen(next: boolean) {
     if (next) hasPickedRef.current = false;

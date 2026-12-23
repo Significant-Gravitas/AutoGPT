@@ -121,7 +121,9 @@ class FakeIntersectionObserver {
       );
   }
   observe() {}
-  disconnect() {}
+  disconnect() {
+    reportVisibility = () => {};
+  }
 }
 
 let scopes: { org: string | null; team: string | null }[] = [];
@@ -199,6 +201,28 @@ function rowNames(list: HTMLElement) {
 }
 
 describe("Otto's new chat", { timeout: 15_000 }, () => {
+  it("leaves no second chip when a phone is turned with the drawer open", async () => {
+    setScreenWidth(390);
+    renderHost({ newChat: true });
+    await screen.findByRole("button", startingIn("Acme"));
+    const form = screen.getByLabelText("Chat message input").closest("form");
+    if (!form) throw new Error("no composer");
+    act(() => reportVisibility(0));
+    fireEvent.click(within(form).getByRole("button", startingIn("Acme")));
+    await screen.findByRole("dialog", { name: "Start this chat in" });
+
+    act(() => setScreenWidth(1100));
+    // Watching the greeting's chip again reports it, now in sight.
+    act(() => reportVisibility(1));
+    act(() => setScreenWidth(390));
+    expect(
+      within(form).queryByRole("button", {
+        ...startingIn("Acme"),
+        hidden: true,
+      }),
+    ).toBeNull();
+  });
+
   it("creates the chat in the team picked for it", async () => {
     renderHost({ newChat: true });
     const list = await openMenu("Acme");
@@ -418,6 +442,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     await user.type(search, "zzz");
     expect(screen.getByText("No team matches that search.")).toBeDefined();
     expect(rowNames(list)).toEqual(["Acme"]);
+    expect(within(list).getByRole("radio", { name: /Acme/ }).tabIndex).toBe(0);
     await user.clear(search);
 
     await user.click(screen.getByRole("button", { name: "All 12 teams" }));

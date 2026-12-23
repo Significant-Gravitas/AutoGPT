@@ -29,7 +29,7 @@ export function PlaceList({
   const teamCount = places.teams.length;
   const tabStop = [...teams, organization].includes(selected)
     ? selected
-    : teams[0];
+    : (teams[0] ?? organization);
 
   function renderRow(place: ChatPlace) {
     return (
