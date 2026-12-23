@@ -9,8 +9,8 @@ import pytest_mock
 from backend.copilot import offers, provider_tiers, transports
 from backend.copilot.offers import (
     EntitlementUnavailable,
-    advanced_tier_allowed,
     advanced_tier_entitled,
+    advanced_tier_lock,
     get_connection_offers,
     offer_id_for,
 )
@@ -84,7 +84,7 @@ async def test_an_offer_says_what_backs_a_run(
         [_transport(default=True), _transport("codex", "cred-1", "ChatGPT")],
     )
 
-    platform, chatgpt = await get_connection_offers(USER_ID)
+    platform, chatgpt = await get_connection_offers(USER_ID, None)
 
     assert platform.backed_by_label == "Your AutoGPT plan"
     assert "spend AutoGPT credits" in platform.description
@@ -99,7 +99,7 @@ async def test_self_host_does_not_deny_credits_it_never_had(
     mocker.patch.object(offers.settings.config, "behave_as", BehaveAs.LOCAL)
     _mock_transports(mocker, [_transport(label="Self-hosted chat", default=True)])
 
-    (offer,) = await get_connection_offers(USER_ID)
+    (offer,) = await get_connection_offers(USER_ID, None)
 
     assert offer.backed_by_label == "This server's chat provider"
     assert "credits" not in offer.description
@@ -111,7 +111,7 @@ async def test_provider_family_groups_without_becoming_the_credential(
 ) -> None:
     _mock_transports(mocker, [_transport(), _transport("codex", "cred-1", "ChatGPT")])
 
-    platform, chatgpt = await get_connection_offers(USER_ID)
+    platform, chatgpt = await get_connection_offers(USER_ID, None)
 
     assert platform.provider_family == "autogpt"
     assert chatgpt.provider_family == "openai"
@@ -134,7 +134,7 @@ async def test_microsoft_offer_uses_device_auth_and_has_no_fake_model_tiers(
         ],
     )
 
-    (offer,) = await get_connection_offers(USER_ID)
+    (offer,) = await get_connection_offers(USER_ID, None)
 
     assert offer.auth_provider == "microsoft_365_copilot"
     assert offer.provider_family == "microsoft"
@@ -152,7 +152,7 @@ async def test_offer_ids_are_stable_and_per_account(
     second = _transport("codex", "cred-2", "ChatGPT")
     _mock_transports(mocker, [_transport(), first, second])
 
-    ids = [offer.offer_id for offer in await get_connection_offers(USER_ID)]
+    ids = [offer.offer_id for offer in await get_connection_offers(USER_ID, None)]
 
     assert ids == ["platform:deployment", "codex:cred-1", "codex:cred-2"]
     assert offer_id_for(first) == offer_id_for(first)
@@ -175,7 +175,7 @@ async def test_a_chatgpt_tier_names_the_model_the_catalog_pins(
 
     codex = [
         o
-        for o in await get_connection_offers("user")
+        for o in await get_connection_offers("user", None)
         if o.auth_method == "chatgpt_oauth"
     ][0]
 
@@ -196,7 +196,7 @@ async def test_a_chatgpt_tier_the_catalog_pins_nothing_for_stays_unnamed(
 
     codex = [
         o
-        for o in await get_connection_offers("user")
+        for o in await get_connection_offers("user", None)
         if o.auth_method == "chatgpt_oauth"
     ][0]
 
@@ -209,7 +209,7 @@ async def test_tiers_name_the_model_they_resolve_to(
 ) -> None:
     _mock_transports(mocker, [_transport(default=True)])
 
-    (offer,) = await get_connection_offers(USER_ID)
+    (offer,) = await get_connection_offers(USER_ID, None)
 
     assert [tier.label for tier in offer.tiers] == ["Balanced", "Advanced"]
     assert [tier.display_model for tier in offer.tiers] == [
@@ -228,7 +228,7 @@ async def test_tiers_follow_the_engine_the_user_will_actually_run_on(
     )
     _mock_transports(mocker, [_transport(default=True)])
 
-    (offer,) = await get_connection_offers(USER_ID)
+    (offer,) = await get_connection_offers(USER_ID, None)
 
     assert [tier.display_model for tier in offer.tiers] == [
         "thinking-standard-model",
@@ -243,7 +243,7 @@ async def test_chatgpt_tiers_are_not_named(
     """Naming them means leasing a runtime per credential to render a list."""
     _mock_transports(mocker, [_transport("codex", "cred-1", "ChatGPT")])
 
-    (offer,) = await get_connection_offers(USER_ID)
+    (offer,) = await get_connection_offers(USER_ID, None)
 
     assert all(tier.display_model is None for tier in offer.tiers)
     assert [tier.label for tier in offer.tiers] == ["Balanced", "Advanced"]
@@ -260,7 +260,7 @@ async def test_an_unresolvable_tier_is_described_without_a_name(
     )
     _mock_transports(mocker, [_transport(default=True)])
 
-    (offer,) = await get_connection_offers(USER_ID)
+    (offer,) = await get_connection_offers(USER_ID, None)
 
     assert all(tier.display_model is None for tier in offer.tiers)
     assert offer.state == "ready"
@@ -278,7 +278,7 @@ async def test_an_unavailable_connection_is_not_selectable(
     mocker.patch.object(transports, "config", chat_config)
     _mock_transports(mocker, [_transport(label="Self-hosted chat", available=False)])
 
-    (offer,) = await get_connection_offers(USER_ID)
+    (offer,) = await get_connection_offers(USER_ID, None)
 
     assert offer.state == "unavailable"
     assert offer.selectable is False
@@ -292,7 +292,7 @@ async def test_chatgpt_states_the_edge_a_user_can_actually_hit(
 ) -> None:
     _mock_transports(mocker, [_transport("codex", "cred-1", "ChatGPT")])
 
-    (offer,) = await get_connection_offers(USER_ID)
+    (offer,) = await get_connection_offers(USER_ID, None)
 
     assert offer.limitations == [
         "The workflow builder's chat panel always runs on AutoGPT."
@@ -308,7 +308,7 @@ async def test_exactly_one_offer_is_the_default(
         [_transport(default=True), _transport("codex", "cred-1", "ChatGPT")],
     )
 
-    offer_list = await get_connection_offers(USER_ID)
+    offer_list = await get_connection_offers(USER_ID, None)
 
     assert [offer.is_default for offer in offer_list].count(True) == 1
 
@@ -343,7 +343,7 @@ async def test_a_plan_that_excludes_chatgpt_says_so_instead_of_hiding_it(
     _mock_transports(mocker, [_transport("platform", None)])
     _upsell(mocker, arm=arm)
 
-    locked = _locked(await get_connection_offers("user"))
+    locked = _locked(await get_connection_offers("user", None))
 
     assert len(locked) == 1
     assert locked[0].display_name == "ChatGPT"
@@ -361,7 +361,7 @@ async def test_a_locked_offer_can_never_be_routed_to(
     _mock_transports(mocker, [_transport("platform", None)])
     _upsell(mocker)
 
-    locked = _locked(await get_connection_offers("user"))[0]
+    locked = _locked(await get_connection_offers("user", None))[0]
 
     assert locked.selectable is False
     assert locked.credential_id is None
@@ -377,7 +377,7 @@ async def test_a_connected_account_is_never_shadowed_by_an_upsell(
     )
     _upsell(mocker, entitled=True)
 
-    assert _locked(await get_connection_offers("user")) == []
+    assert _locked(await get_connection_offers("user", None)) == []
 
 
 @pytest.mark.asyncio
@@ -389,7 +389,7 @@ async def test_being_entitled_but_unconnected_is_not_an_upsell(
     _mock_transports(mocker, [_transport("platform", None)])
     _upsell(mocker, entitled=True)
 
-    assert _locked(await get_connection_offers("user")) == []
+    assert _locked(await get_connection_offers("user", None)) == []
 
 
 @pytest.mark.asyncio
@@ -403,7 +403,7 @@ async def test_entitlement_outage_does_not_show_a_false_upsell(
         new=AsyncMock(side_effect=RuntimeError("entitlement unavailable")),
     )
 
-    assert _locked(await get_connection_offers("user")) == []
+    assert _locked(await get_connection_offers("user", None)) == []
 
 
 @pytest.mark.asyncio
@@ -415,7 +415,7 @@ async def test_only_the_upsell_arm_sees_the_upsell(
     _mock_transports(mocker, [_transport("platform", None)])
     _upsell(mocker, arm=arm)
 
-    assert _locked(await get_connection_offers("user")) == []
+    assert _locked(await get_connection_offers("user", None)) == []
 
 
 def test_reading_the_arm_counts_as_the_experiments_exposure() -> None:
@@ -435,7 +435,7 @@ async def test_only_someone_the_upsell_could_reach_enters_the_experiment(
     _mock_transports(mocker, [_transport("platform", None), *connected])
     read_arm = _upsell(mocker, entitled=reason == "entitled")
 
-    await get_connection_offers("user")
+    await get_connection_offers("user", None)
 
     read_arm.assert_not_awaited()
 
@@ -448,7 +448,7 @@ async def test_self_host_sells_nothing_because_it_grants_everything(
     _mock_transports(mocker, [_transport("platform", None)])
     _upsell(mocker)
 
-    assert _locked(await get_connection_offers("user")) == []
+    assert _locked(await get_connection_offers("user", None)) == []
 
 
 @pytest.mark.asyncio
@@ -459,7 +459,7 @@ async def test_advanced_is_locked_for_a_plan_that_does_not_include_it(
     advanced_allowed.return_value = False
     _mock_transports(mocker, [_transport("platform", None)])
 
-    tiers = {t.tier: t for t in (await get_connection_offers("user"))[0].tiers}
+    tiers = {t.tier: t for t in (await get_connection_offers("user", None))[0].tiers}
 
     assert tiers["standard"].selectable is True
     assert tiers["advanced"].selectable is False
@@ -474,7 +474,7 @@ async def test_advanced_is_open_when_the_plan_includes_it(
 ) -> None:
     _mock_transports(mocker, [_transport("platform", None)])
 
-    tiers = {t.tier: t for t in (await get_connection_offers("user"))[0].tiers}
+    tiers = {t.tier: t for t in (await get_connection_offers("user", None))[0].tiers}
 
     assert all(t.selectable for t in tiers.values())
     assert all(t.lock_reason is None for t in tiers.values())
@@ -488,7 +488,7 @@ async def test_an_unresolvable_entitlement_leaves_advanced_open(
     advanced_allowed.side_effect = RuntimeError("billing down")
     _mock_transports(mocker, [_transport("platform", None)])
 
-    tiers = {t.tier: t for t in (await get_connection_offers("user"))[0].tiers}
+    tiers = {t.tier: t for t in (await get_connection_offers("user", None))[0].tiers}
 
     assert tiers["advanced"].selectable is True
     assert tiers["advanced"].lock_reason is None
@@ -507,7 +507,7 @@ async def test_a_locked_chatgpt_offer_still_names_the_models(
     _mock_transports(mocker, [_transport("platform", None)])
     _upsell(mocker)
 
-    locked = _locked(await get_connection_offers("user"))[0]
+    locked = _locked(await get_connection_offers("user", None))[0]
 
     # The fixture pins the engine to the baseline, so the cells are "fast".
     assert [t.display_model for t in locked.tiers] == [
@@ -560,7 +560,7 @@ async def test_a_platform_tier_names_a_model_configured_in_transport_spelling(
         ),
     )
 
-    offer = (await get_connection_offers(USER_ID))[0]
+    offer = (await get_connection_offers(USER_ID, None))[0]
 
     assert [tier.display_model for tier in offer.tiers] == [
         "Claude Sonnet 5",
@@ -587,7 +587,7 @@ async def test_a_model_the_catalog_does_not_know_is_named_by_its_slug(
         ),
     )
 
-    offer = (await get_connection_offers(USER_ID))[0]
+    offer = (await get_connection_offers(USER_ID, None))[0]
 
     assert offer.tiers[0].display_model == "a-model-nobody-has-heard-of"
 
@@ -600,12 +600,12 @@ class TestAdvancedTierEntitlement:
         self, mocker: pytest_mock.MockFixture
     ) -> None:
         mocker.patch.object(offers, "has_entitlement", new=AsyncMock(return_value=True))
-        assert await advanced_tier_entitled(USER_ID) is True
+        assert await advanced_tier_entitled(USER_ID, None) is True
 
         mocker.patch.object(
             offers, "has_entitlement", new=AsyncMock(return_value=False)
         )
-        assert await advanced_tier_entitled(USER_ID) is False
+        assert await advanced_tier_entitled(USER_ID, None) is False
 
     async def test_enforcement_refuses_to_guess_when_lookup_fails(
         self, mocker: pytest_mock.MockFixture
@@ -618,7 +618,7 @@ class TestAdvancedTierEntitlement:
             new=AsyncMock(side_effect=RuntimeError("billing down")),
         )
         with pytest.raises(EntitlementUnavailable):
-            await advanced_tier_entitled(USER_ID)
+            await advanced_tier_entitled(USER_ID, None)
 
     async def test_the_picker_stays_generous_when_lookup_fails(
         self, mocker: pytest_mock.MockFixture
@@ -630,7 +630,7 @@ class TestAdvancedTierEntitlement:
             "has_entitlement",
             new=AsyncMock(side_effect=RuntimeError("billing down")),
         )
-        assert await advanced_tier_allowed(USER_ID) is True
+        assert await advanced_tier_lock(USER_ID, None) is None
 
 
 @pytest.mark.asyncio
@@ -666,7 +666,7 @@ async def test_the_platform_models_entitlement_and_connections_are_read_side_by_
         ),
     )
 
-    platform, chatgpt = await get_connection_offers(USER_ID)
+    platform, chatgpt = await get_connection_offers(USER_ID, None)
 
     assert [t.display_model for t in platform.tiers] == [
         "thinking-standard-model",

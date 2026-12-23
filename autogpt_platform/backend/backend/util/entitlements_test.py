@@ -159,3 +159,42 @@ def test_codex_policy_is_centralized_as_max_plus_with_local_access():
 
 def test_tier_order_covers_all_persisted_tiers():
     assert set(entitlements._TIER_ORDER) == set(SubscriptionTier)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_team_plan_is_an_error_not_an_answer():
+    """Never the member's own tier: the caller decides what unknown means."""
+    client = _database_client(SubscriptionTier.MAX)
+    with (
+        patch.object(entitlements.settings.config, "behave_as", BehaveAs.CLOUD),
+        patch.object(
+            entitlements, "get_database_manager_async_client", return_value=client
+        ),
+        patch.object(
+            entitlements,
+            "team_org_snapshot",
+            new=AsyncMock(side_effect=RuntimeError("down")),
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="down"):
+            await entitlements.has_entitlement(
+                "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
+            )
+
+    client.get_user_subscription_tier.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_codex_follows_the_person_in_a_team_organization():
+    client = _database_client(SubscriptionTier.MAX)
+    team = AsyncMock(side_effect=AssertionError("the team's plan was read"))
+    with (
+        patch.object(entitlements.settings.config, "behave_as", BehaveAs.CLOUD),
+        patch.object(
+            entitlements, "get_database_manager_async_client", return_value=client
+        ),
+        patch.object(entitlements, "team_org_snapshot", new=team),
+    ):
+        assert await entitlements.has_entitlement(
+            "user-1", Entitlement.CODEX_SUBSCRIPTION_TRANSPORT, "org-1"
+        )

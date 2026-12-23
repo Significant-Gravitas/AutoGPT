@@ -760,10 +760,10 @@ async def _may_start(gates: "_UserGates", head: ChatSessionInfo) -> bool:
     # itself once entitlement returns, and can be cancelled meanwhile.
     pending = await chat_db().get_latest_user_message_in_session(head.session_id)
     model = (pending.metadata or {}).get("model") if pending else None
-    if model == "advanced" and not await gates.advanced_tier():
+    if model == "advanced" and not await gates.advanced_tier(head):
         logger.info(
-            f"dispatch_next_for_user: user={gates.user_id} lacks the Advanced tier, "
-            f"leaving session={head.session_id} queued"
+            f"dispatch_next_for_user: user={gates.user_id} lacks the Advanced tier "
+            f"in org={head.organization_id}, leaving session={head.session_id} queued"
         )
         return False
     return True
@@ -779,7 +779,7 @@ class _UserGates:
         self._refusals: dict[
             tuple[CopilotLlmAuthProvider, str | None], TurnRefusal | None
         ] = {}
-        self._advanced: bool | None = None
+        self._advanced: dict[str | None, bool] = {}
 
     async def route_open(
         self, route: CopilotLlmAuthProvider, head: ChatSessionInfo
@@ -804,18 +804,21 @@ class _UserGates:
         logger.info(f"dispatch_next_for_user: user={self.user_id} {refusal.reason}")
         return False
 
-    async def advanced_tier(self) -> bool:
-        if self._advanced is None:
+    async def advanced_tier(self, head: ChatSessionInfo) -> bool:
+        org_id = head.organization_id
+        if org_id not in self._advanced:
             try:
-                self._advanced = await advanced_tier_entitled(self.user_id)
+                self._advanced[org_id] = await advanced_tier_entitled(
+                    self.user_id, org_id
+                )
             except EntitlementUnavailable:
                 logger.warning(
                     "dispatch_next_for_user: could not resolve the Advanced "
-                    f"entitlement for user={self.user_id}",
+                    f"entitlement for user={self.user_id} in org={org_id}",
                     exc_info=True,
                 )
-                self._advanced = False
-        return self._advanced
+                self._advanced[org_id] = False
+        return self._advanced[org_id]
 
 
 async def _track_queued_refusal(

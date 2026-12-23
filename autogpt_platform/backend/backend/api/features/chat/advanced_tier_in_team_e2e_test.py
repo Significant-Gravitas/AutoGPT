@@ -1,0 +1,412 @@
+"""Who may run Otto on the Advanced model in a chat, end to end.
+
+In a team organization's chat the organization's plan decides, whatever plan
+the member has of their own; in a personal chat the person's own does. The real
+app, the test database, Redis, RabbitMQ and the scheduler service, as a hosted
+installation with payments on: a message sent while the member is at their
+running-turn cap waits in the queue, and is published to Otto's executor with
+its model once a slot frees, so both checks an Advanced turn passes are run.
+"""
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+import aio_pika
+import httpx
+import pytest
+import pytest_asyncio
+from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from pydantic import BaseModel
+
+from backend.api.features.chat.published_turns_test_support import (
+    published_turns,
+    turn_published_for,
+)
+from backend.api.features.orgs.team_plan_test_support import (
+    Account,
+    Plan,
+    clean_up,
+    make_account,
+    make_team_org,
+)
+from backend.api.rest_api import app
+from backend.copilot import turn_queue
+from backend.copilot.active_turns import get_running_turn_limit
+from backend.copilot.model import create_chat_session
+from backend.copilot.offers import (
+    ADVANCED_TIER_LOCK_REASON,
+    TEAM_ADVANCED_TIER_LOCK_REASON,
+    advanced_tier_entitled,
+)
+from backend.data.db import prisma
+from backend.data.org_plan import forget_org_plan
+from backend.data.subscription_trial_integration_fixtures import pin_usage_clock
+from backend.util import entitlements
+from backend.util.clients import get_scheduler_client
+from backend.util.json import SafeJson
+from backend.util.settings import BehaveAs
+from backend.util.test import SpinTestServer
+
+REFUSED = {"detail": "advanced_tier_not_entitled"}
+
+
+class World(BaseModel):
+    member: Account
+    staff: Account
+    org_id: str
+    team_id: str
+    # The member's chat in the team organization, and one of their own.
+    team_chat: str
+    own_chat: str
+    # Chats of theirs that hold every running slot they have.
+    running: list[str]
+
+    def in_team(self) -> dict[str, str]:
+        return {"X-Org-Id": self.org_id, "X-Team-Id": self.team_id}
+
+    def in_own(self) -> dict[str, str]:
+        return {"X-Org-Id": self.member.personal_org_id}
+
+
+MakeWorld = Callable[..., Awaitable[World]]
+
+
+@pytest.fixture(autouse=True)
+def hosted(monkeypatch: pytest.MonkeyPatch, set_platform_payment, real_entitlement):
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    monkeypatch.setattr(entitlements.settings.config, "behave_as", BehaveAs.CLOUD)
+    set_platform_payment(True)
+    pin_usage_clock(monkeypatch)
+
+
+@pytest_asyncio.fixture
+async def client() -> AsyncIterator[httpx.AsyncClient]:
+    previous = dict(app.dependency_overrides)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+    app.dependency_overrides.clear()
+    app.dependency_overrides.update(previous)
+
+
+@pytest_asyncio.fixture
+async def published() -> AsyncIterator[aio_pika.abc.AbstractQueue]:
+    async with published_turns() as copies:
+        yield copies
+
+
+@pytest_asyncio.fixture
+async def make_world(server: SpinTestServer) -> AsyncIterator[MakeWorld]:
+    await get_scheduler_client(should_retry=True).health_check_async()
+    accounts: list[Account] = []
+
+    async def make(
+        own_tier: str, plan: Plan | None, features: dict[str, Any] | None = None
+    ) -> World:
+        for label, tier in (
+            ("adv-owner", "PRO"),
+            ("adv-member", own_tier),
+            ("adv-staff", "NO_TIER"),
+        ):
+            accounts.append(await make_account(label, tier))
+        owner, member, staff = accounts[-3:]
+        org_id, team_id = await make_team_org(owner, plan, member)
+        if features is not None:
+            await _set_features(org_id, features)
+        team_chat = await create_chat_session(
+            member.user_id, dry_run=False, organization_id=org_id, team_id=team_id
+        )
+        own_chat = await create_chat_session(
+            member.user_id, dry_run=False, organization_id=member.personal_org_id
+        )
+        running = [
+            (await create_chat_session(member.user_id, dry_run=False)).session_id
+            for _ in range(get_running_turn_limit())
+        ]
+        await prisma.chatsession.update_many(
+            where={"id": {"in": running}}, data={"chatStatus": "running"}
+        )
+        return World(
+            member=member,
+            staff=staff,
+            org_id=org_id,
+            team_id=team_id,
+            team_chat=team_chat.session_id,
+            own_chat=own_chat.session_id,
+            running=running,
+        )
+
+    try:
+        yield make
+    finally:
+        await clean_up(accounts)
+
+
+async def test_a_member_without_a_plan_runs_advanced_in_a_max_team(
+    make_world: MakeWorld,
+    client: httpx.AsyncClient,
+    published: aio_pika.abc.AbstractQueue,
+):
+    world = await make_world("NO_TIER", Plan(tier="MAX"))
+    _signed_in(world.member)
+
+    assert await _advanced_lock(client, world.in_team()) is None
+    await _runs_advanced(client, published, world, world.team_chat, world.in_team())
+
+
+async def test_a_members_own_max_plan_doesnt_give_advanced_in_a_pro_team(
+    make_world: MakeWorld,
+    client: httpx.AsyncClient,
+    published: aio_pika.abc.AbstractQueue,
+):
+    world = await make_world("MAX", Plan(tier="PRO"))
+    _signed_in(world.member)
+
+    refused = await _send(client, world.team_chat, world.in_team())
+
+    assert (refused.status_code, refused.json()) == (403, REFUSED)
+    lock = await _advanced_lock(client, world.in_team())
+    assert lock == TEAM_ADVANCED_TIER_LOCK_REASON
+    # Their own chats still go by their own plan.
+    assert await _advanced_lock(client, world.in_own()) is None
+    await _runs_advanced(client, published, world, world.own_chat, world.in_own())
+
+
+async def test_a_personal_account_below_max_is_refused_as_before(
+    make_world: MakeWorld, client: httpx.AsyncClient
+):
+    """The team's Max plan gives nothing outside the team."""
+    world = await make_world("PRO", Plan(tier="MAX"))
+    _signed_in(world.member)
+
+    refused = await _send(client, world.own_chat, world.in_own())
+
+    assert (refused.status_code, refused.json()) == (403, REFUSED)
+    lock = await _advanced_lock(client, world.in_own())
+    assert lock == ADVANCED_TIER_LOCK_REASON
+
+
+@pytest.mark.parametrize(
+    "tier, features, allowed",
+    [
+        ("PRO", {"advanced_model_tier": True}, True),
+        ("MAX", {"advanced_model_tier": False}, False),
+        ("MAX", {"advanced_model_tier": "no", "something_else": False}, True),
+        ("PRO", {"advanced_model_tier": 1, "something_else": True}, False),
+        ("MAX", ["advanced_model_tier"], True),
+    ],
+    ids=["sold", "withheld", "wrong-type-max", "wrong-type-pro", "not-an-object"],
+)
+async def test_an_override_beats_the_tier_and_survives_a_plan_change(
+    make_world: MakeWorld,
+    client: httpx.AsyncClient,
+    published: aio_pika.abc.AbstractQueue,
+    tier: str,
+    features: Any,
+    allowed: bool,
+):
+    world = await make_world("NO_TIER", Plan(tier=tier), features)
+    await _staff_set_plan(client, world, tier)
+    row = await prisma.organizationsubscription.find_unique_or_raise(
+        where={"organizationId": world.org_id}
+    )
+    assert row.entitlements == features
+    _signed_in(world.member)
+
+    if allowed:
+        await _runs_advanced(client, published, world, world.team_chat, world.in_team())
+        return
+    refused = await _send(client, world.team_chat, world.in_team())
+    assert (refused.status_code, refused.json()) == (403, REFUSED)
+
+
+async def test_an_ended_plan_gives_no_advanced_even_with_an_override(
+    make_world: MakeWorld, client: httpx.AsyncClient
+):
+    world = await make_world(
+        "MAX", Plan(tier="MAX", ended=True), {"advanced_model_tier": True}
+    )
+    _signed_in(world.member)
+
+    refused = await _send(client, world.team_chat, world.in_team())
+
+    assert (refused.status_code, refused.json()) == (403, REFUSED)
+    lock = await _advanced_lock(client, world.in_team())
+    assert lock == TEAM_ADVANCED_TIER_LOCK_REASON
+
+
+@pytest.mark.parametrize(
+    "own_tier, plan_tier, status", [("MAX", "PRO", 403), ("NO_TIER", "MAX", 202)]
+)
+async def test_a_teams_chat_goes_by_the_team_after_switching_organization(
+    make_world: MakeWorld,
+    client: httpx.AsyncClient,
+    own_tier: str,
+    plan_tier: str,
+    status: int,
+):
+    """Keep going acts on the chat it names, whichever organization is open."""
+    world = await make_world(own_tier, Plan(tier=plan_tier))
+    await _free_a_slot(world)
+    _signed_in(world.member)
+
+    kept_going = await client.post(
+        f"/api/chat/sessions/{world.team_chat}/continue",
+        headers=world.in_own(),
+        json={"model": "advanced"},
+    )
+
+    assert kept_going.status_code == status, kept_going.text
+
+
+async def test_a_removed_member_gets_nothing_from_the_teams_plan(
+    make_world: MakeWorld, client: httpx.AsyncClient
+):
+    world = await make_world("MAX", Plan(tier="MAX"))
+    assert await advanced_tier_entitled(world.member.user_id, world.org_id)
+    await prisma.orgmember.delete_many(
+        where={"orgId": world.org_id, "userId": world.member.user_id}
+    )
+    _signed_in(world.member)
+
+    sent = await _send(client, world.team_chat, world.in_team())
+
+    assert sent.status_code == 403, sent.text
+    assert not await advanced_tier_entitled(world.member.user_id, world.org_id)
+
+
+async def test_a_queued_turn_waits_while_the_teams_plan_lacks_advanced(
+    make_world: MakeWorld,
+    client: httpx.AsyncClient,
+    published: aio_pika.abc.AbstractQueue,
+):
+    """The turn was accepted on Max; staff then move the team to Pro. It stays
+    queued without holding up the member's own turn, and staff setting a plan
+    with Advanced again starts it. A plan change tries the queue in the
+    background too, so what each try returns is not asserted."""
+    world = await make_world("MAX", Plan(tier="MAX"))
+    _signed_in(world.member)
+    await _queue_advanced(client, world.team_chat, world.in_team())
+    await _staff_set_plan(client, world, "PRO")
+    await _free_a_slot(world)
+
+    await turn_queue.dispatch_next_for_user(world.member.user_id)
+    assert await _status_of(world.team_chat) == "queued"
+
+    # The team's answer is not taken for the member's own chat, behind it in
+    # the same pass.
+    _signed_in(world.member)
+    await prisma.chatsession.update(
+        where={"id": world.running[0]}, data={"chatStatus": "running"}
+    )
+    await _queue_advanced(client, world.own_chat, world.in_own())
+    await _free_a_slot(world)
+    await turn_queue.dispatch_next_for_user(world.member.user_id)
+    assert (await turn_published_for(published, world.own_chat)).model == "advanced"
+    assert await _status_of(world.team_chat) == "queued"
+
+    await prisma.chatsession.update(
+        where={"id": world.own_chat}, data={"chatStatus": "idle"}
+    )
+    await _staff_set_plan(client, world, "MAX")
+    assert (await turn_published_for(published, world.team_chat)).model == "advanced"
+
+
+async def test_self_hosted_gives_advanced_in_a_team_without_a_plan(
+    make_world: MakeWorld,
+    client: httpx.AsyncClient,
+    published: aio_pika.abc.AbstractQueue,
+    monkeypatch: pytest.MonkeyPatch,
+    set_platform_payment,
+):
+    monkeypatch.setattr(entitlements.settings.config, "behave_as", BehaveAs.LOCAL)
+    set_platform_payment(False)
+    world = await make_world("NO_TIER", None)
+    _signed_in(world.member)
+
+    assert await _advanced_lock(client, world.in_team()) is None
+    await _runs_advanced(client, published, world, world.team_chat, world.in_team())
+
+
+async def _runs_advanced(
+    client: httpx.AsyncClient,
+    published: aio_pika.abc.AbstractQueue,
+    world: World,
+    session_id: str,
+    headers: dict[str, str],
+) -> None:
+    """An Advanced message to the chat is accepted, and its turn reaches
+    Otto's executor on Advanced."""
+    await _queue_advanced(client, session_id, headers)
+    await _free_a_slot(world)
+    assert await turn_queue.dispatch_next_for_user(world.member.user_id)
+    assert (await turn_published_for(published, session_id)).model == "advanced"
+
+
+async def _queue_advanced(
+    client: httpx.AsyncClient, session_id: str, headers: dict[str, str]
+) -> None:
+    sent = await _send(client, session_id, headers)
+    assert sent.status_code == 200, sent.text
+    assert await _status_of(session_id) == "queued"
+
+
+async def _send(
+    client: httpx.AsyncClient, session_id: str, headers: dict[str, str]
+) -> httpx.Response:
+    return await client.post(
+        f"/api/chat/sessions/{session_id}/stream",
+        headers=headers,
+        json={
+            "message": "Draft the weekly update",
+            "is_user_message": True,
+            "model": "advanced",
+        },
+    )
+
+
+async def _advanced_lock(
+    client: httpx.AsyncClient, headers: dict[str, str]
+) -> str | None:
+    """Why the picker locks Advanced on AutoGPT's own connection."""
+    shown = await client.get("/api/chat/connections", headers=headers)
+    assert shown.status_code == 200, shown.text
+    [platform] = [o for o in shown.json()["offers"] if o["auth_provider"] == "platform"]
+    [advanced] = [t for t in platform["tiers"] if t["tier"] == "advanced"]
+    return advanced["lock_reason"]
+
+
+async def _staff_set_plan(client: httpx.AsyncClient, world: World, tier: str) -> None:
+    """Staff set the team's plan on the admin route, then the member is signed
+    in again."""
+    _signed_in(world.staff, role="admin")
+    changed = await client.put(
+        f"/api/admin/org-plans/orgs/{world.org_id}", json={"tier": tier, "seats": 5}
+    )
+    assert changed.status_code == 200, changed.text
+    _signed_in(world.member)
+
+
+async def _set_features(org_id: str, features: Any) -> None:
+    await prisma.organizationsubscription.update(
+        where={"organizationId": org_id}, data={"entitlements": SafeJson(features)}
+    )
+    forget_org_plan(org_id)
+
+
+async def _free_a_slot(world: World) -> None:
+    await prisma.chatsession.update(
+        where={"id": world.running[0]}, data={"chatStatus": "idle"}
+    )
+
+
+async def _status_of(session_id: str) -> str:
+    row = await prisma.chatsession.find_unique_or_raise(where={"id": session_id})
+    return row.chatStatus
+
+
+def _signed_in(account: Account, role: str = "user") -> None:
+    payload = {**account.payload(), "role": role}
+    app.dependency_overrides[get_jwt_payload] = lambda: payload
+    app.dependency_overrides[get_user_id] = lambda: account.user_id

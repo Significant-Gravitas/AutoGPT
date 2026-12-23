@@ -109,6 +109,9 @@ class OrgPlanSnapshot(BaseModel):
     # open to read.
     is_deleted: bool = False
     plan: OrgPlan | None = None
+    # Features set for this organization apart from its tier, by entitlement
+    # key (``backend.util.entitlements``): true or false beats the tier.
+    feature_overrides: dict[str, bool] = {}
 
     def counting_plan(self, now: datetime | None = None) -> OrgPlan | None:
         return self.plan if self.plan is not None and self.plan.counts(now) else None
@@ -195,7 +198,7 @@ async def _plan_generation(org_id: str) -> str:
 def _generation_key(org_id: str) -> str:
     # Bump the version whenever OrgPlanSnapshot's fields change, so no read
     # finds a snapshot of the old shape.
-    return f"org-plan-generation:v2:{org_id}"
+    return f"org-plan-generation:v3:{org_id}"
 
 
 async def query_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
@@ -217,6 +220,7 @@ async def read_org_plan_snapshot(client: Prisma, org_id: str) -> OrgPlanSnapshot
         is_live=org.archivedAt is None and org.deletedAt is None,
         is_deleted=org.deletedAt is not None,
         plan=plan_from_row(org.Subscription),
+        feature_overrides=feature_overrides_from_row(org.Subscription),
     )
 
 
@@ -311,3 +315,13 @@ def plan_from_row(row: OrganizationSubscription | None) -> OrgPlan | None:
         note=row.note,
         updated_at=row.updatedAt,
     )
+
+
+def feature_overrides_from_row(row: OrganizationSubscription | None) -> dict[str, bool]:
+    """The explicit true and false values in the row's ``entitlements``.
+    Anything else in that field says nothing, so the tier decides."""
+    if row is None or not isinstance(row.entitlements, dict):
+        return {}
+    return {
+        key: value for key, value in row.entitlements.items() if isinstance(value, bool)
+    }

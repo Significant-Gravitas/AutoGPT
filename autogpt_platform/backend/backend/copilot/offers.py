@@ -29,6 +29,7 @@ from backend.copilot.transports import (
     is_deployment_chat_available,
     settings,
 )
+from backend.data.entitlement import team_org_snapshot
 from backend.integrations.codex.access import CODEX_MINIMUM_PLAN_ERROR, has_codex_access
 from backend.util.entitlements import Entitlement, has_entitlement
 from backend.util.feature_flag import Flag, get_flag_variant
@@ -88,21 +89,24 @@ class AIConnectionOffersResponse(BaseModel):
     offers: list[AIConnectionOffer]
 
 
-async def get_connection_offers(user_id: str) -> list[AIConnectionOffer]:
-    """Describe every connection, naming the models where they are knowable.
+async def get_connection_offers(
+    user_id: str, org_id: str | None
+) -> list[AIConnectionOffer]:
+    """Describe every connection for chats in *org_id*, naming the models where
+    they are knowable.
 
     The engine is resolved once for the user rather than per offer: it is a
     property of the deployment, not of which connection the user picks.
     """
     config = ChatConfig()
-    (mode, models), advanced_allowed, transports = await asyncio.gather(
+    (mode, models), advanced_lock, transports = await asyncio.gather(
         _platform_models(user_id, config),
-        advanced_tier_allowed(user_id),
+        advanced_tier_lock(user_id, org_id),
         get_chat_transports(user_id),
     )
     codex_models = codex_tier_models(mode)
     offers = [
-        _offer(transport, models, codex_models, advanced_allowed)
+        _offer(transport, models, codex_models, advanced_lock)
         for transport in transports
     ]
     locked = await _locked_codex_offer(user_id, offers, codex_models)
@@ -204,6 +208,10 @@ def offer_id_for(transport: ChatTransportResponse) -> str:
 
 
 ADVANCED_TIER_LOCK_REASON = "A Max plan or higher is required for Advanced."
+TEAM_ADVANCED_TIER_LOCK_REASON = (
+    "Your team's plan doesn't include Advanced. Ask your organization's owner "
+    "about adding it."
+)
 
 
 class EntitlementUnavailable(Exception):
@@ -214,23 +222,25 @@ class EntitlementUnavailable(Exception):
     """
 
 
-async def advanced_tier_entitled(user_id: str) -> bool:
-    """Whether this user actually holds the Advanced entitlement.
+async def advanced_tier_entitled(user_id: str, org_id: str | None) -> bool:
+    """Whether this user holds the Advanced entitlement for a chat in *org_id*,
+    which callers read from the chat itself: a team organization's plan decides
+    there, the user's own anywhere else.
 
     This is the enforcement answer, so it never invents one: a lookup that
     fails raises rather than returning a verdict. The presentation answer
-    lives in ``advanced_tier_allowed`` and is deliberately more forgiving --
+    lives in ``advanced_tier_lock`` and is deliberately more forgiving --
     the two must not be the same function, because a billing hiccup that
     should merely leave a control enabled must not also authorize spend.
     """
     try:
-        return await has_entitlement(user_id, Entitlement.ADVANCED_MODEL_TIER)
+        return await has_entitlement(user_id, Entitlement.ADVANCED_MODEL_TIER, org_id)
     except Exception as exc:
         raise EntitlementUnavailable(str(exc)) from exc
 
 
-async def advanced_tier_allowed(user_id: str) -> bool:
-    """Whether to offer this user the Advanced tier in the picker.
+async def advanced_tier_lock(user_id: str, org_id: str | None) -> str | None:
+    """Why the picker locks the Advanced tier in *org_id*, or None to offer it.
 
     Presentation only. A failure to resolve the entitlement leaves the tier
     on offer rather than locked: a billing hiccup should not make someone's
@@ -239,21 +249,24 @@ async def advanced_tier_allowed(user_id: str) -> bool:
     being generous here costs nothing.
     """
     try:
-        return await advanced_tier_entitled(user_id)
-    except EntitlementUnavailable:
+        if await advanced_tier_entitled(user_id, org_id):
+            return None
+        in_a_team = await team_org_snapshot(org_id) is not None
+    except Exception:
         logger.warning(
             "Could not resolve the Advanced tier entitlement; leaving it on "
             "offer. The turn is still enforced separately.",
             exc_info=True,
         )
-        return True
+        return None
+    return TEAM_ADVANCED_TIER_LOCK_REASON if in_a_team else ADVANCED_TIER_LOCK_REASON
 
 
 def _offer(
     transport: ChatTransportResponse,
     platform_models: dict[CopilotLLMModel, str | None],
     codex_models: dict[CopilotLLMModel, str | None],
-    advanced_allowed: bool,
+    advanced_lock: str | None,
 ) -> AIConnectionOffer:
     return AIConnectionOffer(
         offer_id=offer_id_for(transport),
@@ -271,7 +284,7 @@ def _offer(
             transport,
             platform_models,
             codex_models,
-            advanced_allowed,
+            advanced_lock,
         ),
         limitations=_limitations(transport),
     )
@@ -281,7 +294,7 @@ def _tiers_for(
     transport: ChatTransportResponse,
     platform_models: dict[CopilotLLMModel, str | None],
     codex_models: dict[CopilotLLMModel, str | None],
-    advanced_allowed: bool,
+    advanced_lock: str | None,
 ) -> list[ConnectionTier]:
     if transport.auth_provider == "microsoft_365_copilot":
         return []
@@ -291,14 +304,10 @@ def _tiers_for(
             tier=tier,
             label=label,
             selectable=(
-                transport.available and (advanced_allowed or tier != "advanced")
+                transport.available and (advanced_lock is None or tier != "advanced")
             ),
             display_model=models.get(tier),
-            lock_reason=(
-                None
-                if advanced_allowed or tier != "advanced"
-                else ADVANCED_TIER_LOCK_REASON
-            ),
+            lock_reason=advanced_lock if tier == "advanced" else None,
         )
         for tier, label in TIER_LABELS.items()
     ]

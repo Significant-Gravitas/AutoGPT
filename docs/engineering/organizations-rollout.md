@@ -79,6 +79,13 @@ the per-user checks in `backend/copilot/rate_limit.py` directly.
   own plans don't count there, so an owner with personal Pro is refused in their
   team organization until it has a plan, and the refusal asks for the
   organization's plan rather than a personal upgrade.
+- **The Advanced model** follows the same split, read from the chat's own
+  organization (`backend/util/entitlements.py`): a team's plan gives it from Max
+  up while the plan counts, and a member's own plan doesn't.
+- **To sell Advanced apart from the tier,** set `{"advanced_model_tier": true}` (or
+  `false` to withhold it) in the organization's `OrganizationSubscription.entitlements`:
+  it beats the tier while the plan counts, plan changes keep it, and there is no
+  admin control for it yet.
 - With `ENABLE_PLATFORM_PAYMENT` off (self-hosted), nobody is refused and seats
   aren't counted.
 

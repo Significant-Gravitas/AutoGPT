@@ -291,7 +291,8 @@ config = ChatConfig()
 async def enforce_model_entitlement(
     model: CopilotLLMModel | None, session: ChatSessionInfo, user_id: str
 ) -> None:
-    """Refuse the Advanced tier to a user who doesn't hold it.
+    """Refuse the Advanced tier to a user who doesn't hold it in the chat's
+    organization, whichever one the request names.
 
     Microsoft 365 Copilot owns its model choice and ignores AutoGPT's tier.
     Every other route can spend platform-gated premium inference, so a client
@@ -302,7 +303,7 @@ async def enforce_model_entitlement(
     ):
         return
     try:
-        entitled = await advanced_tier_entitled(user_id)
+        entitled = await advanced_tier_entitled(user_id, session.organization_id)
     except EntitlementUnavailable:
         raise HTTPException(
             status_code=503, detail="advanced_tier_unavailable"
@@ -1415,6 +1416,7 @@ async def list_chat_transports(
 )
 async def list_chat_connections(
     user_id: Annotated[str, Security(credential_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> AIConnectionOffersResponse:
     """Every AI connection the user can chat over, described by the server.
 
@@ -1423,7 +1425,9 @@ async def list_chat_connections(
     what backs a run, the quality tiers, and the limitations that apply —
     so product and billing statements come from the side that enforces them.
     """
-    return AIConnectionOffersResponse(offers=await get_connection_offers(user_id))
+    return AIConnectionOffersResponse(
+        offers=await get_connection_offers(user_id, ctx.org_id)
+    )
 
 
 @router.get(

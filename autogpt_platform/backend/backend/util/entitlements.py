@@ -5,6 +5,8 @@ from typing import Mapping
 from prisma.enums import SubscriptionTier
 from pydantic import BaseModel, ConfigDict
 
+from backend.data.entitlement import plan_covering_member, team_org_snapshot
+from backend.data.org_plan import OrgPlanSnapshot
 from backend.util.clients import get_database_manager_async_client
 from backend.util.settings import BehaveAs, Settings
 
@@ -22,6 +24,8 @@ class EntitlementPolicy(BaseModel):
 
     minimum_tier: SubscriptionTier
     allow_local: bool = False
+    # In a team organization, its plan decides instead of the person's own.
+    org_plan_decides: bool = False
 
 
 ENTITLEMENT_POLICIES: Mapping[Entitlement, EntitlementPolicy] = MappingProxyType(
@@ -33,6 +37,7 @@ ENTITLEMENT_POLICIES: Mapping[Entitlement, EntitlementPolicy] = MappingProxyType
         Entitlement.ADVANCED_MODEL_TIER: EntitlementPolicy(
             minimum_tier=SubscriptionTier.MAX,
             allow_local=True,
+            org_plan_decides=True,
         ),
     }
 )
@@ -75,13 +80,45 @@ async def _get_user_subscription_tier(user_id: str) -> SubscriptionTier:
     return SubscriptionTier(tier)
 
 
-async def has_entitlement(user_id: str, entitlement: Entitlement) -> bool:
-    """Check one centralized entitlement policy against the user's DB tier."""
+async def has_entitlement(
+    user_id: str, entitlement: Entitlement, org_id: str | None = None
+) -> bool:
+    """Check one centralized entitlement policy for work in *org_id*.
+
+    The user's own tier decides, except for a policy with ``org_plan_decides``
+    in a team organization, where only that organization's plan does. Lookup
+    errors propagate.
+    """
     policy = ENTITLEMENT_POLICIES[entitlement]
     if policy.allow_local and settings.config.behave_as == BehaveAs.LOCAL:
         return True
 
-    tier = await _get_user_subscription_tier(user_id)
+    if policy.org_plan_decides:
+        team = await team_org_snapshot(org_id)
+        if team is not None:
+            return await _team_plan_grants(user_id, team, entitlement)
+
+    return _meets_minimum(await _get_user_subscription_tier(user_id), policy)
+
+
+async def _team_plan_grants(
+    user_id: str, team: OrgPlanSnapshot, entitlement: Entitlement
+) -> bool:
+    """Whether *team*'s plan gives *user_id* the entitlement: only while the
+    plan counts and they are an active member. An override set for the
+    organization beats the plan's tier."""
+    plan = await plan_covering_member(user_id, team)
+    if plan is None:
+        return False
+    override = team.feature_overrides.get(entitlement.value)
+    if override is not None:
+        return override
+    return _meets_minimum(
+        SubscriptionTier(plan.tier.value), ENTITLEMENT_POLICIES[entitlement]
+    )
+
+
+def _meets_minimum(tier: SubscriptionTier, policy: EntitlementPolicy) -> bool:
     return _TIER_RANK[tier] >= _TIER_RANK[policy.minimum_tier]
 
 
