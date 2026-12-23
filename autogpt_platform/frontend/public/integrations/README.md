@@ -17,6 +17,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `dataforb2b.png`  | [DataForB2B favicon](https://dataforb2b.ai/asset/favicon-192x192.png)                                                                                                            |
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
 | `heygen.png`      | [HeyGen app icon](https://app.heygen.com/apple-touch-icon.png), linked from [app.heygen.com](https://app.heygen.com)                                                            |
+| `jobber.png` | [Jobber site icon](https://www.getjobber.com/wp-content/uploads/2025/07/cropped-fav-180x180.png), linked from [www.getjobber.com](https://www.getjobber.com); resized to 128x128 to match the other logos |
 | `launchdarkly.png` | [LaunchDarkly MCP install page icon](https://mcp.launchdarkly.com/favicon.ico), served at [mcp.launchdarkly.com](https://mcp.launchdarkly.com); rounded to match the other logos |
 | `mercury.png`     | [Mercury app icon](https://mercury.com/apple-icon.png), rounded to match the other logos                                                                                         |
 | `mixpanel.png`    | [Mixpanel app icon](https://framerusercontent.com/images/j6EPdIw4BKPE9dPx3zrTjkkAM14.png), linked from [mixpanel.com](https://mixpanel.com); rounded to match the other logos
