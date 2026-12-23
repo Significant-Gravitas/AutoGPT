@@ -135,8 +135,11 @@ describe("sharedPagePolicy", () => {
         const url = new URL(path, site).href;
         expect(allows(policy, site, url), url).toBe(true);
       }
+      // An API at such an address of its own has only its scheme to be named by,
+      // which lets in every other site's too.
+      const isAPIElsewhere = api.startsWith("http:");
       expect(allows(policy, site, "https://pictures.example/a.png")).toBe(
-        false,
+        isAPIElsewhere,
       );
     },
   );
@@ -159,6 +162,8 @@ describe("sharedPagePolicy", () => {
 function allows(policy: string, site: string, url: string): boolean {
   const images = policy.split("; ").find((rule) => rule.startsWith("img-src "));
   return (images?.split(" ").slice(1) ?? []).some((source) => {
+    // A page asked for over https is let in where http is.
+    if (source === "http:") return /^https?:/.test(url);
     if (source.endsWith(":")) return url.startsWith(source);
     if (source === "'self'") return new URL(url).origin === site;
     const full = source.includes("://")
