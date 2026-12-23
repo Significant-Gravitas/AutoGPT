@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import prisma.models
 import prisma.types
+from prisma.enums import OwnerType
 
 from backend.api.features.experts import routine_jobs
 from backend.api.features.experts.errors import (
@@ -23,8 +24,13 @@ from backend.api.features.experts.errors import (
 from backend.api.features.experts.models import ExpertDetachPreview
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
+from backend.data.db import transaction
 from backend.data.db_accessors import experts_db as expert_data
-from backend.data.expert_access import owned_rows_where, owner_access_where
+from backend.data.expert_access import (
+    owned_rows_where,
+    owner_access_where,
+    team_expert_at_work_where,
+)
 from backend.data.expert_spend import (
     SpendWindow,
     get_reset_count,
@@ -44,6 +50,7 @@ from backend.util.exceptions import (
     NotFoundError,
     ScheduleCreatorAccessRevoked,
 )
+from backend.util.json import SafeJson
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -623,6 +630,9 @@ async def enforce_expert_run_budget(
     resumed after its review or requeued, passes ``short_windows=False``: the
     weekly budget and a pause still stop it, but those limits don't hold it up.
 
+    An expert a team owns has the same limits, for the runs of all its members
+    together (`_enforce_team_budget`).
+
     The spend read is a snapshot, not an atomic reservation: N runs firing
     in the same instant can each pass the check before any of them meters
     cost. That overshoot is bounded by per-run cost × concurrent firings,
@@ -633,11 +643,14 @@ async def enforce_expert_run_budget(
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            **owner_access_where(user_id),
+            "OR": [owner_access_where(user_id), team_expert_at_work_where(user_id)],
         }
     )
     if expert is None:
         raise ExpertRunPausedError("Expert is unavailable.", expert_id)
+    if expert.ownerType == OwnerType.TEAM:
+        await _enforce_team_budget(expert, short_windows=short_windows)
+        return
     if expert.isArchived:
         raise ExpertRunPausedError(
             f"{expert.name} is archived; her schedules do not run.", expert_id
@@ -673,6 +686,83 @@ async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> 
         await _post_budget_message(user_id, expert, spent, budget, breached=False)
 
 
+async def _enforce_team_budget(
+    expert: prisma.models.Expert, *, short_windows: bool
+) -> None:
+    """The limits of an expert a team owns. Its runs are its members', so one
+    who starts a run may be refused for what the others spent, and reaching the
+    weekly budget pauses it for them all. The refusal says so in the chat that
+    asked; no message goes to anybody else's."""
+    if expert.schedulesPausedAt is not None:
+        raise ExpertRunPausedError(
+            f"{expert.name} is paused. {_MANAGERS} can resume it.", expert.id
+        )
+    budget = effective_weekly_budget(expert)
+    if budget is not None and (spent := await get_weekly_spend(expert.id)) >= budget:
+        await _pause_team_expert(
+            expert, f"{WEEKLY_PAUSE_REASON_PREFIX} ({spent}/{budget})"
+        )
+        raise ExpertRunPausedError(
+            f"{expert.name} has used its credits for this week ({spent}/{budget}), "
+            f"so it is paused. {_MANAGERS} can resume it.",
+            expert.id,
+        )
+    if not short_windows:
+        return
+    now = spend_now()
+    for window, cap in _short_caps(expert):
+        spent = await get_spend(expert.id, window, now)
+        if spent >= cap:
+            raise ExpertRunPausedError(
+                f"{expert.name} has used its {_WINDOW_LABELS[window]} credits "
+                f"({spent}/{cap}). New runs can start again at "
+                f"{window_end(window, now):%H:%M} UTC, or once someone who manages "
+                "the team's experts resets the limit.",
+                expert.id,
+            )
+
+
+_MANAGERS = "Someone who manages the team's experts"
+
+
+async def _pause_team_expert(expert: prisma.models.Expert, reason: str) -> None:
+    """Pause it, unless it already is, with the record of it. No person did, so
+    the audit row names none."""
+    async with transaction() as tx:
+        paused = await tx.expert.update_many(
+            where={
+                "id": expert.id,
+                "ownerType": OwnerType.TEAM,
+                "isArchived": False,
+                "schedulesPausedAt": None,
+            },
+            data={"schedulesPausedAt": datetime.now(timezone.utc)},
+        )
+        if paused == 0:
+            return
+        await tx.expertpauseevent.create(data={"expertId": expert.id, "reason": reason})
+        if expert.organizationId is not None:
+            await tx.auditlog.create(
+                data={
+                    "organizationId": expert.organizationId,
+                    "teamId": expert.teamId,
+                    "entityType": "Expert",
+                    "entityId": expert.id,
+                    "action": "TEAM_EXPERT_PAUSED",
+                    "afterJson": SafeJson({"reason": reason}),
+                }
+            )
+
+
+def _short_caps(expert: prisma.models.Expert) -> list[tuple[SpendWindow, int]]:
+    """The daily and 5-hour limits it has."""
+    caps: list[tuple[SpendWindow, int | None]] = [
+        ("fivehour", effective_five_hour_budget(expert)),
+        ("day", effective_daily_budget(expert)),
+    ]
+    return [(window, cap) for window, cap in caps if cap is not None]
+
+
 _WINDOW_LABELS: dict[SpendWindow, str] = {
     "day": "daily",
     "fivehour": "5-hour",
@@ -689,14 +779,8 @@ async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> 
 
     The spend and the message read one clock, taken before the reads, so a
     read that runs past the end of a window is reported as that window's."""
-    caps: list[tuple[SpendWindow, int | None]] = [
-        ("fivehour", effective_five_hour_budget(expert)),
-        ("day", effective_daily_budget(expert)),
-    ]
     now = spend_now()
-    for window, cap in caps:
-        if cap is None:
-            continue
+    for window, cap in _short_caps(expert):
         spent = await get_spend(expert.id, window, now)
         if spent < cap:
             continue

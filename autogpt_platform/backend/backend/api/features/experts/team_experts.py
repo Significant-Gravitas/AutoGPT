@@ -21,6 +21,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertList,
     TeamExpertPermissions,
 )
+from backend.api.features.experts.team_expert_spending import waits_for_approval
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
     TEAM_NOT_FOUND,
@@ -80,9 +81,14 @@ async def get_team_expert(
     if row is None:
         raise NotFoundError(EXPERT_NOT_FOUND)
     services = await _connected_services(standing, [row])
+    expert = TeamExpert.of(row, standing, services.get(row.id, []))
     return TeamExpertDetail(
-        expert=TeamExpert.of(row, standing, services.get(row.id, [])),
+        expert=expert,
         permissions=await permissions_of(user_id, standing),
+        # Said to those who see its limits.
+        waits_for_spend_approval=(
+            expert.budgets is not None and await waits_for_approval(expert_id)
+        ),
     )
 
 
@@ -171,16 +177,6 @@ async def pause(
     ) as change:
         if await change.start_pause(expert_id):
             await change.record("TEAM_EXPERT_PAUSED", expert_id)
-
-
-async def resume(
-    user_id: str, organization_id: str, team_id: str, expert_id: str
-) -> None:
-    async with changing_team_experts(user_id, organization_id, team_id) as change:
-        if (await change.expert(expert_id)).schedulesPausedAt is None:
-            return
-        await change.clear_pause(expert_id)
-        await change.record("TEAM_EXPERT_RESUMED", expert_id)
 
 
 async def archive(

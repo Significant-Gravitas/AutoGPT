@@ -1834,9 +1834,10 @@ def required_input_keys(block: AnyBlockSchema) -> set[str]:
 
 async def check_spend_approval(
     prep: BlockPreparation, user_id: str, session: ChatSession
-) -> "ReviewRequiredResponse | None":
+) -> "ReviewRequiredResponse | ErrorResponse | None":
     """Park a paid block once the session's expert has reached her spend
-    threshold (SECRT-2599). None means the block may run."""
+    threshold (SECRT-2599), or refuse it for one a team owns, which the user may
+    not be the one to approve. None means the block may run."""
     if session.expert_id is None:
         return None
     # Price with the credentials the run will use, not the model's own. A
@@ -1850,6 +1851,12 @@ async def check_spend_approval(
     )
     if needed is None:
         return None
+    if needed.by_managers:
+        return ErrorResponse(
+            message=needed.refusal,
+            error="spend_approval_needed",
+            session_id=session.session_id,
+        )
     review_id = await spend_approval_db().open_chat_spend_review(
         user_id=user_id,
         session_id=session.session_id,

@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.cloud_storage import get_cloud_storage_handler
 from backend.util.filename import MAX_FILENAME_BYTES as MAX_FILENAME_BYTES
 from backend.util.filename import MAX_FILENAME_LENGTH as MAX_FILENAME_LENGTH
@@ -184,7 +185,15 @@ async def _expert_workspace_scope(
     webhooks, presets) write their outputs at the workspace root, so they
     keep the owner's full workspace until they get a folder of their own.
     Runs without expert attribution keep it too.
+
+    An expert a team owns gets the files of the one chat its work was started
+    from, and none without one: the workspace is a member's.
     """
+    from backend.data.workspace_scope import WorkspaceScope
+
+    if acting_team_expert() is not None:
+        chat = _files_session_id(execution_context)
+        return WorkspaceScope(session_ids=[chat] if chat else [])
     if (
         not execution_context.expert_id
         or not execution_context.session_id
@@ -198,6 +207,11 @@ async def _expert_workspace_scope(
         execution_context.user_id, execution_context.expert_id
     )
     return scope.with_session(execution_context.session_id)
+
+
+def _files_session_id(execution_context: "ExecutionContext") -> str | None:
+    """The chat a step's files are in; None where they are the run's."""
+    return execution_context.session_id or execution_context.files_session_id
 
 
 async def store_media_file(
@@ -249,12 +263,12 @@ async def store_media_file(
         workspace_manager = WorkspaceManager(
             user_id,
             execution_context.workspace_id,
-            execution_context.session_id,
+            _files_session_id(execution_context),
             organization_id=execution_context.organization_id,
             team_id=execution_context.team_id,
             execution_id=(
                 None
-                if execution_context.session_id
+                if _files_session_id(execution_context)
                 else execution_context.graph_exec_id
             ),
             access="execute",

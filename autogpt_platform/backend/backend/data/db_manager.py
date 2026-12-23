@@ -671,6 +671,7 @@ class DatabaseManager(AppService):
     # (backend.api.features.experts.team_expert_chats).
     check_team_expert = _(team_expert_chats.check_team_expert)
     team_expert_autopilot_mode = _(team_expert_chats.team_expert_autopilot_mode)
+    team_expert_with_workflows = _(team_expert_chats.team_expert_with_workflows)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
     )
@@ -1386,6 +1387,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     team_expert_connection_ids = d.team_expert_connection_ids
     check_team_expert = d.check_team_expert
     team_expert_autopilot_mode = d.team_expert_autopilot_mode
+    team_expert_with_workflows = d.team_expert_with_workflows
     list_team_expert_connections = d.list_team_expert_connections
     get_team_expert_connection = d.get_team_expert_connection
 

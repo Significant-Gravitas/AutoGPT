@@ -1,0 +1,675 @@
+"""A member runs the workflows of an expert their team owns, through the real
+app: whose the run is, what it works with, and what its team's limits stop."""
+
+import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import prisma.models
+import pytest
+import pytest_asyncio
+from prisma.enums import (
+    AgentExecutionStatus,
+    OwnerType,
+    ResourceVisibility,
+    SubmissionStatus,
+)
+from pydantic import BaseModel
+from pytest_mock import MockerFixture
+
+from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks.io import AgentInputBlock
+from backend.copilot import tools
+from backend.copilot.expert_context import build_expert_context
+from backend.copilot.model import ChatSession, create_chat_session
+from backend.data import graph as graph_db
+from backend.data import workspace as workspace_db
+from backend.data.db import prisma as db
+from backend.data.execution import ExecutionContext, GraphExecutionEntry
+from backend.data.expert_spend import add_weekly_spend, spend_now, window_end
+from backend.data.org_credit import OrgCreditModel
+from backend.data.profile import ensure_profile
+from backend.executor import utils as execution_utils
+from backend.integrations.credential_scope import acting_as, acting_team_expert
+from backend.integrations.expert_connections import team_expert_actor
+from backend.util.exceptions import ExpertNotFoundError
+from backend.util.file import store_media_file
+from backend.util.json import loads
+from backend.util.type import MediaFileType
+from backend.util.workspace import WorkspaceManager
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+MIGRATION = (
+    Path(__file__).parents[3]
+    / "migrations/20261223140000_show_team_experts_workflows/migration.sql"
+)
+
+
+class Scene(BaseModel):
+    """Squad, whose admin gave its expert a marketplace workflow; two of its
+    members; and the organization's owner, who isn't in it."""
+
+    owner: Account
+    admin: Account
+    member: Account
+    other: Account
+    publisher: Account
+    org_id: str
+    squad: str
+    expert_id: str
+    graph_id: str
+
+    def headers(self, person: Account) -> dict[str, str]:
+        return person.headers(self.org_id, self.squad)
+
+    def path(self, rest: str = "") -> str:
+        team = f"/api/orgs/{self.org_id}/workspaces/{self.squad}"
+        return f"{team}/experts/{self.expert_id}{rest}"
+
+
+class Queue(BaseModel):
+    """The runs handed to the executor, with who was acting."""
+
+    entries: list[GraphExecutionEntry] = []
+    actors: list[str | None] = []
+
+
+@pytest.fixture(autouse=True)
+def chats_on(
+    monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, no_schedules: None
+) -> None:
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "true")
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    # The balance isn't what this is about.
+    mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
+
+
+@pytest.fixture(autouse=True)
+def queue(mocker: MockerFixture) -> Queue:
+    handed = Queue()
+
+    async def publish(*, message: str, **_: Any) -> None:
+        handed.entries.append(GraphExecutionEntry.model_validate_json(message))
+        actor = acting_team_expert()
+        handed.actors.append(actor.expert_id if actor else None)
+
+    mocker.patch.object(
+        execution_utils,
+        "get_async_execution_queue",
+        AsyncMock(return_value=MagicMock(publish_message=publish)),
+    )
+    return handed
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def scene(accounts: Accounts, api: httpx.AsyncClient) -> AsyncIterator[Scene]:
+    owner, admin, member, other, publisher = [
+        await accounts.personal() for _ in range(5)
+    ]
+    org_id, general = await accounts.team_org(owner)
+    for person in (admin, member, other):
+        await accounts.join(person, org_id, general)
+    squad = await accounts.team(org_id, admin)
+    await db.teammember.update_many(where={"teamId": squad}, data={"isAdmin": True})
+    for person in (member, other):
+        await db.teammember.create(data={"teamId": squad, "userId": person.user_id})
+    expert = await db.expert.create(
+        data={
+            "name": "Ada",
+            "role": "Analyst",
+            "identity": "You are Ada.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "organizationId": org_id,
+            "teamId": squad,
+        }
+    )
+    await ensure_profile(publisher.user_id, f"{publisher.user_id}@example.com")
+    graph_id, listing = await _published(publisher)
+    scene = Scene(
+        owner=owner,
+        admin=admin,
+        member=member,
+        other=other,
+        publisher=publisher,
+        org_id=org_id,
+        squad=squad,
+        expert_id=expert.id,
+        graph_id=graph_id,
+    )
+    added = await api.post(
+        scene.path("/workflows"),
+        json={"store_listing_version_id": listing},
+        headers=scene.headers(admin),
+    )
+    assert added.status_code == 200, added.text
+    try:
+        yield scene
+    finally:
+        await db.agentgraphexecution.delete_many(where={"organizationId": org_id})
+        await db.chatsession.delete_many(where={"organizationId": org_id})
+        await db.expert.delete_many(where={"organizationId": org_id})
+        await db.libraryagent.delete_many(where={"agentGraphId": graph_id})
+        await db.storelisting.delete_many(where={"owningUserId": publisher.user_id})
+
+
+async def test_a_run_from_the_chat_is_the_members_with_the_expert_on_it(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    chat = await _chat(api, scene, scene.member)
+
+    answer = await _run(scene, chat)
+
+    assert answer["type"] == "execution_started", answer
+    run = await _only_run(scene)
+    assert (run.userId, run.organizationId, run.teamId, run.expertId) == (
+        scene.member.user_id,
+        scene.org_id,
+        scene.squad,
+        scene.expert_id,
+    )
+    assert run.visibility == ResourceVisibility.PRIVATE
+    assert queue.actors == [scene.expert_id]
+    context = queue.entries[0].execution_context
+    assert (context.expert_id, context.files_session_id) == (
+        scene.expert_id,
+        chat.session_id,
+    )
+    # The company pays, not the member.
+    assert context.bills_own_wallet is False
+    # Only the team keeps the workflow.
+    entries = await db.libraryagent.find_many(where={"agentGraphId": scene.graph_id})
+    assert [(e.userId, e.teamId) for e in entries] == [(None, scene.squad)]
+
+    path = f"/api/graphs/{scene.graph_id}/executions/{run.id}"
+    for person, status in ((scene.member, 200), (scene.other, 404), (scene.admin, 404)):
+        seen = await api.get(path, headers=scene.headers(person))
+        assert seen.status_code == status, seen.text
+
+
+async def test_the_teams_library_shows_the_workflow_to_its_members(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    listed = await api.get(
+        "/api/library/agents",
+        headers=scene.headers(scene.member),
+        params={"is_hidden": False},
+    )
+    assert scene.graph_id in {a["graph_id"] for a in listed.json()["agents"]}
+
+    opened = f"/api/graphs/{scene.graph_id}"
+    for person, status in ((scene.member, 200), (scene.publisher, 200)):
+        headers = (
+            person.headers() if person == scene.publisher else scene.headers(person)
+        )
+        assert (await api.get(opened, headers=headers)).status_code == status
+    # As themselves, with their own accounts, outside any chat.
+    run = await api.post(
+        f"/api/graphs/{scene.graph_id}/execute/1",
+        json={"inputs": {}, "credentials_inputs": {}},
+        headers=scene.headers(scene.member),
+    )
+    assert run.status_code == 200, run.text
+    assert (await _only_run(scene)).expertId is None
+
+    in_general = await db.teammember.find_first_or_raise(
+        where={"userId": scene.owner.user_id, "Team": {"is": {"isDefault": True}}},
+    )
+    outside = scene.owner.headers(scene.org_id, in_general.teamId)
+    assert (await api.get(opened, headers=outside)).status_code == 404
+
+
+async def test_someone_who_left_the_team_neither_opens_nor_runs_it(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    chat = await _chat(api, scene, scene.member)
+    assert await _readable(scene, scene.member)
+    await db.teammember.delete_many(
+        where={"teamId": scene.squad, "userId": scene.member.user_id}
+    )
+
+    assert not await _readable(scene, scene.member)
+    assert (await _run(scene, chat))["error"] == "expert_unavailable"
+    with pytest.raises(ExpertNotFoundError):
+        await _start_run(scene, scene.member)
+    assert not await db.agentgraphexecution.count(where={"expertId": scene.expert_id})
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"schedule_name": "Daily", "cron": "0 9 * * *"},
+        {"save_as_preset": True, "preset_name": "Mine"},
+        {"preset_id": "any"},
+    ],
+)
+async def test_it_only_runs_now(
+    api: httpx.AsyncClient, scene: Scene, asked: dict[str, Any], queue: Queue
+) -> None:
+    chat = await _chat(api, scene, scene.member)
+    if "preset_id" in asked:
+        answer = await _tool(scene, chat, "run_agent", **asked)
+    else:
+        answer = await _run(scene, chat, **asked)
+    assert answer["error"] == "not_for_team_experts"
+    assert not queue.entries
+
+
+async def test_a_workflow_the_team_didnt_give_it_isnt_run(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    """The member has it in the team's library, as their own."""
+    graph_id, _ = await _published(scene.publisher)
+    entry = await db.libraryagent.create(
+        data={
+            "userId": scene.member.user_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+        }
+    )
+    chat = await _chat(api, scene, scene.member)
+    answer = await _tool(scene, chat, "run_agent", library_agent_id=entry.id)
+    assert answer["error"] == "workflow_not_installed"
+    assert "expert's page" in answer["message"]
+    assert not queue.entries
+
+
+async def test_the_chat_names_the_workflows_the_team_gave_it(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _chat(api, scene, scene.member)
+    actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
+    with acting_as(actor):
+        blocks = await build_expert_context(
+            scene.member.user_id,
+            scene.expert_id,
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+        )
+    workflows = next(b for b in blocks if b.tag == "expert_workflows")
+    assert scene.graph_id in workflows.items[0]
+
+
+async def test_the_weekly_limit_is_shared_and_stops_everybody(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_spend_settings(), "expert_spend_approval_threshold_default", 0)
+    await db.expert.update(where={"id": scene.expert_id}, data={"weeklyBudget": 100})
+    mine = await _chat(api, scene, scene.member)
+    theirs = await _chat(api, scene, scene.other)
+    await add_weekly_spend(scene.expert_id, 100)
+
+    refused = await _run(scene, mine)
+    assert refused["error"] == "expert_paused"
+    assert "(100/100)" in refused["message"]
+    assert "is paused" in (await _run(scene, theirs))["message"]
+    pause = await db.expertpauseevent.find_first_or_raise(
+        where={"expertId": scene.expert_id}
+    )
+    assert pause.reason.startswith("Weekly credit budget reached")
+    # Said in the chat that asked, and in nobody else's.
+    assert not await db.chatmessage.count(
+        where={"sessionId": {"in": [mine.session_id, theirs.session_id]}}
+    )
+
+    async def reset(person: Account, window: str) -> httpx.Response:
+        return await api.post(
+            scene.path("/budget/reset"),
+            json={"window": window},
+            headers=scene.headers(person),
+        )
+
+    assert (await reset(scene.member, "week")).status_code == 403
+    # Another limit's reset doesn't end the pause.
+    assert (await reset(scene.admin, "day")).json()["expert"]["paused_at"]
+    assert (await reset(scene.admin, "week")).json()["expert"]["paused_at"] is None
+    assert (await _run(scene, theirs))["type"] == "execution_started"
+    audited = await db.auditlog.find_many(
+        where={"entityId": scene.expert_id}, order={"createdAt": "asc"}
+    )
+    assert [(row.action, row.actorUserId) for row in audited][-3:] == [
+        ("TEAM_EXPERT_PAUSED", None),
+        ("TEAM_EXPERT_BUDGET_RESET", scene.admin.user_id),
+        ("TEAM_EXPERT_BUDGET_RESET", scene.admin.user_id),
+    ]
+
+
+async def test_resuming_counts_the_limits_from_zero(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_spend_settings(), "expert_spend_approval_threshold_default", 0)
+    await db.expert.update(where={"id": scene.expert_id}, data={"weeklyBudget": 100})
+    chat = await _chat(api, scene, scene.member)
+    await add_weekly_spend(scene.expert_id, 100)
+    assert (await _run(scene, chat))["error"] == "expert_paused"
+
+    resumed = await api.post(scene.path("/resume"), headers=scene.headers(scene.admin))
+    assert resumed.status_code == 200, resumed.text
+    assert (await _run(scene, chat))["type"] == "execution_started"
+
+
+async def test_a_daily_limit_stops_new_runs_and_pauses_nothing(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_spend_settings(), "expert_spend_approval_threshold_default", 0)
+    await db.expert.update(where={"id": scene.expert_id}, data={"dailyBudget": 10})
+    chat = await _chat(api, scene, scene.member)
+    await add_weekly_spend(scene.expert_id, 10)
+
+    refused = await _run(scene, chat)
+    assert refused["error"] == "expert_paused"
+    assert "daily credits (10/10)" in refused["message"]
+    assert f"{window_end('day', spend_now()):%H:%M} UTC" in refused["message"]
+    expert = await db.expert.find_unique_or_raise(where={"id": scene.expert_id})
+    assert expert.schedulesPausedAt is None
+
+
+async def test_one_approval_by_a_manager_lets_every_member_spend_on(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_spend_settings(), "enable_credit", True)
+    monkeypatch.setattr(
+        _spend_settings(), "expert_spend_approval_threshold_default", 50
+    )
+    chats = [await _chat(api, scene, p) for p in (scene.member, scene.other)]
+    await add_weekly_spend(scene.expert_id, 50)
+
+    for chat in chats:
+        refused = await _run(scene, chat)
+        assert refused["error"] == "expert_paused"
+        assert "can approve more on its page" in refused["message"]
+    # Nobody is asked for an answer they can't give, and no run waits for one.
+    assert not await db.pendinghumanreview.count(where={"organizationId": scene.org_id})
+    assert not await db.agentgraphexecution.count(where={"expertId": scene.expert_id})
+
+    async def approve(person: Account) -> httpx.Response:
+        return await api.post(
+            scene.path("/spending/approve"), headers=scene.headers(person)
+        )
+
+    before = await api.get(scene.path(), headers=scene.headers(scene.member))
+    assert before.json()["waits_for_spend_approval"] is True
+    assert (await approve(scene.member)).status_code == 403
+    assert (await approve(scene.owner)).status_code == 403
+    assert (await approve(scene.admin)).json()["waits_for_spend_approval"] is False
+    for chat in chats:
+        assert (await _run(scene, chat))["type"] == "execution_started"
+
+
+async def test_a_resumed_run_is_the_experts_though_the_call_doesnt_say(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    """As an answered review resumes one: with a context of its own."""
+    chat = await _chat(api, scene, scene.member)
+    await _run(scene, chat)
+    run = await _only_run(scene)
+    await db.agentgraphexecution.update(
+        where={"id": run.id}, data={"executionStatus": AgentExecutionStatus.REVIEW}
+    )
+
+    async def resume() -> None:
+        await execution_utils.add_graph_execution(
+            graph_id=scene.graph_id,
+            user_id=scene.member.user_id,
+            graph_exec_id=run.id,
+            execution_context=ExecutionContext(),
+        )
+
+    await resume()
+    assert queue.actors == [scene.expert_id] * 2
+    context = queue.entries[-1].execution_context
+    assert (context.expert_id, context.files_session_id) == (
+        scene.expert_id,
+        chat.session_id,
+    )
+
+    await db.agentgraphexecution.update(
+        where={"id": run.id}, data={"executionStatus": AgentExecutionStatus.REVIEW}
+    )
+    await db.teammember.delete_many(
+        where={"teamId": scene.squad, "userId": scene.member.user_id}
+    )
+    with pytest.raises(ExpertNotFoundError):
+        await resume()
+
+
+async def test_a_workflow_inside_the_workflow_keeps_the_expert(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    chat = await _chat(api, scene, scene.member)
+    await _run(scene, chat)
+    parent = queue.entries[0]
+    inner, _ = await _published(scene.publisher)
+    around = parent.execution_context.model_copy(
+        update={"parent_execution_id": parent.graph_exec_id}
+    )
+
+    async def nested(context: ExecutionContext) -> None:
+        # As the step that starts one calls it: the expert is in the context.
+        await execution_utils.add_graph_execution(
+            graph_id=inner,
+            graph_version=1,
+            user_id=scene.member.user_id,
+            execution_context=context,
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+            trigger=execution_utils.ExecutionTrigger.SUBGRAPH,
+            trigger_ref=parent.graph_exec_id,
+        )
+
+    await nested(around)
+    assert queue.actors == [scene.expert_id] * 2
+    context = queue.entries[-1].execution_context
+    assert (context.expert_id, context.files_session_id) == (
+        scene.expert_id,
+        chat.session_id,
+    )
+    row = await db.agentgraphexecution.find_first_or_raise(
+        where={"agentGraphId": inner}
+    )
+    assert row.expertId == scene.expert_id
+
+    # One that lost it would be the member's own, with all that is theirs.
+    actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
+    with acting_as(actor), pytest.raises(ExpertNotFoundError):
+        await nested(around.model_copy(update={"expert_id": None}))
+
+
+async def test_a_run_opens_the_files_of_its_chat_and_no_others(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    chat = await _chat(api, scene, scene.member)
+    another = await _chat(api, scene, scene.member)
+    here = await _file(scene, chat.session_id, "here.txt")
+    kept = {
+        "of another chat with it": await _file(scene, another.session_id, "b.txt"),
+        "on the Files page": await _file(scene, None, "private.txt"),
+    }
+    await _run(scene, chat)
+    entry = queue.entries[0]
+    context = entry.execution_context.model_copy(
+        update={"graph_exec_id": entry.graph_exec_id}
+    )
+    actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
+
+    async def opened(file_id: str, context: ExecutionContext) -> str:
+        return await store_media_file(
+            MediaFileType(f"workspace://{file_id}"),
+            context,
+            return_format="for_external_api",
+        )
+
+    with acting_as(actor):
+        assert (await opened(here, context)).startswith("data:text/plain")
+        for file_id in kept.values():
+            with pytest.raises((ValueError, FileNotFoundError, PermissionError)):
+                await opened(file_id, context)
+        # A run nobody started from a chat has none.
+        with pytest.raises((ValueError, FileNotFoundError, PermissionError)):
+            await opened(here, context.model_copy(update={"files_session_id": None}))
+        made = await store_media_file(
+            MediaFileType("data:text/plain;base64,aGk="),
+            context,
+            return_format="for_block_output",
+        )
+    saved = await db.userworkspacefile.find_unique_or_raise(
+        where={"id": made.removeprefix("workspace://").split("#")[0]}
+    )
+    assert saved.path.startswith(f"/sessions/{chat.session_id}/")
+
+
+async def test_entries_made_hidden_before_are_shown(scene: Scene) -> None:
+    theirs = {"agentGraphId": scene.graph_id, "teamId": scene.squad}
+    await db.libraryagent.update_many(where=theirs, data={"isHidden": True})
+    made_by_the_team = await db.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "isCreatedByUser": True,
+            "isHidden": True,
+            "agentGraphId": scene.graph_id,
+            "agentGraphVersion": 1,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+            "scopeKey": "another",
+        }
+    )
+    await db.execute_raw(MIGRATION.read_text(encoding="utf-8"))
+    entries = await db.libraryagent.find_many(where=theirs)
+    assert {e.id: e.isHidden for e in entries if e.isHidden} == {
+        made_by_the_team.id: True
+    }
+    assert len(entries) == 2
+
+
+async def _published(publisher: Account) -> tuple[str, str]:
+    """A workflow of *publisher*'s in the marketplace: its id and its listing's."""
+    graph = await graph_db.create_graph(
+        graph_db.make_graph_model(
+            graph_db.Graph(
+                name="Weekly brief",
+                description="",
+                nodes=[
+                    graph_db.Node(
+                        block_id=AgentInputBlock().id,
+                        input_default={"name": "brief", "value": "This week"},
+                    )
+                ],
+            ),
+            publisher.user_id,
+        ),
+        publisher.user_id,
+        organization_id=publisher.org_id,
+        team_id=publisher.team_id,
+    )
+    listing = await db.storelisting.create(
+        data={
+            "slug": f"brief-{uuid.uuid4().hex[:8]}",
+            "agentGraphId": graph.id,
+            "owningUserId": publisher.user_id,
+            "owningOrgId": publisher.org_id,
+            "hasApprovedVersion": True,
+        }
+    )
+    version = await db.storelistingversion.create(
+        data={
+            "storeListingId": listing.id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": 1,
+            "name": "Weekly brief",
+            "subHeading": "",
+            "description": "",
+            "imageUrls": [],
+            "categories": [],
+            "submissionStatus": SubmissionStatus.APPROVED,
+            "organizationId": publisher.org_id,
+            "teamId": publisher.team_id,
+        }
+    )
+    return graph.id, version.id
+
+
+async def _chat(api: httpx.AsyncClient, scene: Scene, person: Account) -> ChatSession:
+    return await create_chat_session(
+        person.user_id, dry_run=False, expert_id=scene.expert_id
+    )
+
+
+async def _tool(
+    scene: Scene, chat: ChatSession, name: str, **asked: Any
+) -> dict[str, Any]:
+    answered = await tools.execute_tool(
+        "run_capability",
+        {"id": f"tool:{name}", "input": asked},
+        chat.user_id,
+        chat,
+        "call",
+        disabled_groups=(),
+        disabled_tools=(),
+    )
+    return loads(str(answered.output))
+
+
+async def _run(scene: Scene, chat: ChatSession, **asked: Any) -> dict[str, Any]:
+    return await _tool(
+        scene,
+        chat,
+        "run_agent",
+        library_agent_id=scene.graph_id,
+        use_defaults=True,
+        **asked,
+    )
+
+
+async def _start_run(scene: Scene, person: Account) -> None:
+    await execution_utils.add_graph_execution(
+        graph_id=scene.graph_id,
+        graph_version=1,
+        user_id=person.user_id,
+        expert_id=scene.expert_id,
+    )
+
+
+async def _only_run(scene: Scene) -> prisma.models.AgentGraphExecution:
+    [run] = await db.agentgraphexecution.find_many(
+        where={"organizationId": scene.org_id}
+    )
+    return run
+
+
+async def _readable(scene: Scene, person: Account) -> bool:
+    """Asked as a caller that names the team without having checked it."""
+    return (
+        await graph_db.get_graph(
+            scene.graph_id,
+            1,
+            user_id=person.user_id,
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+        )
+        is not None
+    )
+
+
+async def _file(scene: Scene, session_id: str | None, name: str) -> str:
+    workspace = await workspace_db.get_or_create_workspace(scene.member.user_id)
+    manager = WorkspaceManager(
+        scene.member.user_id,
+        workspace.id,
+        session_id,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+    )
+    return (await manager.write_file(b"hello", name)).id
+
+
+def _spend_settings() -> Any:
+    from backend.api.features.experts import spend_approval
+
+    return spend_approval.settings.config

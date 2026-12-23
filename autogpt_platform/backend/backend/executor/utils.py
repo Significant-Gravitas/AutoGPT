@@ -88,7 +88,11 @@ from backend.executor.input_depth import (
 from backend.executor.nesting import nested_context, resumed_chain
 from backend.executor.run_credentials import RunCredentials
 from backend.executor.run_started import report_started_run
-from backend.integrations.credential_scope import acting_as, acting_team_expert
+from backend.integrations.credential_scope import (
+    TeamExpertActor,
+    acting_as,
+    acting_team_expert,
+)
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
     IntegrationCredentialsStore,
@@ -112,6 +116,7 @@ from backend.util.concurrency import gather_bounded
 from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
+    ExpertRunPausedError,
     GraphNotFoundError,
     GraphNotInLibraryError,
     GraphValidationError,
@@ -1819,6 +1824,9 @@ async def _enforce_expert_run_budget(
 async def _resolve_expert_execution_tenancy(
     user_id: str, expert_id: str
 ) -> tuple[str, str | None]:
+    actor = acting_team_expert()
+    if actor is not None and actor.expert_id == expert_id:
+        return actor.organization_id, actor.team_id
     return await get_experts_db().resolve_private_expert_tenancy(user_id, expert_id)
 
 
@@ -1962,8 +1970,13 @@ async def add_graph_execution(
     run that has already left QUEUED.
     """
     try:
+        # Settled before anything asks who acts: a resumed or nested run names
+        # its expert in its row or its context, not in this call.
+        expert_id = await _expert_of_run(
+            user_id, expert_id, execution_context, graph_exec_id
+        )
         # As a team's expert, the run is checked against what it was granted.
-        with acting_as(await team_expert_actor(user_id, expert_id)):
+        with acting_as(await _team_expert_of_run(user_id, expert_id)):
             result = await _add_graph_execution(
                 graph_id=graph_id,
                 user_id=user_id,
@@ -1997,6 +2010,54 @@ async def add_graph_execution(
         raise
     record_graph_execution(graph_id=graph_id, status="success", user_id=user_id)
     return result
+
+
+async def _expert_of_run(
+    user_id: str,
+    expert_id: str | None,
+    execution_context: ExecutionContext | None,
+    graph_exec_id: str | None,
+) -> str | None:
+    """The expert the run is for, wherever it is named. That they agree is
+    checked where the run is added."""
+    expert_id = expert_id or (execution_context and execution_context.expert_id)
+    if expert_id or graph_exec_id is None:
+        return expert_id
+    edb = execution_db if prisma.is_connected() else get_database_manager_async_client()
+    stored = await edb.get_graph_execution_meta(
+        user_id=user_id, execution_id=graph_exec_id
+    )
+    return stored.expert_id if stored else None
+
+
+async def _team_expert_of_run(
+    user_id: str, expert_id: str | None
+) -> TeamExpertActor | None:
+    """The team's expert the run is for, if one is.
+
+    Raises:
+        ExpertNotFoundError: *user_id* may not work with it, or a team's expert
+            is starting a run for somebody else: without its name on it, the run
+            would be the person's own.
+    """
+    acting = acting_team_expert()
+    if acting is not None and acting.expert_id != expert_id:
+        raise ExpertNotFoundError(acting.expert_id)
+    return await team_expert_actor(user_id, expert_id)
+
+
+def _files_chat(
+    execution_context: ExecutionContext | None,
+    trigger: ExecutionTrigger | None,
+    trigger_ref: str | None,
+) -> str | None:
+    """The chat whose files a team's expert may use in the run: the one it was
+    started from, or, for a nested run, the one the run around it was."""
+    if acting_team_expert() is None:
+        return None
+    if trigger == ExecutionTrigger.COPILOT:
+        return trigger_ref
+    return execution_context.files_session_id if execution_context else None
 
 
 async def _add_graph_execution(
@@ -2039,8 +2100,8 @@ async def _add_graph_execution(
         nodes_input_masks: Node inputs to use in the execution.
         expert_id: Expert attribution — set when the run was started by/for a
             hired expert (schedule or trigger). Expert-attributed executions
-            are validated here. Only owner-only PRIVATE experts are supported;
-            they run in the owner's personal organization and default team.
+            are validated here. The owner's own expert runs where it works; one
+            a team owns runs in that team, for the member who started the run.
         parent_graph_exec_id: The ID of the parent graph execution (for nested executions).
         graph_exec_id: If provided, resume this existing execution instead of creating a new one.
         bypass_paywall: Skip the entitlement check. Set ONLY for admin
@@ -2094,6 +2155,7 @@ async def _add_graph_execution(
         )
 
     is_new_execution = graph_exec_id is None
+    files_session_id = _files_chat(execution_context, trigger, trigger_ref)
     nesting: list[GraphExecutionMeta | None] = []
     context_expert_id = execution_context.expert_id if execution_context else None
     if expert_id is not None and context_expert_id not in (None, expert_id):
@@ -2146,6 +2208,11 @@ async def _add_graph_execution(
             dry_run = graph_exec.is_dry_run
 
         nesting = await nesting_runs(graph_exec, user_id, edb)
+        started = nesting[-1] if nesting else graph_exec
+        if started is not None:
+            files_session_id = _files_chat(
+                None, started.trigger_source, started.trigger_ref
+            )
 
         if graph_id != graph_exec.graph_id:
             raise ValueError(
@@ -2269,6 +2336,13 @@ async def _add_graph_execution(
         parent_exec_id = (
             execution_context.parent_execution_id if execution_context else None
         )
+        # Nested runs were gated with their parent; admin requeues are exempt.
+        asks_for_approval = not (
+            dry_run
+            or (execution_context and execution_context.dry_run)
+            or parent_exec_id is not None
+            or bypass_paywall
+        )
         if execution_context and parent_exec_id is not None:
             # Refused before anything is written: a workflow already running
             # in this chain would start itself again without end.
@@ -2283,6 +2357,8 @@ async def _add_graph_execution(
             await _enforce_expert_credential_scope(
                 user_id, expert_id, graph_credentials_inputs
             )
+            if asks_for_approval and acting_team_expert() is not None:
+                await _refuse_unapproved_spend(user_id, expert_id)
 
         if not organization_id and team_id is None:
             if parent_exec_id is not None:
@@ -2403,8 +2479,8 @@ async def _add_graph_execution(
 
         # Spend approval (SECRT-2599): once the expert has reached her
         # threshold the run is held, unpublished, until the user approves it.
-        # Nested runs were gated with their parent; admin requeues are exempt.
-        if expert_id and not dry_run and parent_exec_id is None and not bypass_paywall:
+        # One a team owns was refused before the run was made.
+        if expert_id and asks_for_approval and acting_team_expert() is None:
             if needed := await _spend_approval_required(user_id, expert_id):
                 await _park_for_spend_approval(
                     user_id=user_id,
@@ -2523,6 +2599,7 @@ async def _add_graph_execution(
             "graph_exec_id": graph_exec.id,
             "graph_version": graph_exec.graph_version,
             "root_execution_id": execution_context.root_execution_id or graph_exec.id,
+            "files_session_id": files_session_id,
         }
     )
 
@@ -2725,6 +2802,14 @@ async def _keep_nesting_safe_modes(
         )
         hitl = hitl or settings.human_in_the_loop_safe_mode
     return execution_context.model_copy(update={"human_in_the_loop_safe_mode": hitl})
+
+
+async def _refuse_unapproved_spend(user_id: str, expert_id: str) -> None:
+    """A team's expert past its approval threshold starts nothing: whoever
+    manages the team's experts approves it for every member, so no member's run
+    waits for an answer they can't give."""
+    if needed := await _spend_approval_required(user_id, expert_id):
+        raise ExpertRunPausedError(needed.refusal, expert_id)
 
 
 async def _spend_approval_required(user_id: str, expert_id: str):

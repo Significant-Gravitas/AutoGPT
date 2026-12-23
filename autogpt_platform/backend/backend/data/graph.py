@@ -18,7 +18,12 @@ from typing import (
 
 from autogpt_libs.auth.permissions import TeamAccess
 from prisma import Prisma
-from prisma.enums import GrantCapability, OwnerType, SubmissionStatus
+from prisma.enums import (
+    GrantCapability,
+    OrgMemberStatus,
+    OwnerType,
+    SubmissionStatus,
+)
 from prisma.errors import ForeignKeyViolationError
 from prisma.models import (
     AgentGraph,
@@ -2083,6 +2088,10 @@ def graph_in_library_filter(
 ) -> LibraryAgentWhereInput:
     """Non-owner read access: version in the user's library AND submitted.
 
+    Theirs is also the entry a team of theirs keeps for a marketplace workflow
+    its experts have. Their membership is part of the query: a caller that names
+    a team hasn't always checked it.
+
     With no ``organization_id``, the entry must be in one of
     ``personal_organization_ids``: every entry carries an organization, and a
     caller naming none reaches the person's personal one, where their entries
@@ -2093,7 +2102,7 @@ def graph_in_library_filter(
     on different versions when `version is None`.
     """
     where: LibraryAgentWhereInput = {
-        "userId": user_id,
+        "OR": [{"userId": user_id}, _entry_of_a_team_of_theirs(user_id)],
         "agentGraphId": graph_id,
         # Archiving hides an agent, it does not revoke it; isDeleted is the
         # membership signal.
@@ -2129,6 +2138,32 @@ def graph_in_library_filter(
     else:
         where["organizationId"] = {"in": personal_organization_ids or []}
     return where
+
+
+def _entry_of_a_team_of_theirs(user_id: str) -> LibraryAgentWhereInput:
+    return {
+        "userId": None,
+        "ownerType": OwnerType.TEAM,
+        "Team": {
+            "is": {
+                "archivedAt": None,
+                "Members": {
+                    "some": {"userId": user_id, "status": OrgMemberStatus.ACTIVE}
+                },
+                "Org": {
+                    "is": {
+                        "deletedAt": None,
+                        "Members": {
+                            "some": {
+                                "userId": user_id,
+                                "status": OrgMemberStatus.ACTIVE,
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
 
 
 async def get_store_listed_graphs(graph_ids: list[str]) -> dict[str, GraphModel]:

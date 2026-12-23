@@ -47,11 +47,13 @@ from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH
 from backend.data.tenancy import ResourceAccess
 from backend.executor import utils as execution_utils
 from backend.executor.utils import is_credential_validation_error_message
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.exceptions import (
     BlockDisabledError,
     DatabaseError,
     ExpertNotFoundError,
+    ExpertRunPausedError,
     GraphValidationError,
     InvalidInputError,
     MissingConfigError,
@@ -409,6 +411,20 @@ class RunAgentTool(BaseTool):
         if session.dry_run:
             params.dry_run = True
         session_id = session.session_id
+        if acting_team_expert() is not None and (
+            params.schedule_name
+            or params.cron
+            or params.preset_id
+            or params.save_as_preset
+        ):
+            return ErrorResponse(
+                message=(
+                    "An expert a team owns can run a workflow now, but can't "
+                    "schedule one, or use or save a preset. Say so plainly."
+                ),
+                error="not_for_team_experts",
+                session_id=session_id,
+            )
 
         # Running a saved preset is a distinct path (uses the preset's stored
         # graph + inputs + credentials). Handle it before agent-identifier
@@ -609,6 +625,11 @@ class RunAgentTool(BaseTool):
                 message="This expert is no longer available. Please start a new chat.",
                 error="expert_not_found",
                 session_id=session_id,
+            ).from_outside()
+        except ExpertRunPausedError as e:
+            # Paused, or a limit is used up: the words say which, and what helps.
+            return ErrorResponse(
+                message=str(e), error="expert_paused", session_id=session_id
             ).from_outside()
         except NotFoundError as e:
             return ErrorResponse(

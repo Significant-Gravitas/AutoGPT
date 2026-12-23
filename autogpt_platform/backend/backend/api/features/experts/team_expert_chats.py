@@ -8,8 +8,12 @@ the rule, as for the expert's connections.
 
 from prisma.models import Expert as ExpertRow
 
-from backend.api.features.experts.experts_db import autopilot_mode_of, to_model
-from backend.api.features.experts.models import CheckedExpert
+from backend.api.features.experts.experts_db import (
+    WORKFLOW_INCLUDE,
+    autopilot_mode_of,
+    to_model,
+)
+from backend.api.features.experts.models import CheckedExpert, Expert
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.db import prisma
 from backend.data.expert_access import team_expert_at_work_where
@@ -30,6 +34,16 @@ async def check_team_expert(user_id: str, expert_id: str) -> CheckedExpert:
     return CheckedExpert(
         expert=to_model(row), organization_id=row.organizationId, team_id=row.teamId
     )
+
+
+async def team_expert_with_workflows(user_id: str, expert_id: str) -> Expert | None:
+    """The team's expert with the workflows its team gave it, which are the ones
+    *user_id* may run with it; None when they may not work with it."""
+    row = await prisma.expert.find_first(
+        where={"id": expert_id, **team_expert_at_work_where(user_id)},
+        include=WORKFLOW_INCLUDE,
+    )
+    return to_model(row) if row else None
 
 
 async def team_expert_autopilot_mode(

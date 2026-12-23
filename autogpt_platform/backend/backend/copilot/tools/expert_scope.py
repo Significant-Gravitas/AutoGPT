@@ -16,8 +16,9 @@ from pydantic import BaseModel, Field
 
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession
-from backend.data.db_accessors import experts_db
+from backend.data.db_accessors import experts_db, team_expert_chats_db
 from backend.data.model import Credentials, CredentialsFieldInfo, CredentialsType
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.integrations.service_identity import credential_display_name
@@ -90,9 +91,14 @@ async def expert_workflow_scope(
     user_id: str, expert_id: str, *, organization_id: str | None = None
 ) -> ExpertWorkflowScope:
     """Installed workflows of *expert_id*. Fails closed to an empty scope."""
-    expert = await experts_db().get_expert(
-        user_id, expert_id, organization_id=organization_id
-    )
+    if acting_team_expert() is not None:
+        expert = await team_expert_chats_db().team_expert_with_workflows(
+            user_id, expert_id
+        )
+    else:
+        expert = await experts_db().get_expert(
+            user_id, expert_id, organization_id=organization_id
+        )
     if expert is None:
         return ExpertWorkflowScope(expert_id=expert_id)
     return ExpertWorkflowScope(
@@ -115,6 +121,13 @@ async def session_workflow_scope(
     )
 
 
+TEAM_WORKFLOW_NOT_GIVEN = (
+    "'{name}' is not one of the workflows this expert's team gave it, so it can't "
+    "run it. Say so plainly. Someone who manages the team's experts can add it on "
+    "the expert's page."
+)
+
+
 async def require_installed_workflow(
     user_id: str,
     session: ChatSession,
@@ -133,8 +146,10 @@ async def require_installed_workflow(
         library_agent_id=library_agent_id, graph_id=graph_id
     ):
         return None
+    teams = acting_team_expert() is not None
+    message = TEAM_WORKFLOW_NOT_GIVEN if teams else WORKFLOW_NOT_INSTALLED
     return ErrorResponse(
-        message=WORKFLOW_NOT_INSTALLED.format(name=name),
+        message=message.format(name=name),
         error="workflow_not_installed",
         session_id=session.session_id,
     )

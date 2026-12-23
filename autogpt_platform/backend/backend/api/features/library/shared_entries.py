@@ -273,9 +273,9 @@ async def keep_listing_for_team(
 ) -> LibraryAgent:
     """The team's own entry for a marketplace workflow one of its experts has,
     brought back or created: it names no person, so it stays when whoever
-    added it leaves. Either way it's hidden from the library, as members can't
-    open or run it yet. The caller holds the team's expert lock, so two calls
-    can't both create it."""
+    added it leaves. The team's members see, open and run it
+    (`graph.graph_in_library_filter`). The caller holds the team's expert lock,
+    so two calls can't both create it."""
     scope_key = library_scope_key(organization_id, team_id)
     existing = await LibraryAgent.prisma(tx).find_first(
         where={
@@ -290,7 +290,7 @@ async def keep_listing_for_team(
     if existing is not None:
         revived = await LibraryAgent.prisma(tx).update(
             where={"id": existing.id},
-            data={"isDeleted": False, "isArchived": False, "isHidden": True},
+            data={"isDeleted": False, "isArchived": False, "isHidden": False},
         )
         if revived is None:
             raise NotFoundError(f"Library agent #{existing.id} not found")
@@ -302,7 +302,6 @@ async def keep_listing_for_team(
     return await LibraryAgent.prisma(tx).create(
         data={
             "ownerType": OwnerType.TEAM,
-            "isHidden": True,
             "scopeKey": scope_key,
             "organizationId": organization_id,
             "Team": {"connect": {"id": team_id}},
