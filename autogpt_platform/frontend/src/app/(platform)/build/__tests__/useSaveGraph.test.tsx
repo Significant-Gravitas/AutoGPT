@@ -79,6 +79,7 @@ function mockGraphStoreState() {
     loadedForVersion: 1,
     loadSignal: mockLoadController.signal,
     loadFailed: false,
+    setSavedCanvas: vi.fn(),
   };
 }
 
