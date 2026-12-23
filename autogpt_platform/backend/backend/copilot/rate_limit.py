@@ -571,6 +571,14 @@ class RateLimitExceeded(Exception):
 RateLimitUnavailable = UsageActivationUnavailable
 
 
+class PlanChangedDuringRead(RateLimitUnavailable):
+    """The plan the limits were read for isn't the user's any more: it changed
+    between the two reads. Nothing is broken, so reading both again answers."""
+
+    def __init__(self):
+        super().__init__("Subscription changed while resolving usage limits")
+
+
 async def get_usage_status(
     user_id: str,
     daily_cost_limit: int,
@@ -617,7 +625,7 @@ async def get_usage_status(
             trial_ended=state is not None and state.tier == SubscriptionTier.TRIAL,
         )
     if state is not None and await _effective_usage_tier(user_id, state.tier) != tier:
-        raise RateLimitUnavailable("Subscription changed while resolving usage limits")
+        raise PlanChangedDuringRead()
     d_key, w_key = usage_keys(user_id, generation, now, team_org_id)
     daily_used = 0
     weekly_used = 0
@@ -753,7 +761,7 @@ async def get_remaining_usd_budget(
         and expected_tier is not None
         and await _effective_usage_tier(user_id, state.tier) != expected_tier
     ):
-        raise RateLimitUnavailable("Subscription changed while resolving usage limits")
+        raise PlanChangedDuringRead()
     trial = None
     if state is not None and state.tier == SubscriptionTier.TRIAL:
         trial = await _subscription_trial(user_id)
@@ -978,9 +986,7 @@ async def check_rate_limit(
             expected_tier is not None
             and await _effective_usage_tier(user_id, state.tier) != expected_tier
         ):
-            raise RateLimitUnavailable(
-                "Subscription changed while resolving usage limits"
-            )
+            raise PlanChangedDuringRead()
         d_key, w_key = usage_keys(user_id, state.generation, now)
         tier = state.tier.value
         if state.tier == SubscriptionTier.TRIAL:

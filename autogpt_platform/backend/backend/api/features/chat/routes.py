@@ -154,6 +154,7 @@ from backend.copilot.provider_tiers import (
 )
 from backend.copilot.rate_limit import (
     CoPilotUsagePublic,
+    PlanChangedDuringRead,
     RateLimitExceeded,
     RateLimitUnavailable,
     acquire_reset_lock,
@@ -2371,6 +2372,9 @@ async def _with_checkpointed_rows(
     )
 
 
+_USAGE_READ_ATTEMPTS = 3
+
+
 @router.get(
     "/usage",
 )
@@ -2385,21 +2389,32 @@ async def get_copilot_usage(
     margins. Global defaults sourced from PostHog (falling back to
     config). Includes the user's rate-limit tier.
     """
-    daily_limit, weekly_limit, tier = await get_global_rate_limits(
-        user_id,
-        config.daily_cost_limit_microdollars,
-        config.weekly_cost_limit_microdollars,
-        ctx.org_id,
+    # A plan can change between reading its limits and its usage: both are
+    # read again then. Every other failure stays an error.
+    for _ in range(_USAGE_READ_ATTEMPTS):
+        daily_limit, weekly_limit, tier = await get_global_rate_limits(
+            user_id,
+            config.daily_cost_limit_microdollars,
+            config.weekly_cost_limit_microdollars,
+            ctx.org_id,
+        )
+        try:
+            status = await get_usage_status(
+                user_id=user_id,
+                daily_cost_limit=daily_limit,
+                weekly_cost_limit=weekly_limit,
+                rate_limit_reset_cost=config.rate_limit_reset_cost,
+                tier=tier,
+                org_id=ctx.org_id,
+            )
+        except PlanChangedDuringRead:
+            continue
+        return CoPilotUsagePublic.from_status(status)
+    raise HTTPException(
+        status_code=503,
+        detail="Your plan is changing. Try again in a moment.",
+        headers={"Retry-After": "3"},
     )
-    status = await get_usage_status(
-        user_id=user_id,
-        daily_cost_limit=daily_limit,
-        weekly_cost_limit=weekly_limit,
-        rate_limit_reset_cost=config.rate_limit_reset_cost,
-        tier=tier,
-        org_id=ctx.org_id,
-    )
-    return CoPilotUsagePublic.from_status(status)
 
 
 class RateLimitResetResponse(BaseModel):
