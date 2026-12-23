@@ -624,6 +624,24 @@ async def test_the_shell_never_holds_a_teams_key(
         assert "The shell can't use the team's connection to GitHub" in ran.message
 
 
+async def test_a_members_own_git_name_is_not_put_on_the_experts_commits(
+    scene: Scene,
+) -> None:
+    """Each kept from the person's own chat, moments ago."""
+    user_id = scene.member.user_id
+    with credential_scope(scene.org_id):
+        kept = (user_id, integration_creds._scope(), None, None)
+        integration_creds._gh_identity_cache[kept] = {"GIT_AUTHOR_NAME": "Own"}
+        own = await integration_creds.get_github_user_git_identity(
+            user_id, allowed_ids=None
+        )
+    with _acting(await scene.actor(), scene):
+        experts = await integration_creds.get_github_user_git_identity(
+            user_id, allowed_ids=None
+        )
+    assert (own, experts) == ({"GIT_AUTHOR_NAME": "Own"}, None)
+
+
 async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
     scene: Scene, opened: Opened
 ) -> None:
