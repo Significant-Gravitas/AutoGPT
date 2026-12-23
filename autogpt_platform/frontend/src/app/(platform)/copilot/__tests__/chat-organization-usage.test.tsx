@@ -541,6 +541,41 @@ describe("a new chat, before the workspace opens", () => {
   });
 });
 
+describe("a new chat in an organization with no plan", () => {
+  it("keeps the draft editable, as its notice says, and sends nothing", async () => {
+    const created = vi.fn();
+    serve({ team: { ...usage("NO_TIER", 100), state: "exhausted" } });
+    server.use(
+      http.post("*/api/chat/sessions", () => {
+        created();
+        return HttpResponse.json({}, { status: 402 });
+      }),
+    );
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: {} });
+
+    const notice = await findNotice();
+    expect(
+      within(notice).getByText("Your organization needs an active plan"),
+    ).toBeDefined();
+    expect(
+      within(notice).getByText("You can keep editing your draft."),
+    ).toBeDefined();
+    await waitForInputReady();
+    const input = screen.getByLabelText(
+      /chat message input/i,
+    ) as HTMLTextAreaElement;
+    await userEvent.type(input, "Plan the offsite{Enter}");
+
+    expect(input.value).toBe("Plan the offsite");
+    expect(screen.getByRole("button", { name: "Submit" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(created).not.toHaveBeenCalled();
+  });
+});
+
 describe("a new chat, by what the greeting picks", () => {
   it("keeps the organization's usage when a team of it is picked", async () => {
     organizations.on = true;
