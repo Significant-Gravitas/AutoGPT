@@ -106,3 +106,34 @@ it("switching to monthly waits for the end of the year paid for", async () => {
   ).toBeDefined();
   expect(dialog.getByText("No charge today.")).toBeDefined();
 });
+
+const NO_SUBSCRIPTION = {
+  has_active_stripe_subscription: false,
+  current_period_end: null,
+};
+
+it("says Checkout charges the full year when no subscription is behind the plan", async () => {
+  openOn(new Date(2026, 11, 23, 12), NO_SUBSCRIPTION);
+
+  const dialog = await press("Yearly");
+
+  expect(dialog.getByText("Charged at Checkout:")).toBeDefined();
+  expect(dialog.getByText("$3,264.00 for the full year.")).toBeDefined();
+  expect(dialog.queryByText(/prorated/)).toBeNull();
+});
+
+it("says a downgrade opens Checkout when no subscription is behind the plan", async () => {
+  openOn(new Date(2026, 11, 23, 12), NO_SUBSCRIPTION);
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Downgrade to Pro" }),
+  );
+  const dialog = within(await screen.findByRole("dialog"));
+
+  expect(
+    dialog.getByText(
+      "This opens Checkout for Pro at $50.00 per month. You keep Max until you've paid.",
+    ),
+  ).toBeDefined();
+  expect(dialog.queryByText(/No charge today/)).toBeNull();
+});

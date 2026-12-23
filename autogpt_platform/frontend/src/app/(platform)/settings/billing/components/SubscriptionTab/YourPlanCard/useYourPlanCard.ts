@@ -177,6 +177,10 @@ export function useYourPlanCard() {
   // backend computes the same value (monthly_cost * remaining / total) and
   // exposes it on the status payload so we can show the actual charge today.
   const prorationCreditCents = subscription.data?.proration_credit_cents ?? 0;
+  // A plan an admin granted: there is nothing at Stripe to change, so any
+  // change opens Checkout, which charges in full.
+  const opensCheckout =
+    subscription.data?.has_active_stripe_subscription === false;
   const currentPeriodEndMs = subscription.data?.current_period_end
     ? subscription.data.current_period_end * 1000
     : null;
@@ -464,7 +468,11 @@ export function useYourPlanCard() {
         currentYearlyCents <= currentMonthlyCents * 12;
       if (!hasPrices) {
         return [
-          { text: "You'll be charged the prorated difference today." },
+          {
+            text: opensCheckout
+              ? "Checkout charges the full year."
+              : "You'll be charged the prorated difference today.",
+          },
           {
             text:
               currentYearlyCents !== undefined
@@ -484,14 +492,17 @@ export function useYourPlanCard() {
       );
       // Net charge today = full yearly price minus the unused-monthly credit
       // Stripe will apply. Only surface the exact amount when the backend
-      // returned a non-zero credit (admin-granted plans / no Stripe customer
-      // return 0 and we fall back to the generic line).
+      // returned a non-zero credit; otherwise fall back to the generic line.
       const netChargeCents = Math.max(
         0,
         currentYearlyCents! - prorationCreditCents,
       );
-      const chargedToday =
-        prorationCreditCents > 0
+      const charged = opensCheckout
+        ? {
+            label: "Charged at Checkout:",
+            text: `${yearly} for the full year.`,
+          }
+        : prorationCreditCents > 0
           ? {
               label: "Charged today:",
               text: `${formatCents(netChargeCents)} (prorated from your monthly plan).`,
@@ -505,7 +516,7 @@ export function useYourPlanCard() {
           label: tierLabel ? `${tierLabel} yearly:` : "Yearly:",
           text: `${yearly}/year (${monthlyEquivalent}/month).`,
         },
-        chargedToday,
+        charged,
         { label: "Renews", text: `${yearly}/year on ${renewsOn}.` },
       ].filter(
         (line): line is { label?: string; text: string } => line !== null,
@@ -583,6 +594,16 @@ export function useYourPlanCard() {
     if (!pendingTierDowngrade || !plan) return "";
     const targetLabel =
       PLAN_LABEL[pendingTierDowngrade] ?? pendingTierDowngrade;
+    if (opensCheckout) {
+      const cents = (serverCycle === "yearly" ? tierCostsYearly : tierCosts)[
+        pendingTierDowngrade
+      ];
+      const price =
+        cents === undefined
+          ? ""
+          : ` at ${formatCents(cents)} per ${serverCycle === "yearly" ? "year" : "month"}`;
+      return `This opens Checkout for ${targetLabel}${price}. You keep ${plan.label} until you've paid.`;
+    }
     const cycleNoun = serverCycle === "yearly" ? "yearly" : "monthly";
     const periodEnd = plan.currentPeriodEnd
       ? formatShortDate(plan.currentPeriodEnd * 1000)
