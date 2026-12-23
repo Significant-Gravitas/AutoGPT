@@ -30,7 +30,11 @@ from backend.copilot.background_execution import (
 )
 from backend.copilot.background_task import BACKGROUND_TIMEOUT_MESSAGE
 from backend.copilot.baseline import stream_chat_completion_baseline
-from backend.copilot.budget_gate import record_refusal, refusal_for
+from backend.copilot.budget_gate import (
+    expert_refusal_for,
+    record_refusal,
+    refusal_for,
+)
 from backend.copilot.config import ChatConfig
 from backend.copilot.context import set_current_turn_id, set_turn_unattended
 from backend.copilot.credential_selection import set_turn_credential_pins
@@ -1056,6 +1060,23 @@ class CoPilotProcessor:
                     await _refuse_turn(entry, session, pause, scheduled_watch, surface)
                     if (entry.message_metadata or {}).get("background_task_id"):
                         # The finally block persists this as the subtask's failure.
+                        error_msg = (
+                            "Background work could not start within its usage limits."
+                        )
+                    return
+            if not interview:
+                # Every path that starts a turn, including bots, schedules
+                # and drained follow-ups, meets the expert's spend limits
+                # here. A paused schedule still lets the owner chat.
+                expert_pause = await expert_refusal_for(
+                    entry.user_id, session.expert_id
+                )
+                if expert_pause is not None:
+                    log.info("Turn not started: the expert's credit limit is used up")
+                    await _refuse_turn(
+                        entry, session, expert_pause, scheduled_watch, surface
+                    )
+                    if (entry.message_metadata or {}).get("background_task_id"):
                         error_msg = (
                             "Background work could not start within its usage limits."
                         )

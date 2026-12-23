@@ -947,6 +947,7 @@ class DatabaseManager(AppService):
     record_routine_fired = _(experts_routine_jobs.record_routine_fired)
     mark_routine_unscheduled = _(experts_routine_jobs.mark_routine_unscheduled)
     enforce_expert_run_budget = _(experts_scheduling.enforce_expert_run_budget)
+    enforce_expert_chat_budget = _(experts_scheduling.enforce_expert_chat_budget)
     spend_approval_required = _(experts_spend_approval.spend_approval_required)
     park_execution_for_spend_approval = _(
         experts_spend_approval.park_execution_for_spend_approval
@@ -1655,6 +1656,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     disable_routine = d.disable_routine
     delete_routine = d.delete_routine
     enforce_expert_run_budget = d.enforce_expert_run_budget
+    enforce_expert_chat_budget = d.enforce_expert_chat_budget
     spend_approval_required = d.spend_approval_required
     park_execution_for_spend_approval = d.park_execution_for_spend_approval
     parked_spend_decision = d.parked_spend_decision

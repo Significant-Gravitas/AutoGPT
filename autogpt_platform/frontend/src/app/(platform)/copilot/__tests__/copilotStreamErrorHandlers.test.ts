@@ -519,6 +519,33 @@ describe("handleStreamError — structured detail from a pre-stream 429/etc.", (
     expect(onRateLimit.mock.calls[0][2]).toBe("provider");
   });
 
+  it("restores a send refused by an expert credit limit", () => {
+    const onRateLimit = vi.fn();
+    const onExpertLimit = vi.fn();
+    const refused = Object.assign(
+      new Error(
+        '{"detail":"Maria hit her daily credit limit (10/10); new chat turns and runs can start again when it resets."}',
+      ),
+      { status: 429 },
+    );
+
+    handleStreamError({
+      error: refused,
+      onRateLimit,
+      onExpertLimit,
+      onReconnect: vi.fn(),
+      isUserStoppingRef: makeRef(false),
+    });
+
+    expect(onExpertLimit).toHaveBeenCalledTimes(1);
+    expect(onRateLimit).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "This expert's credit limit is used up",
+      }),
+    );
+  });
+
   it("still handles a plain string `detail` the old way (backward compat)", () => {
     const onRateLimit = vi.fn();
 

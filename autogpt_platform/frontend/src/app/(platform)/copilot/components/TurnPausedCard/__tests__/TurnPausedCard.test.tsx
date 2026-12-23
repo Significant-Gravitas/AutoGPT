@@ -360,6 +360,30 @@ describe("TurnPausedCard — what it says and offers", () => {
     expect(calls.listed).toBe(0);
   });
 
+  it("does not offer an account upgrade for an expert credit limit", async () => {
+    backend({ offers: [PLATFORM, CHATGPT] });
+    renderCard(
+      pause({
+        reason: "weekly",
+        resets_at: null,
+        started: false,
+        expert_id: "expert-1",
+      }),
+    );
+    const card = await screen.findByRole("region", {
+      name: "Not started · out of this week's budget",
+    });
+    expect(
+      within(card).getByText(
+        /this expert's weekly budget is used up.*week rolls over/,
+      ),
+    ).toBeDefined();
+    expect(within(card).queryByRole("button", { name: "Upgrade" })).toBeNull();
+    expect(
+      within(card).queryByRole("button", { name: "Continue on ChatGPT" }),
+    ).toBeNull();
+  });
+
   it("speaks as the chat's own expert", async () => {
     backend();
     renderCard(pause({ reason: "task", resets_at: null }), { name: "Nova" });

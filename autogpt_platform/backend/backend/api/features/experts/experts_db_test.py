@@ -23,9 +23,18 @@ import pytest_asyncio
 from fastapi import HTTPException
 
 import backend.api.features.store.model as store_model
-from backend.api.features.experts import experts_db, raise_attachments
+from backend.api.features.experts import (
+    experts_db,
+    raise_attachments,
+)
 from backend.api.features.experts import reset as expert_reset
-from backend.api.features.experts import routine_jobs, routines, scheduling, seed
+from backend.api.features.experts import (
+    routine_jobs,
+    routines,
+    scheduling,
+    scheduling_budget,
+    seed,
+)
 from backend.api.features.experts import setup as expert_setup
 from backend.api.features.experts import visibility
 from backend.api.features.experts.models import (
@@ -4203,7 +4212,9 @@ async def test_enforce_budget_pauses_blocks_and_resumes(
     )
 
     with (
-        patch.object(scheduling, "get_weekly_spend", new=AsyncMock(return_value=150)),
+        patch.object(
+            scheduling_budget, "get_weekly_spend", new=AsyncMock(return_value=150)
+        ),
         pytest.raises(ExpertRunPausedError),
     ):
         await scheduling.enforce_expert_run_budget(test_user.id, hired.expert.id)
@@ -4224,7 +4235,9 @@ async def test_enforce_budget_pauses_blocks_and_resumes(
         where={"expertId": hired.expert.id}
     )
     assert events and all(e.clearedAt is not None for e in events)
-    with patch.object(scheduling, "get_weekly_spend", new=AsyncMock(return_value=10)):
+    with patch.object(
+        scheduling_budget, "get_weekly_spend", new=AsyncMock(return_value=10)
+    ):
         await scheduling.enforce_expert_run_budget(test_user.id, hired.expert.id)
 
 

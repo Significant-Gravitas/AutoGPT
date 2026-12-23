@@ -25,6 +25,8 @@ export interface TurnPause {
   checkpoint_saved: boolean;
   /** False when the turn was refused before it ran at all. */
   started: boolean;
+  /** Set when the pause is this expert's own credit limit. */
+  expert_id?: string | null;
 }
 
 const REASONS = new Set<string>(["daily", "weekly", "trial", "task", "steps"]);
@@ -46,6 +48,7 @@ export function parseTurnPause(value: unknown): TurnPause | null {
     // The backend model defaults both to true.
     checkpoint_saved: data.checkpoint_saved !== false,
     started: data.started !== false,
+    expert_id: typeof data.expert_id === "string" ? data.expert_id : null,
   };
 }
 

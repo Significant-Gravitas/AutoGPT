@@ -190,6 +190,7 @@ export function useCopilotRuntimeStream({
       },
       onReconnect: () => runtime?.ensureConnected(),
       onPaywall: restoreUnsentSend,
+      onExpertLimit: restoreUnsentSend,
       // A kickoff is no one's message to hand back; it keeps its old path.
       onConflict: kickoffExpertId ? undefined : restoreUnsentSend,
       isUserStoppingRef,

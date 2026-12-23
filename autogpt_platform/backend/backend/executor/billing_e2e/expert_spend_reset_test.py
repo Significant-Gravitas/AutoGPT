@@ -49,12 +49,14 @@ LIMIT = 300
 # What the expert's chat says when its daily limit stops a run on the
 # Wednesday afternoon every counter here is keyed to.
 DAILY_LIMIT_REACHED = (
-    "I've reached my daily credit limit (300 of 300 credits), so new runs are "
-    "skipped until it resets at 00:00 UTC. You can also reset it on my page, "
-    "which you can open from the Team page."
+    "I've reached my daily credit limit (300 of 300 credits), so new chat turns "
+    "and runs are skipped until it resets at 00:00 UTC. You can also reset it on "
+    "my page, which you can open from the Team page. Resetting the weekly budget "
+    "does not clear this limit."
 )
 DAILY_LIMIT_REFUSED = (
-    r"daily credit limit \(300/300\); new runs can start again when it resets"
+    r"daily credit limit \(300/300\); new chat turns and runs can start again "
+    r"when it resets"
 )
 
 

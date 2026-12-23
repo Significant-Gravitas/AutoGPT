@@ -84,11 +84,19 @@ export function describeChatError(
       title: "Sending needs an active plan, so this message wasn't sent.",
       action: "plans",
     };
-  if (status === 429 || /usage limit/i.test(error.message))
+  if (status === 429 || /usage limit/i.test(error.message)) {
+    const detail = refusalDetail(error);
+    if (/credit (budget|limit)/i.test(detail))
+      return {
+        title:
+          "This expert's credit limit is used up, so this message wasn't sent.",
+        action: null,
+      };
     return {
       title: "You've reached a usage limit, so this message wasn't sent.",
       action: null,
     };
+  }
   // The app only sends what the server accepts, so this is our bug.
   if (status !== null && isUnexpectedRefusal(status))
     return {
@@ -123,6 +131,19 @@ export function describeChatError(
 function statusOf(error: Error) {
   const status = (error as { status?: unknown }).status;
   return typeof status === "number" ? status : null;
+}
+
+function refusalDetail(error: Error) {
+  const body =
+    error instanceof ApiError ? error.response : parseJson(error.message);
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "detail" in body &&
+    typeof (body as { detail: unknown }).detail === "string"
+  )
+    return (body as { detail: string }).detail;
+  return error.message;
 }
 
 // The refusal's body: an API error's, or the JSON a refused send carries as

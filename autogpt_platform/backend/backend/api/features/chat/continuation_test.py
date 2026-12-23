@@ -352,3 +352,38 @@ def test_an_onboarding_interview_takes_no_continuation(
     assert response.status_code == 422
     assert admit.await_args.kwargs == {"is_user_message": False}
     chat.schedule.assert_not_awaited()
+
+
+def test_keep_going_is_refused_when_the_expert_is_over_budget(chat, mocker):
+    from backend.util.exceptions import ExpertRunPausedError
+
+    session = _session()
+    session.expert_id = "expert-1"
+    chat.session.return_value = session
+    gate = mocker.patch.object(
+        chat_routes.expert_scheduling,
+        "enforce_expert_chat_budget",
+        new=AsyncMock(
+            side_effect=ExpertRunPausedError(
+                "Maria hit her weekly credit budget", "expert-1"
+            )
+        ),
+    )
+
+    response = client.post(URL, json={"model": "standard"})
+
+    assert response.status_code == 429
+    assert "weekly credit budget" in response.json()["detail"]
+    gate.assert_awaited_once()
+    chat.schedule.assert_not_awaited()
+
+
+def test_keep_going_skips_the_expert_gate_for_ottos_own_session(chat, mocker):
+    gate = mocker.patch.object(
+        chat_routes.expert_scheduling, "enforce_expert_chat_budget", new=AsyncMock()
+    )
+
+    response = client.post(URL, json={"model": "standard"})
+
+    assert response.status_code == 202
+    gate.assert_not_awaited()

@@ -12,23 +12,31 @@ turn, which the executor runs on the credit balance instead when the balance
 can pay for it (see ``backend.copilot.credit_billing``).
 
 ChatGPT and Microsoft 365 turns are paid for by the user's own subscription,
-so they never come here.
+so they skip the platform allowance. An expert session still checks that
+expert's weekly, daily and 5-hour credit limits before a turn starts.
 """
 
 import logging
+from datetime import datetime
 
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
-from backend.copilot.model import ChatSession, upsert_chat_session
+from backend.copilot.model import (
+    ChatMessage,
+    ChatSession,
+    get_chat_session,
+    upsert_chat_session,
+)
 from backend.copilot.pending_messages import peek_pending_count
 from backend.copilot.rate_limit import RateLimitExceeded
-from backend.copilot.turn_pause import TurnPause, append_pause_marker
+from backend.copilot.turn_pause import PauseReason, TurnPause, append_pause_marker
 from backend.data.entitlement_limits import (
     check_rate_limit,
     get_global_rate_limits,
     no_allowance_reading,
 )
+from backend.data.expert_spend import SpendWindow, spend_now, window_end
 
 logger = logging.getLogger(__name__)
 
@@ -94,11 +102,127 @@ async def refusal_for(user_id: str | None, org_id: str | None) -> TurnPause | No
     return None
 
 
+def _expert_limit(detail: str) -> tuple[PauseReason, SpendWindow | None]:
+    """The window named by the gate's breach clause.
+
+    Daily and 5-hour refusals also mention the weekly budget in their reset
+    guidance, so the match is the breach clause, not any "weekly" substring.
+    """
+    lowered = detail.lower()
+    if "weekly credit budget" in lowered:
+        return "weekly", "week"
+    if "5-hour credit limit" in lowered:
+        return "daily", "fivehour"
+    if "daily credit limit" in lowered:
+        return "daily", "day"
+    return "daily", None
+
+
+def _expert_reset(window: SpendWindow | None) -> datetime | None:
+    if window is None:
+        return None
+    return window_end(window, spend_now())
+
+
+async def _check_expert_chat_budget(user_id: str, expert_id: str) -> None:
+    """Run the chat-budget gate where this process can reach the database.
+
+    The copilot executor has no Prisma connection, so it asks the database
+    manager. The API process calls the gate directly.
+    """
+    from backend.data.db import is_connected
+
+    if is_connected():
+        from backend.api.features.experts.scheduling import (
+            enforce_expert_chat_budget,
+        )
+
+        await enforce_expert_chat_budget(user_id, expert_id)
+        return
+    from backend.util.clients import get_database_manager_async_client
+
+    await get_database_manager_async_client().enforce_expert_chat_budget(
+        user_id, expert_id
+    )
+
+
+async def expert_refusal_for(
+    user_id: str | None, expert_id: str | None
+) -> TurnPause | None:
+    """The not-started pause when this expert's chat limits are spent.
+
+    Otto's own sessions have no expert budget. A missing or archived expert
+    is left to the caller's ownership check, as the HTTP gate does.
+    """
+    if not user_id or not expert_id:
+        return None
+    from backend.util.exceptions import ExpertRunPausedError
+
+    try:
+        await _check_expert_chat_budget(user_id, expert_id)
+    except ExpertRunPausedError as exc:
+        reason, window = _expert_limit(str(exc))
+        # The gate names the window it checked. Recomputing the reset from a
+        # later clock can land in the next window, after the breached one
+        # has already rolled over.
+        resets_at = (
+            exc.resets_at if exc.resets_at is not None else _expert_reset(window)
+        )
+        return TurnPause(
+            reason=reason,
+            resets_at=resets_at,
+            checkpoint_saved=False,
+            started=False,
+            expert_id=expert_id,
+        )
+    return None
+
+
+def _body_key(message: ChatMessage) -> tuple[object, ...]:
+    return (message.role, message.content, message.sequence)
+
+
+def _messages_with_unsaved(
+    stored: list[ChatMessage], local: list[ChatMessage]
+) -> list[ChatMessage]:
+    """Stored history, plus local messages the reload does not have yet.
+
+    A scheduled turn appends its request in memory before the refusal is
+    recorded. The reload brings in a budget post the cached copy missed,
+    and must not drop that unsaved request. A saved message can have no id
+    locally and a generated one after the reload, so a local message counts
+    as stored when its id matches or its role, text and sequence do.
+    """
+    seen_ids = {message.id for message in stored if message.id}
+    seen_bodies = {_body_key(message) for message in stored}
+    extra = [
+        message
+        for message in local
+        if not (message.id and message.id in seen_ids)
+        and _body_key(message) not in seen_bodies
+    ]
+    return [*stored, *extra]
+
+
 async def record_refusal(session: ChatSession, pause: TurnPause) -> None:
     """Leave the pause in the chat so its card survives a reload.
 
     Best effort: the live stream carries the pause even if this fails.
     """
+    # A weekly breach posts into this chat and drops the cached copy. The
+    # session this turn already holds can miss that post, and caching it
+    # again would hide the message until the entry expires.
+    try:
+        fresh = await get_chat_session(session.session_id, session.user_id)
+    except Exception:
+        logger.warning(
+            f"Could not reload session {session.session_id[:12]} before "
+            "recording a pause",
+            exc_info=True,
+        )
+        fresh = None
+    if fresh is not None:
+        session.messages = _messages_with_unsaved(fresh.messages, session.messages)
     if not append_pause_marker(session, pause):
         return
     try:
@@ -114,22 +238,30 @@ async def record_refusal(session: ChatSession, pause: TurnPause) -> None:
 async def gate_auto_continue(
     session: ChatSession, user_id: str | None, *, platform_billed: bool
 ) -> AutoContinueGate:
-    """Check the allowance before a finished turn answers queued messages.
+    """Check the allowance and the expert's limits before queued messages run.
 
-    Only when something is queued. Refused, or with the allowance unreadable,
-    the messages stay queued for the next turn instead of being drained; a
+    Only when something is queued. Refused, or with a limit unreadable, the
+    messages stay queued for the next turn instead of being drained; a
     refusal is also recorded in the chat, as the executor records its own.
+    ChatGPT turns skip the platform allowance, but an expert session still
+    checks that expert's spend limits.
     """
-    if not platform_billed or not user_id:
+    if not user_id:
+        return AutoContinueGate(proceed=True)
+    if not platform_billed and session.expert_id is None:
         return AutoContinueGate(proceed=True)
     try:
         if not await peek_pending_count(session.session_id):
             return AutoContinueGate(proceed=True)
-        pause = await refusal_for(user_id, session.organization_id)
+        pause = None
+        if platform_billed:
+            pause = await refusal_for(user_id, session.organization_id)
+        if pause is None:
+            pause = await expert_refusal_for(user_id, session.expert_id)
     except Exception:
         logger.warning(
             f"Queued messages in session {session.session_id[:12]} wait for "
-            "the next turn: the allowance couldn't be checked",
+            "the next turn: a spend limit couldn't be checked",
             exc_info=True,
         )
         return AutoContinueGate(proceed=False)

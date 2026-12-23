@@ -173,6 +173,12 @@ interface HandleStreamErrorArgs {
    */
   onPaywall?: () => void;
   /**
+   * An expert credit-limit refusal. The composer is restored by the caller;
+   * this must not open the account-allowance dialog, which cannot clear an
+   * expert limit.
+   */
+  onExpertLimit?: () => void;
+  /**
    * The send was refused because another reply holds the chat (HTTP 409),
    * as when Otto is still answering someone else in a multiplayer chat. The
    * message was not saved, so the caller puts it back in the composer, and
@@ -198,7 +204,9 @@ interface HandleStreamErrorArgs {
  *     reason as a toast, then `onConflict`, when the caller passes one.
  *  0. A typed provider-failure envelope → its own copy.
  *  1. `[code:<id>]` backend prefix → curated or generic backend toast.
- *  2. Legacy `usage limit` substring → rate-limit UI via `onRateLimit`.
+ *  2. HTTP 429, or a legacy `usage limit` substring → rate-limit UI via
+ *     `onRateLimit`, which restores the composer for a send the server
+ *     refused before storing it.
  *  3. Legacy 401 / auth failure → auth-error toast.
  *  4. TypeError / AbortError / "connection interrupted" → reconnect.
  *  5. Anything else silently falls through (the AI-SDK also surfaces
@@ -210,6 +218,7 @@ export function handleStreamError({
   onRateLimit,
   onReconnect,
   onPaywall,
+  onExpertLimit,
   onConflict,
   isUserStoppingRef,
   providerFailure: streamedProviderFailure,
@@ -280,15 +289,30 @@ export function handleStreamError({
     return;
   }
 
-  // 2. Rate limit (FastAPI 429 body contains "usage limit")
-  if (errorDetail.toLowerCase().includes("usage limit")) {
+  // 2. An expert credit limit is not the account allowance. Restore the
+  // composer, and leave the account-allowance dialog closed.
+  if (
+    (status === 429 || errorDetail.toLowerCase().includes("usage limit")) &&
+    /credit (budget|limit)/i.test(errorDetail)
+  ) {
+    toast({
+      title: "This expert's credit limit is used up",
+      description: errorDetail,
+      variant: "destructive",
+    });
+    onExpertLimit?.();
+    return;
+  }
+
+  // 3. Rate limit: any other 429, and the older "usage limit" wording.
+  if (status === 429 || errorDetail.toLowerCase().includes("usage limit")) {
     onRateLimit(
       errorDetail || "You've reached your usage limit. Please try again later.",
     );
     return;
   }
 
-  // 3. Authentication failures (from getCopilotAuthHeaders or 401 responses).
+  // 4. Authentication failures (from getCopilotAuthHeaders or 401 responses).
   // It is the error's text that is read, not a response's status: "401"
   // counts only as a whole word in it, never inside a longer one such as an
   // id.

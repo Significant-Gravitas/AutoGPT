@@ -69,9 +69,18 @@ class _Turn:
         self.engine = MagicMock(return_value=MagicMock())
         self.stream = MagicMock(return_value=_EmptyStream())
 
-    async def run(self, entry: CoPilotExecutionEntry, refusal: AsyncMock) -> None:
+    async def run(
+        self,
+        entry: CoPilotExecutionEntry,
+        refusal: AsyncMock,
+        expert_refusal: AsyncMock | None = None,
+    ) -> None:
         with (
             patch(f"{_PROC}.refusal_for", refusal),
+            patch(
+                f"{_PROC}.expert_refusal_for",
+                expert_refusal or AsyncMock(return_value=None),
+            ),
             patch(f"{_PROC}.stream_registry.publish_chunk", self.publish),
             patch(f"{_PROC}.stream_registry.mark_session_completed", self.complete),
             patch(f"{_PROC}.stream_registry.stream_and_publish", self.stream),
@@ -243,6 +252,34 @@ async def test_a_turn_the_allowance_covers_runs():
     turn.engine.assert_called_once()
     turn.stream.assert_called_once()
     turn.save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_expert_turn_over_budget_ends_paused_without_running():
+    session = _session()
+    session.expert_id = "expert-1"
+    turn = _Turn(session)
+    expert_pause = TurnPause(
+        reason="weekly",
+        resets_at=None,
+        checkpoint_saved=False,
+        started=False,
+    )
+
+    with patch(
+        f"{_PROC}._normalize_private_expert_session_tenancy",
+        AsyncMock(return_value=session),
+    ):
+        await turn.run(
+            _entry(),
+            AsyncMock(return_value=None),
+            expert_refusal=AsyncMock(return_value=expert_pause),
+        )
+
+    turn.engine.assert_not_called()
+    paused = [c for c in turn.published() if isinstance(c, StreamTurnPaused)]
+    assert [c.pause for c in paused] == [expert_pause.as_part()]
+    assert pause_of(turn.session.messages[-1]) == expert_pause
 
 
 @pytest.mark.asyncio

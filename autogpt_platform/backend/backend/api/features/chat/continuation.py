@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.chat.routes import (
     _validate_and_get_writable_session,
+    enforce_expert_turn_budget,
     enforce_model_entitlement,
     enforce_platform_allowance,
 )
@@ -127,14 +128,14 @@ async def _admit(session: ChatSessionInfo, user_id: str, org_id: str | None) -> 
     await admit_chat_turn(user_id, org_id, route=route, action="send messages")
     if route == "platform":
         await enforce_platform_allowance(user_id, org_id)
-        return
-    if route == "codex":
+    elif route == "codex":
         await enforce_codex_access_http(user_id)
     elif route == "microsoft_365_copilot":
         # Microsoft 365 Copilot answers plain messages: it has none of
         # AutoPilot's tools and never saw the task, so it has nothing to pick
         # up, and the note would reach Microsoft as the user's message.
         raise HTTPException(status_code=409, detail="unsupported_connection")
+    await enforce_expert_turn_budget(user_id, session.expert_id)
 
 
 async def _refuse_if_busy(session_id: str) -> None:
