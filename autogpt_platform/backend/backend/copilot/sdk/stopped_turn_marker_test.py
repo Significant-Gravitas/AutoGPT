@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
+    ResultMessage,
     TextBlock,
     ToolUseBlock,
 )
@@ -25,8 +26,14 @@ from backend.copilot.constants import (
 )
 from backend.copilot.executor import processor
 from backend.copilot.executor.processor import _guard_stream_with_live_access
-from backend.copilot.model import ChatSession
-from backend.copilot.response_model import StreamError, StreamTextDelta
+from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.response_model import (
+    StreamBaseResponse,
+    StreamError,
+    StreamTextDelta,
+    StreamToolInputStart,
+    StreamUsage,
+)
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
@@ -34,7 +41,7 @@ from backend.data.db_accessors import LiveResourceAccessGuard
 from backend.util.testing import cancel_left_running
 
 from .turn_cost_incomplete_test import _patched_turn, _resumed_cli_session
-from .turn_cost_test import _SVC
+from .turn_cost_test import _SESSION_ID, _SVC
 
 _MODEL = "claude-sonnet-4-6"
 _ANY_ERROR = (COPILOT_ERROR_PREFIX, COPILOT_RETRYABLE_ERROR_PREFIX)
@@ -114,6 +121,71 @@ async def test_a_turn_closed_on_its_own_error_keeps_only_that_error(
     markers = [row for row in saved[-1] if row and row.startswith(_ANY_ERROR)]
     assert len(markers) == 1
     assert CANCELLED_MESSAGE not in markers[0]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_after_the_answer_is_complete_does_not_mark_it_stopped(
+    tmp_path, monkeypatch
+):
+    _resumed_cli_session(tmp_path, monkeypatch)
+
+    rows = await _rows_saved_when_closed_at(StreamUsage, _a_complete_reply)
+
+    assert [(row.role, row.content) for row in rows[-1:]] == [("assistant", "done")]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_before_a_tool_call_is_recorded_saves_no_result_for_it(
+    tmp_path, monkeypatch
+):
+    """A result whose call the chat doesn't hold makes the next model request
+    invalid."""
+    _resumed_cli_session(tmp_path, monkeypatch)
+
+    rows = await _rows_saved_when_closed_at(
+        StreamToolInputStart, _a_tool_call_that_hangs
+    )
+
+    assert [row for row in rows if row.role == "tool"] == []
+    assert rows[-1].content == f"{COPILOT_ERROR_PREFIX} {CANCELLED_MESSAGE}"
+
+
+async def _rows_saved_when_closed_at(
+    event_type: type[StreamBaseResponse], reply: Callable[..., AsyncMock]
+) -> list[ChatMessage]:
+    saved: list[list[ChatMessage]] = []
+
+    async def save(session: ChatSession, *_: object, **__: object) -> ChatSession:
+        saved.append([message.model_copy(deep=True) for message in session.messages])
+        return session
+
+    with _patched_turn(_MODEL, reply) as (_, run_turn):
+        with patch(f"{_SVC}.upsert_chat_session", new=save):
+            engine = run_turn()
+            async for event in engine:
+                if isinstance(event, event_type):
+                    break
+            else:
+                pytest.fail(f"the turn sent no {event_type.__name__}")
+            await engine.aclose()
+    return saved[-1]
+
+
+def _a_complete_reply(*_: object, **__: object) -> AsyncMock:
+    async def receive():
+        yield AssistantMessage(content=[TextBlock(text="done")], model=_MODEL)
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=100,
+            duration_api_ms=100,
+            is_error=False,
+            num_turns=1,
+            session_id=_SESSION_ID,
+            usage={"input_tokens": 1, "output_tokens": 1},
+            result="done",
+        )
+
+    return _client(receive)
 
 
 def _a_tool_call_that_hangs(*_: object, **__: object) -> AsyncMock:
