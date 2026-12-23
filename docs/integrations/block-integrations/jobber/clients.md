@@ -17,7 +17,7 @@ Add a client to Jobber, with their service address as a property. It first looks
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Needs a first, last or company name and an email or phone number. It first searches Jobber for an active client with the same email (ignoring case), then the same phone number (comparing the last ten digits), checking the first 20 results of each search; a match is returned with `created` false and their name and contact details unchanged, while archived clients are ignored. A street address given for an existing client is matched against all their properties by street, unit and postal code, or by city when either has no postal code, and is added if none matches; without a street, no property is looked up, added or returned. Each addition is sent once and never retried, so if Jobber does not answer or its reply is incomplete, check Jobber before running it again.
+Needs a first, last or company name and an email or phone number. It first searches Jobber for an active client with the same email (ignoring case), then the same phone number (comparing the last ten digits, or the whole number when both have a `+` country code), checking the first 20 results of each search; a match is returned with `created` false and their name and contact details unchanged, while archived clients are ignored. A street address given for an existing client is matched against all their properties by street, unit and postal code, or by city when either has no postal code, and is added if none matches. When there is no postal code or city on both sides to compare, their only property with that street and unit is used; if there are several, the block fails and asks for the city and postal code. Without a street, no property is looked up, added or returned. Each addition is sent once and never retried, so if Jobber does not answer or its reply is incomplete, check Jobber before running it again.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -64,7 +64,7 @@ Add a service address (property) to an existing Jobber client. An address the cl
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Checks all the client's properties for the same street, unit and postal code, or the same city when either has no postal code, ignoring case, spacing, periods and commas. A match is returned with `created` false; otherwise the address is added. Another unit in the same building is a separate property, and spellings such as `St` and `Street` count as different streets. The addition is sent once and never retried, and the block fails if the account has no client with that ID.
+Checks all the client's properties for the same street, unit and postal code, or the same city when either has no postal code, ignoring case, spacing, periods and commas. When there is no postal code or city on both sides to compare, the client's only property with that street and unit counts as the match; if there are several, the block fails and asks for the city and postal code. A match is returned with `created` false; otherwise the address is added. Another unit in the same building is a separate property, and spellings such as `St` and `Street` count as different streets. The addition is sent once and never retried, and the block fails if the account has no client with that ID.
 <!-- END MANUAL -->
 
 ### Inputs

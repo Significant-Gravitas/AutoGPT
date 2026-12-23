@@ -272,10 +272,10 @@ class JobberCreateClientBlock(Block):
         # Jobber may store a number formatted differently from the one given,
         # so a phone is also searched for by its digits alone.
         digits = _digits(phone)
-        searches = [(email, _same_email), (phone, _same_phone)]
+        searches = [(email, email, _same_email), (phone, phone, _same_phone)]
         if digits != phone:
-            searches.append((digits, _same_phone))
-        for term, matches in searches:
+            searches.append((digits, phone, _same_phone))
+        for term, wanted, matches in searches:
             if not term:
                 continue
             data = await api.read(
@@ -291,7 +291,7 @@ class JobberCreateClientBlock(Block):
             )
             found = parse(_Candidates, data.get("clients"))
             for client in found.nodes:
-                if matches(term, client):
+                if matches(wanted, client):
                     return client.as_new_client()
         return None
 
@@ -540,35 +540,38 @@ async def _find_place(
     client_id: str,
     address: dict[str, str],
 ) -> JobberProperty | None:
-    """The client's property at this address, looking through every page."""
+    """The client's property at this address, looking through every page.
+
+    Their only property on that street counts when nothing tells it apart from
+    the address given; with several, the caller has to say which."""
+    possible: list[JobberProperty] = []
     cursor = None
     while True:
         places = await list_properties(
             credentials, client_id, {"first": MAX_PAGE_SIZE, "after": cursor}
         )
-        if match := _matching_place(places.nodes, address):
-            return match
-        if not places.next_cursor or places.next_cursor == cursor:
-            return None
-        cursor = places.next_cursor
-
-
-def _matching_place(
-    places: list[JobberProperty], address: dict[str, str]
-) -> JobberProperty | None:
-    return next(
-        (
-            place
-            for place in places
-            if place.same_place(
+        for place in places.nodes:
+            same = place.same_place(
                 address.get("street1", ""),
                 address.get("street2", ""),
                 address.get("postalCode", ""),
                 address.get("city", ""),
             )
-        ),
-        None,
-    )
+            if same:
+                return place
+            if same is None:
+                possible.append(place)
+        if not places.next_cursor or places.next_cursor == cursor:
+            break
+        cursor = places.next_cursor
+    if len(possible) > 1:
+        raise JobberError(
+            f"This client has {len(possible)} properties that could be "
+            f"{address.get('street1', '')}. Give both the city and postal code, "
+            "or pick one with List Jobber Client Properties.",
+            422,
+        )
+    return possible[0] if possible else None
 
 
 class _ClientReply(BaseModel):
@@ -637,8 +640,13 @@ def _same_email(email: str, client: _Candidate) -> bool:
 
 
 def _same_phone(phone: str, client: _Candidate) -> bool:
-    wanted = _digits(phone)
-    return bool(wanted) and any(_digits(p.number) == wanted for p in client.phones)
+    return any(_same_number(phone, p.number) for p in client.phones)
+
+
+def _same_number(phone: str, other: str) -> bool:
+    if phone.startswith("+") and other.strip().startswith("+"):
+        return re.sub(r"\D", "", phone) == re.sub(r"\D", "", other)
+    return bool(_digits(phone)) and _digits(phone) == _digits(other)
 
 
 def _digits(phone: str) -> str:

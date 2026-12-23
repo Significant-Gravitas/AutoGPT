@@ -96,9 +96,11 @@ class JobberProperty(BaseModel):
 
     def same_place(
         self, street1: str, street2: str, postal_code: str, city: str
-    ) -> bool:
+    ) -> bool | None:
         """Whether this is the address given, by street, unit and postal code
         (or city, when either has no postal code), ignoring case and spacing.
+        None when the street and unit match but there is no postal code or city
+        on both sides to tell by.
 
         A unit on only one side is a different place: a second property is easy
         to spot, while a crew sent to the wrong unit is not."""
@@ -108,7 +110,9 @@ class JobberProperty(BaseModel):
             return False
         if self.postal_code and postal_code:
             return _norm(self.postal_code) == _norm(postal_code)
-        return _norm(self.city) == _norm(city)
+        if self.city and city:
+            return _norm(self.city) == _norm(city)
+        return None
 
 
 class JobberJob(BaseModel):

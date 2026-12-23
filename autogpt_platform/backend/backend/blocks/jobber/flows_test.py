@@ -227,6 +227,24 @@ async def test_a_search_hit_with_another_number_is_not_taken_for_the_client(jobb
     assert (result["client_id"], result["created"]) == ("c", True)
 
 
+async def test_the_same_digits_in_another_country_are_another_number(jobber):
+    abroad = {**EXISTING, "phones": [{"number": "+44 555 010 0100"}], "emails": []}
+    jobber.side_effect = [
+        reply({"clients": {"nodes": [abroad]}}),
+        reply({"clients": {"nodes": [abroad]}}),
+        created(
+            "clientCreate",
+            client={"id": "c", "jobberWebUri": "u", "clientProperties": {"nodes": []}},
+        ),
+    ]
+
+    result = await run(
+        JobberCreateClientBlock(), first_name="Sam", phone="+1 555 010 0100"
+    )
+
+    assert (result["client_id"], result["created"]) == ("c", True)
+
+
 async def test_an_existing_client_at_a_new_address_gets_that_address_added(jobber):
     one_old_place = {
         **EXISTING,
@@ -476,6 +494,65 @@ async def test_another_unit_in_the_same_building_is_its_own_property(
         unit=given,
         postal_code="74103",
     )
+    assert (result["property_id"], result["created"]) == ("property-1", True)
+
+
+@pytest.mark.parametrize(
+    "on_file, given",
+    [
+        ({}, {}),
+        ({"postalCode": None}, {"postal_code": "74103"}),
+        ({"city": None, "postalCode": None}, {"city": "Tulsa"}),
+    ],
+    ids=["street_only", "nothing_shared", "street_only_on_file"],
+)
+async def test_the_clients_only_property_on_that_street_is_taken_for_it(
+    jobber, on_file, given
+):
+    place = {**PROPERTY, "address": {**ADDRESS, **on_file}}
+    jobber.return_value = reply({"client": {"clientProperties": page(place)}})
+
+    result = await run(
+        JobberCreatePropertyBlock(),
+        client_id="client-1",
+        street="123 Main St",
+        **given,
+    )
+
+    assert (result["property_id"], result["created"]) == ("property-1", False)
+
+
+async def test_a_street_the_client_has_in_two_cities_asks_which(jobber):
+    denver = {
+        **PROPERTY,
+        "id": "property-2",
+        "address": {**ADDRESS, "city": "Denver", "postalCode": "80202"},
+    }
+    jobber.side_effect = [
+        reply({"client": {"clientProperties": page(PROPERTY, cursor="more")}}),
+        reply({"client": {"clientProperties": page(denver)}}),
+    ]
+
+    with pytest.raises(JobberError, match="city and postal code"):
+        await run(
+            JobberCreatePropertyBlock(), client_id="client-1", street="123 Main St"
+        )
+
+
+async def test_the_same_street_in_another_city_is_its_own_property(jobber):
+    denver = {**PROPERTY, "id": "property-2", "address": {**ADDRESS, "city": "Denver"}}
+    jobber.side_effect = [
+        reply({"client": {"clientProperties": page(denver)}}),
+        created("propertyCreate", properties=[PROPERTY]),
+    ]
+
+    result = await run(
+        JobberCreatePropertyBlock(),
+        client_id="client-1",
+        street="123 Main St",
+        city="Tulsa",
+    )
+
     assert (result["property_id"], result["created"]) == ("property-1", True)
 
 
