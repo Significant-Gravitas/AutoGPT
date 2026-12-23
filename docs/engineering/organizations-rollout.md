@@ -357,8 +357,12 @@ working the moment its owner stops being an active member:
   branch databases. `prisma migrate deploy` doesn't compare checksums, but
   `prisma migrate dev` asks to reset; update that migration's checksum in
   `_prisma_migrations` instead.
-- Deploy API, frontend, executor, scheduler, and other tenant-aware workers
-  together; do not run old unscoped workers against tenant-scoped writes.
+- Deploy API, DatabaseManager, frontend, executor, scheduler, and other
+  tenant-aware workers together; do not run old unscoped workers against
+  tenant-scoped writes. Change no plan override
+  (`OrganizationSubscription.entitlements`) until every server runs a version
+  that reads it: one that asks an older DatabaseManager is told of none, and
+  goes by the plan's tier.
 - With organizations off, verify personal work and cleanup still function and
   shared controls, direct API requests, and shared-memory tools are unavailable.
 - Turn organizations off with a shared context selected; ensure cached shared

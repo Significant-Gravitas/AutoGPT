@@ -19,11 +19,14 @@ from backend.copilot.offers import (
 )
 from backend.copilot.transports import ChatTransportResponse
 from backend.data.llm_registry import registry
+from backend.util.entitlements import EntitlementVerdict
 from backend.util.feature_flag import EXPERIMENT_FLAGS, Flag
 from backend.util.settings import BehaveAs
 from backend.util.testing import Rendezvous
 
 USER_ID = "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+GRANTED = EntitlementVerdict(granted=True)
+OWN_PLAN_LACKS_IT = EntitlementVerdict(granted=False)
 
 
 def _transport(
@@ -46,7 +49,7 @@ def _transport(
 def advanced_allowed(mocker: pytest_mock.MockerFixture):
     """Advanced is open unless a test says otherwise."""
     return mocker.patch.object(
-        offers, "has_entitlement", new=AsyncMock(return_value=True)
+        offers, "entitlement_verdict", new=AsyncMock(return_value=GRANTED)
     )
 
 
@@ -459,7 +462,7 @@ async def test_advanced_is_locked_for_a_plan_that_does_not_include_it(
     mocker: pytest_mock.MockerFixture, advanced_allowed
 ) -> None:
     # Visible and locked, not hidden: the row is the upgrade reason.
-    advanced_allowed.return_value = False
+    advanced_allowed.return_value = OWN_PLAN_LACKS_IT
     _mock_transports(mocker, [_transport("platform", None)])
 
     tiers = {t.tier: t for t in (await get_connection_offers("user", None))[0].tiers}
@@ -602,11 +605,13 @@ class TestAdvancedTierEntitlement:
     async def test_entitled_reports_what_the_service_said(
         self, mocker: pytest_mock.MockFixture
     ) -> None:
-        mocker.patch.object(offers, "has_entitlement", new=AsyncMock(return_value=True))
+        mocker.patch.object(
+            offers, "entitlement_verdict", new=AsyncMock(return_value=GRANTED)
+        )
         assert await advanced_tier_entitled(USER_ID, None, "platform") is True
 
         mocker.patch.object(
-            offers, "has_entitlement", new=AsyncMock(return_value=False)
+            offers, "entitlement_verdict", new=AsyncMock(return_value=OWN_PLAN_LACKS_IT)
         )
         assert await advanced_tier_entitled(USER_ID, None, "platform") is False
 
@@ -617,7 +622,7 @@ class TestAdvancedTierEntitlement:
         # Advanced during a billing outage. Not knowing is not permission.
         mocker.patch.object(
             offers,
-            "has_entitlement",
+            "entitlement_verdict",
             new=AsyncMock(side_effect=RuntimeError("billing down")),
         )
         with pytest.raises(EntitlementUnavailable):
@@ -630,27 +635,29 @@ class TestAdvancedTierEntitlement:
         # enforced separately.
         mocker.patch.object(
             offers,
-            "has_entitlement",
+            "entitlement_verdict",
             new=AsyncMock(side_effect=RuntimeError("billing down")),
         )
         assert await advanced_tier_lock(USER_ID, None, "platform") is None
 
     @pytest.mark.parametrize(
-        "team, lock",
-        [
-            (AsyncMock(return_value=object()), TEAM_ADVANCED_TIER_LOCK_REASON),
-            (AsyncMock(return_value=None), ADVANCED_TIER_LOCK_REASON),
-            (AsyncMock(side_effect=RuntimeError("down")), None),
-        ],
-        ids=["team", "personal", "unreadable"],
+        "by_org_plan, lock",
+        [(True, TEAM_ADVANCED_TIER_LOCK_REASON), (False, ADVANCED_TIER_LOCK_REASON)],
+        ids=["team", "personal"],
     )
-    async def test_a_refusal_names_whose_plan_lacks_it(
-        self, mocker: pytest_mock.MockFixture, team: AsyncMock, lock: str | None
+    async def test_a_refusal_names_the_plan_the_verdict_came_from(
+        self, mocker: pytest_mock.MockFixture, by_org_plan: bool, lock: str
     ) -> None:
+        """Whatever a second look at the plan would say by then."""
+        verdict = EntitlementVerdict(granted=False, by_org_plan=by_org_plan)
         mocker.patch.object(
-            offers, "has_entitlement", new=AsyncMock(return_value=False)
+            offers, "entitlement_verdict", new=AsyncMock(return_value=verdict)
         )
-        mocker.patch.object(offers, "org_whose_plan_decides", new=team)
+        mocker.patch.object(
+            offers,
+            "org_whose_plan_decides",
+            new=AsyncMock(return_value=None if by_org_plan else object()),
+        )
         assert await advanced_tier_lock(USER_ID, "org-1", "platform") == lock
 
 
@@ -674,9 +681,18 @@ async def test_the_platform_models_entitlement_and_connections_are_read_side_by_
     mocker.patch.object(
         provider_tiers, "resolve_model_route", new=AsyncMock(side_effect=route)
     )
-    mocker.patch.object(
-        offers, "has_entitlement", new=AsyncMock(side_effect=meeting.returning(False))
-    )
+    platform_read = meeting.returning(OWN_PLAN_LACKS_IT)
+    reads: list[str | None] = []
+
+    async def verdict(user_id: str, entitlement: str, org_id: str | None):
+        # Only the platform's tier is read beside the others; the ChatGPT
+        # connection's is read once the connections are known.
+        reads.append(org_id)
+        if len(reads) == 1:
+            return await platform_read()
+        return GRANTED
+
+    mocker.patch.object(offers, "entitlement_verdict", new=verdict)
     mocker.patch.object(
         offers,
         "get_chat_transports",
@@ -695,6 +711,8 @@ async def test_the_platform_models_entitlement_and_connections_are_read_side_by_
     ]
     assert [t.selectable for t in platform.tiers] == [True, False]
     assert chatgpt.provider_family == "openai"
+    assert [t.selectable for t in chatgpt.tiers] == [True, True]
+    assert len(reads) == 2
 
 
 @pytest.mark.asyncio
@@ -713,10 +731,12 @@ async def test_in_a_team_each_connection_locks_by_the_plan_that_pays_for_it(
     platform_lock: str | None,
     chatgpt_lock: str | None,
 ) -> None:
-    async def entitled(user_id: str, entitlement: str, org_id: str | None) -> bool:
-        return own_plan if org_id is None else team_plan
+    async def entitled(user_id: str, entitlement: str, org_id: str | None):
+        if org_id is None:
+            return EntitlementVerdict(granted=own_plan)
+        return EntitlementVerdict(granted=team_plan, by_org_plan=True)
 
-    mocker.patch.object(offers, "has_entitlement", new=entitled)
+    mocker.patch.object(offers, "entitlement_verdict", new=entitled)
     mocker.patch.object(
         offers, "org_whose_plan_decides", new=AsyncMock(return_value=object())
     )

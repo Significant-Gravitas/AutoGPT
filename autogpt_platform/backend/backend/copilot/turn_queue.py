@@ -63,7 +63,7 @@ from backend.copilot.model import (
     append_and_save_message,
     invalidate_session_cache,
 )
-from backend.copilot.offers import advanced_tier_entitled
+from backend.copilot.offers import advanced_tier_verdict
 from backend.copilot.onboarding_interview import analytics_surface
 from backend.copilot.org_cost_context import capture_org_cost_context
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
@@ -86,11 +86,7 @@ from backend.data.db_accessors import (
     credit_db,
     require_exact_chat_session_scope,
 )
-from backend.data.entitlement import (
-    is_user_paywalled,
-    org_plan_has_ended,
-    org_whose_plan_decides,
-)
+from backend.data.entitlement import is_user_paywalled, org_plan_has_ended
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.user import is_user_refused
 from backend.integrations.codex.access import has_codex_access
@@ -527,16 +523,17 @@ async def _promote_head(user_id: str) -> bool | None:
     candidates = sorted(queued, key=lambda s: sub_work[s.session_id])
     gates = _UserGates(user_id)
     head = None
+    checked: ChatMessage | None = None
     try:
         for candidate in candidates:
-            decision, pending = await _start_decision(gates, candidate)
+            decision, checked = await _start_decision(gates, candidate)
             if decision == "start":
                 head = candidate
                 break
             if (
                 decision == "send_back"
-                and pending is not None
-                and await _send_back_advanced(candidate, pending)
+                and checked is not None
+                and await _send_back_advanced(candidate, checked)
             ):
                 return None
     except _QueueOnHold as hold:
@@ -594,6 +591,18 @@ async def _promote_head(user_id: str) -> bool | None:
             # stale ``running`` indicator after the rollback.
             await invalidate_session_cache(head.session_id)
             return False
+        if head.metadata.llm_auth_provider == "platform" and (
+            checked is None or pending.id != checked.id
+        ):
+            # Cancelled and sent anew between the check and the claim: this
+            # message may ask for a tier the checked one didn't.
+            await chat_db().update_chat_session_status(
+                session_id=head.session_id,
+                expect_status=CHAT_STATUS_RUNNING,
+                status=CHAT_STATUS_QUEUED,
+            )
+            await invalidate_session_cache(head.session_id)
+            return None
 
         metadata = pending.metadata or {}
         queued_envelope = _stored_envelope(metadata)
@@ -798,7 +807,7 @@ async def _send_back_advanced(head: ChatSessionInfo, pending: ChatMessage) -> bo
     """Close ``pending``, a queued Advanced turn its team's plan no longer
     allows, saying why in its chat. False when it still waits, as the reason
     couldn't be saved, or is no longer what the session is queued for: started,
-    cancelled, or replaced since it was read. The chat is never claimed for
+    cancelled, replaced, or moved to another connection since it was read. The chat is never claimed for
     this, so a failure or a cancel on the way leaves it queued, not running. No
     subtask holds a place to give back here: only a person's own message
     carries a model tier."""
@@ -810,6 +819,7 @@ async def _send_back_advanced(head: ChatSessionInfo, pending: ChatMessage) -> bo
             if not locked or not await chat_db().close_queued_chat_turn(
                 session_id=head.session_id,
                 message_id=pending.id,
+                route=head.metadata.llm_auth_provider,
                 closing_id=str(uuid.uuid5(_CLOSING_ROWS, pending.id)),
                 content=TEAM_LACKS_ADVANCED,
                 metadata={_REFUSED_KEY: True},
@@ -866,9 +876,10 @@ class _UserGates:
         org_id = head.organization_id
         if org_id not in self._advanced:
             try:
-                if await advanced_tier_entitled(self.user_id, org_id, "platform"):
+                verdict = await advanced_tier_verdict(self.user_id, org_id, "platform")
+                if verdict.granted:
                     self._advanced[org_id] = "start"
-                elif await org_whose_plan_decides(org_id) is not None:
+                elif verdict.by_org_plan:
                     self._advanced[org_id] = "send_back"
                 else:
                     self._advanced[org_id] = "wait"

@@ -31,7 +31,11 @@ from backend.copilot.transports import (
 )
 from backend.data.entitlement import org_whose_plan_decides
 from backend.integrations.codex.access import CODEX_MINIMUM_PLAN_ERROR, has_codex_access
-from backend.util.entitlements import Entitlement, has_entitlement
+from backend.util.entitlements import (
+    Entitlement,
+    EntitlementVerdict,
+    entitlement_verdict,
+)
 from backend.util.feature_flag import Flag, get_flag_variant
 from backend.util.settings import BehaveAs
 
@@ -236,6 +240,13 @@ class EntitlementUnavailable(Exception):
 async def advanced_tier_entitled(
     user_id: str, org_id: str | None, route: CopilotLlmAuthProvider
 ) -> bool:
+    """Whether :func:`advanced_tier_verdict` grants it."""
+    return (await advanced_tier_verdict(user_id, org_id, route)).granted
+
+
+async def advanced_tier_verdict(
+    user_id: str, org_id: str | None, route: CopilotLlmAuthProvider
+) -> EntitlementVerdict:
     """Whether this user holds the Advanced entitlement for a chat in *org_id*
     on *route*, both of which callers read from the chat itself. On AutoGPT's
     own connection a team organization's plan decides there. Anywhere else, and
@@ -249,7 +260,7 @@ async def advanced_tier_entitled(
     should merely leave a control enabled must not also authorize spend.
     """
     try:
-        return await has_entitlement(
+        return await entitlement_verdict(
             user_id,
             Entitlement.ADVANCED_MODEL_TIER,
             org_id if route == "platform" else None,
@@ -271,9 +282,15 @@ async def advanced_tier_lock(
     being generous here costs nothing.
     """
     try:
-        if await advanced_tier_entitled(user_id, org_id, route):
+        verdict = await advanced_tier_verdict(user_id, org_id, route)
+        if verdict.granted:
             return None
-        teams_plan_decides = await org_whose_plan_decides(org_id) is not None
+        if verdict.by_org_plan:
+            return TEAM_ADVANCED_TIER_LOCK_REASON
+        # In a team, say that it is this connection that goes by their own plan.
+        in_a_team = (
+            route != "platform" and await org_whose_plan_decides(org_id) is not None
+        )
     except Exception:
         logger.warning(
             "Could not resolve the Advanced tier entitlement; leaving it on "
@@ -281,11 +298,9 @@ async def advanced_tier_lock(
             exc_info=True,
         )
         return None
-    if not teams_plan_decides:
-        return ADVANCED_TIER_LOCK_REASON
-    if route == "platform":
-        return TEAM_ADVANCED_TIER_LOCK_REASON
-    return OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON
+    if in_a_team:
+        return OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON
+    return ADVANCED_TIER_LOCK_REASON
 
 
 def _offer(

@@ -28,6 +28,7 @@ from backend.copilot.trial_cost_context import TrialCostContext
 from backend.data.acting_for import ACTING_FOR_HEADER, ActingFor, acting_for_headers
 from backend.data.db_accessors import LiveResourceAccessRevoked
 from backend.util import posthog_client
+from backend.util.entitlements import EntitlementVerdict
 
 _COST_CONTEXT = TrialCostContext(user_id="u1", trial_id=None)
 
@@ -1738,7 +1739,7 @@ async def test_promotion_rechecks_the_advanced_tier_before_spending() -> None:
     db.update_chat_session_status = AsyncMock(return_value=True)
     db.get_latest_user_message_in_session = AsyncMock(return_value=pending)
     dispatch_turn_mock = AsyncMock()
-    entitled = AsyncMock(return_value=False)
+    entitled = AsyncMock(return_value=EntitlementVerdict(granted=False))
     claim = AsyncMock(return_value="admitted")
 
     with (
@@ -1754,7 +1755,7 @@ async def test_promotion_rechecks_the_advanced_tier_before_spending() -> None:
         ),
         patch("backend.copilot.turn_queue.check_rate_limit", new=AsyncMock()),
         patch.object(turn_queue, "claim_queued_session", new=claim),
-        patch.object(turn_queue, "advanced_tier_entitled", new=entitled),
+        patch.object(turn_queue, "advanced_tier_verdict", new=entitled),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
         patch("backend.copilot.executor.utils.dispatch_turn", new=dispatch_turn_mock),
     ):
@@ -1796,7 +1797,7 @@ async def test_promotion_refuses_when_the_entitlement_cannot_be_resolved() -> No
         patch.object(turn_queue, "claim_queued_session", new=claim),
         patch.object(
             turn_queue,
-            "advanced_tier_entitled",
+            "advanced_tier_verdict",
             new=AsyncMock(side_effect=EntitlementUnavailable("down")),
         ),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
@@ -1895,7 +1896,9 @@ async def test_an_advanced_turn_without_the_tier_does_not_hold_up_the_queue() ->
         ),
         patch.object(turn_queue, "check_rate_limit", new=AsyncMock()),
         patch.object(
-            turn_queue, "advanced_tier_entitled", new=AsyncMock(return_value=False)
+            turn_queue,
+            "advanced_tier_verdict",
+            new=AsyncMock(return_value=EntitlementVerdict(granted=False)),
         ),
         patch.object(turn_queue, "claim_queued_session", new=claim),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
@@ -1972,7 +1975,7 @@ async def test_promotion_does_not_recheck_the_tier_for_a_standard_turn() -> None
         patch.object(
             turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
         ),
-        patch.object(turn_queue, "advanced_tier_entitled", new=entitled),
+        patch.object(turn_queue, "advanced_tier_verdict", new=entitled),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
         patch("backend.copilot.executor.utils.dispatch_turn", new=AsyncMock()),
     ):
@@ -2008,7 +2011,7 @@ async def test_promotion_uses_current_codex_route_not_stale_platform_tier() -> N
         patch.object(
             turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
         ),
-        patch.object(turn_queue, "advanced_tier_entitled", new=entitled),
+        patch.object(turn_queue, "advanced_tier_verdict", new=entitled),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
         patch("backend.copilot.executor.utils.dispatch_turn", new=dispatch_turn_mock),
     ):
@@ -2039,7 +2042,7 @@ async def test_microsoft_promotion_skips_platform_billing_gates() -> None:
         _patch_queued_list([head]),
         patch.object(turn_queue, "chat_db", return_value=db),
         patch.object(turn_queue, "is_user_paywalled", new=platform_gate),
-        patch.object(turn_queue, "advanced_tier_entitled", new=platform_gate),
+        patch.object(turn_queue, "advanced_tier_verdict", new=platform_gate),
         patch.object(
             turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
         ),

@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from prisma.enums import SubscriptionTier
 
+from backend.data.org_plan import OrgPlanSnapshot
 from backend.util import entitlements
 from backend.util.entitlements import Entitlement, EntitlementRequiredError
 from backend.util.settings import BehaveAs
@@ -210,3 +211,32 @@ async def test_require_entitlement_asks_about_the_organization_it_is_given():
             )
 
     has.assert_awaited_once_with("user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1")
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_names_the_plan_it_was_read_from():
+    """The team gets a plan right after: the answer is still the person's own
+    plan's, and says so."""
+    team = OrgPlanSnapshot(org_id="org-1", exists=True, is_live=True)
+    reads = AsyncMock(side_effect=[None, team])
+    client = _database_client(SubscriptionTier.PRO)
+    with (
+        patch.object(entitlements.settings.config, "behave_as", BehaveAs.CLOUD),
+        patch.object(
+            entitlements, "get_database_manager_async_client", return_value=client
+        ),
+        patch.object(entitlements, "org_whose_plan_decides", new=reads),
+    ):
+        own = await entitlements.entitlement_verdict(
+            "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
+        )
+        assert reads.await_count == 1
+        with patch.object(
+            entitlements, "plan_covering_member", new=AsyncMock(return_value=None)
+        ):
+            teams = await entitlements.entitlement_verdict(
+                "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
+            )
+
+    assert (own.granted, own.by_org_plan) == (False, False)
+    assert (teams.granted, teams.by_org_plan) == (False, True)

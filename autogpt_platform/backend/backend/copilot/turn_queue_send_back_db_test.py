@@ -24,13 +24,17 @@ from backend.copilot.model import (
     ChatSession,
     create_chat_session,
     get_chat_session,
+    update_session_llm_route,
 )
 from backend.copilot.tree import TurnEnvelope
 from backend.copilot.turn_queue import TEAM_LACKS_ADVANCED
 from backend.data.db_accessors import chat_db
+from backend.util.entitlements import EntitlementVerdict
 from backend.util.test import SpinTestServer
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+TEAM_LACKS_IT = EntitlementVerdict(granted=False, by_org_plan=True)
 
 
 class Rig(SimpleNamespace):
@@ -51,8 +55,7 @@ async def rig(
     dispatched = AsyncMock()
     for name, stub in (
         ("turn_refusal", AsyncMock(return_value=turn_queue.TurnCheck(refusal=None))),
-        ("advanced_tier_entitled", AsyncMock(return_value=False)),
-        ("org_whose_plan_decides", AsyncMock(return_value=object())),
+        ("advanced_tier_verdict", AsyncMock(return_value=TEAM_LACKS_IT)),
     ):
         monkeypatch.setattr(turn_queue, name, stub)
     monkeypatch.setattr("backend.copilot.executor.utils.dispatch_turn", dispatched)
@@ -138,9 +141,7 @@ async def test_without_the_chats_lock_the_message_keeps_waiting(
 
 async def test_a_subtask_carries_no_tier_so_it_starts_whatever_the_plan(rig: Rig):
     """Work Otto started from an Advanced chat is queued without a model."""
-    await turn_queue.cancel_queued_turn(
-        user_id=rig.user_id, session_id=rig.session.session_id
-    )
+    await _cancel(rig)
     envelope = TurnEnvelope(tree_id=str(uuid.uuid4()), depth=1)
     with patch.object(
         executor_utils, "_admitted_turn_envelope", AsyncMock(return_value=envelope)
@@ -174,9 +175,7 @@ async def test_a_message_that_replaced_the_judged_one_gets_its_own_decision(
     Advanced back, and they send another Advanced message."""
 
     async def replaced() -> None:
-        await turn_queue.cancel_queued_turn(
-            user_id=rig.user_id, session_id=rig.session.session_id
-        )
+        await _cancel(rig)
         await _queue(rig, "the second message")
 
     results = _meanwhile(monkeypatch, replaced)
@@ -186,6 +185,57 @@ async def test_a_message_that_replaced_the_judged_one_gets_its_own_decision(
     assert results == [False]
     assert await _status(rig) == CHAT_STATUS_QUEUED
     assert await _thread(rig) == ["the first message", "the second message"]
+
+
+async def test_a_turn_moved_to_the_members_chatgpt_connection_is_not_sent_back(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+):
+    """The team's plan has no say there: the next pass decides afresh."""
+
+    async def moved() -> None:
+        assert await update_session_llm_route(
+            rig.session.session_id, rig.user_id, "codex", "cred-1"
+        )
+
+    results = _meanwhile(monkeypatch, moved)
+
+    assert not await turn_queue.dispatch_next_for_user(rig.user_id)
+    assert results == [False]
+    assert await _status(rig) == CHAT_STATUS_QUEUED
+    assert await _thread(rig) == ["the first message"]
+
+    assert await turn_queue.dispatch_next_for_user(rig.user_id)
+    assert results == [False]
+    assert rig.dispatched.await_args.kwargs["llm_auth_provider"] == "codex"
+    assert rig.dispatched.await_args.kwargs["model"] == "advanced"
+
+
+async def test_only_the_checked_message_is_started(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+):
+    """Between the check of a Balanced message and the claim of its chat, the
+    member cancels it and sends an Advanced one, which the team's plan doesn't
+    allow: that one gets its own check."""
+    await _cancel(rig)
+    await _queue(rig, "a balanced message", model="standard")
+    real = turn_queue.claim_queued_session
+    claims: list[str] = []
+
+    async def claim_late(session, *, sub_work: bool):
+        if not claims:
+            await _cancel(rig)
+            await _queue(rig, "an advanced message")
+        claims.append(await real(session, sub_work=sub_work))
+        return claims[-1]
+
+    monkeypatch.setattr(turn_queue, "claim_queued_session", claim_late)
+
+    await turn_queue.dispatch_next_for_user(rig.user_id)
+
+    assert claims == ["admitted"]
+    rig.dispatched.assert_not_awaited()
+    assert await _status(rig) == CHAT_STATUS_IDLE
+    assert (await _thread(rig))[-2:] == ["an advanced message", TEAM_LACKS_ADVANCED]
 
 
 async def test_a_slow_closer_leaves_a_turn_that_started_alone(
@@ -253,7 +303,13 @@ def _meanwhile(
     return results
 
 
-async def _queue(rig: Rig, text: str) -> None:
+async def _cancel(rig: Rig) -> None:
+    assert await turn_queue.cancel_queued_turn(
+        user_id=rig.user_id, session_id=rig.session.session_id
+    )
+
+
+async def _queue(rig: Rig, text: str, model: str = "advanced") -> None:
     await turn_queue.try_enqueue_turn(
         user_id=rig.user_id,
         inflight_cap=15,
@@ -261,7 +317,7 @@ async def _queue(rig: Rig, text: str) -> None:
         organization_id=rig.session.organization_id,
         team_id=rig.session.team_id,
         message=text,
-        model="advanced",
+        model=model,
     )
     assert await _status(rig) == CHAT_STATUS_QUEUED
 

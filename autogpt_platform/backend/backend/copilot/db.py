@@ -2374,6 +2374,7 @@ async def close_queued_chat_turn(
     *,
     session_id: str,
     message_id: str,
+    route: str,
     closing_id: str,
     content: str,
     metadata: dict[str, Any],
@@ -2381,19 +2382,22 @@ async def close_queued_chat_turn(
     """Close the queued turn of user message *message_id*: save *content* as the
     assistant row *closing_id* and flip the session queued → idle, both or
     neither. False, changing nothing, unless the session is queued for that very
-    message, so a closer that acts late never touches a turn that started or a
-    newer message. True again on a resend of a call that went through.
+    message on the connection *route*, so a closer that acts late never touches a
+    turn that started, a newer message, or one moved to another connection. True again on a resend of a call that went through.
     """
     if await PrismaChatMessage.prisma().find_first(
         where={"id": closing_id, "sessionId": session_id}
     ):
         return True
     async with db.transaction() as tx:
-        # Holds off every status change until this commits.
+        # Holds off every change of status or connection until this commits.
         if not await db.query_raw_with_schema(
             'SELECT "id" FROM {schema_prefix}"ChatSession" '
-            'WHERE "id" = $1 AND "chatStatus" = \'queued\' FOR UPDATE',
+            'WHERE "id" = $1 AND "chatStatus" = \'queued\' '
+            "AND COALESCE(\"metadata\"->>'llm_auth_provider', 'platform') = $2 "
+            "FOR UPDATE",
             session_id,
+            route,
             client=tx,
         ):
             return False

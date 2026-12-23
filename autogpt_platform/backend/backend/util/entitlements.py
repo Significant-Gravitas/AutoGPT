@@ -56,6 +56,14 @@ _TIER_RANK = {tier: rank for rank, tier in enumerate(_TIER_ORDER)}
 settings = Settings()
 
 
+class EntitlementVerdict(BaseModel):
+    """An answer, and whose plan gave it, from one reading of that plan."""
+
+    granted: bool
+    # A team organization's plan decided, not the person's own.
+    by_org_plan: bool = False
+
+
 class EntitlementRequiredError(Exception):
     def __init__(self, entitlement: Entitlement, minimum_tier: SubscriptionTier):
         self.entitlement = entitlement
@@ -83,6 +91,14 @@ async def _get_user_subscription_tier(user_id: str) -> SubscriptionTier:
 async def has_entitlement(
     user_id: str, entitlement: Entitlement, org_id: str | None = None
 ) -> bool:
+    """:func:`entitlement_verdict`, for a caller that needs no more than yes or
+    no."""
+    return (await entitlement_verdict(user_id, entitlement, org_id)).granted
+
+
+async def entitlement_verdict(
+    user_id: str, entitlement: Entitlement, org_id: str | None = None
+) -> EntitlementVerdict:
     """Check one centralized entitlement policy for work in *org_id*.
 
     The user's own tier decides, except for a policy with ``org_plan_decides``
@@ -91,14 +107,16 @@ async def has_entitlement(
     """
     policy = ENTITLEMENT_POLICIES[entitlement]
     if policy.allow_local and settings.config.behave_as == BehaveAs.LOCAL:
-        return True
+        return EntitlementVerdict(granted=True)
 
     if policy.org_plan_decides:
         team = await org_whose_plan_decides(org_id)
         if team is not None:
-            return await _team_plan_grants(user_id, team, entitlement, policy)
+            granted = await _team_plan_grants(user_id, team, entitlement, policy)
+            return EntitlementVerdict(granted=granted, by_org_plan=True)
 
-    return _meets_minimum(await _get_user_subscription_tier(user_id), policy)
+    tier = await _get_user_subscription_tier(user_id)
+    return EntitlementVerdict(granted=_meets_minimum(tier, policy))
 
 
 async def _team_plan_grants(
