@@ -157,6 +157,9 @@ function App() {
           Open {flowID}
         </button>
       ))}
+      <button onClick={() => void setQuery({ flowID: "one", flowVersion: 1 })}>
+        Open one version 1
+      </button>
       {isBuilderOpen && <BuilderPage key={organization} />}
     </>
   );
@@ -329,6 +332,25 @@ test("an edit made just before opening another workflow stays with its own", asy
   expect(draftOf("one")).toEqual(["edited", "second"]);
 });
 
+test("an edit made just before opening another version is kept on its own version", async () => {
+  versions.get("one")!.push(workflow("one", 2, "second save"));
+  openBuilder("one");
+  await waitFor(
+    () => expect(inputs()).toEqual(["second save", "second"]),
+    WAIT,
+  );
+  await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  edit("edited");
+
+  await press("Open one version 1");
+  await waitFor(() => expect(inputs()).toEqual(["first", "second"]), WAIT);
+
+  expect(draftOf("one")).toEqual(["edited", "second"]);
+  expect(drafts.get("one")).toMatchObject({ flowVersion: 2 });
+  await userEvent.click(await findRestore());
+  await waitFor(() => expect(inputs()).toEqual(["edited", "second"]));
+});
+
 test("a new workflow is offered in the organization it was made in alone", async () => {
   openBuilder();
   await build("made in org-1");
@@ -457,4 +479,95 @@ test("a restored draft still says which version it was made on after leaving aga
 
   await findRestore();
   expect(screen.getByText(EARLIER)).toBeDefined();
+});
+
+/** Opens workflow one with "edited" waiting as its draft, and the popup up. */
+async function openWithDraft() {
+  openBuilder("one");
+  await shown("one");
+  edit("edited");
+  await press("Leave");
+  await press("Come back");
+  await shown("one");
+  await findRestore();
+  // The popup listens for clicks outside it a moment after it opens.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+}
+
+async function expectPopupClosed() {
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Restore changes" }),
+    ).toBeNull(),
+  );
+}
+
+const CLOSE = [
+  ["a click outside it", () => userEvent.click(document.body)],
+  ["Escape", () => userEvent.keyboard("{Escape}")],
+] as const;
+
+test.each(CLOSE)(
+  "%s only closes the popup, and the draft is offered again next time",
+  async (_how, close) => {
+    await openWithDraft();
+
+    await close();
+    await expectPopupClosed();
+    expect(draftOf("one")).toEqual(["edited", "second"]);
+
+    // Looking around: a block picked and moved, which edits nothing.
+    act(() => {
+      const { nodes, setNodes } = useNodeStore.getState();
+      setNodes(
+        nodes.map((node) => ({
+          ...node,
+          selected: true,
+          position: { x: node.position.x + 50, y: 50 },
+        })),
+      );
+    });
+    await press("Leave");
+    expect(draftOf("one")).toEqual(["edited", "second"]);
+
+    await press("Come back");
+    await userEvent.click(await findRestore());
+    await waitFor(() => expect(inputs()).toEqual(["edited", "second"]));
+  },
+);
+
+test("an edit made after closing the popup replaces the draft", async () => {
+  await openWithDraft();
+  await userEvent.keyboard("{Escape}");
+  await expectPopupClosed();
+
+  edit("new edit");
+  await press("Leave");
+
+  expect(draftOf("one")).toEqual(["new edit", "second"]);
+});
+
+test("an edit undone after closing the popup leaves the draft as it was", async () => {
+  await openWithDraft();
+  await userEvent.keyboard("{Escape}");
+  await expectPopupClosed();
+
+  edit("new edit");
+  edit("first");
+  await press("Leave");
+
+  expect(draftOf("one")).toEqual(["edited", "second"]);
+});
+
+test("Discard changes deletes the draft", async () => {
+  await openWithDraft();
+
+  await press("Discard changes");
+  await expectPopupClosed();
+  expect(drafts.has("one")).toBe(false);
+
+  await press("Leave");
+  await press("Come back");
+  await shown("one");
+  await expectNothingToRestore();
 });

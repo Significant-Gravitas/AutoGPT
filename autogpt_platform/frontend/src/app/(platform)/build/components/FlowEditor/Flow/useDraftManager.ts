@@ -5,7 +5,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-import { parseAsString, useQueryState } from "nuqs";
+import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import {
   draftService,
   getTempFlowId,
@@ -37,7 +37,7 @@ interface DraftRecoveryState {
 /**
  * Consolidated hook for draft persistence and recovery
  * - Saves unsaved changes 15 seconds after the last one
- * - Saves them at once when the builder closes, opens another workflow or is hidden
+ * - Saves them at once when the builder closes, opens another workflow or version, or is hidden
  * - Checks for and manages unsaved drafts on load
  */
 export function useDraftManager(isInitialLoadComplete: boolean) {
@@ -46,7 +46,10 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
   // Drafts are saved under, and only offered to, the signed-in account.
   const userId = useAuth().user?.id ?? null;
 
-  const [flowID] = useQueryState("flowID", parseAsString);
+  const [{ flowID, flowVersion }] = useQueryStates({
+    flowID: parseAsString,
+    flowVersion: parseAsInteger,
+  });
   const currentRecovery =
     recovery?.flowId === flowID && recovery.draft.ownerId === userId
       ? recovery
@@ -150,7 +153,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     };
   }, [saveDraft]);
 
-  // Leaving the builder, or opening another workflow in it. A layout effect's
+  // Leaving the builder, or opening another workflow or version in it. A layout effect's
   // cleanup runs before every ordinary one, and so before useFlow empties the
   // canvas.
   useLayoutEffect(() => {
@@ -158,7 +161,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
       void saveDraft();
       writtenIdRef.current = null;
     };
-  }, [saveDraft]);
+  }, [saveDraft, flowVersion]);
 
   useEffect(() => {
     draftService.cleanupExpired().catch((error) => {
@@ -265,6 +268,10 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     setRecovery(null);
   }, [draft]);
 
+  // The draft stays stored, and is offered again the next time the workflow
+  // opens, unless a new edit has replaced it by then.
+  const closeRecovery = useCallback(() => setRecovery(null), []);
+
   return {
     // Recovery popup props
     isRecoveryOpen: currentRecovery !== null,
@@ -275,5 +282,6 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     isFromEarlierVersion: currentRecovery?.isFromEarlierVersion ?? false,
     loadDraft,
     discardDraft,
+    closeRecovery,
   };
 }
