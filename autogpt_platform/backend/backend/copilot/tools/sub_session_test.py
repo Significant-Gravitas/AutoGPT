@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from backend.copilot import active_turns, turn_queue
+from backend.copilot.constants import STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER
 from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
@@ -997,6 +998,37 @@ class TestGetSubSessionResult:
         assert ("was stopped" in r.message) is (status == "cancelled")
         assert "COPILOT" not in r.model_dump_json()
         assert mock_waiter.result_mock.await_count == int(waits)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("notice", [STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER])
+    async def test_a_sub_whose_stream_broke_off_is_not_completed(
+        self, notice, monkeypatch, mock_waiter
+    ):
+        sub = _session("alice", "inner-broken")
+        sub.messages = [
+            ChatMessage(role="user", content="look into Nova"),
+            ChatMessage(role="assistant", content="Looking"),
+            ChatMessage(role="assistant", content=notice),
+        ]
+        tool = "backend.copilot.tools.get_sub_session_result"
+        monkeypatch.setattr(f"{tool}.get_chat_session", AsyncMock(return_value=sub))
+        monkeypatch.setattr(
+            f"{tool}.stopped_while_waiting", AsyncMock(return_value=None)
+        )
+        monkeypatch.setattr(
+            f"{tool}.stream_registry.get_session", AsyncMock(return_value=None)
+        )
+
+        r = await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            sub_session_id="inner-broken",
+            wait_if_running=30,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert (r.status, r.response) == ("error", None)
+        assert notice not in r.message
 
     @pytest.mark.asyncio
     async def test_a_background_sub_that_ran_out_of_time_is_not_called_stopped(
