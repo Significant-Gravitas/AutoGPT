@@ -1,5 +1,6 @@
 "use client";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { CopilotTenantScopeProvider } from "../../CopilotTenantScopeContext";
 import { ChatComposerFrame } from "./components/ChatComposerFrame";
 import {
@@ -76,6 +77,8 @@ export interface ChatContainerProps {
   /** The account's AutoPilot budget: drives Send at reset and the
    *  running-low hint. */
   usage?: UsageSnapshot | null;
+  /** The chat hasn't said whose usage counts, so none is shown yet. */
+  isUsageOrganizationPending?: boolean;
   /** The connection the chat runs on, or for a new chat the one it will
    *  start on. Only a platform chat waits for the AutoPilot budget. */
   chatAuthProvider?: string | null;
@@ -208,6 +211,7 @@ export const ChatContainer = ({
   onDismissUsage,
   usageRefresh,
   usage = null,
+  isUsageOrganizationPending = false,
   chatAuthProvider = null,
   isResolvingExpertIdentity,
   isAdoptingExpertSession,
@@ -242,6 +246,7 @@ export const ChatContainer = ({
   // state from the backend).
   const isSessionUnavailable =
     !!isReconnecting || isLoadingSession || !!isSessionError;
+  const usageOrganizationId = useChatUsageOrganization();
   const isUsageExhausted = useIsUsageLimitReached(chatAuthProvider);
   // An organization whose plan has ended is read-only: the chat stays open to
   // read, and the composer says why it takes nothing new. The chat's own
@@ -256,7 +261,8 @@ export const ChatContainer = ({
   const isLimitReached =
     (isUsageExhausted || isUsageRefused) &&
     readOnlyReason === null &&
-    !isPlanStatusLoading;
+    !isPlanStatusLoading &&
+    !isUsageOrganizationPending;
   const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   const isInputDisabled =
     isSessionUnavailable ||
@@ -287,7 +293,7 @@ export const ChatContainer = ({
   const composer = useComposerBudget({
     sessionId,
     authProvider: chatAuthProvider,
-    budget: usage?.budget,
+    budget: isUsageOrganizationPending ? null : usage?.budget,
     isLimitReached,
     isOtherwiseLocked: isTurnLocked,
     onSend,
@@ -466,6 +472,7 @@ export const ChatContainer = ({
         title: "Could not start a new chat session",
         error,
         recovery: "voice mode did not start",
+        organizationId: usageOrganizationId,
       });
     }
   }
@@ -520,6 +527,7 @@ export const ChatContainer = ({
           title: "Couldn't retry message",
           error,
           recovery: "your previous message is still in the chat",
+          organizationId: usageOrganizationId,
         });
       })
       .finally(() => {
