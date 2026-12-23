@@ -36,11 +36,17 @@ vi.mock("@/services/environment", async (importActual) => {
   };
 });
 
+// The sign-in token a request waits for before it leaves.
+const token = vi.hoisted(() => ({ ready: Promise.resolve() }));
+
 vi.mock("../helpers", async (importActual) => {
   const actual = await importActual<typeof import("../helpers")>();
   return {
     ...actual,
-    getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
+    getCopilotAuthHeaders: async () => {
+      await token.ready;
+      return { "x-test-auth": "yes" };
+    },
   };
 });
 
@@ -99,6 +105,7 @@ beforeEach(() => {
 afterEach(() => {
   // A failed assertion would otherwise leave a held request pending.
   for (const release of heldGates.splice(0)) release();
+  token.ready = Promise.resolve();
   useCopilotUIStore.setState({ copilotLlmModel: "standard" });
   vi.useRealTimers();
   resetChatRuntimes();
@@ -223,6 +230,32 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
     await typeAndSend("Just Monday");
     await screen.findByText("Just Monday");
     await sendFollowUp("And Tuesday");
+    expect(buffer.messages).toEqual([]);
+
+    cancel.release();
+    await waitFor(() => expect(buffer.messages).toEqual(["And Tuesday"]), {
+      timeout: 5000,
+    });
+    expect(sent).toEqual(["Just Monday, after 1 Stop"]);
+  }, 20_000);
+
+  it("a second message waits behind one still getting its token", async () => {
+    holdTheClock();
+    const { buffer } = await ottoAnswers();
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    const sent = answerEachMessage(buffer);
+
+    await clickStop();
+    const firstToken = hold();
+    token.ready = firstToken.until;
+    await typeAndSend("Just Monday");
+    await screen.findByText("Just Monday");
+    token.ready = Promise.resolve();
+    await sendFollowUp("And Tuesday");
+    firstToken.release();
+    // Time enough for a request that doesn't wait to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 200));
     expect(buffer.messages).toEqual([]);
 
     cancel.release();

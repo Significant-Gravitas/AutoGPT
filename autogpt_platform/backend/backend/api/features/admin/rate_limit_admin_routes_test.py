@@ -10,7 +10,12 @@ from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from pytest_snapshot.plugin import Snapshot
 
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.copilot.rate_limit import CoPilotUsageStatus, SubscriptionTier, UsageWindow
+from backend.copilot.rate_limit import (
+    CoPilotUsageStatus,
+    PlanChangedDuringRead,
+    SubscriptionTier,
+    UsageWindow,
+)
 
 from .rate_limit_admin_routes import router as rate_limit_admin_router
 
@@ -262,6 +267,30 @@ def test_reset_and_read_a_members_usage_in_a_team_org(
     assert response.status_code == 200
     assert [call.args[3] for call in limits.await_args_list] == ["team-org"] * 2
     assert [call.kwargs["org_id"] for call in usage.await_args_list] == ["team-org"] * 2
+
+
+def test_a_plan_that_changes_as_usage_is_reset_is_read_again(
+    mocker: pytest_mock.MockerFixture, target_user_id: str
+) -> None:
+    _patch_rate_limit_deps(mocker, target_user_id)
+    mock_reset = mocker.patch(
+        f"{_MOCK_MODULE}.reset_user_usage", new_callable=AsyncMock
+    )
+    mocker.patch(
+        f"{_MOCK_MODULE}.get_usage_status",
+        new_callable=AsyncMock,
+        side_effect=[
+            PlanChangedDuringRead(),
+            PlanChangedDuringRead(),
+            _mock_usage_status(0, 2_000_000),
+        ],
+    )
+
+    response = client.post("/admin/rate_limit/reset", json={"user_id": target_user_id})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["weekly_cost_used_microdollars"] == 2_000_000
+    mock_reset.assert_awaited_once()
 
 
 def test_reset_user_usage_redis_failure(
