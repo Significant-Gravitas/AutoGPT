@@ -154,6 +154,7 @@ from backend.copilot.provider_tiers import (
 )
 from backend.copilot.rate_limit import (
     CoPilotUsagePublic,
+    CoPilotUsageStatus,
     PlanChangedDuringRead,
     RateLimitExceeded,
     RateLimitUnavailable,
@@ -2389,31 +2390,45 @@ async def get_copilot_usage(
     margins. Global defaults sourced from PostHog (falling back to
     config). Includes the user's rate-limit tier.
     """
-    # A plan can change between reading its limits and its usage: both are
-    # read again then. Every other failure stays an error.
-    for _ in range(_USAGE_READ_ATTEMPTS):
-        daily_limit, weekly_limit, tier = await get_global_rate_limits(
-            user_id,
-            config.daily_cost_limit_microdollars,
-            config.weekly_cost_limit_microdollars,
-            ctx.org_id,
-        )
+    try:
+        status = await _read_usage(user_id, ctx.org_id)
+    except PlanChangedDuringRead:
+        raise HTTPException(
+            status_code=503,
+            detail="Your plan is changing. Try again in a moment.",
+            headers={"Retry-After": "3"},
+        ) from None
+    return CoPilotUsagePublic.from_status(status)
+
+
+async def _read_usage(user_id: str, org_id: str | None = None) -> CoPilotUsageStatus:
+    """The usage of *user_id* under the plan they have in *org_id*.
+
+    A plan can change between reading its limits and its usage: both are read
+    again then. Raises ``PlanChangedDuringRead`` if it keeps changing.
+    """
+    for _ in range(_USAGE_READ_ATTEMPTS - 1):
         try:
-            status = await get_usage_status(
-                user_id=user_id,
-                daily_cost_limit=daily_limit,
-                weekly_cost_limit=weekly_limit,
-                rate_limit_reset_cost=config.rate_limit_reset_cost,
-                tier=tier,
-                org_id=ctx.org_id,
-            )
+            return await _read_usage_once(user_id, org_id)
         except PlanChangedDuringRead:
             continue
-        return CoPilotUsagePublic.from_status(status)
-    raise HTTPException(
-        status_code=503,
-        detail="Your plan is changing. Try again in a moment.",
-        headers={"Retry-After": "3"},
+    return await _read_usage_once(user_id, org_id)
+
+
+async def _read_usage_once(user_id: str, org_id: str | None) -> CoPilotUsageStatus:
+    daily_limit, weekly_limit, tier = await get_global_rate_limits(
+        user_id,
+        config.daily_cost_limit_microdollars,
+        config.weekly_cost_limit_microdollars,
+        org_id,
+    )
+    return await get_usage_status(
+        user_id=user_id,
+        daily_cost_limit=daily_limit,
+        weekly_cost_limit=weekly_limit,
+        rate_limit_reset_cost=config.rate_limit_reset_cost,
+        tier=tier,
+        org_id=org_id,
     )
 
 
@@ -2599,20 +2614,34 @@ async def reset_copilot_usage(
     finally:
         await release_reset_lock(user_id)
 
-    # Return updated usage status (public schema — percentages only).
-    updated_usage = await get_usage_status(
-        user_id=user_id,
-        daily_cost_limit=daily_limit,
-        weekly_cost_limit=weekly_limit,
-        rate_limit_reset_cost=config.rate_limit_reset_cost,
-        tier=tier,
-    )
+    # Return updated usage status (public schema — percentages only). The
+    # person has paid and the counter is reset, so nothing past here may
+    # answer with an error: what the reset left stands in for a failed read.
+    try:
+        updated_usage = await _read_usage(user_id)
+    except Exception:
+        logger.exception(f"Could not read usage after a paid reset for {user_id[:8]}")
+        updated_usage = _usage_after_reset(usage_status, daily_limit)
 
     return RateLimitResetResponse(
         success=True,
         credits_charged=cost,
         remaining_balance=remaining,
         usage=CoPilotUsagePublic.from_status(updated_usage),
+    )
+
+
+def _usage_after_reset(
+    before: CoPilotUsageStatus, daily_limit: int
+) -> CoPilotUsageStatus:
+    """What ``reset_daily_usage`` leaves of the usage read just before it."""
+    weekly_used = max(0, before.weekly.used - daily_limit)
+    return before.model_copy(
+        update={
+            "daily": before.daily.model_copy(update={"used": 0}),
+            "weekly": before.weekly.model_copy(update={"used": weekly_used}),
+            "reset_cost": config.rate_limit_reset_cost,
+        }
     )
 
 

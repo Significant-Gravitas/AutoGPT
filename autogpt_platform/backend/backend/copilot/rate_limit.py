@@ -615,6 +615,8 @@ async def get_usage_status(
     # their personal plan, its activation and their trial don't come in.
     state = None if team_org_id else await get_ready_usage_state(user_id)
     generation = state.generation if state is not None else None
+    if state is not None and await _effective_usage_tier(user_id, state.tier) != tier:
+        raise PlanChangedDuringRead()
     if daily_cost_limit == 0 and weekly_cost_limit == 0:
         # No plan, or the trial is over: nothing can be spent, so the
         # counters don't matter. An ended trial still has its stale TRIAL
@@ -624,8 +626,6 @@ async def get_usage_status(
             tier,
             trial_ended=state is not None and state.tier == SubscriptionTier.TRIAL,
         )
-    if state is not None and await _effective_usage_tier(user_id, state.tier) != tier:
-        raise PlanChangedDuringRead()
     d_key, w_key = usage_keys(user_id, generation, now, team_org_id)
     daily_used = 0
     weekly_used = 0
