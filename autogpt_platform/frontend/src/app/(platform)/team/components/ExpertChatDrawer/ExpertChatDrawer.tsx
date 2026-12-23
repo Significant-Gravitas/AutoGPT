@@ -143,6 +143,7 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
               sessionID={sessionId}
               queuedMessages={queuedMessages}
               pendingSend={pendingSend}
+              turnStats={chat.turnStats}
               isTurnSettling={chat.isTurnSettling}
               variant="compact"
               showThreadHeader={false}

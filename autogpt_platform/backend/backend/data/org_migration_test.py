@@ -18,6 +18,7 @@ from backend.data.org_migration import (
     _resolve_unique_slug,
     _sanitize_slug,
     assign_resources_to_teams,
+    assign_store_listing_versions,
     create_orgs_for_existing_users,
     migrate_credit_transactions,
     migrate_org_balances,
@@ -1084,14 +1085,16 @@ class TestAssignResources:
 
         result = await assign_resources_to_teams()
 
-        # 9 tables with workspace + 3 tables org-only = 12 entries
+        # 10 tables with workspace + 2 tables org-only = 12 entries. Listing
+        # versions are a later step of their own (after listings).
         assert len(result) == 12
         assert result["AgentGraph"] == 10
         assert result["ChatSession"] == 10
+        assert result["Expert"] == 10
         assert result["UserNotificationBatch"] == 10
         assert result["BuilderSearchHistory"] == 10
         assert result["PendingHumanReview"] == 10
-        assert result["StoreListingVersion"] == 10
+        assert "StoreListingVersion" not in result
 
     @pytest.mark.asyncio
     async def test_zero_updates_still_returns(self, mock_prisma, mocker):
@@ -1135,6 +1138,32 @@ class TestAssignResources:
         assert 'UPDATE "ChatSession"' not in single_sql
 
     @pytest.mark.asyncio
+    async def test_api_keys_act_in_the_default_team_they_are_moved_to(
+        self, mock_prisma, mocker
+    ):
+        """A key acts in its restriction, so it gets the team it is filed in."""
+        single = mocker.patch(
+            "backend.data.org_migration._assign_team_tenancy",
+            new_callable=AsyncMock,
+            return_value=0,
+        )
+        mocker.patch(
+            "backend.data.org_migration._assign_team_tenancy_batched",
+            new_callable=AsyncMock,
+            return_value=0,
+        )
+
+        await assign_resources_to_teams()
+
+        [api_key_sql] = [
+            call.args[0]
+            for call in single.await_args_list
+            if 'UPDATE "APIKey"' in call.args[0]
+        ]
+        assert '"teamId" = w."id"' in api_key_sql
+        assert '"teamIdRestriction" = w."id"' in api_key_sql
+
+    @pytest.mark.asyncio
     async def test_renews_after_each_assignment_statement(self, mock_prisma):
         mock_prisma.execute_raw = AsyncMock(return_value=0)
         renew_lock = AsyncMock()
@@ -1144,6 +1173,47 @@ class TestAssignResources:
         assert len(result) == 12
         assert mock_prisma.execute_raw.await_count == 12
         assert renew_lock.await_count == 12
+
+    @pytest.mark.asyncio
+    async def test_expert_backfill_uses_owner_and_skips_templates(
+        self, mock_prisma, mocker
+    ):
+        single = mocker.patch(
+            "backend.data.org_migration._assign_team_tenancy",
+            new_callable=AsyncMock,
+            return_value=0,
+        )
+        mocker.patch(
+            "backend.data.org_migration._assign_team_tenancy_batched",
+            new_callable=AsyncMock,
+            return_value=0,
+        )
+
+        await assign_resources_to_teams()
+
+        expert_sql = next(
+            call.args[0]
+            for call in single.await_args_list
+            if 'UPDATE "Expert"' in call.args[0]
+        )
+        assert 't."ownerUserId" = om."userId"' in expert_sql
+        assert 't."isTemplate" = false' in expert_sql
+
+    @pytest.mark.asyncio
+    async def test_listing_version_backfill_uses_graph_scope(self, mock_prisma):
+        mock_prisma.execute_raw = AsyncMock(return_value=0)
+
+        await assign_store_listing_versions()
+
+        version_sql = next(
+            call.args[0]
+            for call in mock_prisma.execute_raw.await_args_list
+            if 'UPDATE "StoreListingVersion"' in call.args[0]
+        )
+        assert '"organizationId" = o."id"' in version_sql
+        assert '"teamId" = graph."teamId"' in version_sql
+        assert 'o."id" = graph."organizationId"' in version_sql
+        assert 'listing."owningOrgId" = graph."organizationId"' in version_sql
 
 
 class TestBatchedTenancy:
@@ -1229,6 +1299,35 @@ class TestMigrateStoreListings:
         result = await migrate_store_listings()
         assert result == 3
 
+    @pytest.mark.asyncio
+    async def test_names_why_listings_are_left_without_an_org(
+        self, mock_prisma, caplog
+    ):
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[{"total": 3, "noPersonalOrg": 1, "sample": ["l1", "l2"]}]
+        )
+
+        with caplog.at_level(logging.WARNING, logger="backend.data.org_migration"):
+            await migrate_store_listings()
+
+        assert (
+            "3 store listings still have no org: 1 whose owner has no personal org, "
+            "2 whose workflow is not in the owner's personal org. First ids: l1, l2"
+        ) in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_says_nothing_when_every_listing_has_an_org(
+        self, mock_prisma, caplog
+    ):
+        mock_prisma.query_raw = AsyncMock(
+            return_value=[{"total": 0, "noPersonalOrg": 0, "sample": None}]
+        )
+
+        with caplog.at_level(logging.WARNING, logger="backend.data.org_migration"):
+            await migrate_store_listings()
+
+        assert "still have no org" not in caplog.text
+
 
 # ---------------------------------------------------------------------------
 # run_migration (orchestrator)
@@ -1277,6 +1376,10 @@ class TestRunMigration:
             new_callable=lambda: lambda: _track(calls, "store_listings", 0),
         )
         mocker.patch(
+            "backend.data.org_migration.assign_store_listing_versions",
+            new_callable=lambda: lambda **_kw: _track(calls, "listing_versions", 0),
+        )
+        mocker.patch(
             "backend.data.org_migration.create_store_listing_aliases",
             new_callable=lambda: lambda: _track(calls, "aliases", 0),
         )
@@ -1290,13 +1393,16 @@ class TestRunMigration:
         redis.set.assert_awaited_once_with(
             "org-migration-bootstrap-lock", "lock-token", nx=True, ex=300
         )
-        assert redis.execute_command.await_count == 9
+        assert redis.execute_command.await_count == 10
+        # A listing needs its workflow in its org first, and a listing version
+        # needs its listing there.
         assert calls == [
             "create_orgs",
             "balances",
             "credits",
             "assign_resources",
             "store_listings",
+            "listing_versions",
             "aliases",
             "credentials",
         ]
@@ -1441,6 +1547,7 @@ class TestSoftDeletedOrgsExcludedFromMigrationSQL:
     @pytest.mark.asyncio
     async def test_tenancy_assignment_sql_excludes_soft_deleted_orgs(self, mock_prisma):
         await assign_resources_to_teams()
+        await assign_store_listing_versions()
 
         for call in mock_prisma.execute_raw.call_args_list:
             sql = call[0][0]

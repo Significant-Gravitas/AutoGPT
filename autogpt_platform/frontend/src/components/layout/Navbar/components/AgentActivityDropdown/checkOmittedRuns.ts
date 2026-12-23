@@ -1,3 +1,4 @@
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { getV1GetExecutionDetails } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import type { GraphExecution } from "@/app/api/__generated__/models/graphExecution";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
@@ -55,7 +56,11 @@ export function createOmittedRunChecker() {
           let gone = false;
           try {
             const details = okData(
-              await getV1GetExecutionDetails(run.graph_id, run.id),
+              await getV1GetExecutionDetails(
+                run.graph_id,
+                run.id,
+                getTenantRequestInit(run.organization_id, run.team_id),
+              ),
             );
             read = details && metaOf(details);
           } catch (error) {

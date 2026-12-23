@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "autogpt-platform-backend"
-version = "0.6.22"
+version = "0.12.11"
 description = "A platform for building AI-powered agentic workflows"
 authors = ["AutoGPT <info@agpt.co>"]
 readme = "README.md"
@@ -20,7 +20,7 @@ autogpt-libs = { path = "../autogpt_libs", develop = true }
 bcrypt = "^5.0.0"
 bleach = { extras = ["css"], version = "^6.2.0" }
 cachetools = "^5.5.0"
-claude-agent-sdk = "^0.2.159"  # Bundled CLI 2.1.284+ is required for claude-sonnet-5-5 (2.1.280+ for claude-opus-5-5); the lock pins 0.2.161. 2.1.98+ fixes the --resume + excludeDynamicSections crash that used to force a per-turn 33K cache write. CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 strips the context-management beta, which OpenRouter rejects. See sdk_compat_test.py.
+claude-agent-sdk = "^0.2.201"  # Bundled CLI 2.1.354. 2.1.288+ and 2.1.300+ fix --resume losing context that a compaction restored or kept; 2.1.323+ tells compaction hooks which subagent compacted; 2.1.354+ is required for claude-opus-5-6 and claude-sonnet-5-6: older CLIs run them but misprice them and cap output at 32K. 2.1.98+ fixes the --resume + excludeDynamicSections crash that used to force a per-turn 33K cache write. CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 strips the context-management beta, which OpenRouter rejects. See sdk_compat_test.py.
 click = "^8.2.0"
 cryptography = ">=46,<51"
 discord-py = "^2.5.2"
@@ -44,8 +44,9 @@ httpx = { extras = ["socks"], version = "^0.28.1" }
 jinja2 = "^3.1.6"
 jsonref = "^1.1.0"
 jsonschema = "^4.25.0"
-langfuse = "^3.14.1"
 markdown-it-py = "^4.0.0"
+# Imported directly by the MCP server, api/external/v2/mcp_server.py.
+mcp = "^2.3.0"
 mem0ai = "1.0.8"
 # Pinned to an upstream master commit until a moviepy release allows pillow 13
 # (every release up to 2.2.1 caps pillow below 12). Switch back to the release
@@ -106,7 +107,7 @@ exa-py = ">=1.14.20,<3.0.0"
 croniter = "^6.0.0"
 stagehand = "^3.4.0"
 gravitas-md2gdocs = "^0.1.0"
-posthog = "^7.6.0"
+posthog = "^7.80.3"
 fpdf2 = "^2.8.6"
 openpyxl = "^3.1.5"
 pymssql = "^2.3.2"
@@ -117,6 +118,11 @@ pillow = ">=13.0.0,<14"
 pypdfium2 = "^5.8.0"
 tavily-python = ">=0.7.26,<0.9.0"
 publicsuffixlist = "1.1.0.20261010"
+google-genai = "2.31.0"
+numpy = "^2.4.2"
+livekit = "1.1.21"
+livekit-api = "1.2.2"
+livekit-protocol = "1.1.27"
 
 [tool.poetry.group.dev.dependencies]
 aiohappyeyeballs = "^2.6.1"
@@ -131,6 +137,7 @@ pytest-cov = "^7.1.0"
 pytest-mock = "^3.15.1"
 pytest-watcher = "^0.6.3"
 ruff = ">=0.15,<0.18"
+vulture = "^2.16"
 # NOTE: please insert new dependencies in their alphabetical location
 
 [build-system]
@@ -152,19 +159,23 @@ build-desktop-template = "scripts.build_desktop_template:main"
 copilot-executor = "backend.copilot.executor.__main__:main"
 batch-executor = "backend.batch_executor:main"
 copilot-bot = "backend.copilot.bot.__main__:main"
+voice-relay = "backend.voice_relay.serve:main"
 cli = "backend.cli:main"
 format = "scripts.linter:format"
 lint = "scripts.linter:lint"
+dead-code = "scripts.dead_code:main"
 test = "scripts.run_tests:test"
 load-store-agents = "test.load_store_agents:run"
 export-api-schema = "backend.cli.generate_openapi_json:main"
 gen-prisma-stub = "scripts.gen_prisma_types_stub:main"
+optimize-prisma-runtime = "scripts.optimize_prisma_runtime:main"
 brain-dump-eval = "backend.api.features.onboarding_dump.brain_dump_eval:main"
 expert-style-eval = "backend.copilot.eval.style.runner:main"
 memory-schedule-backfill = "backend.copilot.dream.registry_backfill:main"
 oauth-tool = "backend.cli.oauth_tool:cli"
 publish-skills-catalog = "backend.cli.publish_skills_catalog:main"
 seed-preview-marketplace = "backend.cli.seed_preview_marketplace:main"
+register-local-executor-app = "backend.cli.register_local_executor_app:main"
 
 [tool.isort]
 profile = "black"
@@ -185,6 +196,74 @@ omit = [
     # Source checks: CI runs them in their own job without coverage, so the
     # test shards would report every line of them as missed.
     "backend/util/architecture*_test.py",
+]
+
+[tool.vulture]
+# `poetry run dead-code` reads this; it reports only functions, methods,
+# classes and properties, and fails on those missing from dead-code-baseline.txt.
+paths = [".", "../autogpt_libs"]
+exclude = ["*/.venv/*", "*/test/fixtures/*"]
+min_confidence = 60
+# Registered by decorator and called by the framework, never by name.
+ignore_decorators = [
+    "@pytest.fixture",
+    "@pytest_asyncio.fixture",
+    "@pytest.hookimpl",
+    "@*.get",
+    "@*.post",
+    "@*.put",
+    "@*.patch",
+    "@*.delete",
+    "@*.head",
+    "@*.options",
+    "@*.websocket",
+    "@*.api_route",
+    "@*.exception_handler",
+    "@*.middleware",
+    "@*.on_event",
+    "@expose",
+    "@field_validator",
+    "@model_validator",
+    "@field_serializer",
+    "@model_serializer",
+    "@computed_field",
+    "@pydantic.*",
+    "@click.*",
+    "@*.command",
+    "@*.group",
+    "@*.event",
+    "@*.tool",
+]
+# Called by name from outside our code: the block registry loads every *Block,
+# and the rest are hooks of Enum, pydantic, html.parser, http.server, io,
+# Sentry transports, pytest, PyYAML, smtplib, jinja2, PEP 562 and the MCP SDK.
+ignore_names = [
+    "*Block",
+    "_missing_",
+    "model_post_init",
+    "settings_customise_sources",
+    "handle_starttag",
+    "handle_endtag",
+    "handle_startendtag",
+    "handle_data",
+    "handle_entityref",
+    "handle_charref",
+    "handle_comment",
+    "do_[A-Z]*",
+    "readinto",
+    "capture_envelope",
+    "pytest_*",
+    "ignore_aliases",
+    "fetch_alias",
+    "fetch_anchor",
+    "_get_socket",
+    "wrap_str_format",
+    "__getattr__",
+    "__dir__",
+    "get_tokens",
+    "set_tokens",
+    "get_client_info",
+    "set_client_info",
 ]
 
 [tool.pytest-watcher]
@@ -214,6 +293,8 @@ markers = [
     "integration: end-to-end tests that require a live database (skipped in CI)",
     "slow: tests that take more than a few seconds (e.g. spin up an isolated docker stack)",
     "real_login_chain: checks a sandbox's login files for real instead of reading them as unchanged",
+    "real_org_access: reads admins' organization grants from the database instead of seeing none",
+    "real_seat_checks: counts organization invitations against seats and rate limits instead of skipping both",
 ]
 filterwarnings = [
     "ignore:'audioop' is deprecated:DeprecationWarning:discord.player",

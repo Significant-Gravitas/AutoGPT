@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { OutputMedia } from "../components/OutputMedia";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -16,6 +17,7 @@ import {
 } from "../types";
 import "highlight.js/styles/github-dark.css";
 import "katex/dist/katex.min.css";
+import { looksLikeMarkdown } from "@/lib/markdown-detection";
 import { escapeLiteralDollars } from "@/lib/markdown-math";
 import { YouTubeEmbed } from "@/components/molecules/YouTubeEmbed/YouTubeEmbed";
 import {
@@ -23,26 +25,6 @@ import {
   getYouTubeWatchUrl,
   isYouTubeUrl,
 } from "@/components/molecules/YouTubeEmbed/helpers";
-
-const markdownPatterns = [
-  /```[\s\S]*?```/u, // Fenced code blocks (check first)
-  /^#{1,6}\s+\S+/gmu, // ATX headers (require content)
-  /\*\*[^*\n]+?\*\*/u, // **bold**
-  /__(?!_)[^_\n]+?__(?!_)/u, // __bold__ (avoid ___/snake_case_)
-  /(?<!\*)\*(?!\*)(?:[^*\n]|(?<=\\)\*)+?(?<!\\)\*(?!\*)/u, // *italic* (try to avoid **)
-  /(?<!_)_(?!_)(?:[^_\n]|(?<=\\)_)+?(?<!\\)_(?!_)/u, // _italic_ with guards
-  /\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Links with optional title (simple)
-  /!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/u, // Images with optional title (simple)
-  /`[^`\n]+`/u, // Inline code
-  // [^\S\n\r\u2028\u2029] is whitespace other than a line break: an indent stays on its line.
-  /^(?:[^\S\n\r\u2028\u2029]*[-*+]\s+\S.*)(?:\n\s*[-*+]\s+\S.*)+$/gmu, // UL list (≥2 items)
-  /^(?:[^\S\n\r\u2028\u2029]*\d+\.\s+\S.*)(?:\n\s*\d+\.\s+\S.*)+$/gmu, // OL list (≥2 items)
-  /^>\s+\S.*/gm, // Blockquotes
-  /^\|[^|\n]+(\|[^|\n]+)+\|\s*$/gm, // Table row (at least two cells)
-  /^[^\S\n\r\u2028\u2029]*\|(?:\s*:?[-=]{3,}\s*\|)+\s*$/gm, // Table separator row
-  /\$\$[\s\S]+?\$\$/u, // Display math
-  /(?<!\\)(?<!\w)\$[^$\n]+?\$(?!\w)/u, // Inline math: avoid prices/ids
-];
 
 const videoExtensions = [".mp4", ".webm", ".ogg", ".mov", ".avi"];
 
@@ -113,6 +95,26 @@ function MarkdownVideoImage({ src, alt }: MarkdownVideoImageProps) {
   return renderPlainLink(getYouTubeWatchUrl(src) ?? src, alt || src);
 }
 
+function MarkdownImage({
+  src = "",
+  alt,
+  ...props
+}: React.JSX.IntrinsicElements["img"]) {
+  const insideLink = React.useContext(InsideLinkContext);
+  return (
+    <OutputMedia src={String(src)} label={alt} insideLink={insideLink}>
+      {/* eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured */}
+      <img
+        src={src}
+        alt={alt}
+        className="my-4 h-auto max-w-full rounded-lg shadow-md"
+        loading="lazy"
+        {...props}
+      />
+    </OutputMedia>
+  );
+}
+
 function renderVideoEmbed(url: string): React.ReactNode {
   if (getYouTubeVideoId(url)) {
     return (
@@ -135,16 +137,18 @@ function renderVideoEmbed(url: string): React.ReactNode {
 
   if (videoExtensions.some((ext) => embedUrl.toLowerCase().includes(ext))) {
     return (
-      <div className="my-4">
-        <video
-          controls
-          className="w-full max-w-2xl rounded-lg shadow-md"
-          preload="metadata"
-        >
-          <source src={embedUrl} />
-          Your browser does not support the video tag.
-        </video>
-      </div>
+      <OutputMedia src={embedUrl}>
+        <div className="my-4">
+          <video
+            controls
+            className="w-full max-w-2xl rounded-lg shadow-md"
+            preload="metadata"
+          >
+            <source src={embedUrl} />
+            Your browser does not support the video tag.
+          </video>
+        </div>
+      </OutputMedia>
     );
   }
 
@@ -180,19 +184,7 @@ function canRenderMarkdown(value: unknown, metadata?: OutputMetadata): boolean {
     return true;
   }
 
-  let matchCount = 0;
-  const requiredMatches = 2;
-
-  for (const pattern of markdownPatterns) {
-    if (pattern.test(value)) {
-      matchCount++;
-      if (matchCount >= requiredMatches) {
-        return true;
-      }
-    }
-  }
-
-  return false;
+  return looksLikeMarkdown(value);
 }
 
 // Module-level, so each render passes the same component types and React
@@ -375,16 +367,7 @@ const MARKDOWN_COMPONENTS: Components = {
       return <MarkdownVideoImage src={src} alt={alt} />;
     }
 
-    return (
-      // eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured
-      <img
-        src={src}
-        alt={alt}
-        className="my-4 h-auto max-w-full rounded-lg shadow-md"
-        loading="lazy"
-        {...props}
-      />
-    );
+    return <MarkdownImage src={src} alt={alt} {...props} />;
   },
   // Custom paragraph to handle standalone video URLs
   p: ({ children, ...props }) => {

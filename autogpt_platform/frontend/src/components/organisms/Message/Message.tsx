@@ -9,6 +9,7 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { MapAwarePre } from "@/components/contextual/MapEmbed/MapAwarePre";
+import { OutsidePicturesContext } from "@/components/molecules/ExpertAvatar/KnownPicturesOnly";
 import { cn } from "@/lib/utils";
 import { cjk } from "@streamdown/cjk";
 import { code } from "@/lib/streamdown-code-plugin";
@@ -37,6 +38,7 @@ import {
 import { remarkAppLinks } from "./app-links";
 import { MessageLink } from "./components/MessageLink/MessageLink";
 import { rehypeLiteralTags } from "./literal-tags";
+import { rehypeMediaSources } from "./media-nodes";
 import {
   createComponentsMerger,
   type StreamdownComponents,
@@ -443,18 +445,25 @@ const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkAppLinks];
 const SERVER_ONLY_TAGS = ["routines", "thinking"];
 
 // The user's bubble shows any tag they typed; Otto's keeps every element the
-// sanitiser keeps. Streamdown's own raw, sanitise and harden steps run after.
-const USER_REHYPE_PLUGINS: MessageResponseProps["rehypePlugins"] = [
-  [rehypeLiteralTags, { keep: SERVER_ONLY_TAGS }],
-  ...Object.values(defaultRehypePlugins),
-];
-const REPLY_REHYPE_PLUGINS: MessageResponseProps["rehypePlugins"] = [
-  [
-    rehypeLiteralTags,
-    { keep: [...(defaultSchema.tagNames ?? []), ...SERVER_ONLY_TAGS] },
-  ],
-  ...Object.values(defaultRehypePlugins),
-];
+// sanitiser keeps. Streamdown's own raw, sanitise and harden steps run after,
+// then images are drawn only from where they may load.
+function rehypePluginsFor(keep: string[], allowOutside: boolean) {
+  const plugins: MessageResponseProps["rehypePlugins"] = [
+    [rehypeLiteralTags, { keep }],
+    ...Object.values(defaultRehypePlugins),
+    [rehypeMediaSources, { allowOutside }],
+  ];
+  return plugins;
+}
+const REPLY_TAGS = [...(defaultSchema.tagNames ?? []), ...SERVER_ONLY_TAGS];
+const REHYPE_PLUGINS = {
+  user: rehypePluginsFor(SERVER_ONLY_TAGS, true),
+  reply: rehypePluginsFor(REPLY_TAGS, true),
+};
+const KNOWN_PICTURES_REHYPE_PLUGINS = {
+  user: rehypePluginsFor(SERVER_ONLY_TAGS, false),
+  reply: rehypePluginsFor(REPLY_TAGS, false),
+};
 
 // MessageLink asks before leaving the site itself; Streamdown's own check
 // would draw every link as a button without an href.
@@ -493,15 +502,23 @@ export const MessageResponse = memo(function MessageResponse({
     withDefaultComponents(components),
   );
   const from = useContext(MessageRoleContext);
+  const plugins = useContext(OutsidePicturesContext)
+    ? REHYPE_PLUGINS
+    : KNOWN_PICTURES_REHYPE_PLUGINS;
   return (
     <Streamdown
       className={cn(
         "size-full [&_pre]:!bg-surface [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         "[&_a]:text-info [&_a]:no-underline [&_a]:hover:underline",
+        // Headings a step down from the page's own, so a reply reads as running
+        // text with quiet section breaks, and never smaller than the largest
+        // body size a reply is set in. In their own scope, like the table
+        // sizes below.
+        "[&_h1]:text-heading-sm [&_h2]:text-lead [&_h3]:text-body-lg [&_h4]:text-body-lg [&_h5]:text-body-lg [&_h6]:text-body-lg",
         // Raycast-style markdown tables: a rounded card with a quiet small-caps
         // header, hairline row separators and tabular figures.
         "[&_table]:w-full [&_table]:border-separate [&_table]:border-spacing-0 [&_table]:border-0 [&_table]:text-body-sm [&_table]:leading-inherit [&_table]:tabular-nums",
-        "[&_tbody]:bg-transparent [&_thead]:bg-message-table-header",
+        "[&_tbody]:bg-transparent [&_thead]:bg-surface-muted",
         // Streamdown merges className again with its own tailwind-merge
         // (default config), which reads the size roles as colours and drops
         // them beside a colour in the same scope; the sizes therefore sit in
@@ -509,7 +526,6 @@ export const MessageResponse = memo(function MessageResponse({
         // line-height their own text-sm gives them.
         "[&_table_td]:text-body-sm [&_table_td_code]:text-caption [&_table_td_code]:leading-5 [&_table_th]:text-caption-sm [&_table_th]:leading-5",
         "[&_th]:h-9 [&_th]:border-b [&_th]:border-border-base [&_th]:px-4 [&_th]:py-0 [&_th]:text-left [&_th]:font-medium [&_th]:tracking-eyebrow [&_th]:whitespace-nowrap [&_th]:uppercase",
-        "[&_th]:text-shadow-message-table-indigo [&_th:first-child]:text-shadow-message-table-violet [&_th:last-child]:text-shadow-message-table-blue",
         "[&_td]:border-b [&_td]:border-separator [&_td]:px-4 [&_td]:py-2 [&_td]:align-top [&_td]:text-foreground-body [&_td]:transition-colors",
         "[&_td_strong]:font-medium [&_td_strong]:text-foreground-base",
         "[&_td_code]:rounded [&_td_code]:bg-surface-hover [&_td_code]:px-1 [&_td_code]:py-px [&_td_code]:whitespace-nowrap [&_td_code]:text-foreground-body",
@@ -520,9 +536,7 @@ export const MessageResponse = memo(function MessageResponse({
       components={mergedComponents}
       plugins={STREAMDOWN_PLUGINS}
       remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={
-        from === "user" ? USER_REHYPE_PLUGINS : REPLY_REHYPE_PLUGINS
-      }
+      rehypePlugins={from === "user" ? plugins.user : plugins.reply}
       linkSafety={LINK_SAFETY}
       parseMarkdownIntoBlocksFn={parseEscapedBlocks}
       {...props}
@@ -540,21 +554,3 @@ function areSameChildren(
 }
 
 MessageResponse.displayName = "MessageResponse";
-
-export type MessageToolbarProps = ComponentProps<"div">;
-
-export const MessageToolbar = ({
-  className,
-  children,
-  ...props
-}: MessageToolbarProps) => (
-  <div
-    className={cn(
-      "mt-4 flex w-full items-center justify-between gap-4",
-      className,
-    )}
-    {...props}
-  >
-    {children}
-  </div>
-);

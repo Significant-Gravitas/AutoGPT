@@ -1,17 +1,5 @@
 {
   "common": [
-    "backend.api.features.orgs.regression_test.TestPR11RealtimeTenancy.test_subscribe_to_session_validates_org_membership",
-    "backend.api.features.orgs.regression_test.TestPR15MarketplaceOrg.test_slug_unique_per_org",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_all_agent_graphs_have_organization_id",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_all_executions_have_organization_id",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_all_store_listings_have_owning_org_id",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_get_execution_requires_org_membership",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_get_graph_requires_org_membership",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_list_api_keys_scoped_by_org_cutover",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_list_executions_scoped_by_team",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_list_graphs_excludes_other_org_graphs",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_list_graphs_returns_only_org_graphs",
-    "backend.api.features.orgs.regression_test.TestPR18Cutover.test_read_by_user_id_fallback_removed",
     "backend.blocks.airtable._api_test.test_create_and_update_field",
     "backend.blocks.airtable._api_test.test_create_update_table",
     "backend.blocks.airtable._api_test.test_invalid_field_type",
@@ -150,7 +138,17 @@
     "backend.copilot.tools.agent_browser_integration_test.test_tool_navigate_blocked_url[http://169.254.169.254/]",
     "backend.copilot.tools.agent_browser_integration_test.test_tool_navigate_missing_url",
     "backend.copilot.tools.agent_browser_integration_test.test_tool_navigate_returns_response",
-    "test.test_data_creator.test_main_function_runs_without_errors"
+    "test.test_data_creator.test_main_function_runs_without_errors",
+    "backend.api.features.experts.org_resources_db_test.test_learning_selection_and_owner_actions_stay_in_saved_org",
+    "backend.api.features.experts.org_resources_db_test.test_same_template_hires_and_rehires_are_independent",
+    "backend.api.features.experts.org_resources_db_test.test_skills_package_cache_history_and_delete_are_org_scoped",
+    "backend.api.features.graphs.team_owned_workflow_db_test.test_the_database_keeps_a_rows_owner_and_place_together",
+    "backend.api.features.library.folder_db_test.test_a_root_name_is_unique_per_workspace_not_per_user",
+    "backend.copilot.tools.workflow_tools_org_scope_db_test.test_otto_runs_a_workflow_only_from_its_organization_or_the_marketplace[someone else's marketplace listing-work-True]",
+    "backend.data.personal_slot_trigger_test.test_an_alert_names_its_executions_exact_scope",
+    "backend.data.tenancy_integration_test.test_resource_validation_locks_allow_writes_and_recheck_revocation",
+    "backend.data.tenancy_integration_test.test_scope_changes_wait_for_inflight_resource_writes",
+    "backend.data.workspace_skill_test.test_package_replacement_preserves_other_team_files"
   ],
   "python_versions": {
     "3.11": [],

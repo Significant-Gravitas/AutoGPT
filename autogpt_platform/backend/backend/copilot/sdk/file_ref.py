@@ -54,8 +54,8 @@ from backend.util.file import parse_workspace_uri
 from backend.util.file_content_parser import (
     BINARY_FORMATS,
     MIME_TO_FORMAT,
-    PARSE_EXCEPTIONS,
     infer_format_from_uri,
+    is_parse_exception,
     parse_file_content,
 )
 from backend.util.sandbox_output import read_sandbox_file
@@ -669,7 +669,9 @@ async def _expand_bare_ref(
             parsed = await asyncio.to_thread(
                 parse_file_content, content, fmt, strict=strict
             )
-        except PARSE_EXCEPTIONS as exc:
+        except Exception as exc:
+            if not is_parse_exception(exc):
+                raise
             raise FileRefExpansionError(f"Failed to parse {fmt} file: {exc}") from exc
         # Normalize bytes fallback to str so tools never
         # receive raw bytes when parsing fails.

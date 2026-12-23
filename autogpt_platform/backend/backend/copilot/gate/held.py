@@ -520,6 +520,8 @@ async def wake(
                     message=message,
                     message_id=wake_id,
                     message_metadata=metadata,
+                    organization_id=info.organization_id,
+                    team_id=info.team_id,
                     llm_auth_provider=info.metadata.llm_auth_provider,
                     llm_credential_id=info.metadata.llm_credential_id,
                     permissions=(

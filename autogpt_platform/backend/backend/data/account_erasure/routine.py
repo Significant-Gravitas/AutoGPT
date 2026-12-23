@@ -156,7 +156,7 @@ async def _erase(
     keepalive: KeepAlive | None = None,
 ) -> ErasureReport:
     subject = await load_subject(user_id, email)
-    plan = await plan_transfer(user_id)
+    plan = await plan_transfer(user_id, leaving=subject.sole_org_ids)
     subject.shared_graph_ids = plan.graph_ids
     subject.kept_listing_ids = plan.listing_ids
     blockers = await find_blockers(subject)

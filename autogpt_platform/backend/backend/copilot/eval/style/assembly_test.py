@@ -124,19 +124,25 @@ async def test_expert_suffix_is_the_production_rendering():
 async def test_user_prefix_is_the_production_first_turn_context():
     """``build_expert_context`` (DB-backed) and the pure renderers must emit
     the same workflow and teammate blocks, for an expert and for Otto."""
-    roster = _installed(roster_experts(), load_fixtures())
+    # Read in the chat's organization and team, where the roster is hired.
+    roster = [
+        expert.model_copy(update={"organization_id": "org-1", "team_id": "team-1"})
+        for expert in _installed(roster_experts(), load_fixtures())
+    ]
     max_ = next(e for e in roster if e.name == "Max")
     db = MagicMock()
     db.get_expert = AsyncMock(return_value=max_)
     db.list_experts = AsyncMock(return_value=roster)
+    db.resolve_private_expert_tenancy = AsyncMock(return_value=("org-1", "team-1"))
+    scope = {"organization_id": "org-1", "team_id": "team-1"}
     with (
         patch("backend.copilot.expert_context.experts_db", MagicMock(return_value=db)),
     ):
         assert render_context_blocks(
-            await build_expert_context("user", max_.id)
+            await build_expert_context("user", max_.id, **scope)
         ) == user_prefix(max_, roster)
         assert render_context_blocks(
-            await build_expert_context("user", None)
+            await build_expert_context("user", None, **scope)
         ) == user_prefix(None, roster)
     assert "Lead Finder (Local Businesses)" in user_prefix(max_, roster)
     assert (
@@ -189,10 +195,7 @@ async def test_chat_model_comes_from_the_router_without_posthog():
         thinking_standard_model="anthropic/claude-style-test",
         use_claude_code_subscription=False,
     )
-    with patch(
-        "backend.copilot.engine.is_feature_enabled", AsyncMock(return_value=True)
-    ):
-        routed = await resolve_chat_model(config)
+    routed = await resolve_chat_model(config)
     assert routed.mode == "thinking"
     assert routed.slug == "anthropic/claude-style-test"
     assert routed.source == "env"

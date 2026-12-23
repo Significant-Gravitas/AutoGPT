@@ -22,6 +22,7 @@ from prisma.models import (
     AuthSession,
     AuthUser,
     ChatSession,
+    Organization,
     PlatformLink,
     PlatformUserLink,
     Profile,
@@ -41,6 +42,7 @@ from backend.data.account_deletion import (
     mark_confirmation_sent,
     reopen_account,
 )
+from backend.data.tenancy import tenancy_for_new_row
 from backend.util.test import SpinTestServer
 
 
@@ -74,6 +76,10 @@ async def _remove_account(user_id: str) -> None:
     # Before the User: StoreListing's owner foreign key restricts its delete.
     await StoreListing.prisma().delete_many(where={"owningUserId": user_id})
     await SkillListing.prisma().delete_many(where={"owningUserId": user_id})
+    # The personal org _list_agent's tenancy_for_new_row makes.
+    await Organization.prisma().delete_many(
+        where={"Members": {"some": {"userId": user_id}}}
+    )
     await AuthUser.prisma().delete_many(where={"id": user_id})
     await User.prisma().delete_many(where={"id": user_id})
 
@@ -387,6 +393,7 @@ async def test_an_erased_account_cannot_be_reopened(accounts: tuple[str, str]):
 async def _shared_chat(user_id: str) -> str:
     chat = await ChatSession.prisma().create(
         data={
+            "organizationId": "org-test",
             "userId": user_id,
             "isShared": True,
             "shareToken": str(uuid4()),
@@ -442,6 +449,7 @@ async def _list_agent(user_id: str, *, approved: bool) -> str:
             "slug": f"agent-{uuid4()}",
             "agentGraphId": str(uuid4()),
             "owningUserId": user_id,
+            "owningOrgId": (await tenancy_for_new_row(user_id, None))[0],
             "hasApprovedVersion": approved,
         }
     )

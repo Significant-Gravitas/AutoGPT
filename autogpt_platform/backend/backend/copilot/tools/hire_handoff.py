@@ -78,10 +78,12 @@ async def hand_off_to_new_hire(
         first_task = await is_first_task(user_id, target.id)
         thread = await open_delegation_thread(user_id, session, target)
     except _NotStarted as e:
-        return _report(applied, task, "failed", None, e.reason, e.retry)
+        return _report(session, applied, task, "failed", None, e.reason, e.retry)
     except Exception:
         logger.warning("Hand-off to a new hire could not open", exc_info=True)
-        return _report(applied, task, "failed", None, "It could not be sent.", True)
+        return _report(
+            session, applied, task, "failed", None, "It could not be sent.", True
+        )
     try:
         sent = await run_delegated_turn(
             user_id=user_id,
@@ -95,16 +97,18 @@ async def hand_off_to_new_hire(
         )
     except TurnNotDispatched:
         logger.warning("Hand-off to a new hire was not sent", exc_info=True)
-        return _report(applied, task, "failed", None, "It could not be sent.", True)
+        return _report(
+            session, applied, task, "failed", None, "It could not be sent.", True
+        )
     except Exception:
         logger.warning("Hand-off to a new hire is unconfirmed", exc_info=True)
-        return _report(applied, task, "unconfirmed", thread)
+        return _report(session, applied, task, "unconfirmed", thread)
     if not isinstance(sent, SubSessionStatusResponse) or sent.status == "error":
         # A refusal (tree budget or depth, a full set of task slots) says
         # itself what has to change first.
-        return _report(applied, task, "failed", None, sent.message, False)
+        return _report(session, applied, task, "failed", None, sent.message, False)
     status = "sent" if sent.status in _SENT else "queued"
-    return _report(applied, task, status, sent.sub_session_id)
+    return _report(session, applied, task, status, sent.sub_session_id)
 
 
 def with_hire_only(
@@ -130,8 +134,9 @@ def _kind(applied: ExpertChangeAppliedResponse) -> Literal["hire", "raise"]:
 
 
 async def _target(user_id: str, session: ChatSession, expert_id: str) -> Expert:
-    """The hire, if it can take delegated work; ``delegate_to_expert``'s rules."""
-    target = await resolve_target_expert(user_id, expert_id)
+    """The hire, if it can take delegated work; ``delegate_to_expert``'s rules,
+    the hire's workspace being this chat's among them."""
+    target = await resolve_target_expert(user_id, expert_id, session)
     if target is None or target.is_archived:
         raise _NotStarted("They are not on the team right now.", retry=False)
     if (paused := paused_refusal(target)) is not None:
@@ -142,6 +147,7 @@ async def _target(user_id: str, session: ChatSession, expert_id: str) -> Expert:
 
 
 def _report(
+    session: ChatSession,
     applied: ExpertChangeAppliedResponse,
     task: ExpertHandoffTask,
     status: Literal["sent", "queued", "unconfirmed", "failed"],
@@ -151,7 +157,8 @@ def _report(
 ) -> ExpertChangeAppliedResponse:
     expert = applied.expert
     kind = _kind(applied)
-    link = _sub_session_link(thread)
+    # The thread opens in this chat's workspace (``open_delegation_thread``).
+    link = _sub_session_link(thread, session.organization_id, session.team_id)
     if status == "failed":
         message = _failed_message(kind, expert.name, task, reason, retry)
     else:

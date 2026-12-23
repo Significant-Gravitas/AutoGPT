@@ -22,10 +22,10 @@ from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
 from backend.copilot import budget_gate
 from backend.copilot import model as chat_model
-from backend.copilot import rate_limit, stream_registry, tools
+from backend.copilot import stream_registry, tools
 from backend.copilot.baseline import service as baseline
 from backend.copilot.config import ChatConfig
-from backend.copilot.executor import processor
+from backend.copilot.executor import processor, stopped_reply
 from backend.copilot.executor.processor import CoPilotProcessor
 from backend.copilot.executor.utils import CoPilotExecutionEntry, CoPilotLogMetadata
 from backend.copilot.model import ChatSession
@@ -34,10 +34,12 @@ from backend.copilot.sdk import tool_adapter
 from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tree import root_envelope
+from backend.data import entitlement_limits
 
 from .baseline_turns import BaselineTurns
 from .provider import FakeProvider
 from .sdk_turns import SdkTurns
+from .workspace_access import granted_access
 
 logger = logging.getLogger(__name__)
 
@@ -61,9 +63,20 @@ class Executor:
         monkeypatch.setattr(
             budget_gate, "upsert_chat_session", AsyncMock(return_value=session)
         )
+
+        # Where the executor marks a reply a Stop closed between two events.
+        async def extend_saved(_session_id: str, extend) -> None:
+            await extend(session)
+
+        monkeypatch.setattr(stopped_reply, "extend_saved_session", extend_saved)
+        monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
         monkeypatch.setattr(processor, "ChatConfig", MagicMock(return_value=config))
+        # The check of the session's workspace the turn is dispatched after.
         monkeypatch.setattr(
-            processor, "resolve_use_sdk", AsyncMock(return_value=use_sdk)
+            processor, "credit_db", lambda: MagicMock(**granted_access())
+        )
+        monkeypatch.setattr(
+            processor, "resolve_use_sdk", MagicMock(return_value=use_sdk)
         )
         monkeypatch.setattr(
             processor, "_building_mode_forces_sdk", AsyncMock(return_value=False)
@@ -170,7 +183,9 @@ class BaselineTurnsViaExecutor(BaselineTurns):
         self._executor = executor
         self.user_context = AsyncMock(return_value=None)
         # BaselineTurns stubs it; the trial is what sizes this budget.
-        monkeypatch.setattr(baseline, "build_budget_ctx", rate_limit.build_budget_ctx)
+        monkeypatch.setattr(
+            baseline, "build_budget_ctx", entitlement_limits.build_budget_ctx
+        )
         monkeypatch.setattr(baseline, "inject_user_context", self.user_context)
 
     async def __call__(

@@ -2,6 +2,7 @@ import { expect, Page } from "@playwright/test";
 import path from "path";
 import { BasePage } from "./base.page";
 import { getSelectors } from "../utils/selectors";
+import { addThumbnail } from "../utils/thumbnails";
 import { clickUntilOpen, showsWithin } from "../utils/waits";
 
 const DETERMINISTIC_MARKETPLACE_AGENT_SEARCH = "E2E Calculator Agent";
@@ -277,13 +278,7 @@ export class MarketplacePage extends BasePage {
         }),
     );
     await publishAgentModal.getByRole("button", { name: /Thumbnails/ }).click();
-    await publishAgentModal
-      .locator("#image-upload")
-      .setInputFiles(THUMBNAIL_FIXTURE_PATH);
-    await expect(
-      publishAgentModal.getByTestId("thumbnail-remove-0"),
-      "uploaded thumbnail should appear before submitting",
-    ).toBeVisible({ timeout: 15000 });
+    await addThumbnail(this.page, publishAgentModal, THUMBNAIL_FIXTURE_PATH);
 
     await publishAgentModal
       .getByRole("button", { name: /Experience details/ })

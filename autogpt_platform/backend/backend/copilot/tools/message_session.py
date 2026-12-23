@@ -27,6 +27,7 @@ from backend.copilot.context import get_current_envelope, take_session_message_s
 from backend.copilot.expert_context import escape_prompt_xml_tags
 from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatSession, ChatSessionInfo
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.copilot.pending_message_helpers import queue_user_message
 from backend.copilot.pending_messages import PENDING_BUFFER_FULL_REFUSAL
 from backend.copilot.session_permissions import resolve_session_permissions
@@ -115,14 +116,21 @@ class MessageSessionTool(BaseTool):
             return self._error(_SELF_REFUSAL, session)
 
         # Ownership before anything else, and not-found rather than forbidden:
-        # a distinct refusal would let this tool probe for session ids. The
-        # user's session in another organization is refused the same way.
+        # a distinct refusal would let this tool probe for session ids.
         target = await chat_db().get_chat_session_metadata(target_id)
         if (
             target is None
             or target.user_id != user_id
-            or target.organization_id != session.organization_id
+            # A chat in another organization or team is another workspace's.
+            or (target.organization_id, target.team_id)
+            != (session.organization_id, session.team_id)
         ):
+            return self._error(
+                f"No session {target_id} of yours. Use tool:find_session.", session
+            )
+        # An onboarding interview takes only its owner's own messages, and is
+        # answered like any session that is not there.
+        if is_onboarding_interview(target):
             return self._error(
                 f"No session {target_id} of yours. Use tool:find_session.", session
             )
@@ -145,6 +153,9 @@ class MessageSessionTool(BaseTool):
         try:
             queued = await queue_user_message(
                 session_id=target_id,
+                user_id=user_id,
+                organization_id=target.organization_id,
+                team_id=target.team_id,
                 message=payload,
                 require_turn_in_flight=True,
                 metadata=provenance,
@@ -164,7 +175,12 @@ class MessageSessionTool(BaseTool):
             status = await chat_db().get_chat_session_status(target.session_id)
             if status != CHAT_STATUS_IDLE:
                 await queue_user_message(
-                    session_id=target.session_id, message=payload, metadata=provenance
+                    session_id=target.session_id,
+                    user_id=user_id,
+                    organization_id=target.organization_id,
+                    team_id=target.team_id,
+                    message=payload,
+                    metadata=provenance,
                 )
                 return SessionMessageResponse(
                     message=f"Queued for session {target.session_id}'s next turn.",
@@ -204,6 +220,8 @@ class MessageSessionTool(BaseTool):
                 session_id=target_id,
                 message=payload,
                 message_metadata=provenance,
+                organization_id=target.organization_id,
+                team_id=target.team_id,
                 llm_auth_provider=target.metadata.llm_auth_provider,
                 llm_credential_id=target.metadata.llm_credential_id,
                 permissions=(
