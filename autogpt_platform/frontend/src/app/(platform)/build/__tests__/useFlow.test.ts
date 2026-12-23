@@ -45,10 +45,14 @@ vi.mock("nuqs", () => ({
 let mockGraphLoading = false;
 let mockBlocksLoading = false;
 let mockGraphError: unknown = undefined;
+let mockGraph: { id: string; version: number } | undefined;
 
 vi.mock("@/app/api/__generated__/endpoints/graphs/graphs", () => ({
+  getGetV1GetExecutionDetailsQueryKey: vi.fn(() => ["execution-details"]),
+  getGetV1ListUserGraphsQueryKey: vi.fn(() => ["user-graphs"]),
+  getGetV1GetSpecificGraphQueryKey: vi.fn(() => ["specific-graph"]),
   useGetV1GetSpecificGraph: vi.fn(() => ({
-    data: undefined,
+    data: mockGraph,
     isLoading: mockGraphLoading,
     isError: !!mockGraphError,
     error: mockGraphError,
@@ -94,6 +98,7 @@ describe("useFlow", () => {
     mockGraphLoading = false;
     mockBlocksLoading = false;
     mockGraphError = undefined;
+    mockGraph = undefined;
     mockIsReadOnly = false;
     mockQueryStateValues = {
       flowID: null,
@@ -188,6 +193,32 @@ describe("useFlow", () => {
 
       expect(result.current.isLocked).toBe(true);
     });
+  });
+
+  describe("the version in the URL", () => {
+    it.each([
+      { url: "names none", flowVersion: null, writes: [[{ flowVersion: 2 }]] },
+      // A write cancels a navigation under way, such as a switch to another
+      // organization, which loads the workflow again on its way out.
+      { url: "names the one loaded", flowVersion: 2, writes: [] },
+    ])(
+      "is written only when it changes: the URL $url",
+      async ({ flowVersion, writes }) => {
+        mockGraph = { id: "test-flow", version: 2 };
+        mockQueryStateValues = {
+          flowID: "test-flow",
+          flowVersion,
+          flowExecutionID: null,
+        };
+
+        const { useFlow } = await import(
+          "../components/FlowEditor/Flow/useFlow"
+        );
+        renderHook(() => useFlow());
+
+        expect(mockSetQueryStates.mock.calls).toEqual(writes);
+      },
+    );
   });
 
   describe("graph load failure", () => {

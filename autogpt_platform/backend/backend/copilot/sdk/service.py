@@ -71,7 +71,7 @@ from backend.copilot.graphiti.context_marker import (
     strip_injected_memory_text,
 )
 from backend.copilot.host_fs import cli_tmpdir, save_new_file
-from backend.copilot.markers import append_error_marker
+from backend.copilot.markers import append_error_marker, is_error_marker
 from backend.copilot.pending_message_recovery import (
     recover_pending_on_failure,
     restore_pending_messages,
@@ -82,6 +82,7 @@ from backend.copilot.segments import Segment, stamp_segment
 from backend.copilot.tools.skill_matching import build_matched_skills_notice
 from backend.copilot.graphiti.ingest import enqueue_conversation_turn
 from backend.copilot.learning.capture import capture_chat_turn, find_initiating_user_row
+from backend.copilot.multiplayer_prompt import multiplayer_supplement
 from backend.copilot.sdk.cli_prelaunch import CLIPrelaunch
 from backend.copilot.sdk.codex_compat_gateway import (
     GATEWAY_REFUSED_CODE,
@@ -97,7 +98,8 @@ from backend.copilot.tool_display import tool_calls_for_provider
 from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
-from backend.data.db_accessors import chat_db
+from backend.data.db_accessors import chat_db, detached_context
+from backend.copilot.graphiti.rollout import shared_memory_enabled
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
 from backend.integrations.codex.models import CodexReasoningEffort, CodexTokenUsage
@@ -133,7 +135,7 @@ from ..constants import (
     is_transient_api_error,
     is_transient_assistant_error,
 )
-from ..session_cleanup import prune_orphan_tool_calls
+from ..session_cleanup import prune_orphan_tool_calls, with_paired_tool_results
 from ..context import (
     encode_cwd_for_cli,
     get_current_turn_id,
@@ -1871,15 +1873,6 @@ def _named_stop(ctx: "_StreamContext") -> ProviderFailure | None:
     return None if failure is None or failure.retryable else failure
 
 
-def _is_error_marker(msg: ChatMessage) -> bool:
-    """True if *msg* is an error marker emitted by ``_append_error_marker``."""
-    if msg.role != "assistant" or not msg.content:
-        return False
-    return msg.content.startswith(COPILOT_ERROR_PREFIX) or msg.content.startswith(
-        COPILOT_RETRYABLE_ERROR_PREFIX
-    )
-
-
 def _has_trailing_marker(session: ChatSession | None) -> bool:
     """True when the session's last message is a copilot system/error marker.
 
@@ -1893,7 +1886,7 @@ def _has_trailing_marker(session: ChatSession | None) -> bool:
     if last.role != "assistant" or not last.content:
         return False
     return (
-        _is_error_marker(last)
+        is_error_marker(last)
         or last.content == STREAM_INCOMPLETE_MARKER
         or last.content == STREAM_ERROR_MARKER
     )
@@ -1941,11 +1934,13 @@ class _InterruptedAttempt:
         """
         tail = list(session.messages[pre_attempt_msg_count:])
         while tail and (
-            _is_error_marker(tail[-1]) or tail[-1].content == STREAM_ERROR_MARKER
+            is_error_marker(tail[-1]) or tail[-1].content == STREAM_ERROR_MARKER
         ):
             tail.pop()
         self.partial = tail
-        session.messages = session.messages[:pre_attempt_msg_count]
+        # In place: the executor's own session shares this list (a save can hand
+        # the turn a shallow copy), and it reads what the turn read off it.
+        del session.messages[pre_attempt_msg_count:]
         transcript_builder.restore(transcript_snap)
 
     def clear(self) -> None:
@@ -3525,6 +3520,9 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
     :func:`_format_conversation_context` (which caps tool results at 500 chars
     and discards structural linkage).
 
+    Every call gets exactly one result (``with_paired_tool_results``): a model
+    provider refuses a history with an open call.
+
     Args:
         messages: Prior session messages, typically ``session.messages[:-1]``
             (all turns except the current user query).
@@ -3534,7 +3532,7 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
         ``ClaudeAgentOptions.resume``.  Returns an empty string if the input
         list is empty after filtering compaction entries.
     """
-    filtered = filter_compaction_messages(messages)
+    filtered = with_paired_tool_results(filter_compaction_messages(messages))
     if not filtered:
         return ""
     builder = TranscriptBuilder()
@@ -3562,17 +3560,11 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
                 )
             if blocks:
                 builder.append_assistant(blocks)
-        elif msg.role == "tool":
-            if msg.tool_call_id:
-                builder.append_tool_result(
-                    tool_use_id=msg.tool_call_id,
-                    content=msg.content or "",
-                )
-            else:
-                # Malformed tool message — no tool_call_id to link to an
-                # assistant tool_use block.  Skip to avoid an unmatched
-                # tool_result entry in the builder (which would confuse --resume).
-                logger.warning("[SDK] Skipping tool gap message with no tool_call_id")
+        elif msg.role == "tool" and msg.tool_call_id:
+            builder.append_tool_result(
+                tool_use_id=msg.tool_call_id,
+                content=msg.content or "",
+            )
     return builder.to_jsonl()
 
 
@@ -5202,6 +5194,7 @@ async def _maybe_prepend_skills_update(
             prior_contents=[
                 m.content or "" for m in session.messages if m.role == "user"
             ],
+            organization_id=session.organization_id,
         )
     except Exception:
         logger.exception("[skills] failed to build skills update notice")
@@ -5225,6 +5218,8 @@ def _start_follow_up_warm_context(
     user_id: str | None,
     expert_id: str | None,
     current_message: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> context_refresh.PendingRefresh | None:
     """Start the SECRT-2378 refresh before the query is built.
 
@@ -5248,7 +5243,13 @@ def _start_follow_up_warm_context(
     """
     if not (graphiti_enabled and has_history and is_user_message and user_id):
         return None
-    return context_refresh.start_refresh(user_id, current_message, expert_id=expert_id)
+    return context_refresh.start_refresh(
+        user_id,
+        current_message,
+        expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
 
 
 async def _append_warm_context(
@@ -5263,6 +5264,8 @@ async def _append_warm_context(
     was_compacted: bool,
     pending: context_refresh.PendingRefresh | None = None,
     first_turn_block: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> str:
     """Append this send's warm-context block to *query_message*, marked.
 
@@ -5287,7 +5290,8 @@ async def _append_warm_context(
     query goes out without a block. No-op on non-user turns and when Graphiti
     is disabled. ``expert_id`` scopes the refresh to the memory owner the
     first turn's fetch read, so an expert chat never refreshes from the
-    user's personal graph.
+    user's personal graph, and ``organization_id`` / ``team_id`` to the
+    session's organization and team, as the first turn's fetch read them.
 
     The block goes into the query only. Neither the stored user message nor
     the transcript builder holds it, and ``_strip_ephemeral_memory_from_cli_jsonl``
@@ -5305,6 +5309,8 @@ async def _append_warm_context(
             user_id,
             current_message,
             expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
             force=was_compacted or not has_history,
         )
     if pending is None:
@@ -5402,7 +5408,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             (``backend/copilot/load_test.py``).
     """
     if session is None:
-        session = await get_chat_session(session_id, user_id)
+        session = await get_chat_session(session_id, user_id, participants=True)
 
     if not session:
         raise NotFoundError(
@@ -5424,12 +5430,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # by the current turn and get model/routing_source at persist time.
     # Pre-feature history rows (NULL model) must never be back-stamped.
     routing_source: "RoutingSource" = "env"
-
-    # The session row is the tenancy anchor; the turn entry's org/team only
-    # backfills sessions created before org tagging (pre-migration rows).
-    if session.organization_id is None and organization_id:
-        session.organization_id = organization_id
-        session.team_id = team_id
 
     # Clean up ALL trailing error markers from previous turn before starting
     # a new turn.  Multiple markers can accumulate when a mid-stream error is
@@ -5567,7 +5567,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                         first_message,
                         user_id,
                         bridge_origin=session.metadata.source_platform is not None,
-                    )
+                    ),
+                    context=detached_context(),
                 )
                 _background_tasks.add(task)
                 task.add_done_callback(_background_tasks.discard)
@@ -5781,13 +5782,27 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         if not has_history and persisted_invocation is None:
             first_turn_context = FirstTurnContext(
                 (
-                    build_session_context(session_id=session_id, user_id=user_id)
+                    build_session_context(
+                        session_id=session_id,
+                        user_id=user_id,
+                        organization_id=session.organization_id,
+                        team_id=session.team_id,
+                        expert_id=session.expert_id,
+                    )
                     if user_id
                     else None
                 ),
-                skills_context_block(user_id, expert_id=session.expert_id),
+                skills_context_block(
+                    user_id,
+                    expert_id=session.expert_id,
+                    organization_id=session.organization_id,
+                ),
                 first_message_expert_context(
-                    user_id, session.expert_id, session.messages
+                    user_id,
+                    session.expert_id,
+                    session.messages,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
                 ),
             )
 
@@ -5867,7 +5882,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         use_e2b = e2b_sandbox is not None
         # Append appropriate supplement (Claude gets tool schemas automatically)
 
-        graphiti_supplement = get_graphiti_supplement() if graphiti_enabled else ""
+        shared_memory = graphiti_enabled and await shared_memory_enabled(user_id)
+        graphiti_supplement = (
+            get_graphiti_supplement(shared_memory=shared_memory)
+            if graphiti_enabled
+            else ""
+        )
         auto_mode_supplement = approval_mode_supplement(
             await active_mode(user_id, session),
             interactive=not is_unattended_turn(),
@@ -5915,6 +5935,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             + auto_mode_supplement
             + builder_session_suffix
             + expert_session_suffix
+            + await multiplayer_supplement(session, user_id)
         )
 
         transcript_content = _restore.transcript_content
@@ -6051,6 +6072,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         mcp_server = create_copilot_mcp_server(
             use_e2b=use_e2b,
             hidden_tool_names=hidden_tools,
+            shared_memory=shared_memory,
             use_local_pc_computer=use_local_pc_computer,
             local_pc_computer_tool_names=local_pc_computer_tool_names,
             use_recording=use_recording,
@@ -6121,7 +6143,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 else (
                     credit_turn.budget
                     if credit_turn is not None
-                    else await resolve_turn_budget(user_id)
+                    else await resolve_turn_budget(user_id, session.organization_id)
                 )
             ),
             step_checkin=config.sdk_step_checkin,
@@ -6472,6 +6494,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     skills_ctx=skills_block.body if skills_block else "",
                     user_id=user_id,
                     expert_id=session.expert_id,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
                     expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
@@ -6488,6 +6512,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session.messages,
                     user_id=user_id,
                     expert_id=session.expert_id,
+                    organization_id=session.organization_id,
                 )
                 if invoked_message is not None:
                     current_message = invoked_message
@@ -6552,6 +6577,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             expert_id=session.expert_id,
             current_message=recall_message,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
         # The turn's warm-context inputs, bound once for every send of its
         # query.
@@ -6563,6 +6590,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             expert_id=session.expert_id,
             current_message=recall_message,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
 
         forecast = _expect_pre_query_compaction(
@@ -6582,7 +6611,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # never to ``current_message``: that is what the transcript records and
         # the next turn replays, and it must not accumulate one stale figure
         # per turn.
-        budget_status = await build_turn_budget_block(envelope, user_id)
+        budget_status = await build_turn_budget_block(
+            envelope, user_id, session.organization_id
+        )
         # Same rule: true of this turn only, so never in ``current_message``.
         if use_e2b and not is_local_pc:
             budget_status += await build_sandbox_replaced_notice(session_id)
@@ -7556,7 +7587,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session,
                     session_id,
                     message,
-                )
+                ),
+                context=detached_context(),
             )
             _background_tasks.add(_ingest_task)
             _ingest_task.add_done_callback(_background_tasks.discard)
@@ -7849,11 +7881,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
 
 def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
-    """Memory is on for every signed-in user, except in an onboarding
-    interview, whose words reach the memory graph once, when the take is
-    handed off. The setup reads it without waiting for a first turn's recall
-    (``_fetch_graphiti_context``)."""
-    return bool(user_id) and not is_onboarding_interview(session)
+    """Private memory is unavailable to multiplayer chats and onboarding interviews."""
+    return (
+        bool(user_id)
+        and not session.is_multiplayer
+        and not is_onboarding_interview(session)
+    )
 
 
 async def _fetch_graphiti_context(
@@ -7877,7 +7910,13 @@ async def _fetch_graphiti_context(
         return True, ""
 
     ctx = (
-        await fetch_warm_context(user_id, message or "", expert_id=session.expert_id)
+        await fetch_warm_context(
+            user_id,
+            message or "",
+            expert_id=session.expert_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+        )
         or ""
     )
     return True, ctx
@@ -7911,6 +7950,7 @@ async def _enqueue_graphiti_turn(
         session_id,
         message,
         expert_id=session.expert_id,
+        organization_id=session.organization_id,
         bridge_origin=session.metadata.source_platform is not None,
     )
 

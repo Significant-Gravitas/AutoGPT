@@ -14,6 +14,7 @@ import {
   type EmailVerificationNotice,
   hasMarketingOptOutParam,
 } from "@/lib/auth/email-verification";
+import { isPageLoad, NOT_A_PAGE_LOAD_HEADERS } from "@/lib/auth/page-loads";
 import { getServerSession } from "@/lib/auth/server/getServerSession";
 import { recordSignupConsent } from "@/lib/auth/server/recordSignupConsent";
 import { rollbackSession } from "@/lib/auth/server/rollbackSession";
@@ -74,6 +75,15 @@ function getEmailVerificationLoginPath(searchParams: URLSearchParams) {
 }
 
 export async function GET(request: Request) {
+  // Only ever reached as a page: a redirect from Better Auth, or our own
+  // login page sending the browser here.
+  if (!isPageLoad(request.headers)) {
+    return NextResponse.json(
+      { error: "Open this link in your browser." },
+      { status: 403, headers: NOT_A_PAGE_LOAD_HEADERS },
+    );
+  }
+
   const { searchParams, origin: requestOrigin } = new URL(request.url);
   const publicOrigin = getPublicOrigin(requestOrigin);
   const signupMethod = getSignupMethod(searchParams);

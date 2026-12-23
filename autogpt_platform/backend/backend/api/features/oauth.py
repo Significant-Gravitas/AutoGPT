@@ -68,7 +68,6 @@ from backend.api.features.oauth_metadata import oauth_issuer
 from backend.api.features.oauth_registration import router as registration_router
 from backend.api.middleware.body_limit import request_body_limit
 from backend.api.utils.validation_errors import bounded_validation_errors
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools.local_pc_shim import get_shim_manager
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.auth.oauth import (
@@ -95,6 +94,7 @@ from backend.data.auth.oauth import (
     validate_redirect_uri,
     validate_scopes,
 )
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.settings import Settings
 from backend.util.text_limits import MAX_URL_LENGTH
 from backend.util.virus_scanner import scan_content_safe

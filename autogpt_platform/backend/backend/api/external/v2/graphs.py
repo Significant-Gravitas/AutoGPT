@@ -14,15 +14,17 @@ from prisma.enums import APIKeyPermission
 from starlette import status
 
 from backend.api.features.library import db as library_db
+from backend.api.features.library import model as library_model
 from backend.api.features.store import db as store_db
 from backend.data import graph as graph_db
+from backend.data import ownership, team_graph_listing
 from backend.data.tenancy import writable_organization_ids
 from backend.integrations.webhooks.graph_lifecycle_hooks import (
     before_graph_activate,
     clear_unowned_auto_credentials,
     on_graph_deactivate,
 )
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from .integrations.helpers import get_credential_requirements
 from .models import (
@@ -41,9 +43,10 @@ from .tenancy import (
     TenantContext,
     in_tenant,
     owned_by_caller,
-    require_paid_resource_permission,
+    pinned_scope,
+    require_paid_permission,
     require_permission,
-    require_resource_permission,
+    within_tenant,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,11 +61,23 @@ graphs_router = APIRouter(tags=["graphs"])
 )
 async def list_graphs(
     page: PageRequest = Depends(page_request),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_GRAPH)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_GRAPH)),
 ) -> Page[GraphMeta]:
     """List all graphs owned by the authenticated user."""
+    if auth.team_id_restriction is not None:
+        # What the key opens by id (`_graph_version_in_tenant`): its team's
+        # workflows, and those in the team's library or shared with the team.
+        graphs, pagination_info = await team_graph_listing.list_team_graphs_paginated(
+            user_id=auth.user_id,
+            organization_id=auth.organization_id,
+            team_id=auth.team_id_restriction,
+            page=page.page,
+            page_size=page.limit,
+        )
+        return page.paged(
+            [GraphMeta.from_internal(g) for g in graphs],
+            total_count=pagination_info.total_items,
+        )
     graphs, pagination_info = await graph_db.list_graphs_paginated(
         user_id=auth.user_id,
         page=page.page,
@@ -71,7 +86,7 @@ async def list_graphs(
         organization_id=auth.organization_id,
     )
     return page.paged(
-        [GraphMeta.from_internal(g) for g in graphs],
+        [GraphMeta.from_internal(g) for g in within_tenant(graphs, auth)],
         total_count=pagination_info.total_items,
     )
 
@@ -87,9 +102,7 @@ async def get_graph(
         default=None,
         description="Specific version to retrieve (default: active version)",
     ),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_GRAPH)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_GRAPH)),
 ) -> Graph:
     """
     Get detailed information about a specific graph.
@@ -97,15 +110,13 @@ async def get_graph(
     Returns the active version by default. Pass `version` to retrieve
     a specific version instead.
     """
-    graph = await _get_graph_version(
-        graph_id, version, auth.user_id, organization_id=auth.organization_id
-    )
+    graph = await _graph_version_in_tenant(graph_id, version, auth)
     if not graph:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Graph #{graph_id} not found.",
         )
-    return Graph.from_internal(_shared_if_not_owner(graph, auth.user_id))
+    return Graph.from_internal(await _shared_if_not_owner(graph, auth.user_id))
 
 
 @graphs_router.post(
@@ -117,7 +128,7 @@ async def get_graph(
 async def create_graph(
     create_graph: GraphCreateRequest,
     auth: TenantContext = Security(
-        require_paid_resource_permission(APIKeyPermission.WRITE_GRAPH)
+        require_paid_permission(APIKeyPermission.WRITE_GRAPH)
     ),
 ) -> Graph:
     """Create a new agent graph."""
@@ -135,7 +146,7 @@ async def create_graph(
     else:
         await clear_unowned_auto_credentials(graph, auth.user_id)
 
-    await graph_db.create_graph(
+    saved = await graph_db.create_graph(
         graph,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
@@ -148,7 +159,7 @@ async def create_graph(
         team_id=auth.team_id,
     )
 
-    return Graph.from_internal(graph)
+    return Graph.from_internal(graph.owned_as(saved))
 
 
 @graphs_router.put(
@@ -160,7 +171,7 @@ async def update_graph(
     graph_id: str,
     update_graph: GraphCreateRequest,
     auth: TenantContext = Security(
-        require_paid_resource_permission(APIKeyPermission.WRITE_GRAPH)
+        require_paid_permission(APIKeyPermission.WRITE_GRAPH)
     ),
 ) -> Graph:
     """
@@ -175,6 +186,7 @@ async def update_graph(
         graph_id,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
     if not existing_versions:
         raise HTTPException(
@@ -183,7 +195,7 @@ async def update_graph(
 
     # Versions share the graph's id but not its owner: a colleague's append
     # would land under their own user id.
-    latest_version = owned_by_caller(
+    latest_version = await _changeable_by_caller(
         max(existing_versions, key=lambda g: g.version), auth, f"Graph #{graph_id}"
     )
     organization_ids = await _writable_organizations(graph_id, auth)
@@ -210,10 +222,13 @@ async def update_graph(
     )
 
     if new_graph_version.is_active:
+        # A library entry is matched by its exact org and team scope.
         await library_db.update_agent_version_in_library(
             auth.user_id,
             new_graph_version.id,
             new_graph_version.version,
+            organization_id=auth.organization_id,
+            team_id=new_graph_version.team_id,
             organization_ids=organization_ids,
         )
         await graph_db.set_graph_active_version(
@@ -229,6 +244,7 @@ async def update_graph(
         user_id=auth.user_id,
         include_subgraphs=True,
         organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
     assert new_graph_version_with_subgraphs
     return Graph.from_internal(new_graph_version_with_subgraphs)
@@ -273,20 +289,22 @@ async def update_graph(
 async def list_graph_versions(
     graph_id: str,
     page: PageRequest = Depends(page_request),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_GRAPH)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_GRAPH)),
 ) -> Page[Graph]:
     """Get all versions of a specific graph."""
     # Paged in the query: each version's sub-graphs cost their own round trips.
     total_count, graphs = await asyncio.gather(
         graph_db.count_graph_versions(
-            graph_id, user_id=auth.user_id, organization_id=auth.organization_id
+            graph_id,
+            user_id=auth.user_id,
+            organization_id=auth.organization_id,
+            team_id=auth.team_id_restriction,
         ),
         graph_db.get_graph_all_versions(
             graph_id,
             user_id=auth.user_id,
             organization_id=auth.organization_id,
+            team_id=auth.team_id_restriction,
             include_subgraphs=True,
             limit=page.limit,
             offset=(page.page - 1) * page.limit,
@@ -301,7 +319,7 @@ async def list_graph_versions(
     return page.paged(
         [
             Graph.from_internal(
-                _shared_if_not_owner(g, auth.user_id, stripped_sub_graphs)
+                await _shared_if_not_owner(g, auth.user_id, stripped_sub_graphs)
             )
             for g in graphs
         ],
@@ -319,7 +337,7 @@ async def set_active_version(
     graph_id: str,
     request_body: GraphSetActiveVersionRequest,
     auth: TenantContext = Security(
-        require_paid_resource_permission(APIKeyPermission.WRITE_GRAPH)
+        require_paid_permission(APIKeyPermission.WRITE_GRAPH)
     ),
 ) -> None:
     """
@@ -336,19 +354,23 @@ async def set_active_version(
         new_active_version,
         user_id=auth.user_id,
         organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
     if not new_active_graph:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
             f"Graph #{graph_id} v{new_active_version} not found",
         )
-    owned_by_caller(new_active_graph, auth, f"Graph #{graph_id}")
+    await _changeable_by_caller(new_active_graph, auth, f"Graph #{graph_id}")
     organization_ids = await _writable_organizations(graph_id, auth)
 
     # Not `get_graph(version=None)`, which falls back to the newest version, a
     # draft, when none is active.
     versions = await graph_db.get_graph_all_versions(
-        graph_id, user_id=auth.user_id, organization_id=auth.organization_id
+        graph_id,
+        user_id=auth.user_id,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
     current_active_graph = next((v for v in versions if v.is_active), None)
 
@@ -363,6 +385,8 @@ async def set_active_version(
         auth.user_id,
         new_active_graph.id,
         new_active_graph.version,
+        organization_id=auth.organization_id,
+        team_id=new_active_graph.team_id,
         organization_ids=organization_ids,
     )
     await graph_db.set_graph_active_version(
@@ -385,25 +409,21 @@ async def set_active_version(
 async def update_graph_settings(
     graph_id: str,
     settings: GraphSettings,
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.WRITE_GRAPH)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_GRAPH)),
 ) -> GraphSettings:
     """Update settings for a graph."""
     from backend.api.features.library import db as library_db
 
-    library_agent = in_tenant(
-        await library_db.get_library_agent_by_graph_id(
-            graph_id=graph_id, user_id=auth.user_id
-        ),
-        auth,
-        f"Graph #{graph_id}",
+    library_agent = await _library_agent_in_tenant(
+        graph_id, auth, f"Workflow #{graph_id}"
     )
-
+    organization_id, team_id = pinned_scope(auth)
     updated_agent = await library_db.update_library_agent(
         user_id=auth.user_id,
         library_agent_id=library_agent.id,
         settings=settings.to_internal(),
+        organization_id=organization_id,
+        team_id_restriction=team_id,
     )
 
     return GraphSettings(
@@ -418,18 +438,11 @@ async def update_graph_settings(
 )
 async def get_library_agent_by_graph(
     graph_id: str,
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_LIBRARY)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_LIBRARY)),
 ) -> LibraryAgent:
     """Get the library agent associated with a specific graph."""
-    agent = in_tenant(
-        await library_db.get_library_agent_by_graph_id(
-            graph_id=graph_id,
-            user_id=auth.user_id,
-        ),
-        auth,
-        f"Library agent for graph #{graph_id}",
+    agent = await _library_agent_in_tenant(
+        graph_id, auth, f"Library entry for workflow #{graph_id}"
     )
     return LibraryAgent.from_internal(agent)
 
@@ -442,16 +455,12 @@ async def get_library_agent_by_graph(
 async def list_graph_blocks(
     graph_id: str,
     page: PageRequest = Depends(page_request),
-    auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_GRAPH)
-    ),
+    auth: TenantContext = Security(require_permission(APIKeyPermission.READ_GRAPH)),
 ) -> Page[BlockInfo]:
     """List the unique blocks used by a graph."""
     from backend.blocks import get_block
 
-    graph = await _get_graph_version(
-        graph_id, None, auth.user_id, organization_id=auth.organization_id
-    )
+    graph = await _graph_version_in_tenant(graph_id, None, auth)
     if not graph:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -482,20 +491,18 @@ async def list_graph_credential_requirements(
     graph_id: str,
     page: PageRequest = Depends(page_request),
     auth: TenantContext = Security(
-        require_resource_permission(APIKeyPermission.READ_INTEGRATIONS)
+        require_permission(APIKeyPermission.READ_INTEGRATIONS)
     ),
 ) -> Page[CredentialRequirement]:
     """List credential requirements for a graph and matching user credentials."""
-    graph = await _get_graph_version(
-        graph_id, None, auth.user_id, organization_id=auth.organization_id
-    )
+    graph = await _graph_version_in_tenant(graph_id, None, auth)
     if not graph:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"Graph #{graph_id} not found"
         )
 
     return await get_credential_requirements(
-        graph.credentials_input_schema, auth.user_id, page
+        graph.credentials_input_schema, auth.user_id, auth.organization_id, page
     )
 
 
@@ -562,30 +569,81 @@ async def _writable_organizations(
     return organization_ids
 
 
-async def _get_graph_version(
-    graph_id: str, version: Optional[int], user_id: str, organization_id: str
+async def _graph_version_in_tenant(
+    graph_id: str, version: Optional[int], auth: TenantContext
 ) -> Optional[graph_db.GraphModel]:
-    """`version`, or else the active one, with its sub-graphs."""
+    """`version`, or else the active one, with its sub-graphs.
+
+    A key pinned to a team finds what the web app shows with that team
+    selected: the team's graphs, the graphs in the team's library and those
+    shared with the team.
+    """
     if version is None:
         version = await graph_db.get_active_graph_version(
-            graph_id, user_id, organization_id=organization_id
+            graph_id,
+            auth.user_id,
+            organization_id=auth.organization_id,
+            team_id=auth.team_id_restriction,
         )
     return await graph_db.get_graph(
         graph_id,
         version,
-        user_id=user_id,
+        user_id=auth.user_id,
         include_subgraphs=True,
-        organization_id=organization_id,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id_restriction,
     )
 
 
-def _shared_if_not_owner(
+async def _library_agent_in_tenant(
+    graph_id: str, auth: TenantContext, what: str
+) -> library_model.LibraryAgent:
+    """The graph's library entry, or 404 if the credential can't reach it; for
+    a key pinned to a team, its team's (the user may have one elsewhere too)."""
+    organization_id, team_id = pinned_scope(auth)
+    return in_tenant(
+        await library_db.get_library_agent_by_graph_id(
+            graph_id=graph_id,
+            user_id=auth.user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+        ),
+        auth,
+        what,
+    )
+
+
+async def _changeable_by_caller(
+    graph: graph_db.GraphModel, auth: TenantContext, what: str
+) -> graph_db.GraphModel:
+    """Return the graph if the caller may change it: it's theirs, or it's its
+    team's or organization's and their role there allows editing it, as in
+    the app. A colleague's own graph is refused (`owned_by_caller`)."""
+    if not ownership.is_shared(graph.owner_type):
+        return owned_by_caller(graph, auth, what)
+    refusal = await ownership.shared_role_refusal(
+        auth.user_id,
+        graph.organization_id,
+        graph.team_id,
+        ownership.SharedAction.EDIT,
+    )
+    if refusal is not None:
+        raise NotAuthorizedError(refusal)
+    return graph
+
+
+async def _shared_if_not_owner(
     graph: graph_db.GraphModel,
     user_id: str,
     stripped_sub_graphs: dict[int, graph_db.BaseGraph] | None = None,
 ) -> graph_db.GraphModel:
-    """As the internal graph routes answer: anyone but the owner, a colleague
-    included, gets the copy without the owner's ids, credentials and secrets."""
-    if graph.user_id == user_id:
+    """As the internal graph routes answer: anyone but the owner gets the copy
+    without the owner's ids, credentials and secrets. A team's or
+    organization's graph reads whole to its members there. A list of versions
+    passes them all one *stripped_sub_graphs*, so a sub-graph they share is
+    stripped once."""
+    if await graph_db.reads_as_owner(
+        user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
+    ):
         return graph
     return graph.shared_copy(stripped_sub_graphs)

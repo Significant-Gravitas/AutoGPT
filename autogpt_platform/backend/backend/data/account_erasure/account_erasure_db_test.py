@@ -27,48 +27,105 @@ address), which sign-up finds; one that is not banned leaves none.
 An account whose agents live in an org another member is active in, closed by
 a request made by email: the org-home and team agents (which every member, or
 the team, can open, though nobody has added or run them) go to the
-placeholder with their org and team, while an org whose only other member is
-suspended goes with the account.
+placeholder with their org and team, as does its listing there, while an org
+whose only other member is suspended goes with the account and that member's
+listing in it moves to their own personal org.
+
+An account's workflow in a team neither the org's owner nor an admin is in
+goes to the team's longest-standing member, a billing manager like any other.
 
 An account that registered an OAuth app another account still has a live
 grant to is not erased until the operator moves or disables the app.
+
+An account alone in a team organization goes with everything in its teams,
+whose keys refuse a team's delete while the team holds a row. So does one
+where another member, suspended or not yet fully removed, still has work in
+a team: their part goes first, as their removal would take it.
 """
 
+import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
+import httpx
 import prisma
 import prisma.enums
 import prisma.models
+import prisma.types
 import pytest
 
+from backend.api.external.fastapi_app import external_api
 from backend.api.features.search.embeddings import (
     EMBEDDING_DIM,
     store_content_embedding,
 )
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data.account_deletion import ReopenOutcome, close_account, reopen_account
-from backend.data.account_erasure import ban_record, request, routine
+from backend.data.account_erasure import (
+    ban_record,
+    org_segment,
+    other_members,
+    request,
+    routine,
+    shared_agents,
+)
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.deleted_user import DELETED_USER_ID, DELETED_USER_NAME
-from backend.data.account_erasure.marketplace import delete_marketplace
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
+from backend.data.account_erasure.other_members import clear_other_members
 from backend.data.account_erasure.preflight import find_blockers, load_subject
 from backend.data.account_erasure.shared_agents import (
+    _transfer,
+    hand_over_from_leaving_org,
     plan_transfer,
-    transfer_shared_agents,
+)
+from backend.data.account_erasure.sole_orgs import (
+    MemberActiveAgainError,
+    check_sole_orgs,
 )
 from backend.data.account_erasure.storage import kept_media
-from backend.data.db import execute_raw_with_schema
-from backend.data.graph import get_graph
+from backend.data.account_erasure.testing import erase_account_rows
+from backend.data.auth.oauth import create_access_token
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.graph import get_graph, move_graph_to_organization
+from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import find_orphaned_auth_identities, get_or_create_user
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
+# Every account `_account` made in the running test, in order.
+_made: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+async def _erase_what_the_test_left():
+    """After each test, whether it passed or not, erase the rows of every
+    account it made that is still there, in the order made (an organization's
+    owner, made first, before its members). A test that fails partway would
+    otherwise leave what it seeded, such as a workflow in an organization
+    that is gone, and the read-only check's must-be-0 test
+    (check_before_tenancy_keys_db_test) would fail with it."""
+    _made.clear()
+    try:
+        yield
+    finally:
+        for user_id in _made:
+            if not await prisma.models.User.prisma().find_unique(where={"id": user_id}):
+                continue
+            try:
+                await erase_account_rows(user_id)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Cleaning up test account %s failed", user_id
+                )
+        _made.clear()
+
 
 async def _account() -> str:
     user_id = str(uuid.uuid4())
+    _made.append(user_id)
     email = f"deletion-{user_id[:8]}@example.com"
     # Provisions the marketplace Profile and the personal org, as sign-up does.
     await get_or_create_user({"sub": user_id, "email": email})
@@ -111,8 +168,16 @@ async def _graph(owner_id: str, name: str, sub_graph_id: str | None = None):
         if sub_graph_id
         else {}
     )
+    # The owner's own work, in their personal organization's default team.
+    organization_id, team_id = await tenancy_for_new_row(owner_id, None)
     return await prisma.models.AgentGraph.prisma().create(
-        data={"userId": owner_id, "name": name, **nodes}
+        data={
+            "userId": owner_id,
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "name": name,
+            **nodes,
+        }
     )
 
 
@@ -122,18 +187,23 @@ async def _listing(
     *,
     status=prisma.enums.SubmissionStatus.APPROVED,
     image_urls: list[str] | None = None,
+    org_id: str | None = None,
 ) -> str:
-    """A listing of `graph`; the version ID."""
+    """A listing of `graph`, in `org_id` or the owner's personal org; the
+    version ID."""
+    org_id = org_id or (await tenancy_for_new_row(owner_id, None))[0]
     listing = await prisma.models.StoreListing.prisma().create(
         data={
             "slug": f"deletion-{graph.id}",
             "agentGraphId": graph.id,
             "owningUserId": owner_id,
+            "owningOrgId": org_id,
             "hasApprovedVersion": status == prisma.enums.SubmissionStatus.APPROVED,
         }
     )
     version = await prisma.models.StoreListingVersion.prisma().create(
         data={
+            "organizationId": org_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
             "name": "Deletion test agent",
@@ -184,10 +254,21 @@ async def _skill_listing(owner_id: str) -> tuple[str, str, str]:
 
 
 async def _list_under_personal_org(user_id: str, version_id: str) -> None:
-    """As the org cutover did: the listing belongs to the personal org, which
-    goes with the account while the listing stays."""
+    """As the org cutover did: the account's agents go to its personal org's
+    default team and the listing to the personal org, which goes with the
+    account while the listing stays. A listing's org is its agent's."""
     org = await prisma.models.Organization.prisma().find_first_or_raise(
         where={"bootstrapUserId": user_id, "isPersonal": True}
+    )
+    team = await prisma.models.Team.prisma().find_first_or_raise(
+        where={"orgId": org.id, "isDefault": True}
+    )
+    await execute_raw_with_schema(
+        'UPDATE {schema_prefix}"AgentGraph" SET "organizationId" = $1, '
+        '"teamId" = $2 WHERE "userId" = $3 AND "organizationId" IS NULL',
+        org.id,
+        team.id,
+        user_id,
     )
     await execute_raw_with_schema(
         'UPDATE {schema_prefix}"StoreListing" SET "owningOrgId" = $1 '
@@ -213,8 +294,12 @@ async def _uses(other_id: str, graph, creator_id: str) -> None:
     creator = await prisma.models.Profile.prisma().find_unique_or_raise(
         where={"userId": creator_id}
     )
+    # In their own library: their personal organization's default team.
+    organization_id, team_id = await tenancy_for_new_row(other_id, None)
     await prisma.models.LibraryAgent.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "userId": other_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
@@ -223,6 +308,8 @@ async def _uses(other_id: str, graph, creator_id: str) -> None:
     )
     await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "userId": other_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
@@ -258,11 +345,20 @@ async def _holdings(user_id: str) -> list[str]:
             }
         )
     graph = await _graph(user_id, "Own agent")
+    # Where its own rows are: its personal organization and its default team.
+    org_id, team_id = await tenancy_for_new_row(user_id, None)
     folder = await prisma.models.LibraryFolder.prisma().create(
-        data={"userId": user_id, "name": "Mine"}
+        data={
+            "organizationId": org_id,
+            "teamId": team_id,
+            "userId": user_id,
+            "name": "Mine",
+        }
     )
     await prisma.models.LibraryAgent.prisma().create(
         data={
+            "organizationId": org_id,
+            "teamId": team_id,
             "userId": user_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
@@ -271,6 +367,8 @@ async def _holdings(user_id: str) -> list[str]:
     )
     preset = await prisma.models.AgentPreset.prisma().create(
         data={
+            "organizationId": org_id,
+            "teamId": team_id,
             "userId": user_id,
             "name": "Mine",
             "description": "",
@@ -286,7 +384,11 @@ async def _holdings(user_id: str) -> list[str]:
         }
     )
     batch = await prisma.models.UserNotificationBatch.prisma().create(
-        data={"userId": user_id, "type": prisma.enums.NotificationType.ALERT}
+        data={
+            "organizationId": "org-test",
+            "userId": user_id,
+            "type": prisma.enums.NotificationType.ALERT,
+        }
     )
     event = await prisma.models.NotificationEvent.prisma().create(
         data={
@@ -327,18 +429,6 @@ async def _past_the_14_days(user_id: str) -> None:
         where={"userId": user_id},
         data={"eraseAfter": datetime.now(UTC) - timedelta(minutes=1)},
     )
-
-
-async def _erase_rows(user_id: str) -> Subject:
-    """The steps that change rows, without the routine's outside services."""
-    subject = await load_subject(user_id)
-    plan = await plan_transfer(user_id)
-    subject.shared_graph_ids = plan.graph_ids
-    subject.kept_listing_ids = plan.listing_ids
-    await transfer_shared_agents(subject, dry_run=False)
-    await delete_marketplace(subject, dry_run=False)
-    await delete_rows(subject, dry_run=False)
-    return subject
 
 
 @pytest.fixture
@@ -395,7 +485,11 @@ async def _left_of(user_id: str) -> dict[str, int]:
 async def _chat(user_id: str) -> str:
     """A titled chat with a message, and its title's search embedding."""
     session = await prisma.models.ChatSession.prisma().create(
-        data={"userId": user_id, "title": "Plans for my startup"}
+        data={
+            "organizationId": "org-test",
+            "userId": user_id,
+            "title": "Plans for my startup",
+        }
     )
     await prisma.models.ChatMessage.prisma().create(
         data={"sessionId": session.id, "role": "user", "sequence": 0, "content": "hi"}
@@ -511,6 +605,13 @@ async def test_a_closed_account_is_erased_and_its_shared_agents_keep_working(
     )
     assert version.StoreListing.isDeleted
     assert version.submissionStatus == prisma.enums.SubmissionStatus.APPROVED
+    # Its org went with the account, so the listing and its versions are in the
+    # placeholder's own org.
+    placeholder_org, _ = await tenancy_for_new_row(DELETED_USER_ID, None)
+    assert (version.StoreListing.owningOrgId, version.organizationId) == (
+        placeholder_org,
+        placeholder_org,
+    )
     assert await prisma.models.StoreListingReview.prisma().count(
         where={"storeListingVersionId": own_version}
     )
@@ -582,20 +683,23 @@ async def test_a_closed_account_is_erased_and_its_shared_agents_keep_working(
     )
     assert user_id not in {orphan.id for orphan in orphans}
 
-    await _erase_rows(other_id)
+    await erase_account_rows(other_id)
 
 
-async def _org(*members: tuple[str, str]) -> str:
-    """An org with these (user ID, status) members, all owners."""
+async def _org(owner: str, *members: tuple[str, str]) -> str:
+    """An org of `owner`, its one owner, with these other (user ID, status)
+    members."""
     org = await prisma.models.Organization.prisma().create(
         data={"name": "Deletion test org", "slug": f"deletion-{uuid.uuid4()}"}
     )
-    for user_id, status in members:
+    for user_id, status, is_owner in [(owner, "ACTIVE", True)] + [
+        (user_id, status, False) for user_id, status in members
+    ]:
         await prisma.models.OrgMember.prisma().create(
             data={
                 "orgId": org.id,
                 "userId": user_id,
-                "isOwner": True,
+                "isOwner": is_owner,
                 "status": prisma.enums.OrgMemberStatus(status),
             }
         )
@@ -603,51 +707,64 @@ async def _org(*members: tuple[str, str]) -> str:
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_agents_another_org_member_can_open_go_to_the_placeholder(
+async def test_agents_others_in_the_org_can_open_go_to_someone_there(
     server: SpinTestServer,
 ):
+    """An org resource's owner must be an active member of its org and team,
+    which the "deleted user" placeholder never is: what stays in an org goes
+    to its owner, or to someone in the agent's team so it stays there."""
     user_id = await _account()
     colleague = await _account()
-    shared_org = await _org((user_id, "ACTIVE"), (colleague, "ACTIVE"))
-    team = await prisma.models.Team.prisma().create(
-        data={"name": "Deletion test team", "orgId": shared_org}
-    )
-    await prisma.models.TeamMember.prisma().create(
-        data={"teamId": team.id, "userId": colleague}
-    )
-    # A team only the account is in: nobody else can open its agents.
-    solo_team = await prisma.models.Team.prisma().create(
-        data={"name": "Deletion solo team", "orgId": shared_org}
-    )
-    await prisma.models.TeamMember.prisma().create(
-        data={"teamId": solo_team.id, "userId": user_id}
-    )
-    solo_team_agent = await prisma.models.AgentGraph.prisma().create(
+    teammate = await _account()
+    # An org has one owner: here the colleague, who keeps it.
+    shared_org = await _org(colleague, (user_id, "ACTIVE"), (teammate, "ACTIVE"))
+    # Teams the account shares: with the org's owner, and with someone else.
+    team = await _team(shared_org, colleague, user_id)
+    their_team = await _team(shared_org, teammate, user_id)
+    # Teams only the account is in. Nobody else can open the first's agents;
+    # the colleague has the second's in their library.
+    solo_team = await _team(shared_org, user_id)
+    left_team = await _team(shared_org, user_id)
+    solo_team_agent = await _agent(user_id, shared_org, solo_team)
+    org_home = await _agent(user_id, shared_org)
+    team_agent = await _agent(user_id, shared_org, team)
+    their_team_agent = await _agent(user_id, shared_org, their_team)
+    left_team_agent = await _agent(user_id, shared_org, left_team)
+    await prisma.models.LibraryAgent.prisma().create(
         data={
-            "userId": user_id,
-            "name": "Solo team agent",
+            "userId": colleague,
+            "agentGraphId": left_team_agent.id,
+            "agentGraphVersion": left_team_agent.version,
             "organizationId": shared_org,
-            "teamId": solo_team.id,
         }
     )
-    org_home = await prisma.models.AgentGraph.prisma().create(
-        data={"userId": user_id, "name": "Org agent", "organizationId": shared_org}
-    )
-    team_agent = await prisma.models.AgentGraph.prisma().create(
+    # The org's library shows the org agent through the account's own entry.
+    own_entry = await prisma.models.LibraryAgent.prisma().create(
         data={
             "userId": user_id,
-            "name": "Team agent",
+            "agentGraphId": org_home.id,
+            "agentGraphVersion": org_home.version,
+            "isCreatedByUser": True,
             "organizationId": shared_org,
-            "teamId": team.id,
+        }
+    )
+    listing = await prisma.models.StoreListing.prisma().create(
+        data={
+            "slug": f"deletion-{org_home.id}",
+            "agentGraphId": org_home.id,
+            "owningUserId": user_id,
+            "owningOrgId": shared_org,
         }
     )
     # Only suspended members besides the account: nobody else can open it.
-    lapsed_org = await _org((user_id, "ACTIVE"), (colleague, "SUSPENDED"))
-    lapsed = await prisma.models.AgentGraph.prisma().create(
-        data={"userId": user_id, "name": "Lapsed", "organizationId": lapsed_org}
-    )
+    lapsed_org = await _org(user_id, (colleague, "SUSPENDED"))
+    lapsed = await _agent(user_id, lapsed_org)
     personal = await prisma.models.AgentGraph.prisma().create(
-        data={"userId": user_id, "name": "Personal agent"}
+        data={
+            "organizationId": (await tenancy_for_new_row(user_id, None))[0],
+            "userId": user_id,
+            "name": "Personal agent",
+        }
     )
     # Before: the colleague sees the org agent without any row of its own.
     assert await get_graph(org_home.id, None, colleague, organization_id=shared_org)
@@ -659,18 +776,44 @@ async def test_agents_another_org_member_can_open_go_to_the_placeholder(
     assert shared_org not in subject.sole_org_ids
     assert lapsed_org in subject.sole_org_ids
     assert sorted((await plan_transfer(user_id)).graph_ids) == sorted(
-        [org_home.id, team_agent.id]
+        [org_home.id, team_agent.id, their_team_agent.id, left_team_agent.id]
     )
 
-    await _erase_rows(user_id)
+    await erase_account_rows(user_id)
 
-    for graph, team_id in ((org_home, None), (team_agent, team.id)):
+    for graph, owner, team_id in (
+        (org_home, colleague, None),
+        (team_agent, colleague, team),
+        (their_team_agent, teammate, their_team),
+        (left_team_agent, colleague, left_team),
+    ):
         kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
             where={"id": graph.id}
         )
-        assert kept.userId == DELETED_USER_ID
-        assert kept.organizationId == shared_org
-        assert kept.teamId == team_id
+        assert (kept.userId, kept.organizationId, kept.teamId) == (
+            owner,
+            shared_org,
+            team_id,
+        )
+    # The org's owner joined the team nobody else was left in, to keep its agent.
+    assert await prisma.models.TeamMember.prisma().count(
+        where={"teamId": left_team, "userId": colleague, "status": "ACTIVE"}
+    )
+    entry = await prisma.models.LibraryAgent.prisma().find_unique_or_raise(
+        where={"id": own_entry.id}
+    )
+    assert (entry.userId, entry.organizationId, entry.teamId) == (
+        colleague,
+        shared_org,
+        None,
+    )
+    kept_listing = await prisma.models.StoreListing.prisma().find_unique_or_raise(
+        where={"id": listing.id}
+    )
+    assert (kept_listing.owningUserId, kept_listing.owningOrgId) == (
+        colleague,
+        shared_org,
+    )
     opened = await get_graph(org_home.id, None, colleague, organization_id=shared_org)
     assert opened is not None
     for gone in (lapsed, personal, solo_team_agent):
@@ -680,8 +823,265 @@ async def test_agents_another_org_member_can_open_go_to_the_placeholder(
     assert await prisma.models.OrgMember.prisma().count(
         where={"orgId": shared_org, "userId": colleague}
     )
+    # The teammate first, so the org goes with its owner, the last one in it.
+    await erase_account_rows(teammate)
+    await erase_account_rows(colleague)
 
-    await _erase_rows(colleague)
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "heirs_role", ["member", "org billing manager", "team billing manager"]
+)
+async def test_the_longest_standing_teammate_takes_the_workflow_whatever_else_they_manage(
+    server: SpinTestServer, heirs_role: str
+):
+    """With neither the org's owner nor an admin in its team, an erased
+    account's workflow there goes to the team's longest-standing member and
+    stays in the team. A billing manager, of the org or of the team, is a
+    member there like any other: they take it, as a plain member would, and
+    the member who joined after them doesn't."""
+    leaving, owner, heir, newer = [await _account() for _ in range(4)]
+    erased: list[str] = []
+    try:
+        org = await _org(
+            owner, (leaving, "ACTIVE"), (heir, "ACTIVE"), (newer, "ACTIVE")
+        )
+        team = await _team(org, leaving, heir, newer)
+        await prisma.models.TeamMember.prisma().update(
+            where={"teamId_userId": {"teamId": team, "userId": newer}},
+            data={"joinedAt": datetime.now(UTC) + timedelta(minutes=1)},
+        )
+        if heirs_role == "org billing manager":
+            await prisma.models.OrgMember.prisma().update(
+                where={"orgId_userId": {"orgId": org, "userId": heir}},
+                data={"isBillingManager": True},
+            )
+        if heirs_role == "team billing manager":
+            await prisma.models.TeamMember.prisma().update(
+                where={"teamId_userId": {"teamId": team, "userId": heir}},
+                data={"isBillingManager": True},
+            )
+        workflow = await _agent(leaving, org, team)
+
+        assert await close_account(leaving, prisma.enums.AccountDeletionSource.EMAIL)
+        await erase_account_rows(leaving)
+        erased.append(leaving)
+
+        kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+            where={"id": workflow.id}
+        )
+        who = {heir: "the heir", newer: "the newer member", owner: "the org's owner"}
+        assert who.get(kept.userId, kept.userId) == "the heir"
+        assert (kept.organizationId, kept.teamId) == (org, team)
+        assert await get_graph(
+            workflow.id, None, heir, organization_id=org, team_id=team
+        ), "the heir opens it in the team"
+    finally:
+        # Everyone the test didn't erase, the org last with its owner, so a
+        # failure leaves no account or organization behind either.
+        for user_id in (leaving, newer, heir, owner):
+            if user_id not in erased:
+                await erase_account_rows(user_id)
+
+
+async def _team(organization_id: str, *member_ids: str) -> str:
+    team = await prisma.models.Team.prisma().create(
+        data={"name": f"Deletion team {uuid.uuid4().hex[:8]}", "orgId": organization_id}
+    )
+    for member_id in member_ids:
+        await prisma.models.TeamMember.prisma().create(
+            data={"teamId": team.id, "userId": member_id}
+        )
+    return team.id
+
+
+async def _agent(
+    user_id: str, organization_id: str, team_id: str | None = None
+) -> prisma.models.AgentGraph:
+    data: prisma.types.AgentGraphCreateInput = {
+        "userId": user_id,
+        "name": "Deletion test agent",
+        "organizationId": organization_id,
+    }
+    if team_id is not None:
+        data["teamId"] = team_id
+    return await prisma.models.AgentGraph.prisma().create(data=data)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_departed_members_listing_goes_with_their_part_to_their_own_org(
+    server: SpinTestServer,
+):
+    """A listing another member, suspended, published in an org deleted with
+    the account goes as their removal would take it, still theirs: its
+    workflow, which someone outside the org installed, moves to that member's
+    own personal org and default team, and the listing and its version with
+    it, under the same slug (slugs are unique per creator, so theirs is free
+    in their own org)."""
+    user_id = await _account()
+    colleague = await _account()
+    installer = await _account()
+    lapsed_org = await _org(user_id, (colleague, "ACTIVE"))
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": colleague, "name": "Theirs", "organizationId": lapsed_org}
+    )
+    colleagues_version = await _listing(colleague, graph, org_id=lapsed_org)
+    installers_org, installers_team = await tenancy_for_new_row(installer, None)
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": installer,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "organizationId": installers_org,
+            "teamId": installers_team,
+        }
+    )
+    home_org, home_team = await tenancy_for_new_row(colleague, None)
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": lapsed_org, "userId": colleague},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    await erase_account_rows(user_id)
+
+    version = await prisma.models.StoreListingVersion.prisma().find_unique_or_raise(
+        where={"id": colleagues_version}, include={"StoreListing": True}
+    )
+    assert version.StoreListing
+    assert (
+        version.StoreListing.owningUserId,
+        version.StoreListing.owningOrgId,
+        version.organizationId,
+        version.teamId,
+        version.StoreListing.slug,
+    ) == (colleague, home_org, home_org, home_team, f"deletion-{graph.id}")
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert (kept.userId, kept.organizationId, kept.teamId) == (
+        colleague,
+        home_org,
+        home_team,
+    )
+    assert not await prisma.models.Organization.prisma().count(where={"id": lapsed_org})
+
+    # The installer's entry first: it holds the workflow (ON DELETE RESTRICT).
+    await erase_account_rows(installer)
+    await prisma.models.StoreListing.prisma().delete_many(
+        where={"id": version.storeListingId}
+    )
+    await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph.id})
+    await erase_account_rows(colleague)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_transfer_committing_during_the_handover_keeps_its_org(
+    server: SpinTestServer,
+):
+    """The hand-over reads the account's workflows and kept listings in its
+    transaction, and a transfer both orgs approved can commit while it runs,
+    moving the workflow and its listing (a listing is in its workflow's org):
+    both stay where the transfer put them."""
+    user_id = await _account()
+    colleague = await _account()
+    receiver = await _account()
+    # The colleague owns the org that stays, so they take the workflow.
+    kept_org = await _org(colleague, (user_id, "ACTIVE"))
+    receiving_org = await _org(receiver)
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": user_id, "name": "Kept", "organizationId": kept_org}
+    )
+    await _listing(user_id, graph, org_id=kept_org)
+    listing = await prisma.models.StoreListing.prisma().find_unique_or_raise(
+        where={"agentGraphId": graph.id}
+    )
+    subject = Subject(
+        user_id=user_id, shared_graph_ids=[graph.id], kept_listing_ids=[listing.id]
+    )
+    moved, release = asyncio.Event(), asyncio.Event()
+    transfer_pid: list[int] = []
+
+    async def transfer_in_flight() -> None:
+        async with transaction() as tx:
+            assert await _move_workflow_and_listing(
+                graph.id, listing.id, kept_org, receiving_org, receiver, db=tx
+            )
+            transfer_pid.append(await _backend_pid(tx))
+            moved.set()
+            await release.wait()
+
+    # A child's failure cancels the waits and surfaces; a timeout ends both.
+    async with asyncio.timeout(60), asyncio.TaskGroup() as tasks:
+        tasks.create_task(transfer_in_flight())
+        await moved.wait()
+        tasks.create_task(_transfer(subject))
+        # The hand-over's update of the moved workflow waits on the transfer.
+        await _waits_on_a_row_lock("AgentGraph", held_by=transfer_pid[0])
+        release.set()
+
+    after = await prisma.models.StoreListing.prisma().find_unique_or_raise(
+        where={"id": listing.id}
+    )
+    assert (after.owningUserId, after.owningOrgId) == (receiver, receiving_org)
+    workflow = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert (workflow.userId, workflow.organizationId) == (receiver, receiving_org)
+
+    await prisma.models.StoreListing.prisma().delete_many(where={"id": listing.id})
+    for account in (user_id, colleague, receiver):
+        await erase_account_rows(account)
+
+
+async def _move_workflow_and_listing(
+    graph_id: str,
+    listing_id: str,
+    source_org_id: str,
+    target_org_id: str,
+    receiver: str,
+    db,
+) -> int:
+    """A workflow's and its listing's move to another org and owner, as a
+    transfer both orgs approved makes it (`transfers.db`), only from where
+    they are."""
+    moved = await move_graph_to_organization(
+        graph_id,
+        source_organization_id=source_org_id,
+        target_organization_id=target_org_id,
+        new_owner_id=receiver,
+        tx=db,
+    )
+    moved += await prisma.models.StoreListing.prisma(db).update_many(
+        where={"id": listing_id, "owningOrgId": source_org_id},
+        data={"owningUserId": receiver, "owningOrgId": target_org_id},
+    )
+    await prisma.models.StoreListingVersion.prisma(db).update_many(
+        where={"storeListingId": listing_id},
+        data={"organizationId": target_org_id, "teamId": None},
+    )
+    return moved
+
+
+async def _backend_pid(db) -> int:
+    rows = await db.query_raw("SELECT pg_backend_pid() AS pid")
+    return int(rows[0]["pid"])
+
+
+async def _waits_on_a_row_lock(relation: str, *, held_by: int) -> None:
+    """Return once another connection waits for a row of *relation* that the
+    transaction of backend *held_by* holds: it has taken the row's tuple lock
+    and waits for that transaction to end. Fails the test after 30 s rather
+    than hanging."""
+    async with asyncio.timeout(30):
+        while not await query_raw_with_schema(
+            "SELECT 1 FROM pg_locks l JOIN pg_class c ON c.oid = l.relation"
+            " WHERE l.locktype = 'tuple' AND c.relname = $1"
+            " AND $2::int = ANY(pg_blocking_pids(l.pid))",
+            relation,
+            held_by,
+        ):
+            await asyncio.sleep(0.05)
 
 
 async def _oauth_app(owner_id: str) -> str:
@@ -718,6 +1118,93 @@ async def _blocker_names(user_id: str) -> list[str]:
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_workflows_in_a_sole_orgs_team_go_with_the_account(
+    server: SpinTestServer,
+):
+    """This fork keeps personal workflows and library entries in the personal
+    org's default team, whose delete they block (ON DELETE RESTRICT): the
+    account goes first and takes them, then the org."""
+    user_id = await _account()
+    org = await prisma.models.Organization.prisma().find_first_or_raise(
+        where={"bootstrapUserId": user_id, "isPersonal": True}
+    )
+    team = await prisma.models.Team.prisma().find_first_or_raise(
+        where={"orgId": org.id, "isDefault": True}
+    )
+    graph = await _agent(user_id, org.id, team.id)
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "organizationId": org.id,
+            "teamId": team.id,
+        }
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    await erase_account_rows(user_id)
+
+    assert not await prisma.models.AgentGraph.prisma().count(where={"id": graph.id})
+    assert not await prisma.models.Team.prisma().count(where={"id": team.id})
+    assert not await prisma.models.Organization.prisma().count(where={"id": org.id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_sole_orgs_team_workflow_others_use_is_kept_for_them(
+    server: SpinTestServer,
+):
+    """A workflow the account gave to its team, in an org nobody else is in,
+    that another account added from the marketplace and ran: it leaves the org
+    for the "deleted user" account, as one the account owned itself would, so
+    the other account keeps its library entry and its run. The org's own
+    entry for it goes with the org."""
+    user_id, other_id = await _account(), await _account()
+    org = await _org(user_id)
+    team = await _team(org, user_id)
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "createdByUserId": user_id,
+            "name": "Given to its team",
+            "organizationId": org,
+            "teamId": team,
+        }
+    )
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "organizationId": org,
+            "teamId": team,
+        }
+    )
+    await _uses(other_id, graph, user_id)
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    await erase_account_rows(user_id)
+
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert (kept.userId, kept.ownerType) == (
+        DELETED_USER_ID,
+        prisma.enums.OwnerType.USER,
+    )
+    theirs = {"agentGraphId": graph.id, "userId": other_id}
+    assert await prisma.models.LibraryAgent.prisma().count(where=theirs) == 1
+    assert await prisma.models.AgentGraphExecution.prisma().count(where=theirs) == 1
+    assert not await prisma.models.LibraryAgent.prisma().count(
+        where={"agentGraphId": graph.id, "organizationId": org}
+    )
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    await erase_account_rows(other_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_an_oauth_app_other_accounts_use_waits_for_the_operator(
     server: SpinTestServer,
 ):
@@ -739,11 +1226,11 @@ async def test_an_oauth_app_other_accounts_use_waits_for_the_operator(
     )
     assert await _blocker_names(developer) == []
 
-    await _erase_rows(developer)
+    await erase_account_rows(developer)
     assert not await prisma.models.OAuthApplication.prisma().count(
         where={"id": {"in": [used, unused]}}
     )
-    await _erase_rows(user)
+    await erase_account_rows(user)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -773,7 +1260,7 @@ async def test_the_claim_and_keep_never_both_win(server: SpinTestServer):
     )
     assert again.startedAt == first.startedAt
 
-    await _erase_rows(user_id)
+    await erase_account_rows(user_id)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -876,3 +1363,1216 @@ async def test_an_account_closed_without_the_email_is_erased_without_one(
         (True, None),
         (True, None),
     ]
+
+
+async def _team_work(
+    user_id: str, org_id: str, team_id: str
+) -> dict[str, tuple[str, str]]:
+    """A workflow of *user_id*'s own in *team_id* with its library entry, a
+    preset, a run, a folder, an expert, a chat and a webhook there, and a
+    workflow the team owns with the team's entry: each row's table and ID."""
+    tenancy = {"organizationId": org_id, "teamId": team_id}
+    own = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": user_id, "name": "Own in the team", **tenancy}
+    )
+    teams = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "createdByUserId": user_id,
+            "name": "The team's",
+            **tenancy,
+        }
+    )
+    own_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": own.id,
+            "agentGraphVersion": own.version,
+            "isCreatedByUser": True,
+            **tenancy,
+        }
+    )
+    team_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "agentGraphId": teams.id,
+            "agentGraphVersion": teams.version,
+            "isCreatedByUser": True,
+            **tenancy,
+        }
+    )
+    preset = await prisma.models.AgentPreset.prisma().create(
+        data={
+            "name": "Team preset",
+            "description": "",
+            "userId": user_id,
+            "agentGraphId": own.id,
+            "agentGraphVersion": own.version,
+            **tenancy,
+        }
+    )
+    run = await prisma.models.AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": own.id,
+            "agentGraphVersion": own.version,
+            "userId": user_id,
+            **tenancy,
+        }
+    )
+    folder = await prisma.models.LibraryFolder.prisma().create(
+        data={"userId": user_id, "name": "Team folder", **tenancy}
+    )
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "ownerUserId": user_id,
+            "name": "Helper",
+            "role": "Helper",
+            "identity": "Private",
+            **tenancy,
+        }
+    )
+    chat = await prisma.models.ChatSession.prisma().create(
+        data={"userId": user_id, "title": "Team chat", **tenancy}
+    )
+    webhook = await prisma.models.IntegrationWebhook.prisma().create(
+        data={
+            "userId": user_id,
+            "provider": "github",
+            "credentialsId": str(uuid.uuid4()),
+            "webhookType": "repo",
+            "resource": "owner/repo",
+            "events": ["created"],
+            "config": SafeJson({}),
+            "secret": uuid.uuid4().hex,
+            "providerWebhookId": uuid.uuid4().hex,
+            **tenancy,
+        }
+    )
+    return {
+        "own workflow": ("AgentGraph", own.id),
+        "team's workflow": ("AgentGraph", teams.id),
+        "own library entry": ("LibraryAgent", own_entry.id),
+        "team's library entry": ("LibraryAgent", team_entry.id),
+        "preset": ("AgentPreset", preset.id),
+        "run": ("AgentGraphExecution", run.id),
+        "folder": ("LibraryFolder", folder.id),
+        "expert": ("Expert", expert.id),
+        "chat": ("ChatSession", chat.id),
+        "webhook": ("IntegrationWebhook", webhook.id),
+    }
+
+
+async def _still_there(work: dict[str, tuple[str, str]]) -> set[str]:
+    there = set()
+    for label, (table, row_id) in work.items():
+        if await query_raw_with_schema(
+            f'SELECT 1 FROM {{schema_prefix}}"{table}" WHERE "id" = $1', row_id
+        ):
+            there.add(label)
+    return there
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_account_alone_in_a_team_org_goes_with_everything_in_its_teams(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """An account the only member of a team organization, whose two teams hold
+    its own workflow, library entry, preset, run, folder, expert, chat and
+    webhook and a workflow a team owns: closed and erased, everything in the
+    teams goes, then the teams and the organization, though every team key
+    refuses a team's delete while the team holds a row (ON DELETE RESTRICT)."""
+    user_id = await _account()
+    org = await _org(user_id)
+    teams = [await _team(org, user_id), await _team(org, user_id)]
+    work = {
+        f"{label} in team {n}": row
+        for n, team in enumerate(teams)
+        for label, row in (await _team_work(user_id, org, team)).items()
+    }
+    assert await _still_there(work) == set(work)
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    assert await _still_there(work) == set()
+    assert not await prisma.models.Team.prisma().count(where={"id": {"in": teams}})
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    assert set((await _left_of(user_id)).values()) == {0}
+
+
+# Every table that names an organization and holds a person's part of it.
+_ORG_TABLES = {
+    "AgentGraph": "organizationId",
+    "LibraryAgent": "organizationId",
+    "LibraryFolder": "organizationId",
+    "AgentPreset": "organizationId",
+    "AgentGraphExecution": "organizationId",
+    "ChatSession": "organizationId",
+    "IntegrationWebhook": "organizationId",
+    "Expert": "organizationId",
+    "StoreListing": "owningOrgId",
+}
+
+
+async def _pointing_at(org_id: str) -> dict[str, int]:
+    counts = {}
+    for table, column in _ORG_TABLES.items():
+        rows = await query_raw_with_schema(
+            f'SELECT COUNT(*)::int AS n FROM {{schema_prefix}}"{table}" '
+            f'WHERE "{column}" = $1',
+            org_id,
+        )
+        if rows[0]["n"]:
+            counts[table] = rows[0]["n"]
+    return counts
+
+
+@pytest.mark.parametrize("left", ["SUSPENDED", "REMOVED"])
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_inactive_members_part_of_a_sole_org_goes_as_their_removal_would(
+    server: SpinTestServer, outside_services: AsyncMock, left: str
+):
+    """An account is the only active member of a team organization, where
+    another member, suspended or removed while their removal didn't finish,
+    still has their work in a team. The organization goes with the account,
+    and their part goes first, as their removal would take it: what someone
+    outside the organization uses (here, a workflow in another account's
+    library) moves out of it to that member's own personal organization and
+    default team, still theirs, and the rest is deleted, a workflow held only
+    inside the organization included. Nothing is left pointing at the
+    organization."""
+    user_id, member_id, outsider = await _account(), await _account(), await _account()
+    second_id = await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"), (second_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id, second_id)
+    work = await _team_work(member_id, org, team)
+    held = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": member_id, "name": "Held inside", "organizationId": org}
+    )
+    work |= {"held inside": ("AgentGraph", held.id)}
+    work |= await _held_inside(held, team, account=user_id, member=second_id)
+    used = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "userId": member_id,
+            "name": "Used outside",
+            "organizationId": org,
+            "teamId": team,
+        }
+    )
+    outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
+    outsiders_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": outsider,
+            "agentGraphId": used.id,
+            "agentGraphVersion": used.version,
+            "organizationId": outsider_org,
+            "teamId": outsider_team,
+        }
+    )
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": {"in": [member_id, second_id]}},
+        data={"status": prisma.enums.OrgMemberStatus(left)},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    assert await _still_there(work) == set()
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": used.id}
+    )
+    member_home, member_team = await tenancy_for_new_row(member_id, None)
+    assert (kept.userId, kept.organizationId, kept.teamId) == (
+        member_id,
+        member_home,
+        member_team,
+    )
+    assert await prisma.models.LibraryAgent.prisma().count(
+        where={"id": outsiders_entry.id}
+    )
+    assert await _pointing_at(org) == {}
+    # The outsider's entry first: it holds the member's workflow (RESTRICT).
+    for other in (outsider, member_id, second_id):
+        await erase_account_rows(other)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """An account is the only active member of a team organization where a
+    suspended member has two workspace files. Storage deletes one file's
+    contents and fails on the other's: the step clearing the other members'
+    parts stops before their rows go, so both files' rows are still there to
+    find, the organization stays and the request stays open. The next run,
+    with storage back, deletes both (the contents already gone count as
+    deleted) and finishes."""
+    user_id, member_id = await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    workspace = await prisma.models.UserWorkspace.prisma().upsert(
+        where={"userId": member_id},
+        data={"create": {"userId": member_id}, "update": {}},
+    )
+    files = [
+        await prisma.models.UserWorkspaceFile.prisma().create(
+            data={
+                "workspaceId": workspace.id,
+                "name": name,
+                "path": f"/erasure-{uuid.uuid4()}/{name}",
+                "storagePath": f"gcs://erasure-test/{uuid.uuid4()}/{name}",
+                "mimeType": "text/plain",
+                "sizeBytes": 5,
+                "organizationId": org,
+            }
+        )
+        for name in ("deleted.txt", "stuck.txt")
+    ]
+    file_ids = [file.id for file in files]
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+    storage = _Storage(stuck=files[1].storagePath)
+    monkeypatch.setattr(
+        org_segment, "get_workspace_storage", AsyncMock(return_value=storage)
+    )
+
+    first = await routine.erase_account(user_id, dry_run=False)
+
+    assert not first.complete
+    (step,) = [s for s in first.steps if s.name == "other_members"]
+    assert step.status == StepStatus.FAILED
+    assert step.note.startswith("StoredFilesNotDeletedError")
+    assert storage.deleted == [files[0].storagePath]
+    assert await prisma.models.UserWorkspaceFile.prisma().count(
+        where={"id": {"in": file_ids}}
+    ) == len(files)
+    assert await prisma.models.Organization.prisma().count(where={"id": org})
+    request = await prisma.models.AccountDeletionRequest.prisma().find_unique_or_raise(
+        where={"userId": user_id}
+    )
+    assert request.completedAt is None
+
+    storage.stuck = None
+    second = await routine.erase_account(user_id, dry_run=False)
+
+    assert second.complete, second
+    assert sorted(storage.deleted) == sorted(
+        [files[0].storagePath, files[0].storagePath, files[1].storagePath]
+    )
+    assert not await prisma.models.UserWorkspaceFile.prisma().count(
+        where={"id": {"in": file_ids}}
+    )
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    await erase_account_rows(member_id)
+
+
+class _Storage:
+    """Stands in for workspace storage: it records each path it deletes, and
+    fails on *stuck* while that names one."""
+
+    def __init__(self, stuck: str | None) -> None:
+        self.stuck = stuck
+        self.deleted: list[str] = []
+
+    async def delete(self, storage_path: str) -> None:
+        if storage_path == self.stuck:
+            raise ConnectionError("storage unreachable")
+        self.deleted.append(storage_path)
+
+
+async def _held_inside(
+    graph: prisma.models.AgentGraph, team_id: str, *, account: str, member: str
+) -> dict[str, tuple[str, str]]:
+    """What holds *graph* only inside its organization, each refusing its
+    delete (ON DELETE RESTRICT): the account's library entry and preset, a
+    team's entry, a grant to the team and another member's entry."""
+    org_id = graph.organizationId
+    of_graph = {"agentGraphId": graph.id, "agentGraphVersion": graph.version}
+    accounts_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={"userId": account, "organizationId": org_id, **of_graph}
+    )
+    teams_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "organizationId": org_id,
+            "teamId": team_id,
+            **of_graph,
+        }
+    )
+    members_entry = await prisma.models.LibraryAgent.prisma().create(
+        data={"userId": member, "organizationId": org_id, **of_graph}
+    )
+    preset = await prisma.models.AgentPreset.prisma().create(
+        data={
+            "name": "Held",
+            "description": "",
+            "userId": account,
+            "organizationId": org_id,
+            **of_graph,
+        }
+    )
+    grant = await prisma.models.AgentGraphGrant.prisma().create(
+        data={
+            "principalType": prisma.enums.GrantPrincipalType.TEAM,
+            "principalId": team_id,
+            "organizationId": org_id,
+            "createdByUserId": account,
+            **of_graph,
+        }
+    )
+    return {
+        "account's entry": ("LibraryAgent", accounts_entry.id),
+        "team's entry": ("LibraryAgent", teams_entry.id),
+        "another member's entry": ("LibraryAgent", members_entry.id),
+        "account's preset": ("AgentPreset", preset.id),
+        "grant to the team": ("AgentGraphGrant", grant.id),
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_another_orgs_run_or_chat_in_a_team_of_the_org_lets_it_go(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """A run and a chat of another organization that name a team of the one
+    going with the account (the database checks neither table's team against
+    its organization) don't stop the erasure: they leave that team, staying in
+    their own organization, private, and the organization goes."""
+    user_id, outsider = await _account(), await _account()
+    org = await _org(user_id)
+    team = await _team(org, user_id)
+    outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
+    graph = await _agent(outsider, outsider_org, outsider_team)
+    elsewhere = {
+        "userId": outsider,
+        "organizationId": outsider_org,
+        "teamId": team,
+        "visibility": prisma.enums.ResourceVisibility.TEAM,
+    }
+    chat = await prisma.models.ChatSession.prisma().create(
+        data={"title": "Elsewhere", **elsewhere}
+    )
+    run = await prisma.models.AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            **elsewhere,
+        }
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    kept_chat = await prisma.models.ChatSession.prisma().find_unique_or_raise(
+        where={"id": chat.id}
+    )
+    kept_run = await prisma.models.AgentGraphExecution.prisma().find_unique_or_raise(
+        where={"id": run.id}
+    )
+    for kept in (kept_chat, kept_run):
+        assert (kept.organizationId, kept.teamId, kept.visibility) == (
+            outsider_org,
+            outsider_team,
+            prisma.enums.ResourceVisibility.PRIVATE,
+        )
+    await erase_account_rows(outsider)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_leaving_members_workflow_granted_outside_stays_theirs_with_the_grant(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """A suspended member of a team organization that goes with the account
+    granted a workflow there to someone outside the organization, and to one
+    of its teams. The grant to the outsider is a use outside: the workflow
+    stays the member's, moved to their own personal organization and default
+    team, and the grant goes with it. The grant to the team goes with the
+    organization."""
+    user_id, member_id, outsider = await _account(), await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id)
+    graph = await _agent(member_id, org, team)
+    to_outsider, _ = [
+        await prisma.models.AgentGraphGrant.prisma().create(
+            data={
+                "agentGraphId": graph.id,
+                "agentGraphVersion": graph.version,
+                "principalType": principal_type,
+                "principalId": principal_id,
+                "organizationId": org,
+                "createdByUserId": member_id,
+            }
+        )
+        for principal_type, principal_id in (
+            (prisma.enums.GrantPrincipalType.USER, outsider),
+            (prisma.enums.GrantPrincipalType.TEAM, team),
+        )
+    ]
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    member_home, member_team = await tenancy_for_new_row(member_id, None)
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert (kept.userId, kept.organizationId, kept.teamId) == (
+        member_id,
+        member_home,
+        member_team,
+    )
+    grants = await prisma.models.AgentGraphGrant.prisma().find_many(
+        where={"agentGraphId": graph.id}
+    )
+    assert [(g.id, g.principalId, g.organizationId) for g in grants] == [
+        (to_outsider.id, outsider, member_home)
+    ]
+    assert await _pointing_at(org) == {}
+    for account in (outsider, member_id):
+        await erase_account_rows(account)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_leaving_members_oauth_app_others_use_stays_theirs(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """A suspended member of a team organization that goes with the account
+    registered OAuth apps there. One another account holds a live grant to
+    stays the member's, moved to their own personal organization with that
+    grant, rather than given to the account and deleted with it; the member's
+    own tokens and authorization codes for it, issued for the organization
+    that goes, are revoked and deleted, so it acts in the personal
+    organization only after a fresh consent. One only they use goes with
+    their part, as their removal would take it. Preflight refuses only for
+    the account's own apps others use, so neither stops the erasure."""
+    user_id, member_id, outsider = await _account(), await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id)
+    used, own = await _oauth_app(member_id), await _oauth_app(member_id)
+    await prisma.models.OAuthApplication.prisma().update_many(
+        where={"id": {"in": [used, own]}},
+        data={"organizationId": org, "teamIdRestriction": team},
+    )
+    await _grant(used, outsider)
+    await _grant(own, member_id)
+    await _grant(used, member_id)
+    own_access = await create_access_token(
+        used, member_id, [prisma.enums.APIKeyPermission.EXECUTE_GRAPH]
+    )
+    await prisma.models.OAuthAuthorizationCode.prisma().create(
+        data={
+            "code": f"deletion-{uuid.uuid4()}",
+            "expiresAt": datetime.now(UTC) + timedelta(minutes=10),
+            "applicationId": used,
+            "userId": member_id,
+            "scopes": [prisma.enums.APIKeyPermission.EXECUTE_GRAPH],
+            "redirectUri": "https://example.com/callback",
+        }
+    )
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+    assert await _blocker_names(user_id) == []
+
+    report = await routine.erase_account(user_id, dry_run=False)
+
+    assert report.complete, report
+    member_home, _ = await tenancy_for_new_row(member_id, None)
+    apps = await prisma.models.OAuthApplication.prisma().find_many(
+        where={"id": {"in": [used, own]}}
+    )
+    assert [(a.id, a.ownerId, a.organizationId, a.teamIdRestriction) for a in apps] == [
+        (used, member_id, member_home, None)
+    ]
+    assert await prisma.models.OAuthRefreshToken.prisma().count(
+        where={"applicationId": used, "userId": outsider, "revokedAt": None}
+    )
+    members_refresh = await prisma.models.OAuthRefreshToken.prisma().find_many(
+        where={"applicationId": used, "userId": member_id}
+    )
+    assert [
+        (t.revokedAt is None, t.familyRevokedAt is None) for t in members_refresh
+    ] == [(False, False)]
+    members_access = await prisma.models.OAuthAccessToken.prisma().find_unique_or_raise(
+        where={"id": own_access.id}
+    )
+    assert members_access.revokedAt is not None
+    assert not await prisma.models.OAuthAuthorizationCode.prisma().count(
+        where={"applicationId": used}
+    )
+    for account in (outsider, member_id):
+        await erase_account_rows(account)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_moved_oauth_apps_tokens_act_only_for_the_member_who_registered_it(
+    server: SpinTestServer, outside_services: AsyncMock
+):
+    """What the tokens of a suspended member's OAuth app do when erasure moves
+    the app to the member's personal organization. An app's tokens act in its
+    organization, for active members there only
+    (`api/external/middleware._refuse_former_member`). An outsider's token is
+    refused while the app is in the organization the account is alone in,
+    and still refused after the move. The member's own token, refused while
+    they are suspended there, is revoked by the move: it was issued for the
+    organization that goes, so acting in their personal organization takes a
+    fresh consent. The move keeps the app, and makes no token work that
+    didn't before."""
+    user_id, member_id, outsider = await _account(), await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    identity = [prisma.enums.APIKeyPermission.IDENTITY]
+    app = await prisma.models.OAuthApplication.prisma().create(
+        data={
+            "name": "Member's app",
+            "clientId": f"deletion-{uuid.uuid4()}",
+            "clientSecret": "hash",
+            "clientSecretSalt": "salt",
+            "redirectUris": ["https://example.com/callback"],
+            "scopes": identity,
+            "ownerId": member_id,
+            "organizationId": org,
+        }
+    )
+    tokens = {
+        holder: (await create_access_token(app.id, holder, identity)).token
+        for holder in (outsider, member_id)
+    }
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=external_api), base_url="http://test"
+    ) as client:
+
+        async def statuses() -> dict[str, int]:
+            return {
+                holder: (
+                    await client.get(
+                        "/v1/me",
+                        headers={"Authorization": f"Bearer {token.get_secret_value()}"},
+                    )
+                ).status_code
+                for holder, token in tokens.items()
+            }
+
+        before = await statuses()
+        report = await routine.erase_account(user_id, dry_run=False)
+        after = await statuses()
+
+    assert report.complete, report
+    member_home, _ = await tenancy_for_new_row(member_id, None)
+    moved = await prisma.models.OAuthApplication.prisma().find_unique_or_raise(
+        where={"id": app.id}
+    )
+    assert (moved.ownerId, moved.organizationId) == (member_id, member_home)
+    assert before == {outsider: 403, member_id: 403}
+    assert after == {outsider: 403, member_id: 401}
+    for account in (outsider, member_id):
+        await erase_account_rows(account)
+
+
+@pytest.mark.parametrize("first", ["the workflow's maker", "the sub-workflow's maker"])
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_kept_workflow_keeps_the_sub_workflow_another_member_made(
+    server: SpinTestServer, first: str
+):
+    """Two suspended members of an organization that goes with the account:
+    one's workflow, which someone outside uses, runs the other's as a
+    sub-workflow. Both stay their makers', each moved to the maker's own
+    personal organization and default team, whichever member's part is
+    cleared first: the sub-workflow isn't deleted from under the workflow
+    that runs it."""
+    # Memberships are taken in ID order.
+    first_id, second_id = sorted([await _account(), await _account()])
+    runner, maker = (
+        (first_id, second_id)
+        if first == "the workflow's maker"
+        else (second_id, first_id)
+    )
+    user_id, outsider = await _account(), await _account()
+    org = await _org(user_id, (runner, "ACTIVE"), (maker, "ACTIVE"))
+    team = await _team(org, user_id, runner, maker)
+    sub = await _agent(maker, org, team)
+    top = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "userId": runner,
+            "organizationId": org,
+            "teamId": team,
+            "name": "Runs another member's workflow",
+            "Nodes": {
+                "create": [
+                    {
+                        "agentBlockId": AgentExecutorBlock().id,
+                        "constantInput": SafeJson(
+                            {"graph_id": sub.id, "graph_version": sub.version}
+                        ),
+                    }
+                ]
+            },
+        }
+    )
+    outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": outsider,
+            "organizationId": outsider_org,
+            "teamId": outsider_team,
+            "agentGraphId": top.id,
+            "agentGraphVersion": top.version,
+        }
+    )
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": {"in": [runner, maker]}},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+
+    report = await clear_other_members(await load_subject(user_id), dry_run=False)
+
+    assert report.counts["agents_handed_over"] == 2
+    for graph, owner in ((top, runner), (sub, maker)):
+        home, home_team = await tenancy_for_new_row(owner, None)
+        kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+            where={"id": graph.id}
+        )
+        assert (kept.userId, kept.organizationId, kept.teamId) == (
+            owner,
+            home,
+            home_team,
+        )
+    # The outsider's entry first: it holds the workflow (RESTRICT).
+    for account in (outsider, user_id, runner, maker):
+        await erase_account_rows(account)
+
+
+# Where a member suspended when the erasure loaded the account is active
+# again, in the order the step that clears the other members' parts gets
+# there.
+_ACTIVE_AGAIN_AT = [
+    "before the step",
+    "before their runs stop",
+    "after the work stops",
+    "after the holders go",
+    "after the hand-over",
+    "after the apps move",
+    "after their memory goes",
+    "after their files go",
+    "after their runs go",
+]
+# What the step has just done at a point after the work stops: the test wraps
+# it, and the member is active again as it returns.
+_RIGHT_AFTER = {
+    "after the holders go": (other_members, "_delete_holders"),
+    "after the hand-over": (other_members, "hand_over_from_leaving_org"),
+    "after the apps move": (other_members, "_keep_apps_others_use"),
+    "after their memory goes": (org_segment, "_delete_memory"),
+    "after their files go": (org_segment, "_delete_stored_files"),
+    "after their runs go": (org_segment, "_delete_runs"),
+}
+
+
+@pytest.mark.parametrize("when", _ACTIVE_AGAIN_AT)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_member_active_again_mid_erasure_stops_it_before_the_next_change(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch, when: str
+):
+    """A member suspended when the erasure loaded the account is active again
+    at one point of the step that clears the other members' parts. The step
+    stops before its next change: what it did before that point is done,
+    and nothing after it is. The first member's part has a workflow someone
+    outside uses, to hand over, an OAuth app someone outside holds a grant
+    to, to move, their memory (its store stood in for), and a run and a
+    workflow only they use, to delete; the returning member's library entry
+    holds the first workflow. The next run finds the organization no longer
+    goes with the account."""
+    # The member's part is cleared before the returning member's: memberships
+    # are taken in ID order.
+    member_id, returning_id = sorted([await _account(), await _account()])
+    user_id, outsider = await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"), (returning_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id, returning_id)
+    used = await _agent(member_id, org, team)
+    unused = await _agent(member_id, org, team)
+    tenancy = {"organizationId": org, "teamId": team}
+    entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": returning_id,
+            "agentGraphId": used.id,
+            "agentGraphVersion": used.version,
+            **tenancy,
+        }
+    )
+    run = await prisma.models.AgentGraphExecution.prisma().create(
+        data={
+            "agentGraphId": unused.id,
+            "agentGraphVersion": unused.version,
+            "userId": member_id,
+            **tenancy,
+        }
+    )
+    app = await _oauth_app(member_id)
+    await prisma.models.OAuthApplication.prisma().update(
+        where={"id": app}, data={"organizationId": org}
+    )
+    await _grant(app, outsider)
+    outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": outsider,
+            "organizationId": outsider_org,
+            "teamId": outsider_team,
+            "agentGraphId": used.id,
+            "agentGraphVersion": used.version,
+        }
+    )
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": {"in": [member_id, returning_id]}},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    subject = await load_subject(user_id)
+    assert org in subject.sole_org_ids
+
+    async def come_back() -> None:
+        await prisma.models.OrgMember.prisma().update_many(
+            where={"orgId": org, "userId": returning_id},
+            data={"status": prisma.enums.OrgMemberStatus.ACTIVE},
+        )
+
+    memory = AsyncMock(return_value=0)
+    work_stopped: list[str] = []
+    runs_stopped: list[str] = []
+    file_deletions: list[str] = []
+    delete_stored_files = org_segment._delete_stored_files
+
+    async def stop_work(member: str, org_id: str, team_id: str | None = None):
+        work_stopped.append(member)
+        if when == "before their runs stop" and member == member_id:
+            await come_back()
+
+    async def stop_runs(org_id: str, member: str, team_id: str | None = None):
+        runs_stopped.append(member)
+        if when == "after the work stops" and member == returning_id:
+            await come_back()
+
+    async def delete_files(member: str, *args: object, **kwargs: object) -> int:
+        file_deletions.append(member)
+        return await delete_stored_files(member, *args, **kwargs)
+
+    monkeypatch.setattr(other_members, "stop_member_work_in_org", stop_work)
+    monkeypatch.setattr(other_members, "stop_member_runs", stop_runs)
+    monkeypatch.setattr(org_segment, "_delete_memory", memory)
+    monkeypatch.setattr(org_segment, "_delete_stored_files", delete_files)
+    if when in _RIGHT_AFTER:
+        module, name = _RIGHT_AFTER[when]
+        done = getattr(module, name)
+
+        async def then_back(*args: object, **kwargs: object) -> object:
+            result = await done(*args, **kwargs)
+            await come_back()
+            return result
+
+        monkeypatch.setattr(module, name, then_back)
+    if when == "before the step":
+        await come_back()
+
+    with pytest.raises(MemberActiveAgainError):
+        await clear_other_members(subject, dry_run=False)
+
+    def reached(point: str) -> bool:
+        return _ACTIVE_AGAIN_AT.index(when) >= _ACTIVE_AGAIN_AT.index(point)
+
+    both = [member_id, returning_id]
+    assert work_stopped == (
+        both
+        if reached("after the work stops")
+        else [member_id] if reached("before their runs stop") else []
+    )
+    assert runs_stopped == (both if reached("after the work stops") else [])
+    assert await prisma.models.LibraryAgent.prisma().count(where={"id": entry.id}) == (
+        0 if reached("after the holders go") else 1
+    )
+    member_home, member_team = await tenancy_for_new_row(member_id, None)
+    workflow = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": used.id}
+    )
+    assert (workflow.organizationId, workflow.teamId) == (
+        (member_home, member_team) if reached("after the hand-over") else (org, team)
+    )
+    kept_app = await prisma.models.OAuthApplication.prisma().find_unique_or_raise(
+        where={"id": app}
+    )
+    assert kept_app.organizationId == (
+        member_home if reached("after the apps move") else org
+    )
+    assert memory.await_count == (1 if reached("after their memory goes") else 0)
+    assert file_deletions == ([member_id] if reached("after their files go") else [])
+    assert await prisma.models.AgentGraphExecution.prisma().count(
+        where={"id": run.id}
+    ) == (0 if reached("after their runs go") else 1)
+    assert await prisma.models.AgentGraph.prisma().count(where={"id": unused.id})
+    assert org not in (await load_subject(user_id)).sole_org_ids
+    # The library entries first: they hold the workflow (RESTRICT).
+    for account in (outsider, returning_id, user_id, member_id):
+        await erase_account_rows(account)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_member_active_again_before_the_transfer_stops_it(
+    server: SpinTestServer,
+):
+    """The account's own workflow in an organization that goes with it, which
+    someone outside uses, would go to the "deleted user" account. A member
+    there active again by then stops the transfer before it moves anything:
+    the workflow stays the account's, in the organization."""
+    user_id, member_id, outsider = await _account(), await _account(), await _account()
+    org = await _org(user_id, (member_id, "SUSPENDED"))
+    team = await _team(org, user_id)
+    graph = await _agent(user_id, org, team)
+    outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": outsider,
+            "organizationId": outsider_org,
+            "teamId": outsider_team,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+        }
+    )
+    subject = await load_subject(user_id)
+    plan = await plan_transfer(user_id, leaving=subject.sole_org_ids)
+    subject.shared_graph_ids = plan.graph_ids
+    subject.kept_listing_ids = plan.listing_ids
+    assert graph.id in subject.shared_graph_ids
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.ACTIVE},
+    )
+
+    with pytest.raises(MemberActiveAgainError):
+        await shared_agents.transfer_shared_agents(subject, dry_run=False)
+
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert (kept.userId, kept.organizationId) == (user_id, org)
+    # The outsider's entry first: it holds the workflow (RESTRICT).
+    for account in (outsider, user_id, member_id):
+        await erase_account_rows(account)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_member_active_again_before_the_organization_goes_stops_it(
+    server: SpinTestServer,
+):
+    """A suspended member's part is cleared, and they are active again before
+    the database step deletes the organization: the step stops before it
+    deletes anything, the account and the organization included, and the
+    next run finds the organization no longer goes with the account."""
+    user_id, member_id = await _account(), await _account()
+    org = await _org(user_id, (member_id, "SUSPENDED"))
+    subject = await load_subject(user_id)
+    assert org in subject.sole_org_ids
+    await clear_other_members(subject, dry_run=False)
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.ACTIVE},
+    )
+
+    with pytest.raises(MemberActiveAgainError):
+        await delete_rows(subject, dry_run=False)
+
+    assert await prisma.models.User.prisma().count(where={"id": user_id})
+    assert await prisma.models.Organization.prisma().count(where={"id": org})
+    assert org not in (await load_subject(user_id)).sole_org_ids
+    for account in (user_id, member_id):
+        await erase_account_rows(account)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_erasure_takes_a_members_lock_before_their_organizations(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    """A change to someone's membership takes their lock, then their
+    organization's (`lock_org_member_tenancy_change`), and deleting the
+    organization deletes their membership, which takes their lock again. So
+    erasure's hold on an organization that goes with the account takes each
+    member's lock first: while a change holds a suspended member's, the hold
+    waits for it with the organization's lock still free. Taking that first,
+    it would wait for the change as the change waited for it."""
+    # Waits the change's own bound, not 5 s, so a slow runner can't end it.
+    monkeypatch.setattr(
+        "backend.data.tenancy.CHANGE_LOCK_TIMEOUT", timedelta(seconds=60)
+    )
+    user_id, member_id = await _account(), await _account()
+    org = await _org(user_id, (member_id, "SUSPENDED"))
+    subject = await load_subject(user_id)
+    holding: asyncio.Task[None] | None = None
+    try:
+        async with transaction() as change:
+            await change.execute_raw(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                f"tenancy:org-user:{org}:{member_id}",
+            )
+            holding = asyncio.create_task(check_sole_orgs(subject))
+            waits = await _waits_for_an_advisory_lock(
+                holding, held_by=await _backend_pid(change)
+            )
+            org_lock_free = await query_raw_with_schema(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS free",
+                f"tenancy:org:{org}",
+            )
+    finally:
+        if holding is not None:
+            await holding
+    assert waits and org_lock_free[0]["free"]
+    for account in (user_id, member_id):
+        await erase_account_rows(account)
+
+
+async def _waits_for_an_advisory_lock(
+    task: asyncio.Task[None], *, held_by: int
+) -> bool:
+    """Whether *task* comes to wait for an advisory lock the transaction of
+    backend *held_by* holds, rather than finishing. Fails the test after 30 s
+    rather than hanging."""
+    async with asyncio.timeout(30):
+        while not task.done():
+            if await query_raw_with_schema(
+                "SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory'"
+                " AND NOT l.granted AND $1::int = ANY(pg_blocking_pids(l.pid))",
+                held_by,
+            ):
+                return True
+            await asyncio.sleep(0.05)
+    return False
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_dry_run_of_other_members_counts_their_part_and_changes_nothing(
+    server: SpinTestServer,
+):
+    """A dry run counts each inactive member's part of the organizations that
+    go with the account, says that the later steps count before those parts
+    are cleared, and changes nothing: not their work, nor what holds their
+    workflow inside the organization."""
+    user_id, member_id = await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id)
+    work = await _team_work(member_id, org, team)
+    held = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": member_id, "name": "Held inside", "organizationId": org}
+    )
+    work |= {"held inside": ("AgentGraph", held.id)}
+    work |= await _held_inside(held, team, account=user_id, member=member_id)
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+
+    report = await clear_other_members(await load_subject(user_id), dry_run=True)
+
+    assert (report.status, report.counts) == (
+        StepStatus.WOULD_DO,
+        {"other_members": 1},
+    )
+    assert report.note
+    assert await _still_there(work) == set(work)
+    for account in (user_id, member_id):
+        await erase_account_rows(account)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_transfer_committing_during_a_members_handover_keeps_its_org(
+    server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
+):
+    """A leaving member's hand-over reads their workflows someone outside uses
+    and their listings of them, then moves them. A transfer both orgs approved
+    that commits in between, taking the workflow and its listing to another
+    org and owner, stands: the move takes only what is still in the org being
+    left, and the listings only what is still the member's."""
+    user_id, member_id = await _account(), await _account()
+    outsider, receiver = await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    receiving_org = await _org(receiver)
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": member_id, "name": "Used outside", "organizationId": org}
+    )
+    await _listing(member_id, graph, org_id=org)
+    listing = await prisma.models.StoreListing.prisma().find_unique_or_raise(
+        where={"agentGraphId": graph.id}
+    )
+    outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": outsider,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "organizationId": outsider_org,
+            "teamId": outsider_team,
+        }
+    )
+    home = shared_agents.personal_org_tenancy
+
+    async def transfer_then_home(user: str) -> tuple[str, str | None]:
+        # Called after the IDs are read and before the move: the transfer
+        # commits here.
+        async with transaction() as tx:
+            assert await _move_workflow_and_listing(
+                graph.id, listing.id, org, receiving_org, receiver, db=tx
+            )
+        return await home(user)
+
+    monkeypatch.setattr(shared_agents, "personal_org_tenancy", transfer_then_home)
+
+    plan = await hand_over_from_leaving_org(member_id, org)
+
+    assert (plan.graph_ids, plan.listing_ids) == ([graph.id], [listing.id])
+    workflow = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert (workflow.userId, workflow.organizationId) == (receiver, receiving_org)
+    after = await prisma.models.StoreListing.prisma().find_unique_or_raise(
+        where={"id": listing.id}
+    )
+    assert (after.owningUserId, after.owningOrgId) == (receiver, receiving_org)
+    await prisma.models.StoreListing.prisma().delete_many(where={"id": listing.id})
+    # The outsider's entry first: it holds the workflow (ON DELETE RESTRICT).
+    for account in (outsider, receiver, user_id, member_id):
+        await erase_account_rows(account)
+
+
+@pytest.mark.parametrize(
+    ("use", "goes_over"),
+    [
+        ("a library entry elsewhere", True),
+        ("a preset elsewhere", True),
+        ("a run elsewhere", True),
+        ("an expert elsewhere", True),
+        ("a grant to someone outside", True),
+        ("a grant to a team of the org", False),
+        ("a grant to a member of the org", False),
+        ("their own listing", False),
+    ],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_leaving_members_workflow_goes_over_only_for_a_use_outside(
+    server: SpinTestServer, use: str, goes_over: bool
+):
+    """A member's workflow in an organization they leave with it goes over to
+    their own personal organization when something outside it uses the
+    workflow: an entry, a preset or a run in another organization, an expert
+    there, or a grant to someone outside. A grant to a team or a member of the
+    organization, or their own listing of it, isn't such a use: those go with
+    the organization."""
+    user_id, member_id, outsider = await _account(), await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    team = await _team(org, user_id, member_id)
+    graph = await prisma.models.AgentGraph.prisma().create(
+        data={"userId": member_id, "name": "Maybe used", "organizationId": org}
+    )
+    await _a_use(use, graph, team, member=member_id, outsider=outsider, account=user_id)
+
+    plan = await hand_over_from_leaving_org(member_id, org)
+
+    assert plan.graph_ids == ([graph.id] if goes_over else [])
+    workflow = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    member_home, _ = await tenancy_for_new_row(member_id, None)
+    assert workflow.organizationId == (member_home if goes_over else org)
+    # The outsider's uses first: they hold the workflow (ON DELETE RESTRICT).
+    for account in (outsider, user_id, member_id):
+        await erase_account_rows(account)
+
+
+async def _a_use(
+    use: str,
+    graph: prisma.models.AgentGraph,
+    team_id: str,
+    *,
+    member: str,
+    outsider: str,
+    account: str,
+) -> None:
+    """One use of *graph*, a workflow of *member*'s in *team_id*'s org."""
+    org_id = graph.organizationId
+    elsewhere_org, elsewhere_team = await tenancy_for_new_row(outsider, None)
+    elsewhere = {"organizationId": elsewhere_org, "teamId": elsewhere_team}
+    of_graph = {"agentGraphId": graph.id, "agentGraphVersion": graph.version}
+    if use == "a library entry elsewhere":
+        await prisma.models.LibraryAgent.prisma().create(
+            data={"userId": outsider, **elsewhere, **of_graph}
+        )
+    elif use == "a preset elsewhere":
+        await prisma.models.AgentPreset.prisma().create(
+            data={
+                "name": "Elsewhere",
+                "description": "",
+                "userId": outsider,
+                **elsewhere,
+                **of_graph,
+            }
+        )
+    elif use == "a run elsewhere":
+        await prisma.models.AgentGraphExecution.prisma().create(
+            data={"userId": outsider, **elsewhere, **of_graph}
+        )
+    elif use == "an expert elsewhere":
+        version_id = await _listing(member, graph, org_id=org_id)
+        expert = await prisma.models.Expert.prisma().create(
+            data={
+                "ownerUserId": outsider,
+                "name": "Elsewhere",
+                "role": "Elsewhere",
+                "identity": "Private",
+                **elsewhere,
+            }
+        )
+        await prisma.models.ExpertWorkflow.prisma().create(
+            data={"expertId": expert.id, "storeListingVersionId": version_id}
+        )
+    elif use == "their own listing":
+        await _listing(member, graph, org_id=org_id)
+    else:
+        to_team = use == "a grant to a team of the org"
+        principal = {
+            "a grant to a team of the org": team_id,
+            "a grant to a member of the org": account,
+        }.get(use, outsider)
+        await prisma.models.AgentGraphGrant.prisma().create(
+            data={
+                "principalType": (
+                    prisma.enums.GrantPrincipalType.TEAM
+                    if to_team
+                    else prisma.enums.GrantPrincipalType.USER
+                ),
+                "principalId": principal,
+                "organizationId": org_id,
+                "createdByUserId": account,
+                **of_graph,
+            }
+        )

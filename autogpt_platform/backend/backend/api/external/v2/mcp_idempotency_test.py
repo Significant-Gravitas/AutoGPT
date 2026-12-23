@@ -69,6 +69,16 @@ async def _call(arguments: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         return reply.is_error, {"text": text}
 
 
+@pytest.fixture(autouse=True)
+def granted_tool_access(mocker: pytest_mock.MockFixture) -> None:
+    """A tool checks its organization's live access, a read of the membership
+    tables; every call here is in a scope it may act in."""
+    scope_db = mock.MagicMock(
+        has_live_resource_access=mock.AsyncMock(return_value=True)
+    )
+    mocker.patch("backend.copilot.tools.base.credit_db", return_value=scope_db)
+
+
 @pytest.fixture
 def key_store(mocker: pytest_mock.MockFixture) -> dict[str, str]:
     """The idempotency key store REST shares, kept in memory."""
