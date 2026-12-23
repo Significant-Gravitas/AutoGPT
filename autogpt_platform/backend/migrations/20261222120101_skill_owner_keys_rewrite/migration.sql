@@ -24,8 +24,10 @@
 -- migration rolled back (`prisma migrate resolve --rolled-back <this
 -- folder's name>`) and deploy again, and it rewrites the rest.
 --
--- From 20261016173000_private_experts_skills_org, lines 53-54, 67-68, 79-80,
--- 91-92, 103-104, 115-116, in batches.
+-- From 20261016173000_private_experts_skills_org: its statements that give
+-- a short owner key on SkillLearningSource, SkillLearningReview, SkillVersion
+-- and SkillUseEvent its organization's form ('org:' || "organizationId" ||
+-- ':' || "ownerKey", for a row with an organization), here in batches.
 DO $rewrite$
 DECLARE
     batch_size CONSTANT INTEGER := 5000;
