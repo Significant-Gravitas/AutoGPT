@@ -8,7 +8,7 @@ import { okData } from "@/app/api/helpers";
 import { MyAgentsSortBy } from "@/app/api/__generated__/models/myAgentsSortBy";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -72,7 +72,7 @@ export function useAgentSelectStep({
   const { isLoggedIn } = useAuth();
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
 
   React.useEffect(() => {
     setPage(1);

@@ -951,10 +951,10 @@ model UserWorkspaceFile {
   SharedExecutionFiles SharedExecutionFile[]
   SharedChatFiles      SharedChatFile[]
 
-  // Paths are unique among LIVE files, which Prisma cannot express: the rule is
-  // a partial unique index created in migrations
-  // ("UserWorkspaceFile_workspaceId_path_live_key"). A soft-deleted row keeps
-  // the path it was deleted at.
+  // Live paths are unique per workspace scope, which Prisma cannot express:
+  // the rule is a partial unique index created in migrations
+  // ("UserWorkspaceFile_workspace_scope_path_live_key"). A soft-deleted row
+  // keeps the path it was deleted at.
   @@index([workspaceId, isDeleted])
   @@index([workspaceId, organizationId, teamId, isDeleted])
   @@index([sessionId])
@@ -4409,6 +4409,44 @@ model OrganizationAccess {
   viaUserId       String?
   note            String?
   createdAt       DateTime     @default(now())
+}
+
+// What an admin sold to a buyer's email address, waiting until it can be put on
+// the buyer's team organization; see backend/data/org_customer_setup.py. A row
+// exists only while it waits: applying or canceling a setup deletes it.
+model OrgCustomerSetup {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Trimmed and lowercased, so one address has one setup.
+  email    String    @unique
+  planTier String
+  seats    Int
+  endsAt   DateTime?
+  note     String?
+
+  credits         Int?
+  creditReference String?
+
+  // Where it goes, as the admin chose: this organization of theirs (its id, no
+  // foreign key, as one deleted meanwhile leaves the setup waiting), or a new
+  // one of this name. With neither, the one they create.
+  organizationId   String?
+  organizationName String?
+
+  // The admin who saved it last; kept when that account goes away.
+  setByUserId     String
+  // The account that proved the address and now has organization access, while
+  // the setup waits for it to create its organization.
+  claimedByUserId String?
+  // That access came from this setup, so canceling it takes it back.
+  gaveAccess      Boolean @default(false)
+  // An admin took back the account's organization access while this waited: it
+  // is applied only after an admin saves it again.
+  accessRevoked   Boolean @default(false)
+
+  @@index([claimedByUserId])
 }
 
 // The personal organization a person's private memory belongs to, recorded

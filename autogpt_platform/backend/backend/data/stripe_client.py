@@ -27,6 +27,7 @@ from typing import ParamSpec, TypeVar
 
 import stripe
 
+from backend.data.stripe_object import stripe_dict as stripe_dict
 from backend.monitoring.instrumentation import record_stripe_request
 
 logger = logging.getLogger(__name__)

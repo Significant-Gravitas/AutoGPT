@@ -30,7 +30,7 @@ import {
   toCsv,
   type OutputType,
 } from "./helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -64,7 +64,7 @@ export function WorkOutputSheet({
   const shouldFetch = open && outputType !== "unknown";
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const organizationId =
     requestedOrganizationId !== undefined
       ? requestedOrganizationId

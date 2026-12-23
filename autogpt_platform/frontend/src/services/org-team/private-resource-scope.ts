@@ -2,7 +2,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   ORG_HEADER_NAME,
   TEAM_HEADER_NAME,
@@ -18,7 +18,7 @@ export interface PrivateResourceScope {
 export function usePrivateResourceScope(scope?: PrivateResourceScope) {
   const organizationId = useOrgTeamStore((state) => state.activeOrgID);
   const teamId = useOrgTeamStore((state) => state.activeTeamID);
-  const isReady = useOrgTeamStore((state) => state.isLoaded);
+  const isReady = useOrgTeamStore(isWorkspaceOpen);
   return scope
     ? { ...scope, isReady: scope.isReady ?? true }
     : { organizationId, teamId, isReady };

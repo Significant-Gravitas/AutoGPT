@@ -1,8 +1,8 @@
-from prisma.enums import ResourceVisibility
 from pydantic import BaseModel
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.data.db import prisma
+from backend.data.expert_access import owner_access_where
 from backend.data.tenancy import has_live_resource_access
 from backend.util.exceptions import ExpertPrivateTenancyNotFoundError
 
@@ -21,10 +21,8 @@ async def resolve_skill_registry_scope(
         expert = await prisma.expert.find_first(
             where={
                 "id": expert_id,
-                "ownerUserId": user_id,
-                "isTemplate": False,
+                **owner_access_where(user_id),
                 "isArchived": False,
-                "visibility": ResourceVisibility.PRIVATE,
             }
         )
         if (

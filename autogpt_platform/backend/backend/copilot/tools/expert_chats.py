@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from backend.copilot.expert_kickoff import is_hidden_chat_message
-from backend.copilot.hidden_rows import is_hidden_from_model
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.service import strip_injected_context_for_display
 from backend.data.db_accessors import chat_db, experts_db
@@ -346,7 +346,7 @@ def _render(
     """
     if message.sequence is None or is_hidden_chat_message(message.metadata):
         return None
-    if is_hidden_from_model(message.metadata):
+    if not visible_to_model([message]):
         return None
     if message.role == "tool" and not include_tool_results:
         return None
