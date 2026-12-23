@@ -155,10 +155,23 @@ OPENAI_LEAST_REASONING_EFFORT: dict[str, str] = {
     "gpt-6.1-sol": "low",
     "gpt-6.2-sol": "low",
 }
-# Native OpenAI models whose effort defaults to ``none``: a small call keeps the
-# cap it asked for. Optional, like every entry: one left out gets the floor.
-# Named without the date, so a dated snapshot matches too.
-_OPENAI_NOT_REASONING_BY_DEFAULT = frozenset({"gpt-5.2", "gpt-5.4", "gpt-5.4-mini"})
+# OpenAI models that don't reason, or whose effort defaults to ``none``: a small
+# call keeps the cap it asked for, natively and as ``openai/...`` on OpenRouter.
+# Optional, like every entry: one left out gets the floor. Named without the
+# date, so a dated snapshot matches too.
+_OPENAI_NOT_REASONING_BY_DEFAULT = frozenset(
+    {
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4.1-nano",
+        "gpt-5-chat-latest",
+        "gpt-5.2",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+    }
+)
 _OPENAI_DATE_SUFFIX_RE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 # A small call on a model that may still reason is capped at no less than this,
 # so the reasoning leaves room for the answer. That covers every model on the
@@ -180,7 +193,8 @@ _REASONING_DEFAULT = "default"
 # A model that doesn't reason unless asked: sent nothing, and keeps its cap.
 _REASONING_NOT_BY_DEFAULT = "not_by_default"
 # OpenRouter models and the least reasoning a small call asks each for, or
-# ``_REASONING_NOT_BY_DEFAULT`` for one that doesn't reason unless asked. Start from the model's ``reasoning`` in OpenRouter's models API
+# ``_REASONING_NOT_BY_DEFAULT`` for one that doesn't reason unless asked. Start
+# from the model's ``reasoning`` in OpenRouter's models API
 # (``mandatory``, ``supported_efforts``): ``none`` or ``_REASONING_OFF`` where
 # reasoning is optional, else its lowest effort, or ``_REASONING_DEFAULT`` when
 # it lists none. Then confirm it with a live call: that list can name an effort
@@ -189,7 +203,8 @@ _REASONING_NOT_BY_DEFAULT = "not_by_default"
 # whole cap on it and answer nothing. A model that still reasons (anything but
 # ``none`` and ``_REASONING_OFF``) gets a small call capped at no less than
 # ``SMALL_CALL_REASONING_FLOOR``, like any model with no entry. Claude 5 is
-# handled by its family prefix instead (reasoning off). Read and checked live on
+# handled by its family prefix instead (reasoning off), and Claude 4.x and the
+# OpenAI models that don't reason by the native tables. Read and checked live on
 # 2026-12-03 with AI Condition's 16-token call.
 _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     # Reasoning is mandatory; ``low`` is the lowest effort each takes.
@@ -269,9 +284,10 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "z-ai/glm-5-turbo": _REASONING_OFF,
     "z-ai/glm-5v-turbo": _REASONING_OFF,
     # Don't reason unless asked: OpenRouter's models API doesn't flag reasoning
-    # as on by default for them (Gemini 3 Flash Preview and Mistral Small 2603
-    # list a default effort, but not as on), and a 16-token AI Condition call
-    # spent no tokens on it (read 2026-12-03). They keep the cap they asked for.
+    # as on by default for them (Gemini 3 Flash Preview, and Mistral Medium 3.5
+    # and Small 2603, list a default effort, but not as on), and a 16-token AI
+    # Condition call spent no tokens on it (read 2026-12-03). They keep the cap
+    # they asked for.
     "amazon/nova-lite-v1": _REASONING_NOT_BY_DEFAULT,
     "amazon/nova-micro-v1": _REASONING_NOT_BY_DEFAULT,
     "amazon/nova-pro-v1": _REASONING_NOT_BY_DEFAULT,
@@ -306,7 +322,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
 # (platform.claude.com/docs/en/build-with-claude/thinking and .../effort). Their
 # thinking counts against ``max_tokens``, so a short call can think its whole
 # cap away and answer nothing. Claude 4.x doesn't think unless asked, so it is
-# listed to keep its cap.
+# listed to keep its cap, natively and on OpenRouter.
 _ANTHROPIC_LEAST_THINKING: dict[str, dict[str, Any]] = {
     # ``disabled`` returns a 400; ``between_tools`` turns up-front thinking off.
     "claude-sonnet-5-5": {"thinking": {"type": "between_tools"}},
@@ -335,6 +351,9 @@ _ANTHROPIC_LEAST_THINKING: dict[str, dict[str, Any]] = {
     "claude-opus-4-6": {},
     "claude-opus-4-7": {},
     "claude-opus-4-8": {},
+    "claude-sonnet-4": {},
+    "claude-opus-4": {},
+    "claude-opus-4-1": {},
 }
 # Claude models whose thinking can't be turned off: Anthropic answers 400 to
 # ``between_tools`` and OpenRouter to ``enabled: false``. A 16-token call to
@@ -1614,7 +1633,10 @@ def small_call_reasoning(
     if strip_anthropic_vendor_prefix(model).startswith(CLAUDE_5_FAMILY_PREFIXES):
         return {"reasoning": {"enabled": False}}, max_tokens
     # A routing variant (``:nitro``, ``:free``) reasons like the model itself.
-    effort = _OPENROUTER_LEAST_REASONING_EFFORT.get(model.split(":", 1)[0])
+    base = model.split(":", 1)[0]
+    effort = _OPENROUTER_LEAST_REASONING_EFFORT.get(base)
+    if effort is None and _keeps_small_cap_natively(base):
+        effort = _REASONING_NOT_BY_DEFAULT
     if effort is None:
         return {}, max(max_tokens, _reasoning_floor(ceiling))
     if effort == _REASONING_NOT_BY_DEFAULT:
@@ -1626,6 +1648,20 @@ def small_call_reasoning(
     if effort == _REASONING_DEFAULT:
         return {}, max_tokens
     return {"reasoning": {"effort": effort}}, max_tokens
+
+
+def _keeps_small_cap_natively(model: str) -> bool:
+    """Whether an OpenRouter Claude or OpenAI model is one the native tables
+    list as not reasoning unless asked."""
+    if model.startswith("openai/"):
+        return _openai_base_name(model.removeprefix("openai/")) in (
+            _OPENAI_NOT_REASONING_BY_DEFAULT
+        )
+    return _ANTHROPIC_LEAST_THINKING.get(_native_anthropic_slug(model)) == {}
+
+
+def _openai_base_name(model: str) -> str:
+    return _OPENAI_DATE_SUFFIX_RE.sub("", model)
 
 
 def _is_small_always_thinking_call(model: str, max_tokens: int) -> bool:
@@ -1658,9 +1694,10 @@ def small_call_openai_reasoning(
     """
     if max_tokens > NO_REASONING_MAX_TOKENS:
         return None, max_tokens
-    if _OPENAI_DATE_SUFFIX_RE.sub("", model) in _OPENAI_NOT_REASONING_BY_DEFAULT:
+    name = _openai_base_name(model)
+    if name in _OPENAI_NOT_REASONING_BY_DEFAULT:
         return None, max_tokens
-    effort = OPENAI_LEAST_REASONING_EFFORT.get(model)
+    effort = OPENAI_LEAST_REASONING_EFFORT.get(name)
     if effort is None:
         return None, max(max_tokens, _reasoning_floor(ceiling))
     if effort != "none":

@@ -782,6 +782,14 @@ class TestSmallCallNativeReasoning:
             ("gpt-5.4-2026-03-05", 16, (None, 16)),
             ("gpt-5.4", 16, (None, 16)),
             ("gpt-5.4-mini-2026-03-17", 16, (None, 16)),
+            ("gpt-4o", 16, (None, 16)),
+            ("gpt-4.1-mini-2025-04-14", 16, (None, 16)),
+            # A dated snapshot asks for the least effort its model takes.
+            (
+                "gpt-6.1-sol-2026-11-20",
+                16,
+                ({"effort": "low"}, SMALL_CALL_REASONING_FLOOR),
+            ),
         ],
     )
     def test_openai_least_effort_per_model(
@@ -921,7 +929,8 @@ class TestSmallCallNativeReasoning:
         [
             ("gpt-6.1-sol", {"effort": "low"}, SMALL_CALL_REASONING_FLOOR),
             ("gpt-6-luna", {"effort": "none"}, 16),
-            ("gpt-4o", None, SMALL_CALL_REASONING_FLOOR),
+            ("gpt-7-new", None, SMALL_CALL_REASONING_FLOOR),
+            ("gpt-4o", None, 16),
         ],
     )
     async def test_the_openai_request_carries_it(
@@ -1217,8 +1226,8 @@ class TestSmallCallReasoning:
             ("claude-haiku-5-5", NO_REASONING_MAX_TOKENS, True),
             ("anthropic/claude-sonnet-5", 1024, False),
             ("anthropic/claude-haiku-5.5", NO_REASONING_MAX_TOKENS + 1, False),
-            ("anthropic/claude-haiku-4-5", 200, False),
-            ("openai/gpt-4.1", 16, False),
+            ("anthropic/claude-opus-6", 200, False),
+            ("openai/gpt-7-new", 16, False),
         ],
     )
     def test_only_a_small_claude_5_call_turns_reasoning_off(
@@ -1231,6 +1240,23 @@ class TestSmallCallReasoning:
         else:
             expected = ({}, max_tokens)
         assert small_call_reasoning(model, max_tokens) == expected
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "anthropic/claude-haiku-4-5",
+            "anthropic/claude-sonnet-4.6",
+            "anthropic/claude-opus-4.7:nitro",
+            "openai/gpt-4o",
+            "openai/gpt-4o-mini",
+            "openai/gpt-4.1-mini-2025-04-14",
+        ],
+    )
+    def test_a_model_the_native_tables_list_as_not_reasoning_keeps_its_cap(
+        self, model: str
+    ):
+        assert small_call_reasoning(model, 16) == ({}, 16)
+        assert small_call_reasoning(model, 200) == ({}, 200)
 
     @pytest.mark.parametrize(
         "model",

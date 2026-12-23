@@ -379,6 +379,7 @@ async def llm_call(
     on_abandoned: Callable[[NodeExecutionStats], object] | None,
     timeout_seconds: float | None = None,
     max_tokens_ceiling: int | None = None,
+    on_output_ceiling: Callable[[int], None] | None = None,
 ) -> LLMResponse:
     """Block-side LLM entry point. Wraps the provider dispatch in a hard timeout
     so that no single request can park an executor thread indefinitely.
@@ -424,6 +425,7 @@ async def llm_call(
                     compress_prompt_to_fit=compress_prompt_to_fit,
                     on_request_sent=sent_input_tokens.append,
                     max_tokens_ceiling=max_tokens_ceiling,
+                    on_output_ceiling=on_output_ceiling,
                 ),
                 # Same budget as the provider layer, but this one starts before
                 # prompt compression, so it always fires first for block callers;
@@ -520,6 +522,7 @@ async def _llm_call(
     compress_prompt_to_fit: bool = True,
     on_request_sent: Callable[[int], None] | None = None,
     max_tokens_ceiling: int | None = None,
+    on_output_ceiling: Callable[[int], None] | None = None,
 ) -> LLMResponse:
     """
     Make a call to a language model.
@@ -534,6 +537,8 @@ async def _llm_call(
         ollama_host: The host for ollama to use.
         on_request_sent: Called with the estimated input tokens just before
             the request goes to the provider.
+        on_output_ceiling: Called with the most output the request may ask
+            for, which a small call's reasoning floor can't pass.
 
     Returns:
         LLMResponse object containing:
@@ -634,8 +639,20 @@ async def _llm_call(
     # shape (caller), ``NodeExecutionStats`` (caller).
     from backend.util.llm.providers import ProviderResponse, call_provider
 
+    # A small call's reasoning floor must still fit beside the prompt, and
+    # under a caller's ceiling (set after the provider said it didn't fit).
+    output_ceiling = max(
+        min(
+            available_tokens,
+            model_max_output,
+            max_tokens_ceiling or model_max_output,
+        ),
+        1,
+    )
     if on_request_sent is not None:
         on_request_sent(estimated_input_tokens)
+    if on_output_ceiling is not None:
+        on_output_ceiling(output_ceiling)
     provider_response = await call_provider(
         provider=cast(Any, provider),
         model=llm_model.value,
@@ -649,16 +666,7 @@ async def _llm_call(
         ),
         ollama_host=ollama_host,
         timeout_seconds=LLM_REQUEST_TIMEOUT_SECONDS,
-        # A small call's reasoning floor must still fit beside the prompt, and
-        # under a caller's ceiling (set after the provider said it didn't fit).
-        max_tokens_ceiling=max(
-            min(
-                available_tokens,
-                model_max_output,
-                max_tokens_ceiling or model_max_output,
-            ),
-            1,
-        ),
+        max_tokens_ceiling=output_ceiling,
     )
     # Block layer never opts into batch mode (that lives on the
     # orchestrator side for the dream pass and any future async
@@ -838,6 +846,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         execution_context: "ExecutionContext | None" = None,
         timeout_seconds: float | None = None,
         max_tokens_ceiling: int | None = None,
+        on_output_ceiling: Callable[[int], None] | None = None,
     ) -> LLMResponse:
         """
         Test mocks work only on class functions, this wraps the llm_call function
@@ -858,6 +867,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             on_abandoned=self.merge_stats,
             timeout_seconds=timeout_seconds,
             max_tokens_ceiling=max_tokens_ceiling,
+            on_output_ceiling=on_output_ceiling,
         )
 
     async def load_files(
@@ -966,6 +976,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         # Set once the provider says the reply didn't fit, so the small-call
         # reasoning floor can't lift a retry's reduced cap back up.
         output_room: int | None = None
+        output_ceilings: list[int] = []
         for retry_count in range(min(input_data.retry, MAX_LLM_RETRIES)):
             if retry_count:
                 attempt_timeout = remaining_attempt_timeout(
@@ -996,6 +1007,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                     execution_context=kwargs.get("execution_context"),
                     timeout_seconds=attempt_timeout,
                     max_tokens_ceiling=output_room,
+                    on_output_ceiling=output_ceilings.append,
                 )
                 response_text = llm_response.response
                 # Accumulate token counts and provider_cost for every attempt
@@ -1159,11 +1171,12 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                     if input_data.max_tokens is None:
                         input_data.max_tokens = llm_model.max_output_tokens or 4096
                     # A cap of 512 or less may have gone out at the small-call
-                    # floor, so the next ceiling shrinks from that.
+                    # floor, or at the room left beside the prompt when that
+                    # was less, so the next ceiling shrinks from that.
                     sent = (
                         input_data.max_tokens
                         if input_data.max_tokens > NO_REASONING_MAX_TOKENS
-                        else output_room or SMALL_CALL_REASONING_FLOOR
+                        else min([SMALL_CALL_REASONING_FLOOR, *output_ceilings[-1:]])
                     )
                     # Zero means "use the model cap" downstream, undoing the reduction.
                     input_data.max_tokens = max(1, int(input_data.max_tokens * 0.85))
