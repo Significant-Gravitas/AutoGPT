@@ -598,9 +598,9 @@ have, run it: on an older install it stops at its first query with
 `ERROR: column ... does not exist`, which means the same.
 
 With Docker Compose, run it from `autogpt_platform/` after `git pull` and
-before `docker compose up -d --build`, with the rest of the stack stopped.
-`--wait` holds the next command until the database accepts connections (the
-database's service starts RabbitMQ first if it's stopped):
+before you build and start the new version, with the rest of the stack
+stopped. `--wait` holds the next command until the database accepts
+connections (the database's service starts RabbitMQ first if it's stopped):
 
 ```bash
 docker compose up -d --wait db
@@ -618,37 +618,43 @@ has changed, and ask for help on [Discord](https://discord.gg/autogpt) or in a
 the check's output (it holds only counts). The other lines say what the upgrade
 will change, such as how many leftover rows the clean-up moves or deletes.
 
-If a migration stops, `docker compose up -d` doesn't return: the `migrate`
-container stops and starts again, and the services that need it keep waiting,
-with nothing on screen to say why. To see why, run this in a second terminal,
-from `autogpt_platform/`:
+Then build the new version and run its database migrations on their own,
+before the rest of the stack, so that a migration that stops says so on
+screen. `migrate` starts the database on its own:
 
 ```bash
-docker compose logs migrate
+docker compose build migrate
+docker compose run --rm migrate
+docker compose up -d --build
 ```
 
-The first run ends with `P3018`, the name of the migration that stopped and
-the database's error; each restart after it ends with `P3009` and the same
-name.
+`docker compose run --rm migrate` ends without an error once every migration
+has run. If one stops, it ends with `P3018`, the name of the migration that
+stopped and the database's error: don't start the stack then. Started straight
+away with `docker compose up -d`, the same stop shows nothing on screen: `up`
+doesn't return, because the `migrate` container restarts (with `P3009`) while
+the services that need it wait. `docker compose logs migrate`, in a second
+terminal, shows why; press Ctrl+C where `up` waits and run
+`docker compose stop` before going on.
 
 If the error is `canceling statement due to lock timeout` or
 `deadlock detected`, another connection to the database, such as a `psql`
 session you left open, held a table that migration needed (migrations
 `20261222120200`, `20261222120202` to `20261222120212` and `20261222120400`
 keep trying for about 40 seconds first). The migration can run again: close
-that connection, then, in the second terminal, mark the migration rolled back
-with its full name from the log, and the waiting `docker compose up -d`
-finishes by itself:
+that connection, mark the migration rolled back with its full name from the
+output, and run the migrations again before you start the stack:
 
 ```bash
 docker compose run --rm migrate prisma migrate resolve --rolled-back <migration name>
+docker compose run --rm migrate
+docker compose up -d --build
 ```
 
 If it stopped at `20261222120300_tenancy_keys_validate` with any other error,
 restore the backup you took before the upgrade, run the version you had, and
-ask for help the same way. With Docker Compose, press Ctrl+C where
-`docker compose up -d` waits, run `docker compose stop`, then restore the
-backup into a new, empty database:
+ask for help the same way. With Docker Compose, restore it into a new, empty
+database:
 
 ```bash
 docker compose up -d --wait db
