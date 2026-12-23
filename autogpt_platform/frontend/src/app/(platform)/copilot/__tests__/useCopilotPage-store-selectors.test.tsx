@@ -1,10 +1,13 @@
-import { act, renderHook } from "@/tests/integrations/test-utils";
+import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The page hook reads three fields of the copilot UI store. A write to any
 // other field (a panel resize writes `contextPanelWidth` every frame of a
 // drag) must not re-render it, because it re-renders the whole chat host.
 
+const sentWith = vi.hoisted(() => ({ model: undefined as string | undefined }));
 const streamState = vi.hoisted(() => ({
   status: "ready" as "ready" | "submitted" | "streaming" | "error",
 }));
@@ -77,22 +80,25 @@ vi.mock("../useChatSession", () => ({
 }));
 
 vi.mock("../useCopilotStream", () => ({
-  useCopilotStream: () => ({
-    messages: [],
-    setMessages: vi.fn(),
-    sendMessage: vi.fn(),
-    stop: vi.fn(),
-    status: streamState.status,
-    error: undefined,
-    isReconnecting: false,
-    isFinishProbing: false,
-    isRestoringActiveSession: false,
-    isSyncing: false,
-    isUserStoppingRef: { current: false },
-    isUserStopping: false,
-    rateLimitMessage: null,
-    dismissRateLimit: vi.fn(),
-  }),
+  useCopilotStream: ({ copilotModel }: { copilotModel?: string }) => {
+    sentWith.model = copilotModel;
+    return {
+      messages: [],
+      setMessages: vi.fn(),
+      sendMessage: vi.fn(),
+      stop: vi.fn(),
+      status: streamState.status,
+      error: undefined,
+      isReconnecting: false,
+      isFinishProbing: false,
+      isRestoringActiveSession: false,
+      isSyncing: false,
+      isUserStoppingRef: { current: false },
+      isUserStopping: false,
+      rateLimitMessage: null,
+      dismissRateLimit: vi.fn(),
+    };
+  },
 }));
 
 vi.mock("../useSendMessage", async (importOriginal) => {
@@ -132,12 +138,16 @@ vi.mock("../useExpertKickoff", () => ({
 }));
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
+import { getGetV2ListChatConnectionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { server } from "@/mocks/mock-server";
+import { mockMaxUpgrade } from "../components/ChatInput/components/__tests__/maxUpgradeFixtures";
 import { DEFAULT_PANEL_WIDTH, useCopilotUIStore } from "../store";
 import { useCopilotPage } from "../useCopilotPage";
 
 const initialState = useCopilotUIStore.getState();
 
 beforeEach(() => {
+  server.use(getGetV2ListChatConnectionsMockHandler200({ offers: [] }));
   streamState.status = "ready";
   sendNewMessage.mockResolvedValue(undefined);
   useCopilotUIStore.setState({
@@ -157,17 +167,36 @@ afterEach(() => {
 
 function renderCountedPage() {
   const counter = { renders: 0 };
-  const view = renderHook(() => {
-    counter.renders++;
-    return useCopilotPage();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
   });
+  const view = renderHook(
+    () => {
+      counter.renders++;
+      return useCopilotPage();
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
   return { ...view, counter };
 }
 
 describe("useCopilotPage — copilot UI store reads", () => {
+  it("sends on Balanced where Advanced is locked, without changing the choice", async () => {
+    mockMaxUpgrade();
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    renderCountedPage();
+
+    await waitFor(() => expect(sentWith.model).toBe("standard"));
+    expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
+  });
+
   it("does not re-render for writes to fields it does not read", async () => {
     const { counter } = renderCountedPage();
-    await act(async () => {});
+    await act(() => new Promise((done) => setTimeout(done, 100)));
     const before = counter.renders;
 
     act(() => {
@@ -183,7 +212,7 @@ describe("useCopilotPage — copilot UI store reads", () => {
 
   it("still re-renders when the model or dry-run setting changes", async () => {
     const { counter } = renderCountedPage();
-    await act(async () => {});
+    await act(() => new Promise((done) => setTimeout(done, 100)));
     const before = counter.renders;
 
     act(() => useCopilotUIStore.getState().setCopilotLlmModel("advanced"));

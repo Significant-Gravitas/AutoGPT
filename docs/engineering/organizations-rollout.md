@@ -81,7 +81,9 @@ the per-user checks in `backend/copilot/rate_limit.py` directly.
   organization's plan rather than a personal upgrade.
 - **The Advanced model** follows the same split, read from the chat's own
   organization (`backend/util/entitlements.py`): a team's plan gives it from Max
-  up while the plan counts, and a member's own plan doesn't.
+  up while the plan counts, and a member's own plan doesn't. A message queued on
+  Advanced whose team moves to a plan without it goes back to the member, with the
+  reason in the chat; one held by an ended plan waits for the renewal.
 - **To sell Advanced apart from the tier,** set `{"advanced_model_tier": true}` (or
   `false` to withhold it) in the organization's `OrganizationSubscription.entitlements`:
   it beats the tier while the plan counts, plan changes keep it, and there is no

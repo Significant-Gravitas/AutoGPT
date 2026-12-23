@@ -43,6 +43,7 @@ import { queueFollowUpMessage } from "./helpers/queueFollowUpMessage";
 import { startReplyTiming } from "./helpers/replyTiming";
 import { stripReplayPrefix } from "./helpers/stripReplayPrefix";
 import type { WorkspaceAttachment } from "./helpers/workspaceAttachments";
+import { useChatConnections } from "./components/ChatInput/components/ConnectionPicker/useChatConnections";
 import { useCopilotUIStore } from "./store";
 import { useChatDraftAccess } from "./components/ChatInput/useChatDraft";
 import { restoreFailedDraft } from "./components/ChatInput/useChatInput";
@@ -118,7 +119,6 @@ function useCopilotPageSession() {
     "kickoff",
     parseAsString,
   );
-  const copilotLlmModel = useCopilotUIStore((s) => s.copilotLlmModel);
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
   const setArtifactTenantScope = useCopilotUIStore(
@@ -194,13 +194,17 @@ function useCopilotPageSession() {
     createRequestInit: teamRequestInit,
   });
 
+  const chatOrganizationId = sessionId
+    ? sessionOrganizationId
+    : createOrganizationId;
+  const { tier: chatTier } = useChatConnections(chatOrganizationId);
   const {
     expertsById,
     isLoadingExperts,
     hasExpertsSettled,
     hasExpertsErrored,
   } = useExpertMap({
-    organizationId: sessionId ? sessionOrganizationId : createOrganizationId,
+    organizationId: chatOrganizationId,
     teamId: sessionId ? sessionTeamId : createTeamId,
     isReady: sessionId ? sessionTenantScope !== undefined : isTeamContextReady,
   });
@@ -271,7 +275,7 @@ function useCopilotPageSession() {
     // CHAT_MODE_OPTION -- it renders from the server's connection offer --
     // so gating the value on that flag silently ran the turn on the tier the
     // user had not chosen. Entitlement is the server's call, not the flag's.
-    copilotModel: copilotLlmModel,
+    copilotModel: chatTier,
   };
   return {
     user,

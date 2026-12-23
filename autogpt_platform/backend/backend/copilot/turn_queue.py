@@ -63,7 +63,7 @@ from backend.copilot.model import (
     append_and_save_message,
     invalidate_session_cache,
 )
-from backend.copilot.offers import EntitlementUnavailable, advanced_tier_entitled
+from backend.copilot.offers import advanced_tier_entitled
 from backend.copilot.onboarding_interview import analytics_surface
 from backend.copilot.org_cost_context import capture_org_cost_context
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
@@ -86,7 +86,11 @@ from backend.data.db_accessors import (
     credit_db,
     require_exact_chat_session_scope,
 )
-from backend.data.entitlement import is_user_paywalled, org_plan_has_ended
+from backend.data.entitlement import (
+    is_user_paywalled,
+    org_plan_has_ended,
+    team_org_snapshot,
+)
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.user import is_user_refused
 from backend.integrations.codex.access import has_codex_access
@@ -101,7 +105,13 @@ _ENVELOPE_KEY = "envelope"
 _ENVELOPE_TREE_ID_KEY = "envelope_tree_id"
 # The assistant row that closes a queued turn the promotion could not start.
 _REFUSED_KEY = "queued_turn_refused"
+StartDecision = Literal["start", "wait", "send_back"]
 WAKE_LATER = "Your answer is kept and reaches the assistant with your next message."
+TEAM_LACKS_ADVANCED = (
+    "Your team's plan no longer includes Advanced, so Otto didn't start on this "
+    "message. Switch to Balanced and send it again, or ask your organization's "
+    "owner about adding Advanced."
+)
 TURN_CANCELLED = "This task was cancelled before it started."
 QUEUE_UNAVAILABLE = "Could not queue this task right now; try again shortly."
 UNREADABLE_SPAWN = (
@@ -517,9 +527,12 @@ async def _promote_head(user_id: str) -> bool | None:
     head = None
     try:
         for candidate in candidates:
-            if await _may_start(gates, candidate):
+            decision = await _start_decision(gates, candidate)
+            if decision == "start":
                 head = candidate
                 break
+            if decision == "send_back" and await _send_back_advanced(candidate):
+                return None
     except _QueueOnHold as hold:
         logger.warning(
             f"dispatch_next_for_user: user={user_id} {hold}; "
@@ -743,29 +756,58 @@ async def _is_sub_work(session: ChatSessionInfo) -> bool:
     return waiting is not None and (is_answer_row(waiting) or _is_spawned(waiting))
 
 
-async def _may_start(gates: "_UserGates", head: ChatSessionInfo) -> bool:
+async def _start_decision(gates: "_UserGates", head: ChatSessionInfo) -> StartDecision:
     """Whether ``head`` may start now: :func:`turn_refusal` for its route and,
     on the platform route, an Advanced turn's tier."""
     route_provider = head.metadata.llm_auth_provider
     if not await gates.route_open(route_provider, head):
-        return False
+        return "wait"
     if route_provider != "platform":
-        return True
+        return "start"
     # A turn can sit in the queue long enough for the plan that bought it to
     # lapse. The tier was checked when the turn was accepted, but promoting it
     # is a second, later decision to spend, so it gets its own check --
-    # otherwise a downgrade between the two buys a free Advanced run. The turn
-    # stays queued rather than quietly re-running on Standard: nothing in this
-    # feature changes what a turn runs on without being asked. It promotes
-    # itself once entitlement returns, and can be cancelled meanwhile.
+    # otherwise a downgrade between the two buys a free Advanced run. It never
+    # quietly re-runs on Standard: nothing in this feature changes what a turn
+    # runs on without being asked. On the person's own plan it stays queued,
+    # promotes itself once entitlement returns, and can be cancelled meanwhile.
+    # In a team organization a member can't bring the plan back, so the message
+    # goes back to them with the reason.
     pending = await chat_db().get_latest_user_message_in_session(head.session_id)
-    model = (pending.metadata or {}).get("model") if pending else None
-    if model == "advanced" and not await gates.advanced_tier(head):
+    if not _asks_for_advanced(pending):
+        return "start"
+    decision = await gates.advanced_tier(head)
+    if decision != "start":
         logger.info(
             f"dispatch_next_for_user: user={gates.user_id} lacks the Advanced tier "
-            f"in org={head.organization_id}, leaving session={head.session_id} queued"
+            f"in org={head.organization_id}, session={head.session_id}: {decision}"
         )
-        return False
+    return decision
+
+
+def _asks_for_advanced(pending: ChatMessage | None) -> bool:
+    return pending is not None and (pending.metadata or {}).get("model") == "advanced"
+
+
+async def _send_back_advanced(head: ChatSessionInfo) -> bool:
+    """Close a queued Advanced turn its team's plan no longer allows, saying
+    why in its chat. False, changing nothing, when it is no longer that turn:
+    cancelled, claimed, or replaced since it was read."""
+    async with _get_session_lock(head.session_id) as locked:
+        if not locked:
+            return False
+        pending = await chat_db().get_latest_user_message_in_session(head.session_id)
+        if pending is None or not _asks_for_advanced(pending):
+            return False
+        # Claimed while the reason is written, so nothing starts in between.
+        if not await chat_db().update_chat_session_status(
+            session_id=head.session_id,
+            expect_status=CHAT_STATUS_QUEUED,
+            status=CHAT_STATUS_RUNNING,
+        ):
+            return False
+    child = _child_node(pending.metadata or {}) if _is_spawned(pending) else None
+    await _refuse_queued_turn(head, TEAM_LACKS_ADVANCED, release=child)
     return True
 
 
@@ -779,7 +821,7 @@ class _UserGates:
         self._refusals: dict[
             tuple[CopilotLlmAuthProvider, str | None], TurnRefusal | None
         ] = {}
-        self._advanced: dict[str | None, bool] = {}
+        self._advanced: dict[str | None, StartDecision] = {}
 
     async def route_open(
         self, route: CopilotLlmAuthProvider, head: ChatSessionInfo
@@ -804,20 +846,25 @@ class _UserGates:
         logger.info(f"dispatch_next_for_user: user={self.user_id} {refusal.reason}")
         return False
 
-    async def advanced_tier(self, head: ChatSessionInfo) -> bool:
+    async def advanced_tier(self, head: ChatSessionInfo) -> StartDecision:
+        """What becomes of an Advanced turn in ``head``'s organization. An
+        answer that can't be read keeps it waiting."""
         org_id = head.organization_id
         if org_id not in self._advanced:
             try:
-                self._advanced[org_id] = await advanced_tier_entitled(
-                    self.user_id, org_id
-                )
-            except EntitlementUnavailable:
+                if await advanced_tier_entitled(self.user_id, org_id):
+                    self._advanced[org_id] = "start"
+                elif await team_org_snapshot(org_id) is not None:
+                    self._advanced[org_id] = "send_back"
+                else:
+                    self._advanced[org_id] = "wait"
+            except Exception:
                 logger.warning(
                     "dispatch_next_for_user: could not resolve the Advanced "
                     f"entitlement for user={self.user_id} in org={org_id}",
                     exc_info=True,
                 )
-                self._advanced[org_id] = False
+                self._advanced[org_id] = "wait"
         return self._advanced[org_id]
 
 

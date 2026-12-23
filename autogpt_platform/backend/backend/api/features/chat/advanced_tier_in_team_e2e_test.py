@@ -8,6 +8,7 @@ running-turn cap waits in the queue, and is published to Otto's executor with
 its model once a slot frees, so both checks an Advanced turn passes are run.
 """
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -39,6 +40,7 @@ from backend.copilot.offers import (
     TEAM_ADVANCED_TIER_LOCK_REASON,
     advanced_tier_entitled,
 )
+from backend.copilot.turn_queue import TEAM_LACKS_ADVANCED
 from backend.data.db import prisma
 from backend.data.org_plan import forget_org_plan
 from backend.data.subscription_trial_integration_fixtures import pin_usage_clock
@@ -276,41 +278,52 @@ async def test_a_removed_member_gets_nothing_from_the_teams_plan(
     assert not await advanced_tier_entitled(world.member.user_id, world.org_id)
 
 
-async def test_a_queued_turn_waits_while_the_teams_plan_lacks_advanced(
+async def test_a_queued_turn_goes_back_when_the_teams_plan_loses_advanced(
     make_world: MakeWorld,
     client: httpx.AsyncClient,
     published: aio_pika.abc.AbstractQueue,
 ):
-    """The turn was accepted on Max; staff then move the team to Pro. It stays
-    queued without holding up the member's own turn, and staff setting a plan
-    with Advanced again starts it. A plan change tries the queue in the
-    background too, so what each try returns is not asserted."""
+    """The turn was accepted on Max; staff then move the team to Pro. The
+    member's chat says why Otto didn't start and what to do, takes their next
+    message, and never held up a turn in their own chat."""
     world = await make_world("MAX", Plan(tier="MAX"))
     _signed_in(world.member)
     await _queue_advanced(client, world.team_chat, world.in_team())
-    await _staff_set_plan(client, world, "PRO")
-    await _free_a_slot(world)
-
-    await turn_queue.dispatch_next_for_user(world.member.user_id)
-    assert await _status_of(world.team_chat) == "queued"
-
-    # The team's answer is not taken for the member's own chat, behind it in
-    # the same pass.
-    _signed_in(world.member)
-    await prisma.chatsession.update(
-        where={"id": world.running[0]}, data={"chatStatus": "running"}
-    )
     await _queue_advanced(client, world.own_chat, world.in_own())
+    await _staff_set_plan(client, world, "PRO")
+    await turn_queue.dispatch_next_for_user(world.member.user_id)
+
+    # Told without waiting for a running turn to end.
+    await _until_status(world.team_chat, "idle")
+    chat = await client.get(
+        f"/api/chat/sessions/{world.team_chat}", headers=world.in_team()
+    )
+    assert chat.status_code == 200, chat.text
+    last = chat.json()["messages"][-1]
+    assert (last["role"], last["content"]) == ("assistant", TEAM_LACKS_ADVANCED)
+
     await _free_a_slot(world)
     await turn_queue.dispatch_next_for_user(world.member.user_id)
     assert (await turn_published_for(published, world.own_chat)).model == "advanced"
+
+    resent = await _send(client, world.team_chat, world.in_team(), model="standard")
+    assert resent.status_code == 200, resent.text
     assert await _status_of(world.team_chat) == "queued"
 
-    await prisma.chatsession.update(
-        where={"id": world.own_chat}, data={"chatStatus": "idle"}
+
+async def test_a_queued_turn_on_a_personal_plan_still_waits_for_it(
+    make_world: MakeWorld, client: httpx.AsyncClient
+):
+    world = await make_world("MAX", Plan(tier="MAX"))
+    _signed_in(world.member)
+    await _queue_advanced(client, world.own_chat, world.in_own())
+    await prisma.user.update(
+        where={"id": world.member.user_id}, data={"subscriptionTier": "PRO"}
     )
-    await _staff_set_plan(client, world, "MAX")
-    assert (await turn_published_for(published, world.team_chat)).model == "advanced"
+    await _free_a_slot(world)
+
+    assert not await turn_queue.dispatch_next_for_user(world.member.user_id)
+    assert await _status_of(world.own_chat) == "queued"
 
 
 async def test_self_hosted_gives_advanced_in_a_team_without_a_plan(
@@ -340,7 +353,9 @@ async def _runs_advanced(
     Otto's executor on Advanced."""
     await _queue_advanced(client, session_id, headers)
     await _free_a_slot(world)
-    assert await turn_queue.dispatch_next_for_user(world.member.user_id)
+    # A plan staff just set tries the queue in the background too, so which
+    # try starts the turn, and what this one returns, varies.
+    await turn_queue.dispatch_next_for_user(world.member.user_id)
     assert (await turn_published_for(published, session_id)).model == "advanced"
 
 
@@ -353,7 +368,10 @@ async def _queue_advanced(
 
 
 async def _send(
-    client: httpx.AsyncClient, session_id: str, headers: dict[str, str]
+    client: httpx.AsyncClient,
+    session_id: str,
+    headers: dict[str, str],
+    model: str = "advanced",
 ) -> httpx.Response:
     return await client.post(
         f"/api/chat/sessions/{session_id}/stream",
@@ -361,7 +379,7 @@ async def _send(
         json={
             "message": "Draft the weekly update",
             "is_user_message": True,
-            "model": "advanced",
+            "model": model,
         },
     )
 
@@ -399,6 +417,12 @@ async def _free_a_slot(world: World) -> None:
     await prisma.chatsession.update(
         where={"id": world.running[0]}, data={"chatStatus": "idle"}
     )
+
+
+async def _until_status(session_id: str, status: str) -> None:
+    async with asyncio.timeout(30):
+        while await _status_of(session_id) != status:
+            await asyncio.sleep(0.05)
 
 
 async def _status_of(session_id: str) -> str:

@@ -8,6 +8,8 @@ import pytest_mock
 
 from backend.copilot import offers, provider_tiers, transports
 from backend.copilot.offers import (
+    ADVANCED_TIER_LOCK_REASON,
+    TEAM_ADVANCED_TIER_LOCK_REASON,
     EntitlementUnavailable,
     advanced_tier_entitled,
     advanced_tier_lock,
@@ -631,6 +633,24 @@ class TestAdvancedTierEntitlement:
             new=AsyncMock(side_effect=RuntimeError("billing down")),
         )
         assert await advanced_tier_lock(USER_ID, None) is None
+
+    @pytest.mark.parametrize(
+        "team, lock",
+        [
+            (AsyncMock(return_value=object()), TEAM_ADVANCED_TIER_LOCK_REASON),
+            (AsyncMock(return_value=None), ADVANCED_TIER_LOCK_REASON),
+            (AsyncMock(side_effect=RuntimeError("down")), None),
+        ],
+        ids=["team", "personal", "unreadable"],
+    )
+    async def test_a_refusal_names_whose_plan_lacks_it(
+        self, mocker: pytest_mock.MockFixture, team: AsyncMock, lock: str | None
+    ) -> None:
+        mocker.patch.object(
+            offers, "has_entitlement", new=AsyncMock(return_value=False)
+        )
+        mocker.patch.object(offers, "team_org_snapshot", new=team)
+        assert await advanced_tier_lock(USER_ID, "org-1") == lock
 
 
 @pytest.mark.asyncio

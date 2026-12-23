@@ -96,13 +96,16 @@ async def has_entitlement(
     if policy.org_plan_decides:
         team = await team_org_snapshot(org_id)
         if team is not None:
-            return await _team_plan_grants(user_id, team, entitlement)
+            return await _team_plan_grants(user_id, team, entitlement, policy)
 
     return _meets_minimum(await _get_user_subscription_tier(user_id), policy)
 
 
 async def _team_plan_grants(
-    user_id: str, team: OrgPlanSnapshot, entitlement: Entitlement
+    user_id: str,
+    team: OrgPlanSnapshot,
+    entitlement: Entitlement,
+    policy: EntitlementPolicy,
 ) -> bool:
     """Whether *team*'s plan gives *user_id* the entitlement: only while the
     plan counts and they are an active member. An override set for the
@@ -113,9 +116,7 @@ async def _team_plan_grants(
     override = team.feature_overrides.get(entitlement.value)
     if override is not None:
         return override
-    return _meets_minimum(
-        SubscriptionTier(plan.tier.value), ENTITLEMENT_POLICIES[entitlement]
-    )
+    return _meets_minimum(SubscriptionTier(plan.tier.value), policy)
 
 
 def _meets_minimum(tier: SubscriptionTier, policy: EntitlementPolicy) -> bool:

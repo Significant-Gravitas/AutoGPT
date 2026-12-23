@@ -20,6 +20,7 @@ from backend.copilot import turn_queue
 from backend.copilot.gate import held
 from backend.copilot.model import ChatMessage as PydanticChatMessage
 from backend.copilot.model import ChatSessionInfo
+from backend.copilot.offers import EntitlementUnavailable
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.service import EmptyUserMessage
 from backend.copilot.tree import TreeRefusal, TurnEnvelope
@@ -1796,7 +1797,7 @@ async def test_promotion_refuses_when_the_entitlement_cannot_be_resolved() -> No
         patch.object(
             turn_queue,
             "advanced_tier_entitled",
-            new=AsyncMock(side_effect=turn_queue.EntitlementUnavailable("down")),
+            new=AsyncMock(side_effect=EntitlementUnavailable("down")),
         ),
         patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
         patch("backend.copilot.executor.utils.dispatch_turn", new=dispatch_turn_mock),

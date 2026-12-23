@@ -18,6 +18,7 @@ import {
 
 import { useCopilotUIStore } from "../../../store";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { deploymentOffer } from "../../ChatInput/components/__tests__/maxUpgradeFixtures";
 import { CurrentPauseContext } from "../CurrentPauseContext";
 import { TurnPausedCard } from "../TurnPausedCard";
 
@@ -395,6 +396,27 @@ describe("TurnPausedCard — Keep going", () => {
       }),
     ).toBeDefined();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("picks the task up on Balanced where the chat's plan locks Advanced", async () => {
+    const calls = backend();
+    const answered = vi.fn();
+    server.use(
+      http.get("*/api/chat/connections", () => {
+        answered();
+        return HttpResponse.json({ offers: [deploymentOffer()] });
+      }),
+    );
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    renderCard(pause({ reason: "steps", resets_at: null, steps: 450 }));
+    await waitFor(() => expect(answered).toHaveBeenCalled());
+    await act(() => delay(50));
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
+
+    await waitFor(() =>
+      expect(calls.continued).toEqual([{ model: "standard" }]),
+    );
   });
 
   it("follows the turn that is already running instead of failing", async () => {
