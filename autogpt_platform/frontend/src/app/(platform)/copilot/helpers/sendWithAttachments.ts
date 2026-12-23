@@ -46,6 +46,8 @@ interface SendArgs {
   sessionId: string;
   message: OutgoingMessage;
   sendMessage: SendMessageFn;
+  /** The chat's own workspace, which its files are uploaded to; unknown only
+   *  while the chat loads, when a message with files can't go out. */
   scope?: UploadTenantScope;
   /** Awaited once the uploads are done and before the send: `true` sends,
    *  `false` drops the message. The placeholder shows the whole time. */
@@ -189,8 +191,10 @@ function describeUploadFailure(fileName: string, err: unknown): string {
 async function uploadFiles(
   files: File[],
   sessionId: string,
-  scope?: UploadTenantScope,
+  scope: UploadTenantScope | undefined,
 ): Promise<UploadedFile[]> {
+  if (files.length === 0) return [];
+  if (!scope) throw new Error("The chat is still loading. Please try again.");
   const results = await Promise.allSettled(
     files.map(async (file) => {
       try {

@@ -42,10 +42,9 @@ from backend.util.testing import cancel_left_running, moved_migration_sql
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-# The migration that brings existing companies' teams in line, which now
-# ends data step 4.
+# The migration that brings existing companies' teams in line.
 MIGRATION = moved_migration_sql(
-    "20261214130000_general_team_name", "20261219160000_data_step_4"
+    "20261214130000_general_team_name", "20261222120201_general_team"
 )
 
 # Names that are General's, compared as `general_team.is_reserved_name` does:
@@ -756,6 +755,34 @@ async def test_the_migration_puts_back_anyone_missing_from_general(
         None,
         None,
         None,
+    ]
+
+
+async def test_the_migration_leaves_the_team_role_of_anyone_not_active(
+    accounts: Accounts,
+) -> None:
+    """An organization admin who is suspended, or whose removal didn't
+    finish, keeps the role they hold in General: only the roles of people
+    active in the company follow the organization's."""
+    _, _, org_id, general, _ = await _company(accounts)
+    people = [await _in_org(accounts, org_id, is_admin=True) for _ in range(2)]
+    for person, status in zip(
+        people, (OrgMemberStatus.SUSPENDED, OrgMemberStatus.REMOVED)
+    ):
+        await prisma.teammember.create(
+            data={"teamId": general, "userId": person.user_id, "status": "ACTIVE"}
+        )
+        await prisma.orgmember.update_many(
+            where={"orgId": org_id, "userId": person.user_id},
+            data={"status": status},
+        )
+
+    async def roles(tx: Prisma) -> list[tuple[str, bool, bool] | None]:
+        return [await _roles(general, person.user_id, tx) for person in people]
+
+    assert await _after_the_migration(roles) == [
+        ("ACTIVE", False, False),
+        ("ACTIVE", False, False),
     ]
 
 

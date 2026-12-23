@@ -12,7 +12,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { shareSessionListData } from "./sessionListSharing";
 
 export const SESSION_LIST_PAGE_SIZE = 50;
@@ -73,7 +73,7 @@ interface Args {
 export function useSessionList({ enabled = true }: Args = {}) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const queryClient = useQueryClient();
   const listQueryKey = getSessionListCacheKey(
     activeOrgID,

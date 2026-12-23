@@ -32,7 +32,7 @@ const BOUNDARY_GRACE_MS = 1_000;
 // or the end of the grace days, whichever comes next, and never later than
 // the poll.
 export function msUntilPlanStatusChanges(
-  status: OrgPlanStatus | null,
+  status: Pick<OrgPlanStatus, "ends_at" | "full_access_until"> | null,
   now = Date.now(),
 ) {
   const boundaries = [status?.ends_at, status?.full_access_until]

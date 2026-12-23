@@ -1,17 +1,18 @@
-"""Skill owner keys in both of their forms, until a later release rewrites them.
+"""Skill owner keys in both of their forms.
 
 An owner key is ``org:<organization>:<owner>``, the owner being an expert id or
 ``personal``. Rows written before organizations, and rows an older server
-writes while this release rolls out, carry the owner alone and their
+wrote while organizations rolled out, carry the owner alone and their
 organization in ``organizationId`` (data step 1, then
-``fill_skill_row_organization``, fill it). The rewrite in
-``data_steps/20261219150000_data_step_3_owner_keys`` turns them into the full
-form in a later release, once no older server reads them by the short form.
+``fill_skill_row_organization``, fill it). Migrations
+``20261222120100_skill_owner_keys_merge`` and
+``20261222120101_skill_owner_keys_rewrite`` turn them into the full form; a
+row with no organization keeps the short one.
 
-Until then a read matches both forms, a record carries the full form (what the
-rewrite will make of its row), and a new row gets the full form. So code that
-compares keys sees each row as the rewrite will leave it, and an older server
-still finds the rows it wrote.
+A read matches both forms, a record carries the full form (what the rewrite
+makes of its row), and a new row gets the full form. So code that compares
+keys sees each row as the rewrite leaves it, during the rewrite too, and a
+server from before the rewrite still finds the rows it wrote.
 """
 
 from __future__ import annotations

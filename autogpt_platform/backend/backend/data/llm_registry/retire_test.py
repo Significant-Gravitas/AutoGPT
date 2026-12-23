@@ -38,6 +38,7 @@ from backend.data.llm_registry.retire import (
     retire_model,
     revert_model_migration,
 )
+from backend.util.test import join_test_org
 
 # Prisma's client is bound to the session-scoped server fixture's loop.
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -103,6 +104,7 @@ async def _seed_graph(
     block = await prisma.models.AgentBlock.prisma().find_unique(where={"id": block_id})
     assert block is not None, "blocks must be initialized by the server fixture"
     graph_id = str(uuid.uuid4())
+    await join_test_org(_TEST_USER_ID)
     await prisma.models.AgentGraph.prisma().create(
         data={
             "organizationId": "org-test",

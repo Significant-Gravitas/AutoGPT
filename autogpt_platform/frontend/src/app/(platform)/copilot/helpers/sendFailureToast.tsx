@@ -21,6 +21,9 @@ interface Args {
   /** Replaces `recovery` on the paywall toast when `recovery` tells the user
    *  to retry, which can't succeed until they have a plan. */
   paywallRecovery?: string;
+  /** The chat's own organization, whose plan a refusal is about; the open
+   *  one when it isn't given. */
+  organizationId?: string | null;
 }
 
 /** The single toast for a send that failed. Every send path reports through
@@ -30,6 +33,7 @@ export function toastSendFailure({
   error,
   recovery,
   paywallRecovery = recovery,
+  organizationId,
 }: Args) {
   // A send Send at reset made at once fails the way that send did.
   const failure = error instanceof SentNowError ? error.cause : error;
@@ -41,12 +45,13 @@ export function toastSendFailure({
         <PaywallToastDescription
           recovery={paywallRecovery}
           detail={paywallDetail(failure)}
+          organizationId={organizationId}
         />
       ),
       variant: "destructive",
       duration: PAYWALL_TOAST_DURATION_MS,
       replaceKey: PAYWALL_TOAST_KEY,
-      action: <PaywallToastAction />,
+      action: <PaywallToastAction organizationId={organizationId} />,
     });
     return;
   }

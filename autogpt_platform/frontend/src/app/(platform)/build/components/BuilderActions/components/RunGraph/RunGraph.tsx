@@ -22,9 +22,15 @@ interface Props {
   // Why the workflow can't run (its organization's plan has ended), or null.
   // A run already going can still be stopped.
   blockedReason?: string | null;
+  // Runs the saved workflow as it is, for someone who can't save it.
+  isShared?: boolean;
 }
 
-export const RunGraph = ({ flowID, blockedReason = null }: Props) => {
+export const RunGraph = ({
+  flowID,
+  blockedReason = null,
+  isShared = false,
+}: Props) => {
   const {
     handleRunGraph,
     handleStopGraph,
@@ -34,7 +40,7 @@ export const RunGraph = ({ flowID, blockedReason = null }: Props) => {
     isTerminatingGraph,
     isSaving,
     runTarget,
-  } = useRunGraph();
+  } = useRunGraph({ isShared });
   const isGraphRunning = useGraphStore(
     useShallow((state) => state.isGraphRunning),
   );
