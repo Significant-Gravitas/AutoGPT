@@ -292,7 +292,8 @@ starting with the version you have now still running:
 2. Back up the database with the first command block of
    [Upgrading: check your data before the tenancy keys](#upgrading-check-your-data-before-the-tenancy-keys),
    or the PowerShell block after it, then give the backup a name of its own,
-   so that the backup before your second upgrade doesn't replace it:
+   so that the backup before your second upgrade doesn't replace it (the
+   same command works in PowerShell):
 
    ```bash
    mv ~/autogpt-before-upgrade.dump ~/autogpt-before-v0.12.12.dump
