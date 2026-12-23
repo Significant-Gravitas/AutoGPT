@@ -401,7 +401,6 @@ def outside_services(monkeypatch):
         "delete_files",
         "delete_memory",
         "delete_posthog_person",
-        "end_computers",
         "forget_mailerlite_subscriber",
     ):
         step = name.removeprefix("delete_").removeprefix("forget_")

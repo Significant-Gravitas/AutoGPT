@@ -523,7 +523,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=[],
         description=(
             "Outside services this stack does not use, so the account erasure "
-            "may skip their step: a JSON list of any of buckets, e2b, falkordb, "
+            "may skip their step: a JSON list of any of buckets, falkordb, "
             'posthog, mailerlite, stripe, e.g. \'["posthog", "mailerlite"]\'. '
             "A step skipped for a service not listed stops the erasure before "
             "the account's rows go, and the request stays open."
