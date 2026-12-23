@@ -59,6 +59,8 @@ describe("CustomInterval", () => {
     const error = container.querySelector("[data-slot=input-error]");
     expect(error?.textContent).toContain("Enter 1 to 30 days");
     const field = container.querySelector("[data-slot=input-field]");
-    expect(field?.className).toContain("whitespace-nowrap");
+    expect(field?.className).toContain(
+      "[&_[data-slot=input-error]]:whitespace-nowrap",
+    );
   });
 });
