@@ -378,7 +378,7 @@ async def _wait_for_expert_setup(session: "ChatSession") -> bool:
     or give up after ``EXPERT_SETUP_WAIT_SECONDS`` and run without them.
 
     Returns whether the turn waited."""
-    # A team's hire installs nothing that its chats use yet.
+    # A team's hire installs nothing that its chats wait for.
     if session.expert_id is None or session.metadata.team_expert:
         return False
     # The turn's expert check read the setup status a moment ago.

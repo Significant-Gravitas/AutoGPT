@@ -87,16 +87,26 @@ async def granted_now(actor: TeamExpertActor) -> frozenset[str]:
     )
 
 
-async def chat_actor(user_id: str, session_id: str) -> TeamExpertActor | None:
+async def chat_actor(
+    user_id: str, session_id: str, *, box: str | None = None
+) -> TeamExpertActor | None:
     """The team's expert the chat is with, at work for *user_id*, for work that
     knows only the chat: what its own computer asks for, from the proxy or the
     page. None for any other chat.
+
+    With *box*, the computer that asks, the answer is kept for a while. Not
+    without it: a chat's id can be used again once the chat is deleted, for one
+    with another expert, which gets a computer of its own.
 
     Raises:
         ExpertNotFoundError: as `team_expert_actor`.
     """
     try:
-        chat = await _team_expert_of_chat(session_id)
+        chat = await (
+            _team_expert_of_box(session_id, box)
+            if box
+            else _team_expert_of_chat(session_id)
+        )
         expert_id = chat.expert_id if chat else None
     except MissingRouteError:
         # An older database manager can say which expert the chat has, and
@@ -109,6 +119,10 @@ async def chat_actor(user_id: str, session_id: str) -> TeamExpertActor | None:
 
 
 @cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
+async def _team_expert_of_box(session_id: str, _box: str) -> ChatTeamExpert | None:
+    return await _team_expert_of_chat(session_id)
+
+
 @create_retry_decorator(max_attempts=5, max_wait=5, retry_if=_worth_another_try)
 async def _team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
     return await team_expert_connections_db(should_retry=False).team_expert_of_chat(

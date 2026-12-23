@@ -250,6 +250,10 @@ async def test_a_member_chooses_a_stricter_mode_and_never_a_looser_one(
     with pytest.raises(HTTPException):
         await chat_routes._apply_autopilot_mode(kept, person, "unsupervised")
     assert await turn(another) == "ask_first"
+    # Allowed again, it is a choice like any other.
+    await allow("auto")
+    await chat_routes._apply_autopilot_mode(kept, person, "auto")
+    assert await turn(another) == "auto"
 
 
 async def test_the_persons_otto_neither_finds_nor_writes_into_it(
@@ -544,6 +548,25 @@ async def test_a_chat_asked_about_before_it_was_made_isnt_taken_for_a_plain_one(
 
     actor = await chat_actor(scene.member.user_id, wanted)
     assert actor is not None and actor.expert_id == scene.expert_id
+
+
+async def test_a_chat_with_the_id_of_a_deleted_one_isnt_taken_for_that(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Its computer is a new one, and what was kept about the old one's isn't
+    said of it."""
+    person = scene.member.user_id
+    plain = await create_chat_session(person, dry_run=False)
+    for box in (None, "old-box"):
+        assert await chat_actor(person, plain.session_id, box=box) is None
+    await prisma.chatsession.delete(where={"id": plain.session_id})
+    await invalidate_session_cache(plain.session_id)
+    started = await _start(api, scene, scene.member, session_id=plain.session_id)
+    assert started.status_code == 200, started.text
+
+    for box in (None, "new-box"):
+        actor = await chat_actor(person, plain.session_id, box=box)
+        assert actor is not None and actor.expert_id == scene.expert_id
 
 
 async def test_a_chat_whose_expert_is_gone_isnt_the_persons_own_instead(

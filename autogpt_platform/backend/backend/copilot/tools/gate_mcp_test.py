@@ -339,7 +339,7 @@ async def _answer_with_rule(
     session = session or _session()
     subject = gate.open_review.await_args.args[6]
     row = SimpleNamespace(status=ReviewStatus.APPROVED, payload={})
-    chat = SimpleNamespace(expert_id=session.expert_id)
+    chat = SimpleNamespace(expert_id=session.expert_id, metadata=session.metadata)
     with patch(
         f"{_GATE}.chat_rules.get_chat_session_metadata", AsyncMock(return_value=chat)
     ):
