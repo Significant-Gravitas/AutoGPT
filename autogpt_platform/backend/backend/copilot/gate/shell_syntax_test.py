@@ -22,6 +22,15 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("a <(b) `c 'd'`", ["a", "<(b)", "`c 'd'`"]),
         # Neither a comment nor a group.
         ("a#b ${#c} {d,e}/f }", ["a#b", "${#c}", "{d,e}/f", "}"]),
+        # A `~` or `$HOME` that is quoted names a folder, not the home folder.
+        (
+            'a "~/b" \'~\'/c \\~ ~"/d" ~/"e f" ~g',
+            ["a", "./~/b", "./~/c", "./~", "./~/d", "~/e f", "~g"],
+        ),
+        (
+            "a '$HOME/b' \\${HOME} \"$HOME/c\"",
+            ["a", "./$HOME/b", "./${HOME}", "$HOME/c"],
+        ),
         # A redirect is no word, nor is the descriptor it names.
         ("a >b 2>&1 c &>>d e3 <f", ["a", "c", "e3"]),
     ],
@@ -32,17 +41,19 @@ def test_the_words_of_a_command_are_unquoted(text, words):
 
 
 @pytest.mark.parametrize(
-    "text, printed",
+    "text, as_code",
     [
-        ('a "$(b)" $(c) "`d`"', [1, 2, 3]),
-        # Not one that the shell leaves as it is, for another to fill in.
-        ("a $(b) '$(b)' \\$\\(b\\) \"\\$(b)\"", [1]),
-        ('a "$(b) c" "$(b)"/c x$(b) $(b)$(c) "$b" ${b}', []),
-        ("for x in $(b); do a b; done", []),
+        ("a '~/b' \"~\"/c", ["a", "~/b", "~/c"]),
+        # All that a substitution prints is not here to read.
+        ('a "$(b)" $(c) "`d`"', ["a", None, None, None]),
+        # It is where the shell leaves it as it is, for another to fill in.
+        ("a $(b) '$(b)' \\$\\(b\\) \"\\$(b)\"", ["a", None, *["$(b)"] * 3]),
+        ('a "$(b)"/c $(b)$(c) "$b" ${b}', ["a", "$(b)/c", "$(b)$(c)", "$b", "${b}"]),
+        ("for x in $(b); do a b; done", ["a", "b"]),
     ],
 )
-def test_which_words_are_all_that_a_substitution_prints(text, printed):
-    assert _commands(text)[-1].printed == printed
+def test_the_words_of_a_command_as_code_for_a_shell(text, as_code):
+    assert _commands(text)[-1].as_code == as_code
 
 
 @pytest.mark.parametrize(
@@ -53,6 +64,7 @@ def test_which_words_are_all_that_a_substitution_prints(text, printed):
         ("a <<E\nb\nE", [None]),
         ("a <<< b", [None]),
         ("a <>b", ["b"]),
+        ("a <'~/b'", ["./~/b"]),
         # Another descriptor is kept as written; one of its own feeds no stdin.
         ("a 3< b <&3 >&2", ["<&3"]),
         ("a 3< b 4<&3", []),

@@ -13,9 +13,9 @@ The folder is unknown:
 
 There, only what follows ``cd /x &&`` is known again.
 
-Not followed is what ``eval``, ``trap``, a sourced file, a ``declare -n`` or a ``read $X``
-does to any of this, or what sets a variable in passing: ``${CDPATH:=/x}``, ``{HOME}>x``,
-``[[ HOME=1 -eq 1 ]]``.
+Not followed is what ``eval``, ``trap``, a sourced file or a ``declare -n`` does to any of
+this, what sets a variable whose name the shell works out (``export $X=1``), or what sets
+one in passing: ``${CDPATH:=/x}``, ``{HOME}>x``, ``[[ HOME=1 -eq 1 ]]``.
 """
 
 import posixpath
@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.copilot.context import E2B_PATH, E2B_WORKDIR
 
 from .executed_files import ASSIGNMENT, assignments, set_in_sum
-from .shell_syntax import Mark, SimpleCommand, Step, read_syntax
+from .shell_syntax import HOME_FOLDER, Mark, SimpleCommand, Step, read_syntax
 
 # Any one of these; None where that cannot be told.
 Folders = frozenset[str] | None
@@ -36,7 +36,6 @@ _NOWHERE: Folders = frozenset()
 _MAX_FOLDERS = 16
 # Linux opens no longer path.
 _MAX_PATH_CHARS = 4_096
-_HOME = re.compile(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)")
 # A word that sets HOME, but to what it is, or CDPATH.
 _NEW_HOME = re.compile(
     rf"HOME(\[[^\]]*\])?(\+=|=(?!(\$HOME|\$\{{HOME\}}|~|{E2B_WORKDIR})/?$))"
@@ -150,9 +149,9 @@ def _assigned(steps: list[Step], functions: set[str]) -> list[str]:
 def resolve_path(folders: Folders, word: str, new_home: bool = False) -> Folders:
     """What ``word`` names from each folder; None where that is no literal path to the
     shell, or none it can open. A ``..`` stays, as it may follow a symlink. With a
-    ``new_home``, ``~`` cannot be told. Quoted, it is a folder of that name, which is not
-    looked for."""
-    word = word if new_home else _HOME.sub(E2B_WORKDIR, word)
+    ``new_home``, ``~`` cannot be told."""
+    if not new_home and (home := HOME_FOLDER.match(word)):
+        word = E2B_WORKDIR + word[home.end() :]
     if _NOT_LITERAL.search(word) or word.startswith(("~", "-")):
         return None
     if word.startswith("/"):

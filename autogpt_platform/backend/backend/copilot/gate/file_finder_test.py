@@ -66,6 +66,10 @@ _ON_PATH = [
             [f"{_W}/d.py"],
         ),
         ("bash x.sh '(literal)'", [f"{_HOME}/x.sh"]),
+        # Quoted, a `~` is a folder of that name, but not to `exec` or `bash --rcfile`, or
+        # to a shell that gets it as code.
+        ("cd a && exec '~/x.sh'", [f"{_HOME}/a/~/x.sh", f"{_HOME}/x.sh"]),
+        ("cd a && bash -c '~/x.sh'", [f"{_HOME}/x.sh"]),
         ("python x.py < data.csv > out.log 2>&1", [f"{_HOME}/x.py"]),
         ("echo ${HOME}; bash x.sh", [f"{_HOME}/x.sh"]),
         ("bash <<EOF x.sh\nhi\nEOF", [f"{_HOME}/x.sh"]),
@@ -239,6 +243,7 @@ def test_other_commands_name_nothing(command):
         "cd app && bash -c 'node --weird x.js'",
         # A path the shell reads differently from the literal word.
         "bash $DIR/x.sh",
+        "bash '$HOME/x.sh'",
         "cd - && bash x.sh",
         # Root's home folder is another, as may be one the command sets.
         "sudo bash -c 'cd && ./x.sh'",
@@ -253,6 +258,7 @@ def test_other_commands_name_nothing(command):
         # The shell in it starts with a PATH that cannot be told.
         "PATH=$X bash -c 'source x.sh'",
         "read PATH < list; source x.sh",
+        "export {PATH,X}=/opt/t; source x.sh",
         "for PATH in a b; do source x.sh; done",
         # The shell works out the path, or what the program is.
         "bash `echo x.sh`",

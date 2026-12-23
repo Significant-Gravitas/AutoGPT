@@ -73,7 +73,7 @@ _UNRECORDABLE = (
 _ASK_FIRST = "Ask First is on for this chat, so this action needs your approval."
 _OUTWARD = "This action reaches outside the platform, so it needs your approval."
 _TOO_MANY_SCRIPTS = (
-    "This command runs too many scripts for the automatic check to read. "
+    "This command could run too many files for the automatic check to read. "
     "Approve it yourself, or ask for it in smaller pieces."
 )
 # Where the supervisor reads the content of the files a command runs.

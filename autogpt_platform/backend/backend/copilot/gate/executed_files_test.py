@@ -2,7 +2,7 @@
 
 import pytest
 
-from backend.copilot.gate.executed_files import Run, run_of
+from backend.copilot.gate.executed_files import Run, run_of, set_in_sum
 from backend.copilot.gate.program_options import Unclear
 from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
 
@@ -226,3 +226,8 @@ def test_other_commands_run_no_file(command):
 def test_a_run_that_cannot_be_told_is_unclear(command):
     with pytest.raises(Unclear):
         run_of(_only_command_in(command))
+
+
+def test_a_sum_may_set_what_it_names_but_not_what_it_fills_in():
+    names = set_in_sum("a = b++ + !c++ + 0xd + $e + ${#f} + ${!g} + ${h:-1}")
+    assert names == ["a", "b", "c"]

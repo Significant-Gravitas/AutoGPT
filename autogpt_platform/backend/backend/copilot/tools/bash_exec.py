@@ -910,11 +910,9 @@ async def _read_scripts(
         batch = paths[start : start + MAX_SCRIPTS_READ]
         reads = await asyncio.gather(*map(read, batch), return_exceptions=True)
         for path, raw in zip(batch, reads):
-            if isinstance(raw, TimeoutError):
+            if isinstance(raw, BaseException):
                 # By its name, as most of the places it is looked for in are guesses.
                 texts[posixpath.basename(path)] = None
-            elif isinstance(raw, BaseException):
-                texts[path] = None
             elif raw is not None:
                 texts[path] = judged_text(raw)
         late = any(isinstance(raw, TimeoutError) for raw in reads)

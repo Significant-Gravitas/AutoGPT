@@ -75,7 +75,7 @@ def run_targets(command: str) -> RunTargets:
 
 
 def shortened(names: list[str]) -> list[str]:
-    """As many of them as a card shows, and how many more there are."""
+    """As many of them as a card or a judge is shown, and how many more there are."""
     if (more := len(names) - _MAX_SHOWN) <= 0:
         return names
     return [*names[:_MAX_SHOWN], f"… and {more} more"]
@@ -138,7 +138,10 @@ class _Finder:
         named = (shell.folders, searched, shell.new_home, tuple(run.files))
         if named in self.named:
             return
-        for file in [*run.files, *(f"{folder}/{run.on_path}" for folder in searched)]:
+        # A quoted `~` can still be the home folder: to `exec`, and to `bash --rcfile`.
+        homes = [file[2:] for file in run.files if file.startswith("./~/")]
+        on_path = [f"{folder}/{run.on_path}" for folder in searched]
+        for file in [*run.files, *homes, *on_path]:
             paths = resolve_path(shell.folders, file, shell.new_home)
             if paths is None:
                 raise Unclear(file)

@@ -85,16 +85,18 @@ _ONLY_IN: dict[str, str | None] = {
 _TIME = frozenset({"time", "-p", "--"})
 # What comes before the bracket of a pattern, as in `ls !(a|b)`.
 _PATTERN_MARKS = "!@+?*"
+HOME_FOLDER = re.compile(r"(~|\$HOME|\$\{HOME\})(?=/|$)")
 
 
 class SimpleCommand(BaseModel):
     # As written, to name a run that cannot be followed.
     text: str
-    # Unquoted; what the shell fills in stays as written (``$DIR/x.sh``).
+    # Unquoted; what the shell fills in stays as written (``$DIR/x.sh``). A ``~`` whose
+    # quotes make it the name of a folder is ``./~``, and ``$HOME`` likewise.
     words: list[str]
-    # Which of them, by index, are all that one ``$(…)``, or backticks, prints. One in
-    # single quotes is text, for another shell to fill in.
-    printed: list[int]
+    # Each as the code of a shell that is given it. None for one that is all printed, by a
+    # ``$(…)`` or backticks, so it is not here to read.
+    as_code: list[str | None]
     # The files that feed its stdin, None for text in the command itself. Another
     # descriptor stays as written (``<&3``).
     stdin: list[str | None]
@@ -152,7 +154,7 @@ class _Level(BaseModel):
     # A `&&`, `||` or `|` came last, so a newline does not end the list.
     joined: bool = False
     words: list[str] = []
-    printed: list[int] = []
+    as_code: list[str | None] = []
     stdin: list[str | None] = []
     start: int | None = None
     end: int = 0
@@ -284,9 +286,10 @@ class _Reader:
             self._end_command(level)  # `for x do`, which goes over the arguments.
             return False
         level.start = start if level.start is None else level.start
-        if self.text[start : self.at].strip('"') == self.substitution:
-            level.printed.append(len(level.words))
-        level.words.append(word)
+        written = self.text[start : self.at]
+        is_printed = written.strip('"') == self.substitution
+        level.as_code.append(None if is_printed else word)
+        level.words.append(_as_path(word, written))
         level.end = self.at
         return False
 
@@ -322,7 +325,7 @@ class _Reader:
             command = SimpleCommand(
                 text=self.text[level.start : level.end],
                 words=level.words,
-                printed=level.printed,
+                as_code=level.as_code,
                 stdin=level.stdin,
             )
             self.steps.append(Step(mark="command", command=command))
@@ -330,7 +333,7 @@ class _Reader:
             self._mark("check")
         elif level.words and level.opener is not None:
             level.opener.name = level.words[0]
-        level.words, level.printed, level.stdin = [], [], []
+        level.words, level.as_code, level.stdin = [], [], []
         level.start, level.header = None, False
 
     def _mark(self, mark: Mark) -> None:
@@ -365,7 +368,8 @@ class _Reader:
                 )
             )
         if operator.startswith("<") and descriptor in ("", "0"):
-            fed_by = {"<": target, "<>": target, "<&": f"<&{target}"}
+            path = _as_path(target, self.text[start : self.at])
+            fed_by = {"<": path, "<>": path, "<&": f"<&{target}"}
             level.stdin.append(fed_by.get(operator))
 
     def _skip_heredocs(self) -> None:
@@ -537,6 +541,14 @@ class _Reader:
         if open_up_to:
             raise _Unfinished
         return at
+
+
+def _as_path(word: str, written: str) -> str:
+    """``word``, with a ``./`` where its quotes keep it from being in the home folder: any
+    before its first slash for a ``~``, but not double ones for a ``$HOME``."""
+    quotes = "'\\" if word.startswith("$") else "'\\\""
+    quoted = not set(quotes).isdisjoint(written.partition("/")[0])
+    return f"./{word}" if quoted and HOME_FOLDER.match(word) else word
 
 
 def _filling_in(body: str) -> list[Step]:

@@ -1020,7 +1020,7 @@ async def test_a_command_with_more_scripts_than_are_read_is_held(gate, before):
     assert _is_held(result)
     classify.assert_not_awaited()
     assert gate.open_review.await_args.args[5].startswith(
-        "This command runs too many scripts"
+        "This command could run too many files"
     )
 
 
@@ -1066,6 +1066,17 @@ async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
     )
 
 
+async def test_a_script_that_cannot_be_read_goes_by_its_name():
+    """Not by the ten places it is looked for in: each read has a limit of its own too."""
+    read = AsyncMock(side_effect=RuntimeError("no answer in 5 seconds"))
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
+        patch(f"{_BASH}.read_capped", read),
+    ):
+        files = await BashExecTool().gate_context({"command": "bash x.sh"})
+    assert files is not None and files.unreadable == ["x.sh"]
+
+
 async def test_what_was_read_in_time_is_kept_when_another_read_is_too_slow():
     async def read(_, path: str) -> bytes | None:
         if path == "/home/user/a.sh":
@@ -1084,16 +1095,17 @@ async def test_what_was_read_in_time_is_kept_when_another_read_is_too_slow():
 
 async def test_no_script_is_read_on_once_the_login_files_cannot_be_checked(gate):
     """The call is refused by then, so the sandbox is asked for nothing more."""
-    stopped: list[str] = []
+    began, stopped = asyncio.Event(), []
 
     async def read(_, path: str) -> None:
+        began.set()
         try:
             await asyncio.Event().wait()
         finally:
             stopped.append(path)
 
     async def fail(_) -> None:
-        await asyncio.sleep(0)  # So that the read has begun.
+        await asyncio.wait_for(began.wait(), 60)
         raise RuntimeError("no baseline")
 
     run = AsyncMock(return_value=_answer())
@@ -1143,7 +1155,7 @@ async def test_a_command_with_more_files_than_are_looked_for_is_held(gate):
     assert _is_held(result)
     classify.assert_not_awaited()
     assert gate.open_review.await_args.args[5].startswith(
-        "This command runs too many scripts"
+        "This command could run too many files"
     )
 
 
@@ -1194,7 +1206,7 @@ async def test_a_script_too_long_to_read_whole_is_held_unjudged(gate):
         (
             "sudo bash ~/workspace/x.sh",
             frozenset({"/home/user/workspace/x.sh"}),
-            "Could not read /home/user/workspace/x.sh, so this could not be checked.",
+            "Could not read x.sh, so this could not be checked.",
         ),
         # An option nobody listed may have taken the script's name as its value.
         (

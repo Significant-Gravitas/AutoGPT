@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.blocks._base import BlockEffect
 from backend.copilot.gate.classifier import fence
+from backend.copilot.gate.file_finder import shortened
 
 from .facts import block_fact, provenance, unclear_fact, unreadable_fact
 
@@ -169,8 +170,8 @@ def _platform_facts(
     call: ArmCall, proposed: str, earlier: list[Row], users: list[str]
 ) -> str:
     facts = [
-        *(unclear_fact(run) for run in call.unclear),
-        *(unreadable_fact(path) for path in call.unreadable),
+        *shortened([unclear_fact(run) for run in call.unclear]),
+        *shortened([unreadable_fact(path) for path in call.unreadable]),
         *provenance(
             proposed, [row.text[:_EARLIER_ARGS_READ] for row in earlier], users
         ),

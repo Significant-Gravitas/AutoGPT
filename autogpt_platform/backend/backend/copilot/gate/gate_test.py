@@ -313,7 +313,9 @@ _UNREAD = {"/home/user/.profile": "ok", "/home/user/workspace/x.sh": None}
             "so this could not be checked.",
         ),
         (
-            RunFiles(texts=_UNREAD, unclear=["bash $X", "node --odd y.js"]),
+            RunFiles(
+                texts=_UNREAD, unclear=["bash $X", "node --odd y.js"], too_many=True
+            ),
             "Could not tell what this runs (bash $X; node --odd y.js), so this could not "
             "be checked.",
         ),
@@ -324,7 +326,7 @@ _UNREAD = {"/home/user/.profile": "ok", "/home/user/workspace/x.sh": None}
         ),
         (
             RunFiles(texts=_UNREAD, too_many=True),
-            "This command runs too many scripts for the automatic check to read. "
+            "This command could run too many files for the automatic check to read. "
             "Approve it yourself, or ask for it in smaller pieces.",
         ),
     ],

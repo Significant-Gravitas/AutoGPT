@@ -25,8 +25,12 @@ _PLACES = [
     ("CDPATH=~/b; cd ./a && pwd >&2; cd ~/a && pwd >&2", ["a", "a"]),
     ("HOME=$HOME; cd a; cd && pwd >&2", ["."]),
     # Nor is there one where a command prints or counts the name.
-    ("printf HOME=%s CDPATH; cd a && pwd >&2; cd ~/b && pwd >&2", ["a", "b"]),
+    ("printf %s -v HOME; printf -vx HOME; cd a && cd && pwd >&2", ["."]),
+    ("printf CDPATH=%s CDPATH; cd a && pwd >&2; cd ~/b && pwd >&2", ["a", "b"]),
     ("((${#HOME} + ${#CDPATH})); cd a && pwd >&2; cd ~/b && pwd >&2", ["a", "b"]),
+    ("export X={1,2} ${Y:-Z}=3; cd a && pwd >&2; cd ~/b && pwd >&2", ["a", "b"]),
+    # Quoted, a `~` is a folder of that name.
+    ("mkdir '~'; cd '~' && pwd >&2; cd ~/a && pwd >&2", ["~", "a"]),
     # What runs in a shell of its own keeps its `cd` to itself: a subshell, a
     # substitution, a part of a pipeline.
     ("(cd a && pwd >&2); pwd >&2", ["a", "."]),
@@ -176,11 +180,16 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
         "read -r HOME; cd && pwd",
         "printf -v CDPATH %s ~/b; cd a && pwd",
         "printf -vHOME %s ~/a; cd && pwd",
+        "printf -v x -v HOME ~/a; cd && pwd",
         "wait -p HOME; cd && pwd",
+        # Any name may come out of a brace expansion.
+        "export {HOME,X}=~/a; cd && pwd",
+        "declare CD{PATH,X}=~/b; cd a && pwd",
         # So may one that a sum names.
         "((HOME = 1)); cd && pwd",
         "for ((HOME = 1; 0; )); do :; done; cd && pwd",
         "echo $((x = 1, CDPATH = 1)); cd a && pwd",
+        "((!CDPATH++)); cd a && pwd",
         "let 'x = 1, HOME = 1'; cd && pwd",
         "for HOME in ~/a; do :; done; cd && pwd",
         "cat <<E; for HOME in ~/a\n$(date)\nE\ndo :; done; cd && pwd",
