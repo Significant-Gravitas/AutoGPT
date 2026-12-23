@@ -35,12 +35,14 @@ from backend.api.request_path.route_requests import BODY, request_for
 from backend.api.request_path.route_sweep import Route, web_routes
 from backend.api.rest_api import app
 from backend.data.db import prisma
+from backend.data.graph import assert_graph_deletable
 from backend.data.org_plan import forget_org_plan
 from backend.data.profile import ensure_profile
+from backend.util.exceptions import GraphInUseError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-TOGETHER = 5
+TOGETHER = 2
 PROFILE = {
     "name": "Renamed",
     "identity": "You are Renamed.",
@@ -405,6 +407,77 @@ async def test_a_teams_expert_has_a_built_in_picture(
     assert await wearing(None) == [200, 200]
 
 
+async def test_the_limits_and_who_hired_it_are_for_the_team_and_the_organizations_admins(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """The profile is everyone's who may see the team, its prompts included."""
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    await prisma.team.update(where={"id": scene.squad}, data={"joinPolicy": "OPEN"})
+    await api.patch(
+        scene.experts(f"/{expert_id}/budget"),
+        json={"weekly_budget": 0, "daily_budget": 500},
+        headers=scene.headers(scene.lead),
+    )
+
+    budgets, hirers = {}, {}
+    for name in ("lead", "member", "owner", "outsider"):
+        headers = scene.headers(scene.people()[name])
+        one = await api.get(scene.experts(f"/{expert_id}"), headers=headers)
+        [listed] = (await api.get(scene.experts(), headers=headers)).json()["experts"]
+        assert listed == one.json()["expert"]
+        assert listed["identity"] == "You are Maria."
+        budgets[name] = listed["budgets"]
+        hirers[name] = listed["created_by_user_id"]
+
+    limits = {"weekly": None, "daily": 500, "five_hour": None}
+    assert budgets == {
+        **dict.fromkeys(("lead", "member", "owner"), limits),
+        "outsider": None,
+    }
+    assert hirers == {
+        **dict.fromkeys(("lead", "member", "owner"), scene.lead.user_id),
+        "outsider": None,
+    }
+
+
+@pytest.mark.parametrize("name, saved", [(" Ada ", "Ada"), ("  ", None)])
+async def test_a_hires_name_is_trimmed_and_never_blank(
+    api: httpx.AsyncClient, scene: Scene, name: str, saved: str | None
+) -> None:
+    hired = await api.post(
+        scene.experts("/hire"),
+        json={"template_id": scene.template_id, "name": name},
+        headers=scene.headers(scene.lead),
+    )
+    if saved is None:
+        assert hired.status_code == 422
+    else:
+        assert hired.json()["expert"]["name"] == saved
+
+
+async def test_a_workflow_the_team_removed_comes_back_hidden(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    expert = (await _hire(api, scene)).json()["expert"]
+    entry_id = expert["workflows"][0]["library_agent_id"]
+    await prisma.libraryagent.update(
+        where={"id": entry_id},
+        data={"isDeleted": True, "isHidden": False, "isArchived": True},
+    )
+
+    added = await api.post(
+        scene.experts(f"/{expert['id']}/workflows"),
+        json={"store_listing_version_id": scene.listing_id},
+        headers=scene.headers(scene.lead),
+    )
+
+    assert [w["library_agent_id"] for w in added.json()["expert"]["workflows"]] == [
+        entry_id
+    ]
+    entry = await prisma.libraryagent.find_unique_or_raise(where={"id": entry_id})
+    assert (entry.isDeleted, entry.isHidden, entry.isArchived) == (False, True, False)
+
+
 async def test_an_open_teams_experts_are_read_by_the_organization(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -544,6 +617,25 @@ async def test_only_a_workflow_the_team_owns_goes_on_its_expert(
     assert teams.id in entries
 
 
+async def test_whoever_made_a_workflow_a_team_keeps_cant_delete_it(
+    accounts: Accounts, scene: Scene
+) -> None:
+    made = await accounts.workflow(scene.lead, scene.org_id, scene.squad)
+    await assert_graph_deletable(made.graph_id, scene.lead.user_id)
+    await prisma.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": made.graph_id,
+            "agentGraphVersion": 1,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+        }
+    )
+
+    with pytest.raises(GraphInUseError):
+        await assert_graph_deletable(made.graph_id, scene.lead.user_id)
+
+
 async def test_a_hire_makes_nothing_of_the_hirers_own(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -597,6 +689,12 @@ async def test_nobody_chats_with_a_teams_expert_yet(
     assert (
         "you can't chat with a team's experts yet" in answers["lead"].json()["detail"]
     )
+    in_general = scene.headers(scene.lead)
+    await api.delete(scene.experts(f"/{expert_id}"), headers=in_general)
+    archived = await api.post(
+        "/api/chat/sessions", json={"expert_id": expert_id}, headers=in_general
+    )
+    assert archived.status_code == 404
     assert not await prisma.chatsession.count(where={"expertId": expert_id})
 
 

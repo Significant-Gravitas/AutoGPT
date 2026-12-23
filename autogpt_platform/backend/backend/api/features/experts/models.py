@@ -517,6 +517,15 @@ class RaiseAttachmentFailure(BaseModel):
     reason: RaiseAttachmentFailureReason
 
 
+def strip_expert_name(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Name must not be blank")
+    return stripped
+
+
 class RaisedExpertProfile(BaseModel):
     """What someone types to raise a blank expert."""
 
@@ -539,12 +548,7 @@ class RaisedExpertProfile(BaseModel):
     @field_validator("name", mode="before")
     @classmethod
     def strip_name(cls, value: object) -> object:
-        if not isinstance(value, str):
-            return value
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("Name must not be blank")
-        return stripped
+        return strip_expert_name(value)
 
     @field_validator("avatar_url")
     @classmethod

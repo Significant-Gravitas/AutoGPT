@@ -49,7 +49,7 @@ async def list_team_experts(
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     return TeamExpertList(
-        experts=[TeamExpert.of(row) for row in rows],
+        experts=[TeamExpert.of(row, standing) for row in rows],
         permissions=TeamExpertPermissions.of(standing),
     )
 
@@ -70,7 +70,8 @@ async def get_team_expert(
     if row is None:
         raise ExpertNotFoundError(expert_id)
     return TeamExpertDetail(
-        expert=TeamExpert.of(row), permissions=TeamExpertPermissions.of(standing)
+        expert=TeamExpert.of(row, standing),
+        permissions=TeamExpertPermissions.of(standing),
     )
 
 

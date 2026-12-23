@@ -34350,7 +34350,8 @@
               { "type": "string", "maxLength": 100, "minLength": 1 },
               { "type": "null" }
             ],
-            "title": "Name"
+            "title": "Name",
+            "description": "For a first hire. One the team already has keeps its name."
           }
         },
         "type": "object",
@@ -40974,7 +40975,10 @@
             "title": "Job Title"
           },
           "avatar_url": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
             "title": "Avatar Url",
             "description": "One of the built-in pictures; null for the default one."
           },
@@ -45395,7 +45399,7 @@
           "created_by_user_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Created By User Id",
-            "description": "Who hired it; null once their account is erased."
+            "description": "Who hired it. Null once their account is erased, and for someone who only looks at the team."
           },
           "source_template_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -45436,18 +45440,12 @@
             "type": "array",
             "title": "Workflows"
           },
-          "weekly_budget": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
-            "title": "Weekly Budget",
-            "description": "Credits; null means no limit."
-          },
-          "daily_budget": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
-            "title": "Daily Budget"
-          },
-          "five_hour_budget": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
-            "title": "Five Hour Budget"
+          "budgets": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TeamExpertBudgets" },
+              { "type": "null" }
+            ],
+            "description": "Null for someone who only looks at the team."
           },
           "paused_at": {
             "anyOf": [
@@ -45488,9 +45486,7 @@
           "voice_preferences",
           "boundaries",
           "workflows",
-          "weekly_budget",
-          "daily_budget",
-          "five_hour_budget",
+          "budgets",
           "paused_at",
           "setup_status",
           "setup_failures"
@@ -45501,7 +45497,10 @@
       "TeamExpertAvatarUpdate": {
         "properties": {
           "avatar_url": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
             "title": "Avatar Url",
             "description": "One of the built-in pictures; null for the default one."
           }
@@ -45509,6 +45508,26 @@
         "type": "object",
         "required": ["avatar_url"],
         "title": "TeamExpertAvatarUpdate"
+      },
+      "TeamExpertBudgets": {
+        "properties": {
+          "weekly": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Weekly"
+          },
+          "daily": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Daily"
+          },
+          "five_hour": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Five Hour"
+          }
+        },
+        "type": "object",
+        "required": ["weekly", "daily", "five_hour"],
+        "title": "TeamExpertBudgets",
+        "description": "The spending limits in force, in credits; null means no limit. Setting a\nweekly one to null puts back the platform's default, and to 0 removes it."
       },
       "TeamExpertDetail": {
         "properties": {

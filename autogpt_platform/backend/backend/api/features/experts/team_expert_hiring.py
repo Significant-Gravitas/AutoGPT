@@ -21,10 +21,10 @@ from backend.api.features.experts.errors import (
     RaisedExpertLifetimeLimitExceededError,
 )
 from backend.api.features.experts.experts_db import (
-    _claim_setup,
-    _raised_identity,
-    _template_row,
+    claim_setup,
+    raised_identity,
     template_copy,
+    template_row,
 )
 from backend.api.features.experts.team_expert_models import RaiseForTeamRequest
 from backend.api.features.experts.team_expert_workflows import add_marketplace_workflow
@@ -55,7 +55,7 @@ async def hire_for_team(
         ExpertTemplateNotFoundError: no such template that they may see.
         ExpertLimitExceededError: the team has as many experts as it may.
     """
-    template = await _template_row(template_id, WORKFLOW_INCLUDE)
+    template = await template_row(template_id, WORKFLOW_INCLUDE)
     hidden = template is None or not await template_visible(
         template.isDraft, template.accessFlag, user_id
     )
@@ -64,7 +64,7 @@ async def hire_for_team(
             raise ExpertTemplateNotFoundError(template_id)
         await change.lock_team()
         expert, created = await _hired_once(change, template, name)
-    if created or await _claim_setup(expert.id):
+    if created or await claim_setup(expert.id):
         await _set_up(user_id, organization_id, team_id, expert.id, template)
     return expert.id
 
@@ -99,7 +99,7 @@ async def raise_for_team(
                 "color": profile.color or "",
                 "role": profile.role or "",
                 "jobTitle": profile.job_title,
-                "identity": profile.about or _raised_identity(profile.name),
+                "identity": profile.about or raised_identity(profile.name),
                 "voicePreferences": profile.voice_preferences or "",
                 "weeklyBudget": profile.weekly_budget,
                 **_owned_by_team(change.standing, user_id),

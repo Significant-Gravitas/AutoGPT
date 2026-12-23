@@ -186,7 +186,7 @@ _SETUP_ATTEMPTS = 3
 _SETUP_RETRY_DELAY_SECONDS = 5
 
 
-def _raised_identity(name: str) -> str:
+def raised_identity(name: str) -> str:
     # f-string, not str.format on a template: user names may contain { or },
     # which str.format would choke on.
     return f"I'm {name}, an AI Expert created by you. I use your instructions to help with your work."
@@ -206,7 +206,7 @@ _WORKFLOW_ROW_INCLUDE: prisma.types.ExpertWorkflowInclude = {
     "LibraryAgent": {"include": {"AgentGraph": {"include": {"Nodes": True}}}},
     "StoreListingVersion": True,
 }
-_WORKFLOW_INCLUDE = {
+WORKFLOW_INCLUDE = {
     "Workflows": {
         "where": LIVE_WORKFLOWS,
         "include": _WORKFLOW_ROW_INCLUDE,
@@ -306,7 +306,7 @@ def _library_agent_labels(
     )
 
 
-def _to_model(
+def to_model(
     row: prisma.models.Expert,
     latest_run: prisma.models.AgentGraphExecution | None = None,
     weekly_spend: int = 0,
@@ -462,19 +462,19 @@ async def list_all_templates(
         where=_template_where(search_query, category),
         include=_TEMPLATE_WORKFLOW_INCLUDE,
     )
-    return [_to_model(row) for row in rows]
+    return [to_model(row) for row in rows]
 
 
 async def get_template(template_id: str, user_id: str | None = None) -> Expert | None:
     """One live roster template, read by id rather than found in the roster."""
     row = await _visible_template(template_id, user_id, _TEMPLATE_WORKFLOW_INCLUDE)
-    return _to_model(row) if row else None
+    return to_model(row) if row else None
 
 
 async def _visible_template(
     template_id: str, user_id: str | None, include: prisma.types.ExpertInclude
 ) -> prisma.models.Expert | None:
-    row = await _template_row(template_id, include)
+    row = await template_row(template_id, include)
     if row is None or not await template_visible(row.isDraft, row.accessFlag, user_id):
         return None
     return row
@@ -493,11 +493,11 @@ async def get_held_template(template_id: str, user_id: str) -> Expert | None:
     )
     if not held:
         return None
-    row = await _template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
-    return _to_model(row) if row else None
+    row = await template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
+    return to_model(row) if row else None
 
 
-async def _template_row(
+async def template_row(
     template_id: str, include: prisma.types.ExpertInclude
 ) -> prisma.models.Expert | None:
     """One live template, hidden or not: callers filter it."""
@@ -658,14 +658,14 @@ async def list_experts(
         include=_ROSTER_WORKFLOW_INCLUDE,
     )
     if not with_metrics:
-        return [_to_model(row) for row in rows]
+        return [to_model(row) for row in rows]
     latest_runs = await _latest_runs([row.id for row in rows])
     weekly_spends = await _weekly_spends([row.id for row in rows])
     spend_read_at = spend_now()
     short_spends = await _short_window_spends(rows, spend_read_at)
     credential_providers = await _credential_providers(user_id, rows)
     return [
-        _to_model(
+        to_model(
             row,
             latest_runs.get(row.id),
             weekly_spends.get(row.id, 0),
@@ -834,7 +834,7 @@ async def get_expert(
         where["isArchived"] = False
     row = await prisma.models.Expert.prisma().find_first(
         where=where,
-        include=_WORKFLOW_INCLUDE if include_workflows else None,
+        include=WORKFLOW_INCLUDE if include_workflows else None,
     )
     if (
         row is None
@@ -847,7 +847,7 @@ async def get_expert(
     latest_runs = await _latest_runs([row.id])
     spend_read_at = spend_now()
     short_spends = await _short_window_spends([row], spend_read_at)
-    expert = _to_model(
+    expert = to_model(
         row,
         latest_runs.get(row.id),
         await get_weekly_spend(row.id),
@@ -878,7 +878,7 @@ async def list_expert_runs(
             **owner_access_where(user_id),
             "isArchived": False,
         },
-        include=_WORKFLOW_INCLUDE,
+        include=WORKFLOW_INCLUDE,
     )
     if expert is None:
         raise ExpertNotFoundError(expert_id)
@@ -1196,7 +1196,7 @@ async def check_private_expert(user_id: str, expert_id: str) -> CheckedExpert:
     row = await _active_private_expert_row(user_id, expert_id)
     organization_id, team_id = await _private_expert_owner_scope(user_id, row)
     return CheckedExpert(
-        expert=_to_model(row), organization_id=organization_id, team_id=team_id
+        expert=to_model(row), organization_id=organization_id, team_id=team_id
     )
 
 
@@ -1261,7 +1261,7 @@ async def _hire_expert_impl(
     organization_id: str | None = None,
     via: HireVia | None = None,
 ) -> HireResult:
-    template = await _template_row(template_id, _WORKFLOW_INCLUDE)
+    template = await template_row(template_id, WORKFLOW_INCLUDE)
     if template is None:
         raise ExpertTemplateNotFoundError(template_id)
     # A template the user may not see takes no new hire, but a hire of it they
@@ -1318,7 +1318,7 @@ async def _hire_expert_impl(
         )
     # A hire that runs setup is counted by its job, once its preloads are
     # known; an idempotent re-hire of an already-active expert is not a hire.
-    if state == "created" or await _claim_setup(expert.id):
+    if state == "created" or await claim_setup(expert.id):
         spawn_background_task(
             _run_hire_setup(
                 user_id,
@@ -1334,7 +1334,7 @@ async def _hire_expert_impl(
             expert = await _reload_expert(expert)
     elif state == "revived":
         _emit_expert_hired(user_id, expert, template.id, 0, surface, via)
-    return HireResult.of(_to_model(expert), joined=state != "existing")
+    return HireResult.of(to_model(expert), joined=state != "existing")
 
 
 def template_copy(
@@ -1409,12 +1409,12 @@ def _emit_expert_hired(
 
 async def _reload_expert(row: prisma.models.Expert) -> prisma.models.Expert:
     refreshed = await prisma.models.Expert.prisma().find_unique(
-        where={"id": row.id}, include=_WORKFLOW_INCLUDE
+        where={"id": row.id}, include=WORKFLOW_INCLUDE
     )
     return refreshed or row
 
 
-async def _claim_setup(expert_id: str) -> bool:
+async def claim_setup(expert_id: str) -> bool:
     """Take the setup lease of a hire whose setup failed or whose job died.
 
     One conditional update, so two concurrent re-hires start one job.
@@ -1496,7 +1496,7 @@ async def _uninstalled_preloads(expert_id: str, template_id: str) -> list[str]:
     """The template's preloads the hire still lacks, for a setup that never
     got far enough to name its failures."""
     template = await prisma.models.Expert.prisma().find_unique(
-        where={"id": template_id}, include=_WORKFLOW_INCLUDE
+        where={"id": template_id}, include=WORKFLOW_INCLUDE
     )
     installed = {
         w.storeListingVersionId
@@ -1517,7 +1517,7 @@ async def _install_hire_contents(
     """Install what the hire does not have yet; return the preloads, then
     the skills and routines, that still failed."""
     template = await prisma.models.Expert.prisma().find_unique(
-        where={"id": template_id}, include=_WORKFLOW_INCLUDE
+        where={"id": template_id}, include=WORKFLOW_INCLUDE
     )
     expert = await prisma.models.Expert.prisma().find_unique(
         where={"id": expert_id},
@@ -1575,7 +1575,7 @@ async def _reserve_hired_expert(
                 "sourceTemplateId": template_id,
                 "organizationId": organization_id,
             },
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
         if existing is not None:
             # Fail closed on a hire that would resolve to a non-PRIVATE row:
@@ -1599,7 +1599,7 @@ async def _reserve_hired_expert(
                     existing = await tx.expert.update(
                         where={"id": existing_id},
                         data=scope_data,
-                        include=_WORKFLOW_INCLUDE,
+                        include=WORKFLOW_INCLUDE,
                     )
                     if existing is None:
                         raise ExpertNotFoundError(existing_id)
@@ -1610,7 +1610,7 @@ async def _reserve_hired_expert(
             revived = await tx.expert.update(
                 where={"id": existing.id},
                 data={"isArchived": False, **scope_data},
-                include=_WORKFLOW_INCLUDE,
+                include=WORKFLOW_INCLUDE,
             )
             if revived is None:
                 raise ExpertNotFoundError(existing.id)
@@ -1621,7 +1621,7 @@ async def _reserve_hired_expert(
         await _ensure_active_expert_capacity(tx, user_id)
         created = await tx.expert.create(
             data=create_data,
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
         return created, "created"
 
@@ -1652,7 +1652,7 @@ async def _resume_revived_hire(row: prisma.models.Expert) -> prisma.models.Exper
     # Resume/reattach mutated pause state and workflow scheduleIds after `row`
     # was read — reload so the result isn't stale.
     refreshed = await prisma.models.Expert.prisma().find_unique(
-        where={"id": row.id}, include=_WORKFLOW_INCLUDE
+        where={"id": row.id}, include=WORKFLOW_INCLUDE
     )
     return refreshed or row
 
@@ -1798,7 +1798,7 @@ async def create_raised_expert(
                         s for s in (expert.skills or []) if s not in dropped_skills
                     ]
                 },
-                include=_WORKFLOW_INCLUDE,
+                include=WORKFLOW_INCLUDE,
             )
             or expert
         )
@@ -1819,7 +1819,7 @@ async def create_raised_expert(
         if hydrated is None:
             raise ExpertNotFoundError(expert.id)
     else:
-        hydrated = _to_model(expert)
+        hydrated = to_model(expert)
     return RaiseResult(expert=hydrated, failed_attachments=failed_attachments)
 
 
@@ -1846,7 +1846,7 @@ async def _write_drafted_profile(
             },
         )
         return (
-            await client.find_unique(where={"id": expert.id}, include=_WORKFLOW_INCLUDE)
+            await client.find_unique(where={"id": expert.id}, include=WORKFLOW_INCLUDE)
             or expert
         )
     except (prisma.errors.PrismaError, httpx.HTTPError):
@@ -1930,14 +1930,14 @@ async def _create_raised_expert_row(
                 "role": role or "",
                 "jobTitle": job_title,
                 "tagline": tagline,
-                "identity": about or _raised_identity(name),
+                "identity": about or raised_identity(name),
                 "voicePreferences": voice_preferences or "",
                 "boundaries": boundaries or "",
                 "weeklyBudget": weekly_budget,
                 "skills": skills or [],
                 "categories": categories or [],
             },
-            include=_WORKFLOW_INCLUDE,
+            include=WORKFLOW_INCLUDE,
         )
 
 

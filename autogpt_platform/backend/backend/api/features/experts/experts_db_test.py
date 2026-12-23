@@ -165,10 +165,10 @@ def hire_waits_for_setup(monkeypatch):
         result = await _hire_without_waiting(user_id, template_id, name, surface, via)
         await _finish_hire_setup()
         row = await prisma.models.Expert.prisma().find_unique(
-            where={"id": result.expert.id}, include=experts_db._WORKFLOW_INCLUDE
+            where={"id": result.expert.id}, include=experts_db.WORKFLOW_INCLUDE
         )
         assert row is not None
-        return HireResult(expert=experts_db._to_model(row))
+        return HireResult(expert=experts_db.to_model(row))
 
     monkeypatch.setattr(experts_db, "hire_expert", hire_and_finish_setup)
     monkeypatch.setattr(experts_db, "_SETUP_RETRY_DELAY_SECONDS", 0)
@@ -801,7 +801,7 @@ async def test_templates_resolve_bundled_skills_by_listing_id_in_roster_order(
     )
 
     linked, unlinked = await experts_db.with_bundled_skills(
-        [experts_db._to_model(bundling), experts_db._to_model(naming)], None
+        [experts_db.to_model(bundling), experts_db.to_model(naming)], None
     )
 
     assert [skill.id for skill in linked.bundled_skills] == [first.id, hub_listing.id]
@@ -1016,7 +1016,7 @@ async def test_a_setup_whose_lease_ran_out_reads_failed_and_can_be_reclaimed(
             "setupStartedAt": fresh,
         },
     )
-    assert not await experts_db._claim_setup(hired.expert.id)
+    assert not await experts_db.claim_setup(hired.expert.id)
 
     await prisma.models.Expert.prisma().update(
         where={"id": hired.expert.id},
@@ -1026,7 +1026,7 @@ async def test_a_setup_whose_lease_ran_out_reads_failed_and_can_be_reclaimed(
     assert (
         await experts_db.expert_setup_status(test_user.id, hired.expert.id) == "failed"
     )
-    assert await experts_db._claim_setup(hired.expert.id)
+    assert await experts_db.claim_setup(hired.expert.id)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1192,7 +1192,7 @@ async def test_raise_expert_falls_back_to_default_identity_without_about(
         role=None,
         voice_preferences=None,
     )
-    assert raised.expert.identity == experts_db._raised_identity("Otto")
+    assert raised.expert.identity == experts_db.raised_identity("Otto")
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1294,7 +1294,7 @@ async def test_first_job_install_rolls_back_library_agent_on_link_race(
             "ownerUserId": owner.id,
             "name": "Nova",
             "role": "",
-            "identity": experts_db._raised_identity("Nova"),
+            "identity": experts_db.raised_identity("Nova"),
             "organizationId": organization_id,
             "teamId": team_id,
         }
@@ -1747,7 +1747,7 @@ async def test_raise_expert_in_an_area_keeps_the_default_identity_when_no_profil
             category="general",
         )
 
-    assert raised.expert.identity == experts_db._raised_identity("Nova")
+    assert raised.expert.identity == experts_db.raised_identity("Nova")
     assert raised.expert.job_title is None
 
 
@@ -1779,7 +1779,7 @@ async def test_raise_expert_keeps_its_skills_if_the_profile_write_fails(
             owner.id, hub_listing.slug, expert_id=raised.expert.id
         )
 
-    assert raised.expert.identity == experts_db._raised_identity("Red Pen")
+    assert raised.expert.identity == experts_db.raised_identity("Red Pen")
     assert hub_listing.slug in raised.expert.skills
     assert installed is not None
 
@@ -2435,7 +2435,7 @@ async def test_get_expert_only_reads_private_owner_scope():
             "ownerType": prisma.enums.OwnerType.USER,
             "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         },
-        include=experts_db._WORKFLOW_INCLUDE,
+        include=experts_db.WORKFLOW_INCLUDE,
     )
 
 
@@ -2520,7 +2520,7 @@ async def test_existing_private_hire_backfills_missing_scope():
     tx.expert.update.assert_awaited_once_with(
         where={"id": "expert-1"},
         data={"organizationId": "personal-org", "teamId": "personal-team"},
-        include=experts_db._WORKFLOW_INCLUDE,
+        include=experts_db.WORKFLOW_INCLUDE,
     )
 
 
@@ -3011,7 +3011,7 @@ async def test_check_private_expert_skips_the_roster_only_reads():
         ),
         patch.object(experts_db, "_latest_runs", latest_runs),
         patch.object(experts_db, "get_weekly_spend", weekly_spend),
-        patch.object(experts_db, "_to_model", return_value=expert) as to_model,
+        patch.object(experts_db, "to_model", return_value=expert) as to_model,
         patch.object(experts_db, "CheckedExpert", side_effect=SimpleNamespace),
     ):
         check = await experts_db.check_private_expert("owner-1", "expert-1")

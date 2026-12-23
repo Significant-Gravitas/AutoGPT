@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 # Whether anyone but the account ($1) is active in the org a team's row of the
 # table aliased %s is in. What a team keeps in an org only the account belongs
 # to goes with it.
-_TEAM_OF_OTHERS = """EXISTS (
+TEAM_OF_OTHERS = """EXISTS (
     SELECT 1 FROM {schema_prefix}"OrgMember" o
      WHERE o."orgId" = %s."organizationId"
        AND o."userId" <> $1 AND o."status" = 'ACTIVE')"""
@@ -102,7 +102,7 @@ _SHARED_GRAPHS = f"""
                         AND (la."userId" <> $1
                              -- One a team keeps names nobody.
                              OR (la."userId" IS NULL
-                                 AND {_TEAM_OF_OTHERS % "la"})))
+                                 AND {TEAM_OF_OTHERS % "la"})))
              OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentPreset" p
                          WHERE p."agentGraphId" = g."id" AND p."userId" <> $1)
              OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentGraphExecution" e
@@ -119,7 +119,7 @@ _SHARED_GRAPHS = f"""
                          WHERE v."agentGraphId" = g."id"
                            AND x."ownerUserId" IS DISTINCT FROM $1
                            AND (x."ownerType" <> 'TEAM'
-                                OR {_TEAM_OF_OTHERS % "x"}))
+                                OR {TEAM_OF_OTHERS % "x"}))
              -- Granted to another team, or to someone else.
              OR EXISTS (SELECT 1 FROM {{schema_prefix}}"AgentGraphGrant" gr
                          WHERE gr."agentGraphId" = g."id"
