@@ -20,6 +20,7 @@ import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
 import { GenericTool } from "../GenericTool/GenericTool";
 import { type ArtifactRef, useCopilotUIStore } from "../../store";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { SOUL_CHANGE_TOOLS } from "./helpers";
@@ -779,6 +780,7 @@ export function ExpertChangeGroup({
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [sent, setSent] = useState(false);
   const actions = useContext(CopilotChatActionsContext);
+  const organizationId = useChatUsageOrganization();
   const visible = parts.filter((part) =>
     isVisibleExpertPart(part, isCurrentlyStreaming),
   );
@@ -829,6 +831,7 @@ export function ExpertChangeGroup({
         recovery: "it is still in the thread, use Retry to send it again",
         paywallRecovery:
           "it is still in the thread, use Retry once you have a plan",
+        organizationId,
       }),
     );
   }

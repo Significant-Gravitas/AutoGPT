@@ -177,7 +177,13 @@ async def test_default_context_uses_canonical_owner_lookup(
     )
     result = await routes.get_default_org("owner")
     assert result.model_dump(
-        exclude={"can_create_organization", "default_team", "covering_org_id"}
+        exclude={
+            "can_create_organization",
+            "default_team",
+            "covering_org_id",
+            "team_plan_waiting",
+            "team_plan_organization_name",
+        }
     ) == (personal.model_dump())
     assert result.default_team == default_team
     # The installation override decides who may create organizations too.

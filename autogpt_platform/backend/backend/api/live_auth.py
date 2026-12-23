@@ -13,6 +13,7 @@ from backend.data.tenancy import (
     ORG_ROLE_REFUSAL,
     get_user_team_ids,
     live_actor_org_permission_barrier,
+    live_org_context_barrier,
     live_org_permission_barrier,
     live_resource_permission_barrier,
     only_views,
@@ -103,6 +104,31 @@ def requires_live_org_permission(
                 raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
             with credential_scope(ctx.org_id):
                 yield ctx
+
+    return cast(autogpt_auth_lib.RequestContext, live_dependency(dependency))
+
+
+def requires_live_org_context(
+    action: autogpt_auth_lib.OrgAction,
+) -> autogpt_auth_lib.RequestContext:
+    """`requires_live_org_permission`, giving the handler the caller's roles as
+    the live check read them, not as they were before it: for a route whose
+    answer differs by role. The roles stay as read until the handler returns."""
+
+    async def dependency(
+        ctx: autogpt_auth_lib.RequestContext = Security(
+            autogpt_auth_lib.requires_org_permission(action)
+        ),
+    ) -> AsyncIterator[autogpt_auth_lib.RequestContext]:
+        if ctx.org_id is None:
+            raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
+        async with live_org_context_barrier(
+            ctx.user_id, ctx.org_id, bounded_wait=True
+        ) as live_ctx:
+            if live_ctx is None:
+                raise HTTPException(403, detail=INACTIVE_ORGANIZATION_ACCESS)
+            with credential_scope(ctx.org_id):
+                yield require_live_org_role(live_ctx, action)
 
     return cast(autogpt_auth_lib.RequestContext, live_dependency(dependency))
 
