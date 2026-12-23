@@ -66,16 +66,27 @@ def _copies() -> dict[str, tuple[str, set[str]]]:
             _between(check, 'in_use ("id") AS (', "-- E. What the guards"),
             USES,
         ),
-        # It counts the used workflows, not the sub-workflows they run.
+        # It counts the used workflows, not the sub-workflows they run: its
+        # nodes are those of a workflow outside that runs one.
         "check, section A2": (
             _between(
                 check,
                 "UNION ALL SELECT 'AgentGraph ids there someone outside uses",
                 "-- OAuth apps there:",
             ),
-            USES - {"AgentNode"},
+            USES,
         ),
     }
+
+
+# A workflow outside that runs it: a node, in its parent workflow, whose
+# sub-workflow is the workflow itself (g). The sub-workflows a kept workflow
+# runs are read the other way round, so this tells the two apart.
+_RUN_FROM_OUTSIDE = re.compile(
+    r'JOIN\s+(?:\{schema_prefix\})?"AgentGraph"\s+parent\b.*?'
+    r"n\.\"constantInput\"->>'graph_id'\s*=\s*g\.\"id\"",
+    re.DOTALL,
+)
 
 
 @pytest.mark.parametrize("copy", list(_copies()))
@@ -84,3 +95,4 @@ def test_each_copy_of_the_outside_use_rule_reads_the_same_kinds_of_use(copy: str
     tables = set(re.findall(r'(?:FROM|JOIN)\s+(?:\{schema_prefix\})?"(\w+)"', sql))
 
     assert tables - BESIDES == uses
+    assert _RUN_FROM_OUTSIDE.search(sql)

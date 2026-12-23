@@ -376,9 +376,9 @@ ANALYZE gone_organization;
 -- The workflows there that someone outside still uses, and the sub-workflows
 -- they run (AgentExecutorBlock) that are there too. The rule is erasure's
 -- (backend/data/account_erasure/shared_agents.py,
--- _LEAVING_MEMBER_GRAPHS_OTHERS_USE), and keeps more in two places:
--- - A library entry, preset or run in an organization that exists counts, as
---   there.
+-- _LEAVING_MEMBER_GRAPHS_OTHERS_USE), outside being any organization that
+-- still exists: a library entry, preset or run there counts, and so does a
+-- workflow there that runs it as a sub-workflow. It keeps more in two places:
 -- - Any store listing version of the workflow counts, its owner's own too,
 --   where erasure counts only one of another account's listings (or an
 --   expert's use of one). The erasure that left these rows moved the
@@ -389,6 +389,10 @@ ANALYZE gone_organization;
 --   the member and to the organization's own members and teams. A gone
 --   organization's grants went with it (their organization key cascades), so
 --   one still here names a live organization.
+-- The check to run before these migrations counts with the same rule
+-- (scripts/check_before_tenancy_keys.sql, sections A2 and D), and
+-- backend/data/account_erasure/outside_use_rule_test.py checks that the three
+-- copies read the same kinds of use.
 DROP TABLE IF EXISTS pg_temp.gone_workflow_in_use;
 CREATE TEMP TABLE gone_workflow_in_use ("id" TEXT PRIMARY KEY) ON COMMIT DROP;
 
@@ -418,6 +422,16 @@ WITH RECURSIVE in_use ("id") AS (
           )
           OR EXISTS (
               SELECT 1 FROM "AgentGraphGrant" gr WHERE gr."agentGraphId" = g."id"
+          )
+          OR EXISTS (
+              SELECT 1 FROM "AgentNode" n
+              JOIN "AgentGraph" parent
+                ON parent."id" = n."agentGraphId"
+               AND parent."version" = n."agentGraphVersion"
+              -- AgentExecutorBlock (backend/blocks/agent.py)
+              WHERE n."agentBlockId" = 'e189baac-8c20-45a1-94a7-55177ea42565'
+                AND n."constantInput"->>'graph_id' = g."id"
+                AND parent."organizationId" NOT IN (SELECT "id" FROM gone_organization)
           )
       )
     UNION

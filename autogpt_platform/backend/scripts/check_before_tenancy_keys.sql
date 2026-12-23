@@ -188,7 +188,9 @@ counts AS (
                OR EXISTS (SELECT 1 FROM "AgentPreset" p WHERE p."agentGraphId" = g."id" AND p."organizationId" NOT IN (SELECT "id" FROM gone))
                OR EXISTS (SELECT 1 FROM "AgentGraphExecution" e WHERE e."agentGraphId" = g."id" AND e."organizationId" NOT IN (SELECT "id" FROM gone))
                OR EXISTS (SELECT 1 FROM "StoreListingVersion" v WHERE v."agentGraphId" = g."id")
-               OR EXISTS (SELECT 1 FROM "AgentGraphGrant" gr WHERE gr."agentGraphId" = g."id"))
+               OR EXISTS (SELECT 1 FROM "AgentGraphGrant" gr WHERE gr."agentGraphId" = g."id")
+               OR EXISTS (SELECT 1 FROM "AgentNode" n JOIN "AgentGraph" parent ON parent."id" = n."agentGraphId" AND parent."version" = n."agentGraphVersion"
+                          WHERE n."agentBlockId" = 'e189baac-8c20-45a1-94a7-55177ea42565' AND n."constantInput"->>'graph_id' = g."id" AND parent."organizationId" NOT IN (SELECT "id" FROM gone)))
     -- OAuth apps there: one any account holds a live token of moves to its
     -- owner's personal organization, unless it names no owner or its owner
     -- has no live personal organization (it stays); the rest are deleted.
@@ -408,7 +410,9 @@ in_use ("id") AS (
            OR EXISTS (SELECT 1 FROM "AgentPreset" p WHERE p."agentGraphId" = g."id" AND p."organizationId" NOT IN (SELECT "id" FROM gone))
            OR EXISTS (SELECT 1 FROM "AgentGraphExecution" e WHERE e."agentGraphId" = g."id" AND e."organizationId" NOT IN (SELECT "id" FROM gone))
            OR EXISTS (SELECT 1 FROM "StoreListingVersion" v WHERE v."agentGraphId" = g."id")
-           OR EXISTS (SELECT 1 FROM "AgentGraphGrant" gr WHERE gr."agentGraphId" = g."id"))
+           OR EXISTS (SELECT 1 FROM "AgentGraphGrant" gr WHERE gr."agentGraphId" = g."id")
+           OR EXISTS (SELECT 1 FROM "AgentNode" n JOIN "AgentGraph" parent ON parent."id" = n."agentGraphId" AND parent."version" = n."agentGraphVersion"
+                      WHERE n."agentBlockId" = 'e189baac-8c20-45a1-94a7-55177ea42565' AND n."constantInput"->>'graph_id' = g."id" AND parent."organizationId" NOT IN (SELECT "id" FROM gone)))
     UNION
     SELECT sub."id"
     FROM in_use s

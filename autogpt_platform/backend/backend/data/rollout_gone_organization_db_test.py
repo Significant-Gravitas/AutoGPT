@@ -63,7 +63,7 @@ async def test_the_clean_up_clears_what_names_an_organization_that_is_gone(
                 await tx.orgmember.create(
                     data={"orgId": gone.id, "userId": member, "status": "ACTIVE"}
                 )
-                kept, used, sub = await _member_work(
+                kept, used, sub, run_from_outside = await _member_work(
                     tx,
                     member,
                     gone.id,
@@ -86,10 +86,11 @@ async def test_the_clean_up_clears_what_names_an_organization_that_is_gone(
                 await tx.execute_raw(_GUARDS.format("ENABLE"))
 
                 moved = await tx.agentgraph.find_many(
-                    where={"id": {"in": [used, sub]}}, order={"version": "asc"}
+                    where={"id": {"in": [used, sub, run_from_outside]}},
+                    order={"version": "asc"},
                 )
                 assert sorted((g.id, g.version) for g in moved) == sorted(
-                    [(used, 1), (used, 2), (sub, 1)]
+                    [(used, 1), (used, 2), (sub, 1), (run_from_outside, 1)]
                 )
                 assert {(g.userId, g.organizationId, g.teamId) for g in moved} == {
                     (member, home, home_team)
@@ -146,11 +147,12 @@ async def _member_work(
     home: tuple[str, str | None],
     outsider: str,
     elsewhere: tuple[str, str | None],
-) -> tuple[str, str, str]:
-    """A workflow of the member's at home, and two in the organization: one,
+) -> tuple[str, str, str, str]:
+    """A workflow of the member's at home, and three in the organization: one,
     in two versions, that an outsider installed in their own organization and
     the member lists from home (where an earlier erasure moved the listing),
-    and the sub-workflow it runs. Returns their IDs: at home, used, sub."""
+    the sub-workflow it runs, and one a workflow of the outsider's runs as its
+    sub-workflow. Returns their IDs: at home, used, sub, run from outside."""
     there = {"userId": member, "organizationId": gone_id}
     kept = await tx.agentgraph.create(
         data={
@@ -180,6 +182,27 @@ async def _member_work(
             "agentGraphVersion": 1,
             "organizationId": elsewhere[0],
             "teamId": elsewhere[1],
+        }
+    )
+    run_from_outside = await tx.agentgraph.create(
+        data={"name": "Run from outside", **there}
+    )
+    outside = await tx.agentgraph.create(
+        data={
+            "userId": outsider,
+            "name": "Outside",
+            "organizationId": elsewhere[0],
+            "teamId": elsewhere[1],
+        }
+    )
+    await tx.agentnode.create(
+        data={
+            "agentBlockId": _EXECUTOR_BLOCK,
+            "agentGraphId": outside.id,
+            "agentGraphVersion": 1,
+            "constantInput": SafeJson(
+                {"graph_id": run_from_outside.id, "graph_version": 1}
+            ),
         }
     )
     await tx.profile.create(
@@ -216,7 +239,7 @@ async def _member_work(
         }
     )
     await tx.execute_raw(_GUARDS.format("ENABLE"))
-    return kept.id, used.id, sub.id
+    return kept.id, used.id, sub.id, run_from_outside.id
 
 
 async def _member_part(
