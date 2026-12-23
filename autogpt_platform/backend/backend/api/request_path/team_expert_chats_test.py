@@ -1,6 +1,7 @@
 """A member's chat with an expert their team owns, through the real app: who may
 start one, what the chat is, and what ends it."""
 
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
@@ -31,8 +32,11 @@ from backend.copilot.session_permissions import (
     resolve_session_permissions,
 )
 from backend.copilot.tools.base import BaseTool
-from backend.copilot.tools.models import ErrorResponse
-from backend.copilot.tools.skills import skills_context_block
+from backend.copilot.tools.models import ErrorResponse, ResponseType
+from backend.copilot.tools.skills import (
+    get_default_skills_for_index,
+    skills_context_block,
+)
 from backend.data.db import prisma
 from backend.integrations.credential_scope import acting_as
 from backend.integrations.expert_connections import team_expert_actor
@@ -363,6 +367,35 @@ async def test_only_the_tools_on_its_list_run_however_they_are_called(
     hidden = resolve_session_permissions(chat)
     assert hidden is not None and not hidden.tools_exclude
     assert "memory_search" not in hidden.tools
+
+
+@pytest.mark.parametrize("given", [{}, {"connect": True}])
+async def test_a_skill_is_not_read_through_run_capability_either(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    monkeypatch: pytest.MonkeyPatch,
+    given: dict[str, bool],
+) -> None:
+    """A skill's id becomes the `read_skill` call it is, which is refused. With
+    `connect` it stays a `run_capability` call, which finds no skill here."""
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    skill = get_default_skills_for_index()[0].name
+
+    async def read(session: ChatSession) -> str:
+        answered = await tools.execute_tool(
+            "run_capability",
+            {"id": f"skill:{skill}", "input": given},
+            scene.member.user_id,
+            session,
+            "call",
+            disabled_groups=(),
+            disabled_tools=(),
+        )
+        return json.loads(str(answered.output))["type"]
+
+    assert await read(await _chat(api, scene)) == ResponseType.ERROR
+    plain = await create_chat_session(scene.member.user_id, dry_run=False)
+    assert await read(plain) == ResponseType.SKILL_LOADED
 
 
 async def test_a_call_after_the_expert_is_gone_is_an_answer_not_a_failure(
