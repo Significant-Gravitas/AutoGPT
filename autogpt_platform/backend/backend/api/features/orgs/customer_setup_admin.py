@@ -147,8 +147,9 @@ async def set_up_customer(
 
     Raises:
         ConflictError: one already waits for that address, the account is
-            being erased or became another one meanwhile, its own organizations leave it unclear where this one
-            goes, or the payment reference was used before.
+            being erased or became another one meanwhile, its own organizations
+            leave it unclear where this one goes, or the payment reference was
+            used before.
         ValueError: the last day has passed.
     """
     _refuse_a_past_end(request)
