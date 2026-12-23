@@ -12,6 +12,7 @@ startup after all: a module that names it in a signature needs
 """
 
 import importlib
+import importlib.abc
 import importlib.machinery
 import importlib.util
 import logging
@@ -52,7 +53,7 @@ class _DeferredStripe(ModuleType):
         delattr(_load(), name)
 
 
-class _ConfiguringLoader:
+class _ConfiguringLoader(importlib.abc.Loader):
     """Load the real SDK and set its key before the import lock is released."""
 
     def __init__(self, inner: Any) -> None:
@@ -84,8 +85,8 @@ class _StripeFinder:
     ) -> importlib.machinery.ModuleSpec | None:
         if fullname == "stripe":
             return _stripe_spec(path)
-        if fullname.startswith("stripe."):
-            _load_for_submodule()
+        if fullname.startswith("stripe.") and _should_load_for(fullname):
+            return _submodule_spec(fullname, path)
         return None
 
 
@@ -131,21 +132,66 @@ def _stripe_is_initializing() -> bool:
     return bool(getattr(spec, "_initializing", False))
 
 
-def _load_for_submodule() -> None:
+def _should_load_for(fullname: str) -> bool:
     if _sdk is not None or threading.get_ident() == _loader_thread:
-        return
-    # find_spec runs while this thread holds the submodule import lock. Waiting
-    # for another thread's _load here deadlocks: that thread's stripe import
-    # needs the same submodule.
+        return False
+    # The SDK's own import of its submodules must reach the file loader.
     if _stripe_is_initializing():
-        return
-    if isinstance(sys.modules.get("stripe"), _DeferredStripe):
+        return False
+    return isinstance(sys.modules.get("stripe"), _DeferredStripe)
+
+
+def _submodule_spec(fullname: str, path: Any) -> importlib.machinery.ModuleSpec | None:
+    # The SDK is not loaded here: find_spec runs under the interpreter's global
+    # import lock, which another thread's import can be waiting for while it
+    # holds a lock the SDK needs. The loader runs without it.
+    spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+    if spec is None or spec.loader is None:
+        return spec
+    spec.loader = _SubmoduleLoader(spec.loader)
+    return spec
+
+
+class _SubmoduleLoader(importlib.abc.Loader):
+    """Load the SDK, which imports this submodule too, ahead of the submodule."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> ModuleType | None:
+        create = getattr(self.inner, "create_module", None)
+        if create is None:
+            return None
+        return create(spec)
+
+    def exec_module(self, module: ModuleType) -> None:
+        name = module.__name__
+        # Waiting for another thread's _load here deadlocks: that thread's
+        # stripe import needs this submodule's import lock. Load the
+        # submodule on its own in that case, as the stand-in's path allows.
         if not _loading.acquire(blocking=False):
+            self.inner.exec_module(module)
             return
         try:
-            _load()
+            if _sdk is not None or not isinstance(
+                sys.modules.get("stripe"), _DeferredStripe
+            ):
+                self.inner.exec_module(module)
+                return
+            # The SDK import must not find this half-made module.
+            sys.modules.pop(name, None)
+            try:
+                _load()
+            except BaseException:
+                sys.modules[name] = module
+                raise
+            if name not in sys.modules:
+                importlib.import_module(name)
         finally:
             _loading.release()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
 
 
 def _load() -> ModuleType:
