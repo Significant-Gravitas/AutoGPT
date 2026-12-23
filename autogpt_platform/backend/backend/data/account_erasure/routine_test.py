@@ -158,7 +158,7 @@ def test_each_erasure_step_changes_only_rows_here_or_is_named_as_not():
         "posthog",
         "request",  # records the erasure
     }
-    names = [name for name, _ in routine._erasure_steps()]
+    names = [name for name, _ in routine.erasure_steps()]
 
     assert len(names) == len(set(names))
     assert set(names) == ROW_STEPS | not_row_steps
@@ -483,7 +483,7 @@ async def test_a_heartbeat_keeps_the_lease_for_the_whole_apply(
         seen.append(bool(lease.beating) and lease.beating[-1])
         return StepReport(name="files", status=StepStatus.DONE)
 
-    monkeypatch.setattr(routine, "_erasure_steps", lambda: [("files", step)])
+    monkeypatch.setattr(routine, "erasure_steps", lambda: [("files", step)])
 
     await routine.erase_account(USER_ID)
     assert lease.beating == []

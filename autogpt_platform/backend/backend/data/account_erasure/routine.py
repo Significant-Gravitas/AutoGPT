@@ -164,7 +164,7 @@ async def _erase(
     subject.shared_graph_ids = plan.graph_ids
     subject.kept_listing_ids = plan.listing_ids
     blockers = await find_blockers(subject)
-    return await _run(subject, _erasure_steps(), blockers, dry_run, keepalive)
+    return await _run(subject, erasure_steps(), blockers, dry_run, keepalive)
 
 
 async def _run(
@@ -258,7 +258,7 @@ def _stop_on_a_missing_service(result: StepReport) -> StepReport:
     )
 
 
-def _erasure_steps() -> list[tuple[str, Step]]:
+def erasure_steps() -> list[tuple[str, Step]]:
     return [
         ("stop_work", stop_work),
         ("confirmation", send_confirmation),
