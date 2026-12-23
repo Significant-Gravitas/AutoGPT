@@ -904,7 +904,9 @@ async def _read_scripts(
             elif raw is not None:
                 texts[path] = judged_text(raw)
         looked_for += len(batch)
-    return texts | dict.fromkeys(paths[looked_for:])
+    # The last batch can find more than are judged.
+    unread = [*list(texts)[MAX_SCRIPTS_READ:], *paths[looked_for:]]
+    return texts | dict.fromkeys(unread)
 
 
 async def _lands_on(path: str) -> bool:

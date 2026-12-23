@@ -50,9 +50,9 @@ _PLACES = [
     # A loop starts every turn where it began when no `cd` in it is its own, and a
     # full path is the same one every time.
     ("for d in 1 2; do pwd >&2; (cd a && pwd >&2); done; pwd >&2", [".", "a", "."]),
-    ("for d in 1 2; do cd ~/a; pwd >&2; done; cd ~ && pwd >&2", ["a", "."]),
-    ("for ((i = 0; i < 1; i++)) do cd ~/a; pwd >&2; done", ["a"]),
-    ("while false; do cd a; done; cd ~/b; pwd >&2", ["b"]),
+    ("for d in 1 2; do cd ~/a && pwd >&2; done; cd ~ && pwd >&2", ["a", "."]),
+    ("for ((i = 0; i < 1; i++)) do cd ~/a && pwd >&2; done", ["a"]),
+    ("while false; do cd a; done; cd ~/b && pwd >&2", ["b"]),
     # A branch's `cd` holds in that branch, and may not have run after it.
     ("if cd a; then cd b && pwd >&2; fi", ["a/b"]),
     ("case x in y) cd a ;; (x | z) cd b && pwd >&2 ;; esac", ["b"]),
@@ -136,9 +136,13 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
     [
         # A loop goes any number of times.
         "while x; do cd ~/a; done; pwd",
+        "while x; do cd ~/a || exit; done; pwd",
         "until x; do { cd a; }; done; pwd",
         "for d in 1 2; do pwd; cd a; done",
         "for d in 1 2; do cd a; pwd; done",
+        # Not even a full path helps, as the `cd` to it may fail.
+        "for d in 1 2; do cd ~/a; pwd; done",
+        "while x; do cd a; done; cd ~/b; pwd",
         "go() { cd a; }; while x; do pwd; go; done",
         # One to a folder the command does not name.
         "cd $DIR; pwd",
@@ -161,8 +165,8 @@ def test_a_folder_that_cannot_be_told_is_unknown(command):
     assert _placed(command) == [None]
 
 
-def test_an_absolute_cd_is_known_from_anywhere():
-    command = "cd $DIR; cd /srv; pwd; run() { cd /tmp; pwd; }; run; cd /etc || pwd"
+def test_an_absolute_cd_that_worked_is_known_from_anywhere():
+    command = "cd $DIR; cd /srv && pwd; run() { cd /tmp && pwd; }; run; cd /etc || pwd"
     assert _placed(command) == [{"/srv"}, {"/tmp"}, None]
 
 

@@ -999,7 +999,9 @@ async def test_the_supervisor_reads_every_test_file_node_is_given(gate):
     }
 
 
-async def test_a_command_with_more_scripts_than_are_read_is_held(gate):
+# With one that is not there, the last of them is read with the second batch.
+@pytest.mark.parametrize("before", ["", "bash missing.sh; "])
+async def test_a_command_with_more_scripts_than_are_read_is_held(gate, before):
     """Reading none past the cap must not pass them as absent."""
     names = [f"t{n}.test.mjs" for n in range(MAX_SCRIPTS_READ + 1)]
     sandbox = FakeSandbox({f"/home/user/{name}": b"test\n" for name in names})
@@ -1009,13 +1011,30 @@ async def test_a_command_with_more_scripts_than_are_read_is_held(gate):
         patch(f"{_GATE}.supervise", classify),
     ):
         result = await BashExecTool().execute(
-            "user-1", _session(), "call-1", command=f"node --test {' '.join(names)}"
+            "user-1",
+            _session(),
+            "call-1",
+            command=f"{before}node --test {' '.join(names)}",
         )
     assert _is_held(result)
     classify.assert_not_awaited()
     assert gate.open_review.await_args.args[5] == (
         f"Could not read /home/user/{names[-1]}, so this could not be checked."
     )
+
+
+async def test_no_more_is_read_once_there_are_too_many_scripts(gate):
+    names = " ".join(f"t{n}.test.mjs" for n in range(3 * MAX_SCRIPTS_READ))
+    read = AsyncMock(return_value=b"test\n")
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
+        patch(f"{_BASH}.read_capped", read),
+        patch(f"{_GATE}.supervise", AsyncMock()),
+    ):
+        await BashExecTool().execute(
+            "user-1", _session(), "call-1", command=f"node --test {names}"
+        )
+    assert read.await_count == MAX_SCRIPTS_READ
 
 
 async def test_the_cap_counts_the_scripts_that_are_there(gate):

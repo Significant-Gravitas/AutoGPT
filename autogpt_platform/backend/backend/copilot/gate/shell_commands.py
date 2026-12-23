@@ -5,13 +5,13 @@ the folder before, and in ``cd x || y``, y runs in the one before.
 
 The folder is unknown:
 
-- in a loop with a ``cd``, up to one to a full path, and after that loop;
+- in a loop with a ``cd``, and after it;
 - in a function's body, which runs wherever it is called, and after a call to a
   function with a ``cd``;
 - after a ``cd`` to a path the command does not spell out.
 
-From a folder that is not known, a ``cd`` to a full path is taken to work. What
-``eval``, a sourced file, ``CDPATH`` or a new ``HOME`` does to it is not followed.
+There, only what follows ``cd /x &&`` is known again. What ``eval``, a sourced file,
+``CDPATH`` or a new ``HOME`` does to it is not followed.
 """
 
 import posixpath
@@ -206,7 +206,7 @@ class _Block:
             # Its `..` is the folder before by name, symlink or not.
             if there is not None:
                 there = frozenset(posixpath.normpath(path) for path in there)
-            self.last = _After(worked=there, failed=self.here or _NOWHERE)
+            self.last = _After(worked=there, failed=self.here)
         elif name == "exit":
             self.last = _After.staying(_NOWHERE)
         else:
