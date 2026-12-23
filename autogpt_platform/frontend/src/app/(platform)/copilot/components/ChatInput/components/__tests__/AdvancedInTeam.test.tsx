@@ -1,3 +1,4 @@
+import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
@@ -5,14 +6,20 @@ import { act, render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { ChatConnectionProvider } from "../../../../ChatConnectionContext";
 import { useCopilotUIStore } from "../../../../store";
 import { ConnectionPicker } from "../ConnectionPicker/ConnectionPicker";
-import { deploymentOffer, openPicker } from "./maxUpgradeFixtures";
+import {
+  deploymentOffer,
+  mockMaxUpgrade,
+  openPicker,
+} from "./maxUpgradeFixtures";
 
+const PERSONAL_LOCK = "A Max plan or higher is required for Advanced.";
 const TEAM_LOCK =
   "Your team's plan doesn't include Advanced. Ask your organization's owner about adding it.";
 
-function offerLocked(reason: string | null) {
+function offerLocked(reason: string | null): AIConnectionOffer {
   const offer = deploymentOffer();
   return {
     ...offer,
@@ -67,7 +74,9 @@ it("asks again when the organization changes, and in a team names its plan, not 
   expect(await screen.findByText(TEAM_LOCK)).toBeDefined();
   const inTeam = screen.getByRole("radio", { name: /^Advanced/ });
   expect(inTeam.getAttribute("aria-disabled")).toBe("true");
-  expect(screen.queryByText(/Max|See plans/)).toBeNull();
+  expect(screen.queryByText(PERSONAL_LOCK)).toBeNull();
+  expect(screen.queryByRole("link", { name: "See plans" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Upgrade to Max" })).toBeNull();
 
   act(() => open(PERSONAL));
 
@@ -96,4 +105,38 @@ it("falls back to Balanced in the team only, keeping the person's Advanced for t
     }),
   ).toBeDefined();
   expect(window.localStorage.getItem("copilot-model")).toBe("advanced");
+});
+
+it("goes by the lock of the connection the open chat runs on, not the one picked for new chats", async () => {
+  const chatGPT: AIConnectionOffer = {
+    ...offerLocked(null),
+    offer_id: "codex:cred-1",
+    auth_provider: "codex",
+    provider_family: "openai",
+    display_name: "ChatGPT",
+    auth_method: "chatgpt_oauth",
+    credential_id: "cred-1",
+    is_default: false,
+  };
+  mockMaxUpgrade([offerLocked(TEAM_LOCK), chatGPT]);
+  useCopilotUIStore.getState().setCopilotLlmModel("advanced");
+  open(ACME);
+
+  const { rerender } = render(
+    <ChatConnectionProvider authProvider="codex">
+      <ConnectionPicker connectionLocked />
+    </ChatConnectionProvider>,
+  );
+  expect(
+    await screen.findByRole("button", { name: /^Model tier Advanced/ }),
+  ).toBeDefined();
+
+  rerender(
+    <ChatConnectionProvider authProvider="platform">
+      <ConnectionPicker connectionLocked />
+    </ChatConnectionProvider>,
+  );
+  expect(
+    await screen.findByRole("button", { name: /^Model tier Balanced/ }),
+  ).toBeDefined();
 });

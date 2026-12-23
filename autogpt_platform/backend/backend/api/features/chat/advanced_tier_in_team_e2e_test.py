@@ -44,6 +44,10 @@ from backend.copilot.turn_queue import TEAM_LACKS_ADVANCED
 from backend.data.db import prisma
 from backend.data.org_plan import forget_org_plan
 from backend.data.subscription_trial_integration_fixtures import pin_usage_clock
+from backend.platform_linking.chat_experts import (
+    ADVANCED_FALLBACK_NOTICE,
+    resolve_turn_model,
+)
 from backend.util import entitlements
 from backend.util.clients import get_scheduler_client
 from backend.util.json import SafeJson
@@ -175,6 +179,40 @@ async def test_a_members_own_max_plan_doesnt_give_advanced_in_a_pro_team(
     await _runs_advanced(client, published, world, world.own_chat, world.in_own())
 
 
+@pytest.mark.parametrize(
+    "own_tier, plan_tier, allowed", [("MAX", "PRO", True), ("NO_TIER", "MAX", False)]
+)
+async def test_on_chatgpt_the_members_own_plan_decides_in_a_team_too(
+    make_world: MakeWorld,
+    client: httpx.AsyncClient,
+    own_tier: str,
+    plan_tier: str,
+    allowed: bool,
+):
+    """A ChatGPT connection is the member's own and costs the team nothing."""
+    world = await make_world(own_tier, Plan(tier=plan_tier))
+    chat = await create_chat_session(
+        world.member.user_id,
+        dry_run=False,
+        organization_id=world.org_id,
+        team_id=world.team_id,
+        llm_auth_provider="codex",
+        llm_credential_id="cred-1",
+    )
+    _signed_in(world.member)
+
+    sent = await _send(client, chat.session_id, world.in_team())
+    from_a_bot = await resolve_turn_model(world.member.user_id, "advanced", chat)
+
+    if allowed:
+        assert sent.status_code == 200, sent.text
+        assert await _status_of(chat.session_id) == "queued"
+        assert from_a_bot == ("advanced", None)
+        return
+    assert (sent.status_code, sent.json()) == (403, REFUSED)
+    assert from_a_bot == ("standard", ADVANCED_FALLBACK_NOTICE)
+
+
 async def test_a_personal_account_below_max_is_refused_as_before(
     make_world: MakeWorld, client: httpx.AsyncClient
 ):
@@ -266,7 +304,7 @@ async def test_a_removed_member_gets_nothing_from_the_teams_plan(
     make_world: MakeWorld, client: httpx.AsyncClient
 ):
     world = await make_world("MAX", Plan(tier="MAX"))
-    assert await advanced_tier_entitled(world.member.user_id, world.org_id)
+    assert await advanced_tier_entitled(world.member.user_id, world.org_id, "platform")
     await prisma.orgmember.delete_many(
         where={"orgId": world.org_id, "userId": world.member.user_id}
     )
@@ -275,7 +313,9 @@ async def test_a_removed_member_gets_nothing_from_the_teams_plan(
     sent = await _send(client, world.team_chat, world.in_team())
 
     assert sent.status_code == 403, sent.text
-    assert not await advanced_tier_entitled(world.member.user_id, world.org_id)
+    assert not await advanced_tier_entitled(
+        world.member.user_id, world.org_id, "platform"
+    )
 
 
 async def test_a_queued_turn_goes_back_when_the_teams_plan_loses_advanced(
@@ -340,6 +380,36 @@ async def test_self_hosted_gives_advanced_in_a_team_without_a_plan(
 
     assert await _advanced_lock(client, world.in_team()) is None
     await _runs_advanced(client, published, world, world.team_chat, world.in_team())
+
+
+@pytest.mark.parametrize(
+    "own_tier, ended, allowed",
+    [("MAX", None, True), ("PRO", None, False), ("MAX", True, True)],
+    ids=["own-max", "own-pro", "own-max-after-the-teams-plan-ended"],
+)
+async def test_with_payments_off_a_team_without_a_plan_goes_by_the_members_own(
+    make_world: MakeWorld,
+    client: httpx.AsyncClient,
+    set_platform_payment,
+    own_tier: str,
+    ended: bool | None,
+    allowed: bool,
+):
+    """An installation that keeps plans' rules (``BEHAVE_AS=cloud``) but sells
+    none: the team can't get a plan there."""
+    set_platform_payment(False)
+    plan = Plan(tier="PRO", ended=True) if ended else None
+    world = await make_world(own_tier, plan)
+    _signed_in(world.member)
+
+    sent = await _send(client, world.team_chat, world.in_team())
+    lock = await _advanced_lock(client, world.in_team())
+
+    if allowed:
+        assert (sent.status_code, lock) == (200, None), sent.text
+        return
+    assert (sent.status_code, sent.json()) == (403, REFUSED)
+    assert lock == ADVANCED_TIER_LOCK_REASON
 
 
 async def _runs_advanced(

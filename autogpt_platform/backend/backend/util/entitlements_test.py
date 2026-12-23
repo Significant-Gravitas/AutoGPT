@@ -172,7 +172,7 @@ async def test_an_unreadable_team_plan_is_an_error_not_an_answer():
         ),
         patch.object(
             entitlements,
-            "team_org_snapshot",
+            "org_whose_plan_decides",
             new=AsyncMock(side_effect=RuntimeError("down")),
         ),
     ):
@@ -193,8 +193,20 @@ async def test_codex_follows_the_person_in_a_team_organization():
         patch.object(
             entitlements, "get_database_manager_async_client", return_value=client
         ),
-        patch.object(entitlements, "team_org_snapshot", new=team),
+        patch.object(entitlements, "org_whose_plan_decides", new=team),
     ):
         assert await entitlements.has_entitlement(
             "user-1", Entitlement.CODEX_SUBSCRIPTION_TRANSPORT, "org-1"
         )
+
+
+@pytest.mark.asyncio
+async def test_require_entitlement_asks_about_the_organization_it_is_given():
+    has = AsyncMock(return_value=False)
+    with patch.object(entitlements, "has_entitlement", new=has):
+        with pytest.raises(EntitlementRequiredError):
+            await entitlements.require_entitlement(
+                "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
+            )
+
+    has.assert_awaited_once_with("user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1")

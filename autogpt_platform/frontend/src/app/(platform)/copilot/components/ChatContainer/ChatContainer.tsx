@@ -1,5 +1,6 @@
 "use client";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
+import { ChatConnectionProvider } from "../../ChatConnectionContext";
 import { CopilotTenantScopeProvider } from "../../CopilotTenantScopeContext";
 import { ChatComposerFrame } from "./components/ChatComposerFrame";
 import {
@@ -543,212 +544,224 @@ export const ChatContainer = ({
       organizationId={sessionOrganizationId}
       teamId={sessionTeamId}
     >
-      <CopilotChatActionsProvider
-        onSend={guardedOnSend}
-        onBackendTurn={onBackendTurn}
-        sessionId={sessionId}
-        assistantName={expertIdentity?.name ?? "Otto"}
+      <ChatConnectionProvider
+        authProvider={sessionId ? (chatAuthProvider ?? null) : null}
       >
-        <LayoutGroup id="copilot-2-chat-layout">
-          <div
-            className={cn(
-              "flex h-full min-h-0 w-full flex-col lg:px-0",
-              // An open chat runs edge to edge on a phone, like the rest of
-              // the thread; the new-chat screen keeps its margin.
-              sessionId ? "md:px-2" : "px-2",
-            )}
-          >
-            {/* The chat column runs full width: the max-w-3xl cap lives on the
+        <CopilotChatActionsProvider
+          onSend={guardedOnSend}
+          onBackendTurn={onBackendTurn}
+          sessionId={sessionId}
+          assistantName={expertIdentity?.name ?? "Otto"}
+        >
+          <LayoutGroup id="copilot-2-chat-layout">
+            <div
+              className={cn(
+                "flex h-full min-h-0 w-full flex-col lg:px-0",
+                // An open chat runs edge to edge on a phone, like the rest of
+                // the thread; the new-chat screen keeps its margin.
+                sessionId ? "md:px-2" : "px-2",
+              )}
+            >
+              {/* The chat column runs full width: the max-w-3xl cap lives on the
                   message list and the input instead, so the expert thread header
                   can span edge to edge while staying aligned with the messages. */}
-            {sessionId && isSessionNotFound ? (
-              <SessionNotFound removedChat={removedChat} />
-            ) : sessionId ? (
-              <div className="relative flex h-full min-h-0 w-full flex-col bg-surface">
-                <div className="absolute top-0 right-0 z-floating">
-                  <ContextPanelToggle
-                    sessionId={sessionId}
-                    expert={chatExpert}
-                    hideIntegrationsOnMobile={floatingControls === "newLayout"}
-                    hideComputer={isLocalSession}
-                  />
-                </div>
-                <ChatMessagesContainer
-                  messages={messages}
-                  status={status}
-                  error={error}
-                  isLoading={isLoadingSession}
-                  isRestoringActiveSession={isRestoringActiveSession}
-                  isTurnSettling={!!isReconnecting || !!isFinishProbing}
-                  restoreStatusMessage={restoreStatusMessage}
-                  activeStreamStartedAt={activeStreamStartedAt}
-                  sessionID={sessionId}
-                  organizationId={sessionOrganizationId}
-                  teamId={sessionTeamId}
-                  sessionChatStatus={sessionChatStatus}
-                  sessionSentFrom={sessionSentFrom}
-                  hasMoreMessages={hasMoreMessages}
-                  isLoadingMore={isLoadingMore}
-                  onLoadMore={onLoadMore}
-                  onRetry={handleRetry}
-                  onResend={canResend ? onResendUnconfirmed : undefined}
-                  turnStats={turnStats}
-                  queuedMessages={queuedMessages}
-                  pendingSend={pendingSend}
-                  bottomContentPadding={usageCardHeight + composerTabInset}
-                  expertIdentity={expertIdentity}
-                  isResolvingExpertIdentity={isResolvingExpertIdentity}
-                  floatingControls={floatingControls}
-                />
-                {archivedExpertIdentity ? (
-                  <>
-                    {hasComposerTab && (
-                      <div className="mx-auto w-full max-w-3xl px-3">
-                        <ComposerPanelTab expert={null} />
-                      </div>
-                    )}
-                    <ArchivedExpertNotice
-                      expertName={archivedExpertIdentity.name}
-                      reason={archivedExpertIdentity.readOnlyReason ?? "fired"}
+              {sessionId && isSessionNotFound ? (
+                <SessionNotFound removedChat={removedChat} />
+              ) : sessionId ? (
+                <div className="relative flex h-full min-h-0 w-full flex-col bg-surface">
+                  <div className="absolute top-0 right-0 z-floating">
+                    <ContextPanelToggle
+                      sessionId={sessionId}
+                      expert={chatExpert}
+                      hideIntegrationsOnMobile={
+                        floatingControls === "newLayout"
+                      }
+                      hideComputer={isLocalSession}
                     />
-                  </>
-                ) : (
-                  <ChatComposerFrame
-                    className={cn(hasComposerTab && "max-lg:pt-0")}
-                    paused={isLimitReached && !atReset}
-                    noticeRef={usageCardRef}
-                    notice={
-                      isLimitReached ? (
-                        <UsageLimitReachedCard
-                          sessionID={sessionId}
-                          failure={usageFailure}
-                          onDismiss={onDismissUsage}
-                          refresh={usageRefresh}
-                        />
-                      ) : null
-                    }
-                  >
-                    <SharedChatNotice sessionId={sessionId} />
-                    {hasComposerTab && <ComposerPanelTab expert={chatExpert} />}
-                    {isTaskBarEnabled && (
-                      <div className="relative z-raised">
-                        <TaskProgressBar
-                          todos={getLatestTaskList(messages)}
-                          isStreaming={isStreaming}
-                        />
-                      </div>
-                    )}
-                    {composer.scheduled.pending && (
-                      <ScheduledSendChip
-                        job={composer.scheduled.pending}
-                        onEdit={() => void composer.scheduled.edit()}
-                        onCancel={() => void composer.scheduled.cancel()}
-                        isBusy={composer.scheduled.isBusy}
+                  </div>
+                  <ChatMessagesContainer
+                    messages={messages}
+                    status={status}
+                    error={error}
+                    isLoading={isLoadingSession}
+                    isRestoringActiveSession={isRestoringActiveSession}
+                    isTurnSettling={!!isReconnecting || !!isFinishProbing}
+                    restoreStatusMessage={restoreStatusMessage}
+                    activeStreamStartedAt={activeStreamStartedAt}
+                    sessionID={sessionId}
+                    organizationId={sessionOrganizationId}
+                    teamId={sessionTeamId}
+                    sessionChatStatus={sessionChatStatus}
+                    sessionSentFrom={sessionSentFrom}
+                    hasMoreMessages={hasMoreMessages}
+                    isLoadingMore={isLoadingMore}
+                    onLoadMore={onLoadMore}
+                    onRetry={handleRetry}
+                    onResend={canResend ? onResendUnconfirmed : undefined}
+                    turnStats={turnStats}
+                    queuedMessages={queuedMessages}
+                    pendingSend={pendingSend}
+                    bottomContentPadding={usageCardHeight + composerTabInset}
+                    expertIdentity={expertIdentity}
+                    isResolvingExpertIdentity={isResolvingExpertIdentity}
+                    floatingControls={floatingControls}
+                  />
+                  {archivedExpertIdentity ? (
+                    <>
+                      {hasComposerTab && (
+                        <div className="mx-auto w-full max-w-3xl px-3">
+                          <ComposerPanelTab expert={null} />
+                        </div>
+                      )}
+                      <ArchivedExpertNotice
+                        expertName={archivedExpertIdentity.name}
+                        reason={
+                          archivedExpertIdentity.readOnlyReason ?? "fired"
+                        }
                       />
-                    )}
-                    <Tooltip
-                      open={canShowUsageTooltip && isUsageTooltipOpen}
-                      onOpenChange={(open) =>
-                        setIsUsageTooltipOpen(open && canShowUsageTooltip)
+                    </>
+                  ) : (
+                    <ChatComposerFrame
+                      className={cn(hasComposerTab && "max-lg:pt-0")}
+                      paused={isLimitReached && !atReset}
+                      noticeRef={usageCardRef}
+                      notice={
+                        isLimitReached ? (
+                          <UsageLimitReachedCard
+                            sessionID={sessionId}
+                            failure={usageFailure}
+                            onDismiss={onDismissUsage}
+                            refresh={usageRefresh}
+                          />
+                        ) : null
                       }
                     >
-                      <TooltipTrigger asChild>
-                        <div>
-                          <ChatInput
-                            inputId={SESSION_COMPOSER_ID}
-                            draftKey={sessionDraftKey(sessionId)}
-                            // An unanswered card takes the keys for its shortcuts.
-                            autoFocus={
-                              getPendingOnboardingCallId(messages) === null
-                            }
-                            onSend={guardedOnSend}
-                            disabled={isInputDisabled}
-                            sendDisabled={isLimitReached && !atReset}
-                            atReset={atReset}
+                      <SharedChatNotice sessionId={sessionId} />
+                      {hasComposerTab && (
+                        <ComposerPanelTab expert={chatExpert} />
+                      )}
+                      {isTaskBarEnabled && (
+                        <div className="relative z-raised">
+                          <TaskProgressBar
+                            todos={getLatestTaskList(messages)}
                             isStreaming={isStreaming}
-                            isTurnStarting={status === "submitted"}
-                            isUploadingFiles={isUploadingFiles}
-                            onStop={handleStop}
-                            onEnqueue={onEnqueue ? handleEnqueue : undefined}
-                            placeholder={
-                              readOnlyReason ??
-                              ((atReset && composer.placeholder) ||
-                                "What else can I help with?")
-                            }
-                            droppedFiles={droppedFiles}
-                            onDroppedFilesConsumed={
-                              onDroppedFilesConsumed
-                                ? handleDroppedFilesConsumed
-                                : undefined
-                            }
-                            hasSession={!!sessionId}
-                            sessionId={sessionId}
-                            expertId={expertIdentity?.id ?? null}
-                            modeSelector={modeSelector}
-                            expertName={expertIdentity?.name ?? null}
-                            assistantName={expertIdentity?.name ?? null}
-                            voiceMode={voiceMode}
-                            voiceBar={voiceBar}
                           />
                         </div>
-                      </TooltipTrigger>
-                      <TooltipContent side="top" className="max-w-sm">
-                        Sending is paused. Your draft is saved and you can keep
-                        editing it.
-                      </TooltipContent>
-                    </Tooltip>
-                    {composer.showLowHint && usage && (
+                      )}
+                      {composer.scheduled.pending && (
+                        <ScheduledSendChip
+                          job={composer.scheduled.pending}
+                          onEdit={() => void composer.scheduled.edit()}
+                          onCancel={() => void composer.scheduled.cancel()}
+                          isBusy={composer.scheduled.isBusy}
+                        />
+                      )}
+                      <Tooltip
+                        open={canShowUsageTooltip && isUsageTooltipOpen}
+                        onOpenChange={(open) =>
+                          setIsUsageTooltipOpen(open && canShowUsageTooltip)
+                        }
+                      >
+                        <TooltipTrigger asChild>
+                          <div>
+                            <ChatInput
+                              inputId={SESSION_COMPOSER_ID}
+                              draftKey={sessionDraftKey(sessionId)}
+                              // An unanswered card takes the keys for its shortcuts.
+                              autoFocus={
+                                getPendingOnboardingCallId(messages) === null
+                              }
+                              onSend={guardedOnSend}
+                              disabled={isInputDisabled}
+                              sendDisabled={isLimitReached && !atReset}
+                              atReset={atReset}
+                              isStreaming={isStreaming}
+                              isTurnStarting={status === "submitted"}
+                              isUploadingFiles={isUploadingFiles}
+                              onStop={handleStop}
+                              onEnqueue={onEnqueue ? handleEnqueue : undefined}
+                              placeholder={
+                                readOnlyReason ??
+                                ((atReset && composer.placeholder) ||
+                                  "What else can I help with?")
+                              }
+                              droppedFiles={droppedFiles}
+                              onDroppedFilesConsumed={
+                                onDroppedFilesConsumed
+                                  ? handleDroppedFilesConsumed
+                                  : undefined
+                              }
+                              hasSession={!!sessionId}
+                              sessionId={sessionId}
+                              expertId={expertIdentity?.id ?? null}
+                              modeSelector={modeSelector}
+                              expertName={expertIdentity?.name ?? null}
+                              assistantName={expertIdentity?.name ?? null}
+                              voiceMode={voiceMode}
+                              voiceBar={voiceBar}
+                            />
+                          </div>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="max-w-sm">
+                          Sending is paused. Your draft is saved and you can
+                          keep editing it.
+                        </TooltipContent>
+                      </Tooltip>
+                      {composer.showLowHint && usage && (
+                        <BudgetLowHint usage={usage} />
+                      )}
+                    </ChatComposerFrame>
+                  )}
+                </div>
+              ) : (
+                <EmptySession
+                  createTeamId={createTeamId}
+                  onCreateTeamChange={onCreateTeamChange}
+                  isTeamContextReady={isTeamContextReady}
+                  canSelectCreateTeam={canSelectCreateTeam}
+                  isCreatingSession={isCreatingSession}
+                  onCreateSession={onCreateSession}
+                  onSend={guardedOnSend}
+                  onStartTask={isTurnLocked ? undefined : onStartTask}
+                  modeSelector={modeSelector}
+                  voiceMode={
+                    isVoiceModeEnabled
+                      ? {
+                          onStart: handleStartVoiceInNewChat,
+                          disabled:
+                            isInputDisabled ||
+                            isSendLocked ||
+                            isCreatingSession,
+                        }
+                      : undefined
+                  }
+                  isUploadingFiles={isUploadingFiles}
+                  droppedFiles={droppedFiles}
+                  onDroppedFilesConsumed={onDroppedFilesConsumed}
+                  isInteractionLocked={
+                    (isSendLocked && !composer.atReset) ||
+                    !!isAdoptingExpertSession
+                  }
+                  atReset={composer.atReset}
+                  usageNotice={
+                    isLimitReached ? (
+                      <UsageLimitReachedCard refresh={usageRefresh} />
+                    ) : undefined
+                  }
+                  lowHint={
+                    composer.showLowHint && usage ? (
                       <BudgetLowHint usage={usage} />
-                    )}
-                  </ChatComposerFrame>
-                )}
-              </div>
-            ) : (
-              <EmptySession
-                createTeamId={createTeamId}
-                onCreateTeamChange={onCreateTeamChange}
-                isTeamContextReady={isTeamContextReady}
-                canSelectCreateTeam={canSelectCreateTeam}
-                isCreatingSession={isCreatingSession}
-                onCreateSession={onCreateSession}
-                onSend={guardedOnSend}
-                onStartTask={isTurnLocked ? undefined : onStartTask}
-                modeSelector={modeSelector}
-                voiceMode={
-                  isVoiceModeEnabled
-                    ? {
-                        onStart: handleStartVoiceInNewChat,
-                        disabled:
-                          isInputDisabled || isSendLocked || isCreatingSession,
-                      }
-                    : undefined
-                }
-                isUploadingFiles={isUploadingFiles}
-                droppedFiles={droppedFiles}
-                onDroppedFilesConsumed={onDroppedFilesConsumed}
-                isInteractionLocked={
-                  (isSendLocked && !composer.atReset) ||
-                  !!isAdoptingExpertSession
-                }
-                atReset={composer.atReset}
-                usageNotice={
-                  isLimitReached ? (
-                    <UsageLimitReachedCard refresh={usageRefresh} />
-                  ) : undefined
-                }
-                lowHint={
-                  composer.showLowHint && usage ? (
-                    <BudgetLowHint usage={usage} />
-                  ) : undefined
-                }
-                isKickoffStarting={isKickoffStarting}
-                expertName={expertIdentity?.name}
-                expertId={expertIdentity?.id ?? null}
-              />
-            )}
-          </div>
-        </LayoutGroup>
-      </CopilotChatActionsProvider>
+                    ) : undefined
+                  }
+                  isKickoffStarting={isKickoffStarting}
+                  expertName={expertIdentity?.name}
+                  expertId={expertIdentity?.id ?? null}
+                />
+              )}
+            </div>
+          </LayoutGroup>
+        </CopilotChatActionsProvider>
+      </ChatConnectionProvider>
     </CopilotTenantScopeProvider>
   );
 };

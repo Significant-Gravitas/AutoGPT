@@ -13,9 +13,14 @@ import {
 
 /**
  * The connections a chat in `organizationId` can run on, the live one, and
- * the tier a turn there runs at.
+ * the tier a turn there runs at. An open chat keeps the connection it runs on
+ * (`chatAuthProvider`), whatever is picked for new ones: each connection locks
+ * Advanced by a plan of its own.
  */
-export function useChatConnections(organizationId?: string | null) {
+export function useChatConnections(
+  organizationId?: string | null,
+  chatAuthProvider: string | null = null,
+) {
   const scope = useOrgConnectionScope("connections", organizationId);
   const query = useGetV2ListChatConnections({
     request: scope.request,
@@ -36,9 +41,12 @@ export function useChatConnections(organizationId?: string | null) {
   // Only ever consider what can actually run: a locked offer is listed to
   // explain itself, never to be landed on.
   const choosable = offers.filter(isSelectable);
-  const selected = choosable.find((offer) =>
-    matchesSelection(offer, copilotLlmAuth),
+  const chatOwn = choosable.find(
+    (offer) => offer.auth_provider === chatAuthProvider,
   );
+  const selected =
+    chatOwn ??
+    choosable.find((offer) => matchesSelection(offer, copilotLlmAuth));
 
   // Nothing chosen yet, or the chosen connection is gone: show the one the
   // server marks default. Showing it is all this does -- writing it into the

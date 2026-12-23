@@ -1,5 +1,6 @@
 "use client";
 
+import { useChatConnectionProvider } from "../../../../ChatConnectionContext";
 import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
 import { usePlanScope } from "@/services/org-team/usePlanScope";
 
@@ -13,7 +14,10 @@ import { useChatConnections } from "./useChatConnections";
 export function useConnectionPicker() {
   const tenantScope = useCopilotTenantScope();
   const planScope = usePlanScope(tenantScope.organizationId);
-  const connections = useChatConnections(tenantScope.organizationId);
+  const connections = useChatConnections(
+    tenantScope.organizationId,
+    useChatConnectionProvider(),
+  );
   const { offers, choosable, active, tier } = connections;
   const setCopilotLlmAuth = useCopilotUIStore((s) => s.setCopilotLlmAuth);
   const setCopilotLlmModel = useCopilotUIStore((s) => s.setCopilotLlmModel);

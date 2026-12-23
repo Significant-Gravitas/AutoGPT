@@ -8,6 +8,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toast } from "@/components/molecules/Toast/use-toast";
 
+import { useChatConnectionProvider } from "../../../../ChatConnectionContext";
 import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
 import { useChatConnections } from "../../../ChatInput/components/ConnectionPicker/useChatConnections";
 import { continueOutcome } from "./helpers";
@@ -24,7 +25,10 @@ export function useKeepGoing({ sessionId, onFollow, onOutOfBudget }: Args) {
   const queryClient = useQueryClient();
   // The composer's model, as a message sent now would carry it.
   const { organizationId } = useCopilotTenantScope();
-  const { tier: model } = useChatConnections(organizationId);
+  const { tier: model } = useChatConnections(
+    organizationId,
+    useChatConnectionProvider(),
+  );
   const { mutateAsync, isPending } = usePostV2ContinueSession();
 
   async function keepGoing() {

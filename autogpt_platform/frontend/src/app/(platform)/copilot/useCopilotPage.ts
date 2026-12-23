@@ -197,7 +197,10 @@ function useCopilotPageSession() {
   const chatOrganizationId = sessionId
     ? sessionOrganizationId
     : createOrganizationId;
-  const { tier: chatTier } = useChatConnections(chatOrganizationId);
+  const { tier: chatTier } = useChatConnections(
+    chatOrganizationId,
+    sessionLlmAuthProvider,
+  );
   const {
     expertsById,
     isLoadingExperts,

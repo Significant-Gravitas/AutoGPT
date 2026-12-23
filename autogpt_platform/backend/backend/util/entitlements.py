@@ -5,7 +5,7 @@ from typing import Mapping
 from prisma.enums import SubscriptionTier
 from pydantic import BaseModel, ConfigDict
 
-from backend.data.entitlement import plan_covering_member, team_org_snapshot
+from backend.data.entitlement import org_whose_plan_decides, plan_covering_member
 from backend.data.org_plan import OrgPlanSnapshot
 from backend.util.clients import get_database_manager_async_client
 from backend.util.settings import BehaveAs, Settings
@@ -86,15 +86,15 @@ async def has_entitlement(
     """Check one centralized entitlement policy for work in *org_id*.
 
     The user's own tier decides, except for a policy with ``org_plan_decides``
-    in a team organization, where only that organization's plan does. Lookup
-    errors propagate.
+    in a team organization, where only that organization's plan does
+    (:func:`org_whose_plan_decides`). Lookup errors propagate.
     """
     policy = ENTITLEMENT_POLICIES[entitlement]
     if policy.allow_local and settings.config.behave_as == BehaveAs.LOCAL:
         return True
 
     if policy.org_plan_decides:
-        team = await team_org_snapshot(org_id)
+        team = await org_whose_plan_decides(org_id)
         if team is not None:
             return await _team_plan_grants(user_id, team, entitlement, policy)
 
@@ -123,8 +123,11 @@ def _meets_minimum(tier: SubscriptionTier, policy: EntitlementPolicy) -> bool:
     return _TIER_RANK[tier] >= _TIER_RANK[policy.minimum_tier]
 
 
-async def require_entitlement(user_id: str, entitlement: Entitlement) -> None:
-    """Raise when the centralized entitlement policy is not satisfied."""
+async def require_entitlement(
+    user_id: str, entitlement: Entitlement, org_id: str | None = None
+) -> None:
+    """Raise when the centralized entitlement policy is not satisfied for work
+    in *org_id*."""
     policy = ENTITLEMENT_POLICIES[entitlement]
-    if not await has_entitlement(user_id, entitlement):
+    if not await has_entitlement(user_id, entitlement, org_id):
         raise EntitlementRequiredError(entitlement, policy.minimum_tier)

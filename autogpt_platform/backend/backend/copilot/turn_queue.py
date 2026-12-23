@@ -89,7 +89,7 @@ from backend.data.db_accessors import (
 from backend.data.entitlement import (
     is_user_paywalled,
     org_plan_has_ended,
-    team_org_snapshot,
+    org_whose_plan_decides,
 )
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.user import is_user_refused
@@ -105,6 +105,8 @@ _ENVELOPE_KEY = "envelope"
 _ENVELOPE_TREE_ID_KEY = "envelope_tree_id"
 # The assistant row that closes a queued turn the promotion could not start.
 _REFUSED_KEY = "queued_turn_refused"
+# Names the closing row after the message it closes, so it is saved once.
+_CLOSING_ROWS = uuid.UUID("5d1c4c1e-6f0a-4c57-9a35-0f6f6f1f3b52")
 StartDecision = Literal["start", "wait", "send_back"]
 WAKE_LATER = "Your answer is kept and reaches the assistant with your next message."
 TEAM_LACKS_ADVANCED = (
@@ -527,11 +529,15 @@ async def _promote_head(user_id: str) -> bool | None:
     head = None
     try:
         for candidate in candidates:
-            decision = await _start_decision(gates, candidate)
+            decision, pending = await _start_decision(gates, candidate)
             if decision == "start":
                 head = candidate
                 break
-            if decision == "send_back" and await _send_back_advanced(candidate):
+            if (
+                decision == "send_back"
+                and pending is not None
+                and await _send_back_advanced(candidate, pending)
+            ):
                 return None
     except _QueueOnHold as hold:
         logger.warning(
@@ -756,14 +762,17 @@ async def _is_sub_work(session: ChatSessionInfo) -> bool:
     return waiting is not None and (is_answer_row(waiting) or _is_spawned(waiting))
 
 
-async def _start_decision(gates: "_UserGates", head: ChatSessionInfo) -> StartDecision:
-    """Whether ``head`` may start now: :func:`turn_refusal` for its route and,
-    on the platform route, an Advanced turn's tier."""
+async def _start_decision(
+    gates: "_UserGates", head: ChatSessionInfo
+) -> tuple[StartDecision, ChatMessage | None]:
+    """Whether ``head`` starts now, waits, or goes back to the person, by
+    :func:`turn_refusal` for its route and, on the platform route, an Advanced
+    turn's tier; with the message that tier was decided for."""
     route_provider = head.metadata.llm_auth_provider
     if not await gates.route_open(route_provider, head):
-        return "wait"
+        return "wait", None
     if route_provider != "platform":
-        return "start"
+        return "start", None
     # A turn can sit in the queue long enough for the plan that bought it to
     # lapse. The tier was checked when the turn was accepted, but promoting it
     # is a second, later decision to spend, so it gets its own check --
@@ -774,40 +783,45 @@ async def _start_decision(gates: "_UserGates", head: ChatSessionInfo) -> StartDe
     # In a team organization a member can't bring the plan back, so the message
     # goes back to them with the reason.
     pending = await chat_db().get_latest_user_message_in_session(head.session_id)
-    if not _asks_for_advanced(pending):
-        return "start"
+    if pending is None or (pending.metadata or {}).get("model") != "advanced":
+        return "start", pending
     decision = await gates.advanced_tier(head)
     if decision != "start":
         logger.info(
             f"dispatch_next_for_user: user={gates.user_id} lacks the Advanced tier "
             f"in org={head.organization_id}, session={head.session_id}: {decision}"
         )
-    return decision
+    return decision, pending
 
 
-def _asks_for_advanced(pending: ChatMessage | None) -> bool:
-    return pending is not None and (pending.metadata or {}).get("model") == "advanced"
-
-
-async def _send_back_advanced(head: ChatSessionInfo) -> bool:
-    """Close a queued Advanced turn its team's plan no longer allows, saying
-    why in its chat. False, changing nothing, when it is no longer that turn:
-    cancelled, claimed, or replaced since it was read."""
-    async with _get_session_lock(head.session_id) as locked:
-        if not locked:
-            return False
-        pending = await chat_db().get_latest_user_message_in_session(head.session_id)
-        if pending is None or not _asks_for_advanced(pending):
-            return False
-        # Claimed while the reason is written, so nothing starts in between.
-        if not await chat_db().update_chat_session_status(
-            session_id=head.session_id,
-            expect_status=CHAT_STATUS_QUEUED,
-            status=CHAT_STATUS_RUNNING,
-        ):
-            return False
-    child = _child_node(pending.metadata or {}) if _is_spawned(pending) else None
-    await _refuse_queued_turn(head, TEAM_LACKS_ADVANCED, release=child)
+async def _send_back_advanced(head: ChatSessionInfo, pending: ChatMessage) -> bool:
+    """Close ``pending``, a queued Advanced turn its team's plan no longer
+    allows, saying why in its chat. False when it still waits, as the reason
+    couldn't be saved, or is no longer what the session is queued for: started,
+    cancelled, or replaced since it was read. The chat is never claimed for
+    this, so a failure or a cancel on the way leaves it queued, not running. No
+    subtask holds a place to give back here: only a person's own message
+    carries a model tier."""
+    if pending.id is None:
+        return False
+    try:
+        # Under the lock a waiter reads under: it never sees idle without the note.
+        async with _get_session_lock(head.session_id) as locked:
+            if not locked or not await chat_db().close_queued_chat_turn(
+                session_id=head.session_id,
+                message_id=pending.id,
+                closing_id=str(uuid.uuid5(_CLOSING_ROWS, pending.id)),
+                content=TEAM_LACKS_ADVANCED,
+                metadata={_REFUSED_KEY: True},
+            ):
+                return False
+            await invalidate_session_cache(head.session_id)
+    except Exception:
+        logger.exception(
+            f"dispatch_next_for_user: could not send back the turn of "
+            f"session={head.session_id}, leaving it queued"
+        )
+        return False
     return True
 
 
@@ -847,14 +861,14 @@ class _UserGates:
         return False
 
     async def advanced_tier(self, head: ChatSessionInfo) -> StartDecision:
-        """What becomes of an Advanced turn in ``head``'s organization. An
-        answer that can't be read keeps it waiting."""
+        """What becomes of an Advanced turn on AutoGPT's own connection in
+        ``head``'s organization. An answer that can't be read keeps it waiting."""
         org_id = head.organization_id
         if org_id not in self._advanced:
             try:
-                if await advanced_tier_entitled(self.user_id, org_id):
+                if await advanced_tier_entitled(self.user_id, org_id, "platform"):
                     self._advanced[org_id] = "start"
-                elif await team_org_snapshot(org_id) is not None:
+                elif await org_whose_plan_decides(org_id) is not None:
                     self._advanced[org_id] = "send_back"
                 else:
                     self._advanced[org_id] = "wait"

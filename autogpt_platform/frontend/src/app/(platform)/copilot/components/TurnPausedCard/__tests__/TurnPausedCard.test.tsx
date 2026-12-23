@@ -19,6 +19,7 @@ import {
 import { useCopilotUIStore } from "../../../store";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { deploymentOffer } from "../../ChatInput/components/__tests__/maxUpgradeFixtures";
+import { useChatConnections } from "../../ChatInput/components/ConnectionPicker/useChatConnections";
 import { CurrentPauseContext } from "../CurrentPauseContext";
 import { TurnPausedCard } from "../TurnPausedCard";
 
@@ -206,6 +207,11 @@ function cardTree(
       </CurrentPauseContext.Provider>
     </CopilotChatActionsProvider>
   );
+}
+
+/** The tier the card's Keep going would send, once the offers are in. */
+function TierInUse() {
+  return <p>Runs at {useChatConnections().tier}</p>;
 }
 
 function renderCard(data: Record<string, unknown>, options: CardOptions = {}) {
@@ -399,18 +405,19 @@ describe("TurnPausedCard — Keep going", () => {
   });
 
   it("picks the task up on Balanced where the chat's plan locks Advanced", async () => {
-    const calls = backend();
-    const answered = vi.fn();
-    server.use(
-      http.get("*/api/chat/connections", () => {
-        answered();
-        return HttpResponse.json({ offers: [deploymentOffer()] });
-      }),
-    );
+    const calls = backend({ offers: [deploymentOffer()] });
     useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
-    renderCard(pause({ reason: "steps", resets_at: null, steps: 450 }));
-    await waitFor(() => expect(answered).toHaveBeenCalled());
-    await act(() => delay(50));
+    render(
+      <>
+        <TierInUse />
+        {cardTree(
+          pause({ reason: "steps", resets_at: null, steps: 450 }),
+          {},
+          vi.fn(),
+        )}
+      </>,
+    );
+    await screen.findByText("Runs at standard");
 
     fireEvent.click(screen.getByRole("button", { name: "Keep going" }));
 

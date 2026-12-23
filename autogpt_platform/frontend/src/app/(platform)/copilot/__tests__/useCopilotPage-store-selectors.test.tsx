@@ -181,7 +181,7 @@ function renderCountedPage() {
       ),
     },
   );
-  return { ...view, counter };
+  return { ...view, counter, client };
 }
 
 describe("useCopilotPage — copilot UI store reads", () => {
@@ -195,8 +195,8 @@ describe("useCopilotPage — copilot UI store reads", () => {
   });
 
   it("does not re-render for writes to fields it does not read", async () => {
-    const { counter } = renderCountedPage();
-    await act(() => new Promise((done) => setTimeout(done, 100)));
+    const { counter, client } = renderCountedPage();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     const before = counter.renders;
 
     act(() => {
@@ -211,8 +211,8 @@ describe("useCopilotPage — copilot UI store reads", () => {
   });
 
   it("still re-renders when the model or dry-run setting changes", async () => {
-    const { counter } = renderCountedPage();
-    await act(() => new Promise((done) => setTimeout(done, 100)));
+    const { counter, client } = renderCountedPage();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     const before = counter.renders;
 
     act(() => useCopilotUIStore.getState().setCopilotLlmModel("advanced"));

@@ -9,6 +9,7 @@ import pytest_mock
 from backend.copilot import offers, provider_tiers, transports
 from backend.copilot.offers import (
     ADVANCED_TIER_LOCK_REASON,
+    OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON,
     TEAM_ADVANCED_TIER_LOCK_REASON,
     EntitlementUnavailable,
     advanced_tier_entitled,
@@ -602,12 +603,12 @@ class TestAdvancedTierEntitlement:
         self, mocker: pytest_mock.MockFixture
     ) -> None:
         mocker.patch.object(offers, "has_entitlement", new=AsyncMock(return_value=True))
-        assert await advanced_tier_entitled(USER_ID, None) is True
+        assert await advanced_tier_entitled(USER_ID, None, "platform") is True
 
         mocker.patch.object(
             offers, "has_entitlement", new=AsyncMock(return_value=False)
         )
-        assert await advanced_tier_entitled(USER_ID, None) is False
+        assert await advanced_tier_entitled(USER_ID, None, "platform") is False
 
     async def test_enforcement_refuses_to_guess_when_lookup_fails(
         self, mocker: pytest_mock.MockFixture
@@ -620,7 +621,7 @@ class TestAdvancedTierEntitlement:
             new=AsyncMock(side_effect=RuntimeError("billing down")),
         )
         with pytest.raises(EntitlementUnavailable):
-            await advanced_tier_entitled(USER_ID, None)
+            await advanced_tier_entitled(USER_ID, None, "platform")
 
     async def test_the_picker_stays_generous_when_lookup_fails(
         self, mocker: pytest_mock.MockFixture
@@ -632,7 +633,7 @@ class TestAdvancedTierEntitlement:
             "has_entitlement",
             new=AsyncMock(side_effect=RuntimeError("billing down")),
         )
-        assert await advanced_tier_lock(USER_ID, None) is None
+        assert await advanced_tier_lock(USER_ID, None, "platform") is None
 
     @pytest.mark.parametrize(
         "team, lock",
@@ -649,8 +650,8 @@ class TestAdvancedTierEntitlement:
         mocker.patch.object(
             offers, "has_entitlement", new=AsyncMock(return_value=False)
         )
-        mocker.patch.object(offers, "team_org_snapshot", new=team)
-        assert await advanced_tier_lock(USER_ID, "org-1") == lock
+        mocker.patch.object(offers, "org_whose_plan_decides", new=team)
+        assert await advanced_tier_lock(USER_ID, "org-1", "platform") == lock
 
 
 @pytest.mark.asyncio
@@ -694,3 +695,49 @@ async def test_the_platform_models_entitlement_and_connections_are_read_side_by_
     ]
     assert [t.selectable for t in platform.tiers] == [True, False]
     assert chatgpt.provider_family == "openai"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "own_plan, team_plan, platform_lock, chatgpt_lock",
+    [
+        (True, False, TEAM_ADVANCED_TIER_LOCK_REASON, None),
+        (False, True, None, OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON),
+    ],
+    ids=["personal-max-in-a-pro-team", "no-plan-in-a-max-team"],
+)
+async def test_in_a_team_each_connection_locks_by_the_plan_that_pays_for_it(
+    mocker: pytest_mock.MockerFixture,
+    own_plan: bool,
+    team_plan: bool,
+    platform_lock: str | None,
+    chatgpt_lock: str | None,
+) -> None:
+    async def entitled(user_id: str, entitlement: str, org_id: str | None) -> bool:
+        return own_plan if org_id is None else team_plan
+
+    mocker.patch.object(offers, "has_entitlement", new=entitled)
+    mocker.patch.object(
+        offers, "org_whose_plan_decides", new=AsyncMock(return_value=object())
+    )
+    mocker.patch.object(
+        offers,
+        "_platform_models",
+        new=AsyncMock(return_value=("fast", {"standard": "a", "advanced": "b"})),
+    )
+    mocker.patch.object(
+        offers,
+        "get_chat_transports",
+        new=AsyncMock(
+            return_value=[
+                _transport(default=True),
+                _transport("codex", "cred-1", "ChatGPT"),
+            ]
+        ),
+    )
+
+    platform, chatgpt = await get_connection_offers(USER_ID, "team-org")
+
+    assert [t.lock_reason for t in platform.tiers] == [None, platform_lock]
+    assert [t.lock_reason for t in chatgpt.tiers] == [None, chatgpt_lock]
+    assert "team" not in (chatgpt_lock or "")

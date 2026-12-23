@@ -292,7 +292,7 @@ async def enforce_model_entitlement(
     model: CopilotLLMModel | None, session: ChatSessionInfo, user_id: str
 ) -> None:
     """Refuse the Advanced tier to a user who doesn't hold it in the chat's
-    organization, whichever one the request names.
+    organization and on its connection, whatever the request names.
 
     Microsoft 365 Copilot owns its model choice and ignores AutoGPT's tier.
     Every other route can spend platform-gated premium inference, so a client
@@ -303,7 +303,9 @@ async def enforce_model_entitlement(
     ):
         return
     try:
-        entitled = await advanced_tier_entitled(user_id, session.organization_id)
+        entitled = await advanced_tier_entitled(
+            user_id, session.organization_id, session.metadata.llm_auth_provider
+        )
     except EntitlementUnavailable:
         raise HTTPException(
             status_code=503, detail="advanced_tier_unavailable"

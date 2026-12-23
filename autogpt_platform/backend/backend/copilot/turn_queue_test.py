@@ -1761,7 +1761,7 @@ async def test_promotion_rechecks_the_advanced_tier_before_spending() -> None:
         promoted = await turn_queue.dispatch_next_for_user("u1")
 
     assert promoted is False
-    entitled.assert_awaited_once_with("u1", head.organization_id)
+    entitled.assert_awaited_once_with("u1", head.organization_id, "platform")
     dispatch_turn_mock.assert_not_awaited()
     # Left queued rather than quietly re-run on Standard: nothing here
     # changes what a turn runs on without being asked.
