@@ -70,7 +70,7 @@ Start with a `main.test.tsx` file and split into smaller files as it grows.
 
 **What integration tests should do:**
 
-1. Render a page or complex modal (e.g., `AgentPublishModal`)
+1. Render a page or complex modal (e.g., `PublishAgentModal`)
 2. Mock API requests via MSW
 3. Assert UI scenarios via Testing Library
 
@@ -176,7 +176,7 @@ src/
 │   ├── utils.ts
 │   └── utils.test.ts                # Unit test
 ├── mocks/
-│   ├── mock-handlers.ts             # MSW handlers (auto-generated via Orval)
+│   ├── mock-handlers.ts             # Hand-maintained aggregator of Orval-generated MSW handlers
 │   └── mock-server.ts               # MSW server setup
 ├── playwright/
 │   ├── *.spec.ts                    # E2E tests (Playwright) - centralized
