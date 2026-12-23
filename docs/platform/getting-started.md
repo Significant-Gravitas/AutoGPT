@@ -569,20 +569,32 @@ clean-up deletes leftover rows for good, and once a newer version's
 migrations have run, an older version can't run against the database: the
 backup is the only way back. With Docker Compose, from `autogpt_platform/`,
 this writes it to your home folder, outside the checkout, readable by you
-alone, and deletes the copy it made in the database container:
+alone, and deletes the copy it made in the database container. Each command
+runs only if the one before it worked, so a dump that wasn't copied out
+isn't deleted:
 
 ```bash
+docker compose stop &&
+  docker compose up -d --wait db &&
+  docker compose exec -T db sh -c 'umask 077 && pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump' &&
+  docker compose cp db:/tmp/autogpt-before-upgrade.dump ~/autogpt-before-upgrade.dump &&
+  docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
+```
+
+In PowerShell, which on Windows PowerShell 5.1 has no `&&`, each line checks
+the one before it:
+
+```powershell
 docker compose stop
-docker compose up -d --wait db
-docker compose exec -T db sh -c 'umask 077 && pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump'
-docker compose cp db:/tmp/autogpt-before-upgrade.dump ~/autogpt-before-upgrade.dump
-docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
+if ($LASTEXITCODE -eq 0) { docker compose up -d --wait db }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db sh -c 'umask 077 && pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump' }
+if ($LASTEXITCODE -eq 0) { docker compose cp db:/tmp/autogpt-before-upgrade.dump "$HOME/autogpt-before-upgrade.dump" }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump }
 ```
 
 `umask 077` makes the dump readable by its owner only, and
-`docker compose cp` keeps that as it copies the file out. In PowerShell,
-write `$HOME` wherever these steps say `~`; on Windows your home folder is
-private to you already.
+`docker compose cp` keeps that as it copies the file out. On Windows your
+home folder is private to you already.
 
 The backup holds everything in the database, passwords and tokens included,
 so keep it private, and delete `~/autogpt-before-upgrade.dump` once the
@@ -602,7 +614,11 @@ nothing.
 An install from before the organizations release can't hold what the check
 looks for, so skip the check there and upgrade. If you aren't sure which you
 have, run it: on an older install it stops at its first query with
-`ERROR: column ... does not exist`, which means the same.
+`ERROR: column ... does not exist`, which means the same. It finds the
+schema your `DB_SCHEMA` names by itself. `ERROR: relation ... does not exist`
+is different: it found no platform tables, so it isn't connected to the
+platform's database. Don't skip the check for that; run it against the
+platform's database.
 
 With Docker Compose, run it from `autogpt_platform/` after `git pull` and
 before you build and start the new version, with the rest of the stack
@@ -670,13 +686,26 @@ go back to the version you had, and ask for help the same way. With Docker
 Compose, first restore the backup you took before the upgrade into a new,
 empty database. These commands replace the whole database: everything
 written to it since the backup, the upgrade's own changes included, is gone.
+Each runs only if the one before it worked, so the database isn't dropped
+unless the backup was copied in, and if `pg_restore` fails, the copy in the
+container stays for another try:
 
 ```bash
+docker compose up -d --wait db &&
+  docker compose cp ~/autogpt-before-upgrade.dump db:/tmp/autogpt-before-upgrade.dump &&
+  docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0' &&
+  docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump &&
+  docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
+```
+
+In PowerShell:
+
+```powershell
 docker compose up -d --wait db
-docker compose cp ~/autogpt-before-upgrade.dump db:/tmp/autogpt-before-upgrade.dump
-docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0'
-docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump
-docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
+if ($LASTEXITCODE -eq 0) { docker compose cp "$HOME/autogpt-before-upgrade.dump" db:/tmp/autogpt-before-upgrade.dump }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0' }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump }
 ```
 
 Then check out the release you noted before `git pull` (what
