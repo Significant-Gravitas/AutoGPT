@@ -14,11 +14,13 @@ import {
   clickStop,
   renderHost,
   resetChatRuntimes,
+  sessionDetail,
   STREAM_PATHS,
   TEST_BACKEND_BASE_URL,
   TEST_SESSION_ID,
   typeAndSend,
 } from "./sse-helpers";
+import { useCopilotUIStore } from "../store";
 
 // Stop discards the follow-ups queued before it on the server, and their text
 // goes back to the composer of the chat that was stopped.
@@ -97,6 +99,7 @@ beforeEach(() => {
 afterEach(() => {
   // A failed assertion would otherwise leave a held request pending.
   for (const release of heldGates.splice(0)) release();
+  useCopilotUIStore.setState({ copilotLlmModel: "standard" });
   vi.useRealTimers();
   resetChatRuntimes();
   server.resetHandlers();
@@ -176,6 +179,38 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
     },
     20_000,
   );
+
+  // A send also waits there until the page knows what the plan allows.
+  it("a message sent right after Stop waits for it on a page just opened", async () => {
+    holdTheClock();
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    const offers = hold();
+    server.use(
+      http.get("*/api/chat/connections", async () => {
+        await offers.until;
+        return HttpResponse.json({ offers: [] });
+      }),
+    );
+    const { buffer, host } = await ottoAnswersAsThePageOpens();
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    const sent = answerEachMessage(buffer);
+
+    await clickStop();
+    await typeAndSend("Just Monday");
+    offers.release();
+    await screen.findByRole("button", { name: "Sending" });
+    expect(screen.getByText("Just Monday")).toBeDefined();
+    expect(sent).toEqual([]);
+
+    cancel.release();
+    await screen.findByText("Answer to Just Monday", undefined, {
+      timeout: 5000,
+    });
+    expect(sent).toEqual(["Just Monday, after 1 Stop"]);
+    // A page still open would read the reset runtime's turn again.
+    host.unmount();
+  }, 20_000);
 
   it("a second message waits behind the one still held", async () => {
     holdTheClock();
@@ -422,6 +457,37 @@ async function ottoAnswers() {
   const buffer = serverPendingBuffer();
 
   await typeAndSend(FIRST);
+  await screen.findByText(LIVE_PARTIAL, undefined, { timeout: 5000 });
+  return { buffer, host };
+}
+
+async function ottoAnswersAsThePageOpens() {
+  const { hold } = createStreamHold(4);
+  server.use(
+    http.get(`${SESSION_URL}/stream`, ({ request }) =>
+      streamSseResponse(stoppableTurnChunks(), {
+        hold,
+        turnId: "turn-1",
+        abortSignal: request.signal,
+      }),
+    ),
+  );
+  const host = renderHost({
+    sessionResponse: http.get(PROXIED_SESSION_URL, () =>
+      HttpResponse.json(
+        sessionDetail({
+          active_stream: buffer.cancelsAnswered
+            ? null
+            : {
+                turn_id: "turn-1",
+                last_message_id: "0-0",
+                started_at: "2026-05-13T00:04:00Z",
+              },
+        }),
+      ),
+    ),
+  });
+  const buffer = serverPendingBuffer();
   await screen.findByText(LIVE_PARTIAL, undefined, { timeout: 5000 });
   return { buffer, host };
 }

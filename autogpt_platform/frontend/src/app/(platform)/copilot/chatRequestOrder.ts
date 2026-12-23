@@ -1,11 +1,11 @@
 // A message sent right after a Stop leaves the page once the Stop is answered.
 // The Stop goes through the app's proxy and the message straight to the
-// backend, where it could arrive first: the server then queued it on the reply
-// being stopped, and the Stop discarded it. A Stop itself never waits, and the
-// composer offers none while a message is held (it shows "Sending").
+// backend: one that arrived first would queue on the reply being stopped, and
+// the Stop would discard it. A Stop itself never waits, and the composer
+// offers none while a message is held (it shows "Sending").
 
-/** The server answers a Stop within its 5 s wait for the executor, plus the
- *  round trip: 6.4 s was the slowest seen. A Stop past this is lost or hangs. */
+/** The server answers a Stop within its 5 s wait for the executor, plus a
+ *  round trip. */
 const STOP_ANSWERED_WITHIN_MS = 8_000;
 
 // By session id: the Stops still waited for, and whether the server took the

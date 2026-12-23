@@ -5,8 +5,8 @@ import {
   sendStop,
 } from "../chatRequestOrder";
 
-const CHAT = "chat";
-
+// A chat of its own for each test: what a chat waits for outlives a test.
+let chat = "";
 // What reached the server, in order.
 let received: string[] = [];
 let pageIsHidden = false;
@@ -14,6 +14,7 @@ let replyStatus = 200;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  chat = crypto.randomUUID();
   received = [];
   pageIsHidden = false;
   replyStatus = 200;
@@ -62,16 +63,22 @@ describe("a chat's requests", () => {
     stop.answer();
   });
 
-  it("send the message at once when the page is hidden", async () => {
-    const stop = pressStop();
-    void sendMessage("correction");
-    pageIsHidden = true;
-    document.dispatchEvent(new Event("visibilitychange"));
-    await flush();
+  it.each(["before", "while"])(
+    "send the message at once when the page is hidden %s it is held",
+    async (when) => {
+      const stop = pressStop();
+      if (when === "before") pageIsHidden = true;
+      void sendMessage("correction");
+      if (when === "while") {
+        pageIsHidden = true;
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      await flush();
 
-    expect(received).toEqual(["stop", "correction"]);
-    stop.answer();
-  });
+      expect(received).toEqual(["stop", "correction"]);
+      stop.answer();
+    },
+  );
 
   it("wait for every Stop sent before the message", async () => {
     const first = pressStop();
@@ -105,11 +112,11 @@ describe("a chat's requests", () => {
       const stop = pressStop();
       replyStatus = status;
       void sendMessage("correction");
-      const followUp = heldMessageIsTaken(CHAT);
+      const followUp = heldMessageIsTaken(chat);
       stop.answer();
 
       expect(await followUp).toBe(taken);
-      expect(await heldMessageIsTaken(CHAT)).toBe(true);
+      expect(await heldMessageIsTaken(chat)).toBe(true);
     },
   );
 
@@ -126,7 +133,7 @@ describe("a chat's requests", () => {
   it("leave other chats, reads and later messages alone", async () => {
     const stop = pressStop();
     await sendMessage("elsewhere", "another chat");
-    await holdBehindStops(CHAT, server)("/stream", { method: "GET" });
+    await holdBehindStops(chat, server)("/stream", { method: "GET" });
     expect(received).toEqual(["stop", "elsewhere", "GET"]);
 
     stop.answer();
@@ -143,8 +150,8 @@ async function server(_input: RequestInfo | URL, init?: RequestInit) {
   return new Response("reply", { status: replyStatus });
 }
 
-function sendMessage(message: string, chat = CHAT) {
-  return holdBehindStops(chat, server)("/stream", {
+function sendMessage(message: string, sessionId = chat) {
+  return holdBehindStops(sessionId, server)("/stream", {
     method: "POST",
     body: JSON.stringify({ message, file_ids: null }),
   });
@@ -153,7 +160,7 @@ function sendMessage(message: string, chat = CHAT) {
 function pressStop() {
   let answer = () => {};
   let fail = () => {};
-  const answered = sendStop(CHAT, () => {
+  const answered = sendStop(chat, () => {
     received.push("stop");
     return new Promise<void>((resolve, reject) => {
       answer = resolve;
