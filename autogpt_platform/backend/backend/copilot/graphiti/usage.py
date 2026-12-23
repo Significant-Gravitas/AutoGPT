@@ -23,6 +23,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 
@@ -33,6 +34,7 @@ from backend.copilot.price_card import compute_cost_usd, price_for
 from backend.copilot.token_tracking import persist_and_record_usage
 from backend.copilot.trial_cost_context import (
     TrialCostContext,
+    clear_cost_context,
     get_trial_cost_context,
     restore_cost_context,
 )
@@ -191,6 +193,18 @@ def usage_from_response(
     return input_tokens, output_tokens, cached, reported_cost, tier
 
 
+@dataclass
+class _HeldEmbedding:
+    """Embedding usage held below one microdollar for one payer."""
+
+    scope: MemoryScope
+    cost_context: TrialCostContext | None
+    model: str = ""
+    base_url: str | None = None
+    tokens: int = 0
+    cost: float = 0.0
+
+
 class MemoryUsageSink:
     """Where one Graphiti client reports what its model calls used.
 
@@ -205,13 +219,12 @@ class MemoryUsageSink:
         self.execution_path = execution_path
         self._scope: MemoryScope | None = None
         self._warned = False
-        self._embed_tokens = 0
-        self._embed_cost = 0.0
-        self._embed_model = ""
-        self._embed_base_url: str | None = None
-        self._embed_owner: str | None = None
-        self._embed_scope: MemoryScope | None = None
-        self._embed_cost_context: TrialCostContext | None = None
+        # Sub-microdollar embedding cost, held per payer (account, expert and
+        # trial generation) so a shared graph's members never pay for, or
+        # lose, each other's fractions.
+        self._held: dict[
+            tuple[str, str | None, TrialCostContext | None], _HeldEmbedding
+        ] = {}
 
     def bind(self, scope: MemoryScope) -> None:
         if scope.group_id != self.group_id:
@@ -299,14 +312,18 @@ class MemoryUsageSink:
             reported_cost=reported_cost,
         )
         if accumulate and kind == "embedding" and cost is not None:
-            cost_context = get_trial_cost_context(scope.owner_user_id)
-            if self._embed_tokens and (
-                self._embed_owner not in (None, scope.owner_user_id)
-                or self._embed_cost_context != cost_context
-            ):
-                await self.flush_embeddings()
+            try:
+                cost_context = get_trial_cost_context(scope.owner_user_id)
+            except ValueError:
+                logger.warning(
+                    "Memory embedding usage for graph %s ran under another "
+                    "user's cost context; not metered",
+                    self.group_id[:16],
+                )
+                return
+            # No await between taking the balance and adding to it.
             flushed = self._accumulate_embedding(
-                model, base_url, input_tokens, cost, scope
+                model, base_url, input_tokens, cost, scope, cost_context
             )
             if flushed is None:
                 return
@@ -344,45 +361,48 @@ class MemoryUsageSink:
         tokens: int,
         cost: float,
         scope: MemoryScope,
+        cost_context: TrialCostContext | None,
     ) -> tuple[int, float] | None:
-        """Hold sub-microdollar embedding cost until it rounds to a charge."""
-        self._embed_tokens += tokens
-        self._embed_cost += cost
-        self._embed_model = model
-        self._embed_base_url = base_url
-        self._embed_owner = scope.owner_user_id
-        self._embed_scope = scope
-        self._embed_cost_context = get_trial_cost_context(scope.owner_user_id)
-        micro = usd_to_microdollars(self._embed_cost) or 0
+        """Hold sub-microdollar embedding cost until it rounds to a charge.
+        The balance is the payer's own: it is keyed by account, expert and
+        cost context, and a charge never touches another payer's."""
+        key = (scope.owner_user_id, scope.expert_id, cost_context)
+        held = self._held.get(key)
+        if held is None:
+            held = self._held[key] = _HeldEmbedding(scope, cost_context)
+        held.tokens += tokens
+        held.cost += cost
+        held.model = model
+        held.base_url = base_url
+        held.scope = scope
+        micro = usd_to_microdollars(held.cost) or 0
         if micro < 1:
             return None
         charged = micro / MICRODOLLARS_PER_USD
-        flushed = (self._embed_tokens, charged)
-        self._embed_tokens = 0
-        self._embed_cost -= charged
+        flushed = (held.tokens, charged)
+        held.tokens = 0
+        held.cost -= charged
         return flushed
 
     async def flush_embeddings(self) -> None:
-        """Record embedding tokens still held below one microdollar."""
-        if self._embed_tokens <= 0:
-            return
-        tokens = self._embed_tokens
-        cost = self._embed_cost
-        model = self._embed_model
-        base_url = self._embed_base_url
-        scope = self._embed_scope
-        cost_context = self._embed_cost_context
-        self._embed_tokens = 0
-        self._embed_cost = 0.0
-        self._embed_owner = None
-        self._embed_scope = None
-        self._embed_cost_context = None
-        with using_billing_scope(scope):
-            if cost_context is not None and scope is not None:
-                with restore_cost_context(scope.owner_user_id, cost_context):
-                    await self._report_flushed_embedding(model, base_url, tokens, cost)
-            else:
-                await self._report_flushed_embedding(model, base_url, tokens, cost)
+        """Record every payer's embedding tokens still held below one
+        microdollar, each under its own account, expert and cost context."""
+        taken = [h for h in self._held.values() if h.tokens > 0]
+        self._held = {}
+        for held in taken:
+            with using_billing_scope(held.scope):
+                if held.cost_context is not None:
+                    flush_context = restore_cost_context(
+                        held.scope.owner_user_id, held.cost_context
+                    )
+                else:
+                    # Accrued with no captured context: do not let the
+                    # caller's generation tag it.
+                    flush_context = clear_cost_context()
+                with flush_context:
+                    await self._report_flushed_embedding(
+                        held.model, held.base_url, held.tokens, held.cost
+                    )
 
     async def _report_flushed_embedding(
         self,

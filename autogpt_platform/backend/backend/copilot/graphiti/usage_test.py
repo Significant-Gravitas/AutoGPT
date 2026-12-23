@@ -689,23 +689,31 @@ async def test_embedding_flush_keeps_the_rounding_residual(persist):
     )
     persist.assert_awaited_once()
     raw = 30 * 0.02 / 1_000_000
-    assert sink._embed_cost == pytest.approx(raw - 0.000001)
+    (held,) = sink._held.values()
+    assert held.cost == pytest.approx(raw - 0.000001)
+
+
+async def _embed(sink: MemoryUsageSink, scope: MemoryScope, tokens: int) -> None:
+    with using_billing_scope(scope):
+        await sink.report_async(
+            "embedding",
+            model="text-embedding-3-small",
+            base_url=None,
+            input_tokens=tokens,
+        )
 
 
 @pytest.mark.asyncio
-async def test_embedding_flush_keeps_the_cost_context_of_the_actor_who_accrued_it(
-    persist,
-):
+async def test_embedding_balances_are_held_per_payer_on_a_shared_graph(persist):
     first = MemoryScope.for_user(USER_ID)
     second_id = str(uuid.uuid4())
     second = MemoryScope.for_user(second_id)
     sink = MemoryUsageSink("org_shared")
-    sink.bind(first)
-    seen: list[str | None] = []
+    seen: list[tuple[str, str | None]] = []
 
     async def record(**kwargs):
         context = get_trial_cost_context(kwargs["user_id"])
-        seen.append(context.generation if context else None)
+        seen.append((kwargs["user_id"], context.generation if context else None))
 
     persist.side_effect = record
     first_context = TrialCostContext(
@@ -715,25 +723,73 @@ async def test_embedding_flush_keeps_the_cost_context_of_the_actor_who_accrued_i
         user_id=second_id, trial_id="trial-b", generation="gen-b"
     )
 
-    with restore_cost_context(USER_ID, first_context), using_billing_scope(first):
-        await sink.report_async(
-            "embedding",
-            model="text-embedding-3-small",
-            base_url=None,
-            input_tokens=10,
-        )
+    with restore_cost_context(USER_ID, first_context):
+        await _embed(sink, first, 10)
+    with restore_cost_context(second_id, second_context):
+        await _embed(sink, second, 10)
+    with restore_cost_context(USER_ID, first_context):
+        await _embed(sink, first, 10)
+
+    # Switching payers flushes nobody's fraction as a rounded-away zero.
     persist.assert_not_awaited()
 
-    with restore_cost_context(second_id, second_context), using_billing_scope(second):
-        await sink.report_async(
-            "embedding",
-            model="text-embedding-3-small",
-            base_url=None,
-            input_tokens=10,
-        )
+    await sink.flush_embeddings()
 
-    assert seen == ["gen-a"]
-    assert persist.await_args.kwargs["user_id"] == USER_ID
+    assert sorted(seen) == sorted([(USER_ID, "gen-a"), (second_id, "gen-b")])
+    by_user = {c.kwargs["user_id"]: c.kwargs for c in persist.await_args_list}
+    assert by_user[USER_ID]["prompt_tokens"] == 20
+    assert by_user[second_id]["prompt_tokens"] == 10
+
+
+@pytest.mark.asyncio
+async def test_a_leftover_after_a_charge_stays_with_its_payer(persist):
+    first = MemoryScope.for_user(USER_ID)
+    second = MemoryScope.for_user(str(uuid.uuid4()))
+    sink = MemoryUsageSink("org_shared")
+
+    await _embed(sink, first, 30)
+    persist.assert_awaited_once()
+    persist.reset_mock()
+
+    await _embed(sink, second, 10)
+    persist.assert_not_awaited()
+    held = {h.scope.owner_user_id: h for h in sink._held.values()}
+    assert held[USER_ID].cost == pytest.approx(30 * 0.02 / 1_000_000 - 0.000001)
+    assert held[second.owner_user_id].cost == pytest.approx(10 * 0.02 / 1_000_000)
+
+
+@pytest.mark.asyncio
+async def test_one_users_experts_keep_separate_embedding_balances(persist):
+    otto = MemoryScope.for_user(USER_ID)
+    expert = MemoryScope.for_expert(USER_ID, str(uuid.uuid4()))
+    sink = MemoryUsageSink("org_shared")
+
+    await _embed(sink, otto, 10)
+    await _embed(sink, expert, 10)
+    persist.assert_not_awaited()
+    await sink.flush_embeddings()
+
+    experts = sorted(str(c.kwargs["expert_id"]) for c in persist.await_args_list)
+    assert experts == sorted(["None", expert.expert_id])
+
+
+@pytest.mark.asyncio
+async def test_a_flush_of_a_balance_with_no_cost_context_ignores_the_callers(persist):
+    scope = MemoryScope.for_user(USER_ID)
+    sink = MemoryUsageSink(scope.group_id)
+    seen: list[str | None] = []
+
+    async def record(**kwargs):
+        context = get_trial_cost_context(kwargs["user_id"])
+        seen.append(context.generation if context else None)
+
+    persist.side_effect = record
+    await _embed(sink, scope, 10)
+    caller = TrialCostContext(user_id=USER_ID, trial_id="trial-b", generation="gen-b")
+    with restore_cost_context(USER_ID, caller):
+        await sink.flush_embeddings()
+
+    assert seen == [None]
 
 
 @pytest.mark.asyncio
