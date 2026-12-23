@@ -1,5 +1,5 @@
 import catalog from "./catalog.json";
-import { isKnownPicture, isOutsidePicture } from "./sources";
+import { isKnownPicture, isOutsidePicture, withoutOwnHost } from "./sources";
 
 /** The managed Clay & Rock library: one identity per built-in Expert plus
  *  Otto and the General fallback, each served from a versioned
@@ -28,12 +28,15 @@ export function resolveExpertAvatarUrl(
   { allowOutside = true }: { allowOutside?: boolean } = {},
 ): string {
   if (!url) return DEFAULT_EXPERT_AVATAR_URL;
+  const path = withoutOwnHost(url);
   const legacy: Record<string, string> = catalog.legacy;
-  if (legacy[url]) return legacy[url];
-  if (url.startsWith("/avatars/notion/") && url.endsWith(".svg")) {
+  if (legacy[path]) return legacy[path];
+  if (path.startsWith("/avatars/notion/") && path.endsWith(".svg")) {
     return DEFAULT_EXPERT_AVATAR_URL;
   }
+  // An upload keeps its address: the API may serve it from a host of its own.
   if (isKnownPicture(url)) return url;
+  if (isKnownPicture(path)) return path;
   return allowOutside && isOutsidePicture(url)
     ? url
     : DEFAULT_EXPERT_AVATAR_URL;
