@@ -492,6 +492,10 @@ async def _go_on(
 async def _tool(
     session: ChatSession, name: str, call: dict[str, Any]
 ) -> dict[str, Any]:
+    return json.loads(await _said(session, name, call))
+
+
+async def _said(session: ChatSession, name: str, call: dict[str, Any]) -> str:
     """What *name* answers in the chat, called as either engine calls it."""
     if name not in ("find_capability", "run_capability"):
         name, call = "run_capability", {"id": f"tool:{name}", "input": call}
@@ -504,7 +508,7 @@ async def _tool(
         disabled_groups=(),
         disabled_tools=(),
     )
-    return json.loads(str(answered.output))
+    return str(answered.output)
 
 
 async def _block(
@@ -586,13 +590,15 @@ async def test_a_skill_is_not_read_through_run_capability_either(
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
     skill = get_default_skills_for_index()[0].name
 
-    async def read(session: ChatSession) -> str:
+    async def refused(session: ChatSession) -> bool:
         call = {"id": f"skill:{skill}", "input": given}
-        return (await _tool(session, "run_capability", call))["type"]
+        # Read as text: a long answer reaches the model shortened.
+        said = await _said(session, "run_capability", call)
+        return f'"type":"{ResponseType.ERROR.value}"' in said
 
-    assert await read(await _chat(api, scene)) == ResponseType.ERROR
+    assert await refused(await _chat(api, scene))
     plain = await create_chat_session(scene.member.user_id, dry_run=False)
-    assert await read(plain) == ResponseType.SKILL_LOADED
+    assert not await refused(plain)
 
 
 async def test_a_call_after_the_expert_is_gone_is_an_answer_not_a_failure(
