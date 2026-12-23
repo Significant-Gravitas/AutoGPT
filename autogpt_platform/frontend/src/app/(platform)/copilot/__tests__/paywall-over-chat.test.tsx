@@ -105,9 +105,12 @@ describe("the plan picker, with no personal plan", () => {
     });
     serve({ tier: "NO_TIER", openChatRead: () => chatRead });
     openOver(TEAM_CHAT, ACME.id);
-    // Long enough for the plan to be in, and the picker with it.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
-    await act(async () => answerChat());
+    try {
+      // Long enough for the plan to be in, and the picker with it.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
+    } finally {
+      await act(async () => answerChat());
+    }
 
     await waitForInputReady();
     expect(pickerShown).toBe(0);

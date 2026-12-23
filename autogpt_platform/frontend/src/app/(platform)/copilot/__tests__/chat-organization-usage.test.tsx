@@ -1,4 +1,5 @@
 import type { CoPilotUsagePublic } from "@/app/api/__generated__/models/coPilotUsagePublic";
+import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -13,6 +14,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import {
   afterEach,
   beforeEach,
@@ -66,16 +68,20 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
     isLoggedIn: true,
   }),
 }));
+const organizations = vi.hoisted(() => ({ on: false }));
 vi.mock("@/services/feature-flags/use-get-flag", async (importActual) => ({
   ...(await importActual<
     typeof import("@/services/feature-flags/use-get-flag")
   >()),
-  useGetFlag: () => false,
+  useGetFlag: (flag: string) =>
+    organizations.on && flag === "SHOW_ORG_SETTINGS",
   useFlagStatus: () => ({ enabled: false, ready: true }),
 }));
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({ isPaymentEnabled: true, isResolved: true }),
 }));
+
+const EXPERT_ID = "3f8b0f7e-9f30-4a3b-a6a1-000000000001";
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
@@ -316,12 +322,15 @@ describe("two chats of different organizations, one after the other", () => {
       }),
     ).toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "Team chat" }));
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Team chat" }));
 
-    // The personal limit is in the cache and the team's isn't in yet.
-    await waitFor(() => expect(asked).toContain(ACME.id));
-    expect(queryNotice()).toBeNull();
-    answerTeam(usage("BUSINESS", 100));
+      // The personal limit is in the cache and the team's isn't in yet.
+      await waitFor(() => expect(asked).toContain(ACME.id));
+      expect(queryNotice()).toBeNull();
+    } finally {
+      answerTeam(usage("BUSINESS", 100));
+    }
     const teamNotice = await findNotice();
     expect(within(teamNotice).getByText(TEAM_NOTE)).toBeDefined();
     expect(
@@ -373,14 +382,16 @@ describe("a chat whose link names no organization, in an open workspace", () => 
     });
     workIn(PERSONAL);
     openChat(PERSONAL_CHAT, { link: { sessionId: PERSONAL_CHAT } });
-    await waitFor(() => expect(asked).toContain(PERSONAL.id));
-    await screen.findByLabelText(/chat message input/i);
-    // Long enough for the answer to be on screen, if it were shown.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
-    const shownBefore = queryNotice();
-    await act(async () => answerChat());
+    try {
+      await waitFor(() => expect(asked).toContain(PERSONAL.id));
+      await screen.findByLabelText(/chat message input/i);
+      // Long enough for the answer to be on screen, if it were shown.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      expect(queryNotice()).toBeNull();
+    } finally {
+      await act(async () => answerChat());
+    }
 
-    expect(shownBefore).toBeNull();
     expect(await findNotice()).toBeDefined();
   });
 });
@@ -404,6 +415,90 @@ describe("a new chat, before the workspace opens", () => {
       await within(await findNotice()).findByText(TEAM_NOTE),
     ).toBeDefined();
     expect(shownBefore).toBeNull();
+  });
+});
+
+describe("a new chat, by what the greeting picks", () => {
+  it("keeps the organization's usage when a team of it is picked", async () => {
+    organizations.on = true;
+    onTestFinished(() => {
+      organizations.on = false;
+      localStorage.clear();
+    });
+    const { asked } = serve({
+      personal: usage("PRO", 10),
+      team: usage("PRO", 100),
+    });
+    workIn(ACME);
+    useOrgTeamStore.getState().setTeams(
+      ["General", "Design"].map((name) => ({
+        id: name,
+        name,
+        slug: name,
+        isDefault: name === "General",
+        joinPolicy: "OPEN",
+        orgId: ACME.id,
+      })),
+    );
+    openChat(TEAM_CHAT, { link: {} });
+    await findNotice();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Starting in Acme\. / }),
+    );
+    await userEvent.click(
+      await screen.findByRole("radio", { name: /^Design/ }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: /^Starting in Design\. / }),
+    ).toBeDefined();
+    expect(within(await findNotice()).getByText(TEAM_NOTE)).toBeDefined();
+    expect(new Set(asked)).toEqual(new Set([ACME.id]));
+  });
+
+  it("shows the usage of the organization its expert works in, once that is known", async () => {
+    let answerExpert = () => {};
+    const expertRead = new Promise<void>((resolve) => {
+      answerExpert = resolve;
+    });
+    serve({ personal: usage("PRO", 100), team: usage("PRO", 100) });
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        {
+          id: EXPERT_ID,
+          name: "Maria",
+          role: "Operations",
+          avatar_url: null,
+          is_archived: false,
+        },
+      ]),
+      http.get(`*/api/experts/${EXPERT_ID}`, async () => {
+        await expertRead;
+        return HttpResponse.json({
+          id: EXPERT_ID,
+          name: "Maria",
+          organization_id: PERSONAL.id,
+          team_id: null,
+        });
+      }),
+    );
+    workIn(ACME);
+    openChat(TEAM_CHAT, { link: { expertId: EXPERT_ID, new: "1" } });
+    try {
+      await screen.findByLabelText(/chat message input/i);
+      // Long enough for the team's answer to be on screen, if it were shown.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      expect(queryNotice()).toBeNull();
+    } finally {
+      await act(async () => answerExpert());
+    }
+
+    const notice = await findNotice();
+    expect(
+      within(notice).getByRole("button", { name: "Upgrade to Max" }),
+    ).toBeDefined();
+    expect(within(notice).queryByText(TEAM_NOTE)).toBeNull();
   });
 });
 
