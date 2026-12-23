@@ -8,6 +8,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect } from "react";
@@ -108,12 +109,42 @@ export function useLlmEndpointSelector(sessionId: string | null) {
     : newChatConnection !== null &&
       newChatConnection.authProvider !== "platform";
 
+  // The connection is the owner's to choose, and a participant's pick would
+  // be refused on every send. The owner is unknown until the chat loads.
+  const userId = useAuthStore((state) => state.user?.id);
+  const ownerId =
+    sessionQuery.data?.status === 200
+      ? sessionQuery.data.data.user_id
+      : undefined;
+  const isParticipant =
+    !!sessionId && !!userId && !!ownerId && ownerId !== userId;
+
   // A pick staged for a connection that cannot use it would be sent, and
   // refused, on every attempt, with the picker gone and no way to undo it.
   // Interviews refuse a new endpoint the same way.
   useEffect(() => {
-    if (isUnsupportedChat && choice?.endpointId) discard(sessionId);
-  }, [isUnsupportedChat, choice?.endpointId, sessionId, discard]);
+    if ((isUnsupportedChat || isParticipant) && choice?.endpointId) {
+      discard(sessionId);
+    }
+  }, [
+    isUnsupportedChat,
+    isParticipant,
+    choice?.endpointId,
+    sessionId,
+    discard,
+  ]);
+
+  // Once the chat's saved metadata says what was picked, the server has it:
+  // keeping the pick would re-send it on every later send, and show it over a
+  // change made from another tab.
+  const savedEndpointId = metadata?.llm_endpoint_id ?? null;
+  const savedModel = metadata?.llm_endpoint_model ?? null;
+  useEffect(() => {
+    if (!choice || !metadata) return;
+    if (choice.endpointId === savedEndpointId && choice.model === savedModel) {
+      discard(sessionId);
+    }
+  }, [choice, metadata, savedEndpointId, savedModel, sessionId, discard]);
 
   const value = currentEndpointValue(
     choice,
@@ -138,7 +169,9 @@ export function useLlmEndpointSelector(sessionId: string | null) {
     endpoints: isInterview ? [] : endpoints,
     isVisible: isInterview
       ? hasEndpointToLeave
-      : (endpoints.length > 0 || hasEndpointToLeave) && !isUnsupportedChat,
+      : (endpoints.length > 0 || hasEndpointToLeave) &&
+        !isUnsupportedChat &&
+        !isParticipant,
     value,
     label: describeEndpointValue(value, endpoints),
     isDefault: value === "",

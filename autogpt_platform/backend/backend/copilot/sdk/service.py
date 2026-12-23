@@ -86,9 +86,13 @@ from backend.copilot.llm_endpoints import (
     ENDPOINT_COST_LOG_PROVIDER,
     LlmEndpoint,
     LlmEndpointChoiceError,
+    get_llm_endpoint_client,
     resolve_llm_endpoint_choice,
 )
-from backend.copilot.local_context_probe import probe_local_context_window
+from backend.copilot.local_context_probe import (
+    compaction_target_for_window,
+    probe_local_context_window,
+)
 from backend.copilot.multiplayer_prompt import multiplayer_supplement
 from backend.copilot.sdk.cli_prelaunch import CLIPrelaunch
 from backend.copilot.sdk.codex_compat_gateway import (
@@ -279,6 +283,9 @@ from ..tools.session_context import build_session_context
 from ..tools.skills import build_skills_update_notice, skills_context_block
 from ..tracking import track_user_message
 from ..transcript import (
+    CompactionOverride,
+    get_compaction_override,
+    set_compaction_override,
     _run_compression,
     TranscriptDownload,
     cleanup_stale_project_dirs,
@@ -1738,6 +1745,10 @@ def _compaction_target_tokens(model: str) -> int:
     """
     from backend.util.prompt import DEFAULT_TOKEN_THRESHOLD, get_context_window
 
+    override = get_compaction_override()
+    if override is not None:
+        return override.target_tokens
+
     window = get_context_window(model)
     if window is None:
         return DEFAULT_TOKEN_THRESHOLD
@@ -3188,6 +3199,9 @@ def _compression_model() -> str:
     call site that picks its own opens compaction rows for work the
     compressor won't do — or does the work with no row open at all.
     """
+    override = get_compaction_override()
+    if override is not None:
+        return override.model
     return config.thinking_standard_model
 
 
@@ -6168,6 +6182,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             else None
         )
 
+        # Reducing this chat's context runs on its own endpoint, sized to the
+        # window probed above: the platform's summarising model must not see it.
+        if llm_endpoint_pick is not None and sdk_model:
+            set_compaction_override(
+                CompactionOverride(
+                    client=get_llm_endpoint_client(llm_endpoint_pick[0]),
+                    model=sdk_model,
+                    target_tokens=compaction_target_for_window(
+                        endpoint_window or 32_768
+                    ),
+                )
+            )
+
         # sdk_cwd also names the CLI's temp dir, beside it (see build_sdk_env).
         sdk_env = build_sdk_env(
             session_id=session_id,
@@ -7251,7 +7278,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 attempts_exhausted,
                 transient_exhausted,
                 stream_err,
-                platform_route=stream_ctx.codex_gateway is None,
+                platform_route=(
+                    stream_ctx.codex_gateway is None and llm_endpoint_gateway is None
+                ),
             )
             if (
                 failure is not None
@@ -7445,6 +7474,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 turn_cache_creation_tokens = state.usage.cache_creation_tokens
                 turn_cost_usd = state.usage.cost_usd
 
+            set_compaction_override(None)
             if llm_endpoint_gateway is not None:
                 await llm_endpoint_gateway.close()
 
@@ -7504,8 +7534,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 execution_path="codex_claude_sdk",
             )
         elif llm_endpoint_pick is not None:
-            # An operator's own endpoint: tokens are logged, no price is. The
-            # CLI's cost figure is a Claude rate-card guess and would bill it.
+            # An operator's own endpoint: costed at the operator's prices for
+            # it, or not at all when it set none. The CLI's cost figure is a
+            # Claude rate-card guess and would bill it wrongly.
             await persist_and_record_usage(
                 session=session,
                 user_id=user_id,
@@ -7514,7 +7545,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 cache_read_tokens=turn_cache_read_tokens,
                 cache_creation_tokens=0,
                 log_prefix=log_prefix,
-                cost_usd=None,
+                cost_usd=llm_endpoint_pick[0].turn_cost_usd(
+                    turn_prompt_tokens + turn_cache_read_tokens,
+                    turn_completion_tokens,
+                ),
                 model=effective_model,
                 provider=ENDPOINT_COST_LOG_PROVIDER,
             )

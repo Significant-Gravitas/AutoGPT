@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -1559,6 +1560,32 @@ _COMPACTION_TIMEOUT_SECONDS = 60
 _TRUNCATION_TIMEOUT_SECONDS = 30
 
 
+@dataclass(frozen=True)
+class CompactionOverride:
+    """Where a turn's own context reduction runs, when the turn is on an
+    operator-registered endpoint: that endpoint's client and model, sized to
+    its probed window, rather than the deployment's summarising model."""
+
+    client: Any
+    model: str
+    target_tokens: int
+
+
+_compaction_override: ContextVar[CompactionOverride | None] = ContextVar(
+    "compaction_override", default=None
+)
+
+
+def set_compaction_override(override: CompactionOverride | None) -> None:
+    """Set for the rest of the turn's task. Not token-reset on purpose: the
+    turn is an async generator, whose steps may run in different contexts."""
+    _compaction_override.set(override)
+
+
+def get_compaction_override() -> CompactionOverride | None:
+    return _compaction_override.get()
+
+
 async def _run_compression(
     messages: list[dict],
     model: str,
@@ -1583,7 +1610,18 @@ async def _run_compression(
     30-second timeout to guard against slow tokenization on very large
     transcripts.
     """
-    client = get_openai_client()
+    override = _compaction_override.get()
+    if override is not None:
+        # The chat's text stays on its endpoint, and the window is its own.
+        client = override.client
+        model = override.model
+        target_tokens = (
+            override.target_tokens
+            if target_tokens is None
+            else min(target_tokens, override.target_tokens)
+        )
+    else:
+        client = get_openai_client()
     if client is None:
         logger.warning("%s No OpenAI client configured, using truncation", log_prefix)
         return await asyncio.wait_for(

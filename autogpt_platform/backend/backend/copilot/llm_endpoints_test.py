@@ -156,3 +156,19 @@ def test_max_output_tokens_default_and_bounds():
     assert _endpoint(max_output_tokens=512).max_output_tokens == 512
     with pytest.raises(ValidationError):
         _endpoint(max_output_tokens=0)
+
+
+def test_an_endpoint_with_no_prices_is_unmetered():
+    assert _endpoint().turn_cost_usd(1000, 500) is None
+
+
+def test_a_priced_endpoint_costs_its_tokens_at_its_own_rates():
+    endpoint = _endpoint(input_usd_per_mtok=2.0, output_usd_per_mtok=10.0)
+    assert endpoint.turn_cost_usd(1_000_000, 100_000) == pytest.approx(3.0)
+
+
+def test_prices_must_be_set_together_and_not_negative():
+    with pytest.raises(ValidationError):
+        _endpoint(input_usd_per_mtok=1.0)
+    with pytest.raises(ValidationError):
+        _endpoint(input_usd_per_mtok=-1.0, output_usd_per_mtok=1.0)

@@ -19,7 +19,14 @@ import re
 from urllib.parse import urlparse
 
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 from backend.util.per_loop_cache import per_loop_cached, same_loop_hooks
 
@@ -48,6 +55,30 @@ class LlmEndpoint(BaseModel):
     # asks for tens of thousands of tokens, which servers with a small context
     # window reject outright. ``None`` passes the CLI's number through.
     max_output_tokens: int | None = Field(default=8192, ge=1)
+    # What the operator pays per million tokens, when it pays anything (a
+    # hosted API). Set both and each turn's cost counts toward the user's plan
+    # and is logged. Left unset the endpoint is unmetered: its tokens are
+    # logged at no cost, which suits a self-hosted server and nothing billed.
+    input_usd_per_mtok: float | None = Field(default=None, ge=0)
+    output_usd_per_mtok: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _prices_come_together(self) -> "LlmEndpoint":
+        if (self.input_usd_per_mtok is None) != (self.output_usd_per_mtok is None):
+            raise ValueError(
+                "set both input_usd_per_mtok and output_usd_per_mtok, or neither"
+            )
+        return self
+
+    def turn_cost_usd(self, prompt_tokens: int, completion_tokens: int) -> float | None:
+        """What a turn cost at this endpoint's own prices; ``None`` when the
+        endpoint is unmetered."""
+        if self.input_usd_per_mtok is None or self.output_usd_per_mtok is None:
+            return None
+        return (
+            max(0, prompt_tokens) * self.input_usd_per_mtok
+            + max(0, completion_tokens) * self.output_usd_per_mtok
+        ) / 1_000_000
 
     @field_validator("id")
     @classmethod

@@ -3491,7 +3491,9 @@ async def stream_chat_completion_baseline(
             state.assistant_text += fallback_text
     except Exception as e:
         _stream_error = True
-        out_of_credits = _is_platform_out_of_credits(
+        # An endpoint chat runs on the operator's own server, so its 402 is
+        # not the platform's provider running out.
+        out_of_credits = endpoint is None and _is_platform_out_of_credits(
             e, session.metadata.llm_auth_provider if session else None
         )
         error_msg = (
@@ -3648,9 +3650,16 @@ async def stream_chat_completion_baseline(
             cache_read_tokens=state.turn_cache_read_tokens,
             cache_creation_tokens=state.turn_cache_creation_tokens,
             log_prefix="[Baseline]",
-            # An endpoint's turns are unmetered: whatever cost it reports is
-            # not charged to the plan or a credit-billed turn. Tokens are kept.
-            cost_usd=None if state.endpoint_client is not None else state.cost_usd,
+            # An endpoint's turns cost what the operator priced it at, or
+            # nothing when it set no price: whatever cost the stream reports
+            # is not trusted. Tokens are kept either way.
+            cost_usd=(
+                endpoint.turn_cost_usd(
+                    state.turn_prompt_tokens, state.turn_completion_tokens
+                )
+                if endpoint is not None
+                else state.cost_usd
+            ),
             model=active_model,
             provider=(
                 "open_router"

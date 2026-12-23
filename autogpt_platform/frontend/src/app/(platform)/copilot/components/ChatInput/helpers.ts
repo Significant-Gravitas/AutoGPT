@@ -72,11 +72,25 @@ const LLM_ENDPOINT_REASONS: [string, string][] = [
   ],
   ["llm_endpoint_model_not_found", "That model is no longer offered"],
   ["llm_endpoint_not_found", "That model source is no longer set up"],
+  [
+    "llm_endpoint_change_while_turn_in_flight",
+    "The model source can't change while a reply is running",
+  ],
+  [
+    "llm_endpoint_owner_only",
+    "Only the chat's owner can change its model source",
+  ],
 ];
 
-function friendlyReason(reason: string) {
+/** The plain wording for a refused model pick, or null for any other error.
+ *  Shared by the send path and the stream's own error handler. */
+export function describeLlmEndpointRefusal(reason: string): string | null {
   const known = LLM_ENDPOINT_REASONS.find(([code]) => reason.includes(code));
-  return known ? known[1] : reason;
+  return known ? known[1] : null;
+}
+
+function friendlyReason(reason: string) {
+  return describeLlmEndpointRefusal(reason) ?? reason;
 }
 
 /** Shared by every path that sends a message. `recovery` is the lowercase

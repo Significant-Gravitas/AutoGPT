@@ -228,7 +228,8 @@ async def test_gateway_token_is_not_the_endpoint_key():
     [
         (404, 404, "model not found"),
         (400, 400, "model not found"),
-        (401, 502, "rejected the API key"),
+        (401, 400, "rejected the API key"),
+        (402, 400, "answered 402"),
         (500, 502, "answered 500"),
     ],
 )
@@ -269,7 +270,7 @@ async def test_unreachable_endpoint_says_so():
             f"{gw.base_url}/v1/messages", json=PAYLOAD, headers=_auth(gw)
         ) as r:
             body = await r.json()
-    assert r.status == 502 and "Could not reach Local box" in body["error"]["message"]
+    assert r.status == 400 and "Could not reach Local box" in body["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -300,3 +301,15 @@ async def test_close_stops_listening_and_base_url_is_unavailable():
     async with ClientSession() as http:
         with pytest.raises(Exception):
             await http.get(f"{url}/healthz")
+
+
+def test_a_short_or_empty_key_does_not_mangle_the_error():
+    gw = LlmEndpointGateway.__new__(LlmEndpointGateway)
+    for key in ("", "local"):
+        gw._endpoint = LlmEndpoint(
+            id="e",
+            name="E",
+            base_url="http://localhost:1/v1",
+            api_key=key,  # type: ignore[arg-type]
+        )
+        assert gw._redact("localhost refused") == "localhost refused"

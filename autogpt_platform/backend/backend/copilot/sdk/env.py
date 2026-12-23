@@ -360,8 +360,12 @@ def build_sdk_env(
     # ``cache_create=0`` (no cache writes happen, so there's no cost to cap)
     # and an aggressive trigger cascades into 3+ compactions per turn.
     # Operators can also set the config to 0 to disable globally.
+    # An endpoint turn (it passes its own window) skips it too: no Anthropic
+    # cache is written, and a small window times the percentage can land under
+    # the prompt and tools alone, so the CLI would compact before every call.
     if (
-        not is_moonshot_model(model)
+        context_window is None
+        and not is_moonshot_model(model)
         and config.claude_agent_autocompact_pct_override > 0
     ):
         env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = str(_autocompact_pct_for_model(model))

@@ -1232,7 +1232,7 @@ async def list_sessions(
     pinned: bool | None = Query(
         default=None,
         description=(
-            "Only pinned (true) or only unpinned (false) chats; both when " "left out."
+            "Only pinned (true) or only unpinned (false) chats; both when left out."
         ),
     ),
 ) -> ListSessionsResponse:
@@ -2895,6 +2895,16 @@ async def _apply_llm_endpoint(
     if "llm_endpoint_id" not in request.model_fields_set:
         return
     meta = session.metadata
+    if session.user_id != user_id:
+        # A participant of a shared chat may send, but the connection is the
+        # owner's to choose: the write is owner-only. A pick that matches what
+        # the chat already uses changes nothing, so it passes.
+        if request.llm_endpoint_id == meta.llm_endpoint_id and (
+            request.llm_endpoint_id is None
+            or request.llm_endpoint_model in (None, meta.llm_endpoint_model)
+        ):
+            return
+        raise HTTPException(status_code=403, detail="llm_endpoint_owner_only")
     if request.llm_endpoint_id is None:
         if meta.llm_endpoint_id is None:
             return

@@ -113,6 +113,27 @@ async def test_null_resets_to_default(persist):
 
 
 @pytest.mark.asyncio
+async def test_a_participant_cannot_change_the_owners_endpoint(persist):
+    session = _session(llm_endpoint_id="ollama", llm_endpoint_model="qwen3")
+    with pytest.raises(HTTPException) as exc:
+        await _apply_llm_endpoint(session, "other-user", _request(llm_endpoint_id=None))
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "llm_endpoint_owner_only"
+    persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_participant_may_resend_the_pick_the_chat_already_uses(persist):
+    session = _session(llm_endpoint_id="ollama", llm_endpoint_model="qwen3")
+    await _apply_llm_endpoint(
+        session,
+        "other-user",
+        _request(llm_endpoint_id="ollama", llm_endpoint_model="qwen3"),
+    )
+    persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_an_interview_cannot_be_pointed_at_an_endpoint(persist):
     session = _session(kind=ONBOARDING_INTERVIEW_KIND)
     with pytest.raises(HTTPException) as exc:

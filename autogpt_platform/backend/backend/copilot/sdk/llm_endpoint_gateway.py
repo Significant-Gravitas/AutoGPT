@@ -40,6 +40,11 @@ _MAX_REQUEST_BYTES = 64 * 1024 * 1024
 _MAX_ERROR_CHARS = 300
 # What an upstream status becomes for the CLI. 401 and 403 are not relayed:
 # the CLI would read them as a bad Anthropic login.
+# Failures no retry can clear (a rejected key, no credit, a server that is not
+# running) go out as a 400: the CLI retries 5xx with backoff, and would keep
+# asking before showing the message that names the endpoint.
+_NOT_RETRIED = 400
+_MIN_REDACTED_KEY_CHARS = 8
 _RELAYED = {
     400: "invalid_request_error",
     404: "not_found_error",
@@ -226,21 +231,33 @@ class LlmEndpointGateway:
         if isinstance(exc, EndpointStreamError):
             return 502, "api_error", f"{name} {exc}"
         if isinstance(exc, openai.APIStatusError):
-            detail = (str(exc.message) or "").replace(
-                self._endpoint.api_key.get_secret_value(), "[REDACTED]"
-            )[:_MAX_ERROR_CHARS]
+            detail = self._redact(str(exc.message) or "")[:_MAX_ERROR_CHARS]
             if exc.status_code in (401, 403):
                 message = f"{name} rejected the API key set for it ({exc.status_code})."
             else:
                 message = f"{name} answered {exc.status_code}: {detail}"
+            if exc.status_code in (401, 402, 403):
+                return _NOT_RETRIED, "invalid_request_error", message
             status = exc.status_code if exc.status_code in _RELAYED else 502
             return status, _RELAYED.get(status, "api_error"), message
         if isinstance(exc, openai.APITimeoutError):
             return 504, "api_error", f"{name} did not answer in time."
         if isinstance(exc, openai.APIConnectionError):
-            return 502, "api_error", f"Could not reach {name}. Is the server running?"
+            return (
+                _NOT_RETRIED,
+                "invalid_request_error",
+                f"Could not reach {name}. Is the server running?",
+            )
         logger.exception("LLM endpoint gateway failed for %s", self._endpoint.id)
         return 502, "api_error", f"{name} failed to answer."
+
+    def _redact(self, text: str) -> str:
+        """Hide the key if the server echoed it. A short or empty key (a local
+        server's placeholder) would also match ordinary words, so it is left."""
+        key = self._endpoint.api_key.get_secret_value()
+        if len(key) < _MIN_REDACTED_KEY_CHARS:
+            return text
+        return text.replace(key, "[REDACTED]")
 
     def _upstream_failure(self, exc: Exception) -> web.Response:
         status, error_type, message = self._describe(exc)
