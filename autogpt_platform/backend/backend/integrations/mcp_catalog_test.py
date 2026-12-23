@@ -491,7 +491,7 @@ def test_slack_signs_in_through_the_platforms_registered_slack_app():
     assert entry is not None and entry.name == "mcp_slack"
     assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
     assert entry.mcp_server.provider == "slack"
-    assert "mcp.slack.com" in PREREGISTERED_APPS
+    assert PREREGISTERED_APPS.keys() >= {"mcp.slack.com"}
 
 
 # Every user scope https://mcp.slack.com/.well-known/oauth-protected-resource
