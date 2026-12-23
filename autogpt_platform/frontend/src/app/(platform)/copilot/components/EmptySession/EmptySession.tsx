@@ -158,6 +158,7 @@ export function EmptySession({
       recipient={recipient}
       options={options}
       isLoading={isLoadingRecipient}
+      isDisabled={isCreatingSession}
       onSelect={selectRecipient}
     />
   );
@@ -176,6 +177,7 @@ export function EmptySession({
     onSelect: onCreateTeamChange,
     composerID: COMPOSER_ID,
     canChange: canSelectCreateTeam && !isForExpert,
+    isCreating: isCreatingSession,
     isLoading: !isTeamContextReady && !isForExpert,
     hasSentence: !intro.isVisible,
   });
@@ -195,7 +197,7 @@ export function EmptySession({
   }
 
   return (
-    <div className="relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 md:px-6 md:py-10">
+    <div className="relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 max-md:scroll-pt-16 md:px-6 md:py-10">
       {/* Which connection the new chat runs on, kept out of the composer and
           in the page corner, level with the inset header's controls. */}
       <div className="absolute top-3 right-3 z-floating empty:hidden">
@@ -207,7 +209,14 @@ export function EmptySession({
         animate={{ opacity: 1 }}
         transition={{ duration: duration.slow }}
       >
-        <div className="mx-auto max-w-[52rem] pt-6">
+        <div
+          className={cn(
+            "mx-auto max-w-[52rem] pt-6",
+            // Clear of a phone's floating controls. The regular hero has its
+            // own room above it.
+            intro.isVisible && "max-md:pt-14",
+          )}
+        >
           {intro.isVisible ? (
             <OnboardingIntroCard
               name={greetingName}

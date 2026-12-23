@@ -15,6 +15,8 @@ interface Args {
   /** The person may pick another place. The place itself is known, and the
    *  line names it, either way. */
   canChange: boolean;
+  /** A chat is being created: the chip stays, and takes no other pick. */
+  isCreating: boolean;
   /** The organization's teams are on their way. */
   isLoading: boolean;
   /** The greeting's sentence is on screen to hold the chip. */
@@ -28,6 +30,7 @@ export function useHomeTeamChip({
   onSelect,
   composerID,
   canChange,
+  isCreating,
   isLoading,
   hasSentence,
 }: Args) {
@@ -50,6 +53,7 @@ export function useHomeTeamChip({
         places={pickable}
         onSelect={onSelect}
         composerID={composerID}
+        isDisabled={isCreating}
       />
     ) : places && isLoading ? (
       <span
@@ -68,6 +72,7 @@ export function useHomeTeamChip({
           places={pickable}
           onSelect={onSelect}
           composerID={composerID}
+          isDisabled={isCreating}
           onOpenChange={setIsComposerChipOpen}
           className="ml-0 max-w-[min(10rem,calc(100vw-13rem))]"
         />

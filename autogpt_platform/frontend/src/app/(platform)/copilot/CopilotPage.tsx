@@ -112,6 +112,16 @@ function MainArea({
             onDroppedFilesConsumed={() => setDroppedFiles([])}
             floatingControls="newLayout"
           />
+          {/* A phone's menu button floats over a new chat's page, which
+              scrolls: what scrolls up goes under this band, not under the
+              button. An open chat's thread header has its own. */}
+          {!sessionId && (
+            <div
+              aria-hidden
+              data-testid="floating-controls-band"
+              className="absolute inset-x-0 top-0 z-raised h-16 bg-canvas md:hidden"
+            />
+          )}
           {/* Owns the session-entry reset that forgets the previous chat's
               artifact. */}
           <ContextPanelAutoOpen
