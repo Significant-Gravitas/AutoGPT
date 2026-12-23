@@ -267,7 +267,7 @@ By default the application for different services run on the following ports:
 
 `git describe --tags` names the release you run.
 
-An install from before `autogpt-platform-beta-v0.7.1` can't take the steps
+An install from before `autogpt-platform-beta-v0.7.0` can't take the steps
 below. It still runs on the Supabase stack, so moving its data off it and
 changing its keys have to happen in a particular order. Keep your stack as it
 is and ask for help on [Discord](https://discord.gg/autogpt) or in a
@@ -315,6 +315,10 @@ starting with the version you have now still running:
    they were, give the dump its old name and use that section's restore
    commands. An install with no `backend/.env` ran on
    `backend/.env.default`, which checking out your old release brings back.
+   Before the old release starts, move away (don't delete) any of the three
+   files that the upgrade created and your copy doesn't have, because the old
+   release would use that file's new keys and passwords in place of the
+   defaults it ran on.
 3. Note the branch you're on, which the first command prints (nothing if
    you're on a release's tag), then check out v0.12.12. A release's tag has
    no branch, so `git pull` would fail on it:
@@ -733,7 +737,7 @@ Without `20261219120000_base_keys_and_views`, the install is from before
 in steps, as
 [Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
 says, then come back to this version and run the check. That section sends
-an install from before `autogpt-platform-beta-v0.7.1`, still on the Supabase
+an install from before `autogpt-platform-beta-v0.7.0`, still on the Supabase
 stack, to ask for help first; without `20260404000000_add_org_team_tables`
 too, the install is that old.
 
@@ -819,7 +823,7 @@ docker compose up -d --build
 ### Upgrading an existing (Supabase-based) installation
 
 To upgrade an install that still runs on Supabase (any release before
-`autogpt-platform-beta-v0.7.1`) to this release, ask for help first, as
+`autogpt-platform-beta-v0.7.0`) to this release, ask for help first, as
 [Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
 says: the steps below alone don't cover it.
 

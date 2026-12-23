@@ -15,7 +15,7 @@
 -- exist" on one with it. Which of the two it has, not its newest migration,
 -- tells which (migrations don't arrive in name order). Upgrade such a
 -- database to v0.12.12 first, then run this check; for one from before
--- v0.7.1, still on the Supabase stack, ask for help first
+-- v0.7.0, still on the Supabase stack, ask for help first
 -- (docs/platform/getting-started.md, "Upgrading from a release before
 -- v0.12.7").
 --
