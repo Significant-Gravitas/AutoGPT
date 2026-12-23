@@ -1,10 +1,13 @@
 # Unused code that predates the check; `poetry run dead-code` fails only on what this list lacks.
 # Delete entries by deleting the code; `poetry run dead-code --update` rewrites the list.
 autogpt_libs/autogpt_libs/logging/handlers.py: class JsonFileHandler
+backend/backend/api/external/v2/marketplace_test.py: function _grant_live_graph_writes
 backend/backend/api/external/v2/mcp_server.py: method model_dump_one_level
 backend/backend/api/external/v2/tenancy.py: class OwnedRow
 backend/backend/api/external/v2/tenancy.py: class TenantedRow
 backend/backend/api/features/local_executor/models.py: class SessionBindingPayload
+backend/backend/api/features/orgs/team_db.py: function is_member_of_team
+backend/backend/api/features/store/db.py: function delete_store_submission
 backend/backend/api/features/store/db.py: function log_search_term
 backend/backend/api/features/store/exceptions.py: class StorageConfigError
 backend/backend/api/features/workspace/preview_render_test.py: function out_of_memory_renderer
@@ -44,9 +47,9 @@ backend/backend/copilot/tools/local_pc_relay_test_support.py: method hkeys
 backend/backend/copilot/tools/recording_skill.py: function _value_steps
 backend/backend/data/auth/api_key.py: function has_permission
 backend/backend/data/execution.py: method without_activity_features
+backend/backend/data/graph.py: function owned_graph_exists_exact_scope
 backend/backend/data/org_credit.py: class _BalanceResult
 backend/backend/data/subscription_activation_invoice.py: class TaxAmount
-backend/backend/integrations/scoped_credentials.py: function get_scoped_credentials
 backend/backend/monitoring/instrumentation.py: function record_api_key_usage
 backend/backend/monitoring/instrumentation.py: function record_authentication_attempt
 backend/backend/monitoring/instrumentation.py: function record_database_query
@@ -54,6 +57,5 @@ backend/backend/monitoring/instrumentation.py: function record_rabbitmq_message
 backend/backend/monitoring/instrumentation.py: function record_user_operation
 backend/backend/sdk/provider.py: method handle_error
 backend/backend/util/clients.py: function get_anthropic_client
-backend/backend/util/rpc_metrics.py: function count_busy_answer
 backend/backend/util/service_unloaded_error_test_support.py: class Refusal
 backend/backend/util/text.py: function _serve_renders

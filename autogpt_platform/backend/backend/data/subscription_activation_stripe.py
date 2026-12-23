@@ -10,7 +10,7 @@ from prisma.enums import SubscriptionTier
 from prisma.models import User
 
 from backend.data import credit
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.subscription_activation_invoice import InvoicePreview
 from backend.data.subscription_activation_models import (
     ActivationItem,
@@ -28,16 +28,18 @@ from backend.data.subscription_trial_payment import SubscriptionPlanTerms
 
 
 class SubscriptionItemsUpdate(TypedDict, total=False):
-    items: list[stripe.Subscription.ModifyParamsItem]
+    items: list[stripe.params.SubscriptionModifyParamsItem]
 
 
 async def owned_subscription(user_id: str, subscription_id: str) -> BillingSubscription:
     user = await User.prisma().find_unique_or_raise(where={"id": user_id})
     sub = BillingSubscription.model_validate(
-        await stripe_call(
-            stripe.Subscription.retrieve_async,
-            subscription_id,
-            expand=["latest_invoice"],
+        stripe_dict(
+            await stripe_call(
+                stripe.Subscription.retrieve_async,
+                subscription_id,
+                expand=["latest_invoice"],
+            )
         )
     )
     if (
@@ -135,9 +137,9 @@ async def quote_terms(
             "proration_behavior": "none",
             **updates,
         },
-        expand=["discounts.coupon.applies_to"],
+        expand=["discounts.source.coupon.applies_to"],
     )
-    preview = InvoicePreview.model_validate(raw_preview)
+    preview = InvoicePreview.model_validate(stripe_dict(raw_preview))
     if preview.customer != sub.customer or preview.currency != price.currency:
         raise ActivationUnavailable(
             "The invoice preview does not match the subscription"
@@ -226,7 +228,7 @@ async def alternate_price(
     if not price_id or price_id == trial.offer.price_id:
         raise ActivationUnavailable("The selected plan price is unavailable")
     price = ActivationPrice.model_validate(
-        await stripe_call(stripe.Price.retrieve_async, price_id)
+        stripe_dict(await stripe_call(stripe.Price.retrieve_async, price_id))
     )
     interval = "month" if trial.offer.billing_cycle == "monthly" else "year"
     if (
@@ -285,10 +287,12 @@ async def invoice_payment_intent(invoice: BillingInvoice) -> str | None:
         return invoice.payment_intent
     if invoice.payments is None:
         expanded = BillingInvoice.model_validate(
-            await stripe_call(
-                stripe.Invoice.retrieve_async,
-                invoice.id,
-                expand=["payments"],
+            stripe_dict(
+                await stripe_call(
+                    stripe.Invoice.retrieve_async,
+                    invoice.id,
+                    expand=["payments"],
+                )
             )
         )
         if expanded.id != invoice.id or expanded.customer != invoice.customer:

@@ -34,6 +34,7 @@ import {
   withCalendarDates,
 } from "../RunAgentInputs/helpers";
 import { showExecutionErrorToast } from "./errorHelpers";
+import { getLibraryAgentScopeRequest } from "./helpers";
 import {
   getDefaultRunCredentials,
   getScheduleCredentials,
@@ -96,6 +97,10 @@ export function useAgentRunModal(
   const [presetName, setPresetName] = useState<string>("");
   const [presetDescription, setPresetDescription] = useState<string>("");
   const hasInitializedSystemCreds = useRef(false);
+  const agentScopeRequest = getLibraryAgentScopeRequest(
+    agent.organization_id,
+    agent.team_id,
+  );
   // The keys the form started fields on while the steps' keys were unknown
   const provisionalCreds = useRef<Record<string, string>>({});
   // The fields the user set, to a key or to none: the form leaves them alone
@@ -277,6 +282,7 @@ export function useAgentRunModal(
 
   // API mutations
   const executeGraphMutation = usePostV1ExecuteGraphAgent({
+    request: agentScopeRequest,
     mutation: {
       onSuccess: (response) => {
         if (response.status === 200) {
@@ -293,12 +299,16 @@ export function useAgentRunModal(
       onError: (error: any) => {
         showExecutionErrorToast(toast, error, {
           graph_id: agent.graph_id,
+          graph_version: agent.graph_version,
+          organization_id: agent.organization_id ?? null,
+          team_id: agent.team_id ?? null,
         });
       },
     },
   });
 
   const setupTriggerMutation = usePostV2SetupTrigger({
+    request: agentScopeRequest,
     mutation: {
       onSuccess: (response) => {
         if (response.status === 200) {

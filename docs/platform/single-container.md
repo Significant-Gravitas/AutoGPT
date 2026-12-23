@@ -87,6 +87,11 @@ docker buildx bake \
 IMAGE=autogpt-platform:single-container-dev
 ```
 
+Organizations (teams of people working together) are off unless turned on.
+Turn them on for every account with `-e FORCE_FLAG_SHOW_ORG_SETTINGS=true` on
+`docker run`, or for one account at a time from **Admin › Organizations**. The
+web app reads the switch from the backend, so no rebuild is needed.
+
 Commands below use the shell variable `IMAGE`, whether it identifies the
 Docker Hub image, a pinned digest, or the local build.
 
@@ -532,7 +537,8 @@ OpenAI-compatible servers report no cost, so they never count against a cap.
 ### Database connection tuning
 
 `DB_CONNECTION_LIMIT` controls each backend role's Prisma connection pool and
-accepts `1` through `5` (default `5`). `DB_CONNECT_TIMEOUT` controls connection
+accepts `2` through `5` (default `5`); a value of `1`, which older versions
+accepted, is raised to `2` with a warning in the log. `DB_CONNECT_TIMEOUT` controls connection
 setup and accepts `1` through `600` seconds (default `60`), while
 `DB_POOL_TIMEOUT` controls how long a request can wait for a pooled connection
 and accepts `1` through `3600` seconds (default `300`). All roles share the
@@ -628,6 +634,7 @@ The named volume mounted at `/data` contains all durable appliance state:
 | `/data/falkordb` | Graphiti memory data |
 | `/data/workspaces` | User workspaces |
 | `/data/store-media` | Marketplace images and videos when GCS is not configured |
+| `/data/media` | Organization avatars and other private uploads when GCS is not configured |
 | `/data/home` and `/data/frontend-home` | Application home directories |
 | `/data/cache` | Regenerable backend and Next.js caches (excluded from backups) |
 
@@ -1127,19 +1134,43 @@ RESTORE_IMAGE=significantgravitas/autogpt@sha256:RECORDED_DIGEST
 
 ## Upgrade and rollback
 
+Back up before every upgrade: step 4 below takes a cold backup, and once the
+new image has migrated the volume, restoring that backup is the only way back.
+
 Before an upgrade:
 
 1. Record the running image reference and image ID.
 2. Pull or build the new image while the old appliance remains available.
-3. Run `export RESTART_AFTER_BACKUP=false`, then run the Cold backup block once.
+3. If the new image adds the database migration
+   `20261222120300_tenancy_keys_validate` and your volume, on the
+   organizations release or later, doesn't have it yet, run the new image's
+   read-only data check against the appliance that is still running. It
+   changes nothing. A volume from before the organizations release can't hold
+   what the check looks for, so skip it there; if you aren't sure, run it: on
+   such a volume it stops at its first query with
+   `ERROR: column ... does not exist`, which means the same. Replace
+   `NEW_IMAGE` with the new image reference:
+
+   ```bash
+   docker run --rm --entrypoint cat NEW_IMAGE \
+     /app/autogpt_platform/backend/scripts/check_before_tenancy_keys.sql \
+     | docker exec -i -u postgres autogpt /usr/lib/postgresql/15/bin/psql \
+       --host=/run/postgresql --dbname=postgres --set=ON_ERROR_STOP=1
+   ```
+
+   Every line whose description starts with `must be 0:` has to be 0. If one
+   isn't, stop here and keep the version you have; see
+   [Upgrading: check your data before the tenancy keys](getting-started.md#upgrading-check-your-data-before-the-tenancy-keys)
+   for what to do.
+4. Run `export RESTART_AFTER_BACKUP=false`, then run the Cold backup block once.
    Immediately run `unset RESTART_AFTER_BACKUP` afterward, whether the backup
    succeeds or fails. A successful backup leaves the appliance stopped; a
    failed backup restarts the unchanged installation.
-4. Remove only the stopped container with `docker rm autogpt`.
-5. Repeat the Quick start run command with the same environment file, named
+5. Remove only the stopped container with `docker rm autogpt`.
+6. Repeat the Quick start run command with the same environment file, named
    volume, publish mapping, `--add-host`, and other original launch options, but
    the new image reference.
-6. Wait for full health, then test login, memory, one agent execution, streaming,
+7. Wait for full health, then test login, memory, one agent execution, streaming,
    WebSockets, and persistence across one restart.
 
 Useful image evidence is available with:
@@ -1152,6 +1183,16 @@ Startup applies database migrations before publishing readiness. Do not run an
 older image against a volume already migrated by a newer image. Rollback means
 running the prior image with its matching pre-upgrade archive restored into a
 new volume.
+
+If the first start of the new image stops at a migration, `docker logs autogpt`
+shows `P3018` with the migration's name and the database's error. If the
+error is `canceling statement due to lock timeout` or `deadlock detected`,
+another connection to the bundled database, such as a `psql` session left
+open, held a table that migration needed (migrations `20261222120200`,
+`20261222120202` to `20261222120212` and `20261222120400` keep trying for
+about 40 seconds first). Close that connection, restore the pre-upgrade
+archive into a new volume and start the new image on it again, rather than
+resolving the migration by hand.
 
 ## Health and troubleshooting
 
@@ -1183,7 +1224,7 @@ logs a warning, and startup continues without the catalog. Set
 | The container remains `starting` or becomes `unhealthy` | First boot can take several minutes. Run `autogpt-healthcheck` and inspect container logs for the first failed service. |
 | The container is OOM-killed or repeatedly restarts during startup | The appliance uses about 5–6 GiB before workload headroom. On Docker Desktop, increase the VM memory allocation under **Settings → Resources**, or in `.wslconfig` with the Windows WSL 2 backend. |
 | Startup refuses to continue after an interrupted migration | Follow the empty-install versus existing-install recovery procedure in [Quick start](#quick-start). The restart-looping container cannot reliably run `docker exec`; do not mark the migration applied or rolled back until you verify which database changes completed. |
-| Startup rejects `DB_CONNECTION_LIMIT`, `DB_CONNECT_TIMEOUT`, or `DB_POOL_TIMEOUT` | Use an integer in the supported range: `1`–`5`, `1`–`600`, and `1`–`3600`, respectively. |
+| Startup rejects `DB_CONNECTION_LIMIT`, `DB_CONNECT_TIMEOUT`, or `DB_POOL_TIMEOUT` | Use an integer in the supported range: `2`–`5` (`1` is raised to `2`), `1`–`600`, and `1`–`3600`, respectively. |
 | Startup rejects legacy JWT secrets | Remove `JWT_VERIFY_KEY` and `SUPABASE_JWT_SECRET` for a fresh Better Auth installation. Set `AUTOGPT_ENABLE_LEGACY_AUTH=true` only for an intentional legacy-auth migration, and set both legacy variables to the same shared secret of at least 32 characters. |
 | A run stays `RUNNING` without progress after a restart | The container stopped while the run was in flight. Its message was dropped and the row was not reconciled; start a new run. |
 | Requests stall for minutes under concurrent runs | Inspect backend and PostgreSQL logs for connection-pool exhaustion. `DB_CONNECTION_LIMIT` cannot be raised above its default maximum of `5`; lowering `DB_POOL_TIMEOUT` makes pool exhaustion fail sooner but does not add capacity. Reduce concurrency or move to a distributed deployment when the fixed pools are insufficient. |

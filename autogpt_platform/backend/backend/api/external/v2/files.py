@@ -52,11 +52,18 @@ async def list_files(
         return page.paged([], total_count=0)
 
     # Otto's working files and skill packages stay out, as on the Files page.
-    total_count = await count_workspace_files(workspace.id, include_internal=False)
+    total_count = await count_workspace_files(
+        workspace.id,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
+        include_internal=False,
+    )
     files = await list_workspace_files(
         workspace_id=workspace.id,
         limit=page.limit,
         offset=(page.page - 1) * page.limit,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
         include_internal=False,
     )
 
@@ -94,7 +101,9 @@ async def get_file(
             detail="Workspace not found",
         )
 
-    file = await get_workspace_file(file_id, workspace.id)
+    file = await get_workspace_file(
+        file_id, workspace.id, auth.organization_id, auth.team_id
+    )
     if file is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -132,7 +141,13 @@ async def delete_file(
 
     # The manager also removes the stored blob and its search entry, as the
     # internal route does; soft-deleting the row alone freed no storage.
-    manager = WorkspaceManager(auth.user_id, workspace.id)
+    manager = WorkspaceManager(
+        auth.user_id,
+        workspace.id,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
+        access="create",
+    )
     file = await manager.get_file_info(file_id)
     if file is None:
         raise HTTPException(
@@ -146,7 +161,9 @@ async def delete_file(
                 detail=f"File #{file_id} not found",
             )
     finally:
-        await invalidate_skills_index_for_path(auth.user_id, file.path)
+        await invalidate_skills_index_for_path(
+            auth.user_id, file.path, organization_id=auth.organization_id
+        )
 
 
 @file_workspace_router.post(
@@ -177,7 +194,11 @@ async def upload_file(
     await enforce(file_upload_limiter, auth.user_id, response)
 
     workspace_file = await store_workspace_upload(
-        auth.user_id, file, overwrite=overwrite
+        auth.user_id,
+        file,
+        organization_id=auth.organization_id,
+        team_id=auth.team_id,
+        overwrite=overwrite,
     )
 
     return UploadWorkspaceFileResponse(
@@ -214,7 +235,9 @@ async def download_file(
             detail="Workspace not found",
         )
 
-    file = await get_workspace_file(file_id, workspace.id)
+    file = await get_workspace_file(
+        file_id, workspace.id, auth.organization_id, auth.team_id
+    )
     if file is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

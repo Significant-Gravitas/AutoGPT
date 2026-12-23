@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import stripe
 
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import TrialOffer
@@ -64,7 +64,7 @@ async def _unfinished_subscriptions(
 def _owned_checkout(
     trial: TrialState, session: stripe.checkout.Session, *, previous: bool = False
 ) -> bool:
-    metadata = session.metadata or {}
+    metadata = stripe_dict(session.metadata)
     attempt = metadata.get("trial_checkout_attempt", "")
     try:
         attempt_number = int(attempt)
