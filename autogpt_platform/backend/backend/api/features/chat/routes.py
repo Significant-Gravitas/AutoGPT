@@ -125,14 +125,12 @@ from backend.copilot.onboarding_interview import (
 )
 from backend.copilot.pending_message_helpers import (
     QueuePendingMessageResponse,
-    SomeoneElsesTurnError,
     StreamRegistryUnavailable,
     already_accepted_response,
     client_message_in_progress_error,
     is_turn_in_flight,
     queue_pending_for_http,
     resolve_attachments_for_http,
-    running_turn_id,
     stop_follow_ups,
     wait_for_next_turn,
     wait_for_stopped_turn,
@@ -450,7 +448,11 @@ async def _refuse_someone_elses_turn(session: ChatSessionInfo, user_id: str) -> 
     except (RedisError, RedisClusterException, ConnectionError, OSError) as exc:
         raise StreamRegistryUnavailable(str(exc)) from exc
     if active is not None and active.sender_id not in (None, user_id):
-        raise SomeoneElsesTurnError()
+        raise HTTPException(
+            status_code=409,
+            detail="Otto is still answering someone else in this chat. "
+            "Send this again once that reply finishes.",
+        )
 
 
 async def _validate_session_expert_writable_by_user(
@@ -716,11 +718,6 @@ class StreamChatRequest(BaseModel):
         default=None,
         description="The chat's approval mode from this turn on; None keeps "
         "the mode it already has.",
-    )
-    after_stop: bool = Field(
-        default=False,
-        description="Sent after a Stop the server has not answered yet, and may "
-        "arrive before it: the message starts the next turn.",
     )
 
 
@@ -2906,20 +2903,11 @@ async def stream_chat_post(
         if request.is_user_message and request.message
         else None
     )
-    # The turn this message's own Stop is for, read as it arrives: by the time
-    # the message is queued another turn may be running, which nobody stopped.
-    stopped_turn_read = (
-        asyncio.create_task(
-            running_turn_id(session_id), name=f"chat-stopped-turn-{session_id[:12]}"
-        )
-        if request.after_stop and turn_in_flight_read is not None
-        else None
+    early_reads = (
+        (paywall_reads, turn_in_flight_read)
+        if turn_in_flight_read is not None
+        else (paywall_reads,)
     )
-    early_reads: list[asyncio.Task[Any]] = [
-        read
-        for read in (paywall_reads, turn_in_flight_read, stopped_turn_read)
-        if read is not None
-    ]
     try:
         session = await _validate_and_get_writable_session(
             session_id, user_id, ctx, participants=True
@@ -3039,9 +3027,6 @@ async def stream_chat_post(
             turn_in_flight = (
                 turn_in_flight_read is not None and await turn_in_flight_read
             )
-            stopped_turn = (
-                await stopped_turn_read if stopped_turn_read is not None else None
-            )
         except (StreamRegistryUnavailable, PendingMessageReceiptUnavailable) as exc:
             # Same fail-closed mapping as the RateLimitUnavailable branch below:
             # the pre-flight chain runs is_turn_in_flight BEFORE check_rate_limit,
@@ -3057,7 +3042,12 @@ async def stream_chat_post(
         for read in early_reads:
             if not read.done():
                 read.cancel()
-        await asyncio.gather(*early_reads, return_exceptions=True)
+        if turn_in_flight_read is None:
+            await asyncio.gather(paywall_reads, return_exceptions=True)
+        else:
+            await asyncio.gather(
+                paywall_reads, turn_in_flight_read, return_exceptions=True
+            )
 
     if (
         turn_in_flight
@@ -3071,7 +3061,7 @@ async def stream_chat_post(
     # The text before the files block below: the queue adds its own.
     follow_up_text = message
 
-    async def queue_as_follow_up(hold_for_turn: str | None = None) -> bool:
+    async def queue_as_follow_up() -> bool:
         try:
             await queue_pending_for_http(
                 session_id=session_id,
@@ -3090,10 +3080,7 @@ async def stream_chat_post(
                     if interview_plan is not None
                     else None
                 ),
-                hold_for_turn=hold_for_turn,
             )
-        except SomeoneElsesTurnError:
-            raise
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise
@@ -3114,8 +3101,8 @@ async def stream_chat_post(
                 await _refuse_someone_elses_turn(session, user_id)
             # A turn the user stopped takes no follow-ups: this message is the next
             # turn, or a follow-up again if the Stop's hold lapses with the turn alive.
-            for hold_for_turn in (stopped_turn, None):
-                if await queue_as_follow_up(hold_for_turn):
+            for _ in range(2):
+                if await queue_as_follow_up():
                     return _empty_ui_message_stream_response(follow_up_queued=True)
                 if not await wait_for_stopped_turn(session_id):
                     break

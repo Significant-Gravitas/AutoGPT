@@ -1,10 +1,10 @@
 import { postV2CancelSessionTask } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import type { UIMessage } from "ai";
+import { sendStopInOrder } from "./chatRequestOrder";
 import { resolveInProgressTools } from "./helpers";
 import type { CopilotTenantScope } from "./helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
-import { whileStopUnanswered } from "./unansweredStops";
 
 /**
  * User-visible marker appended to the last assistant message so the UI
@@ -53,7 +53,7 @@ export function useCopilotStop({
 
     if (!sessionId) return null;
     try {
-      const res = await whileStopUnanswered(sessionId, () =>
+      const res = await sendStopInOrder(sessionId, () =>
         postV2CancelSessionTask(
           sessionId,
           getTenantRequestInit(

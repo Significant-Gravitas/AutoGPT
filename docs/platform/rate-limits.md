@@ -54,7 +54,7 @@ A task is one reply that Otto or an Expert is working on, in any chat. When 5 ar
 
 While a reply is in progress you can keep sending follow-up messages, which Otto reads as it works.
 
-- **Up to 30 a minute** per account, across all your chats. The minute starts with your first follow-up. Past that, the follow-up is still delivered, but the response is `429` so the app slows down. A message you send right after pressing Stop, before the reply has stopped, counts too; past the limit it is refused with `429` and not sent.
+- **Up to 30 a minute** per account, across all your chats. The minute starts with your first follow-up. Past that, the follow-up is still delivered, but the response is `429` so the app slows down.
 - **Up to 10 waiting** per chat. A newer follow-up pushes out the oldest one still waiting.
 
 Neither is configurable.

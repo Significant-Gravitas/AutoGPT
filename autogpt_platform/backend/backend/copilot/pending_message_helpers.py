@@ -60,13 +60,7 @@ from backend.data.db_accessors import (
     require_exact_chat_session_scope,
 )
 from backend.data.redis_client import get_redis_async
-from backend.data.redis_helpers import (
-    RedisHashNotTheSenders,
-    RedisListCapacityExceeded,
-    as_str,
-    incr_with_ttl,
-    redis_time,
-)
+from backend.data.redis_helpers import RedisListCapacityExceeded, as_str, incr_with_ttl
 from backend.data.workspace import (
     build_files_block,
     resolve_attachable_workspace_files,
@@ -101,18 +95,6 @@ class StreamRegistryUnavailable(Exception):
     maps any Redis brown-out to the same polished 503 + ``Retry-After``
     response, regardless of which step tripped first.
     """
-
-
-class SomeoneElsesTurnError(HTTPException):
-    """In a multiplayer chat a message joins only its own sender's running
-    turn: each turn runs as the person who sent it."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            status_code=409,
-            detail="Otto is still answering someone else in this chat. "
-            "Send this again once that reply finishes.",
-        )
 
 
 async def is_turn_in_flight(session_id: str) -> bool:
@@ -184,15 +166,8 @@ async def stop_follow_ups(session_id: str) -> list[PendingMessage]:
         session_id,
         session_meta_key=get_session_meta_key(session_id),
         hold_field=STOP_HOLD_FIELD,
-        hold_seconds=STOP_HOLD_SECONDS,
+        hold_until=time.time() + STOP_HOLD_SECONDS,
     )
-
-
-async def running_turn_id(session_id: str) -> str | None:
-    """The turn running in the session, if any. Raises
-    :class:`StreamRegistryUnavailable` when Redis can't answer."""
-    active = await _read_active_meta(session_id)
-    return active.turn_id if active and active.status == "running" else None
 
 
 async def wait_for_stopped_turn(session_id: str) -> bool:
@@ -214,7 +189,7 @@ async def wait_for_stopped_turn(session_id: str) -> bool:
         active = await _read_active_meta(session_id)
         if (
             active is None
-            or not await _is_held(session_id, active)
+            or active.stop_held_until <= time.time()
             or time.monotonic() >= deadline
         ):
             return held
@@ -244,7 +219,7 @@ async def wait_for_next_turn(session_id: str) -> bool:
         if (
             active is not None
             and active.status == "running"
-            and not await _is_held(session_id, active)
+            and active.stop_held_until <= time.time()
         ):
             return True
         if time.monotonic() >= deadline:
@@ -257,17 +232,6 @@ async def _read_active_meta(session_id: str) -> ActiveSession | None:
         return await get_active_session_meta(session_id)
     except _REDIS_ERRORS as exc:
         raise StreamRegistryUnavailable() from exc
-
-
-async def _is_held(session_id: str, active: ActiveSession) -> bool:
-    if not active.stop_held_until:
-        return False
-    try:
-        redis = await get_redis_async()
-        now = await redis_time(redis, get_session_meta_key(session_id))
-    except _REDIS_ERRORS as exc:
-        raise StreamRegistryUnavailable() from exc
-    return active.stop_held_until > now
 
 
 async def _executor_released(session_id: str, turn_id: str) -> bool:
@@ -318,8 +282,6 @@ async def queue_user_message(
     require_turn_in_flight: bool = False,
     metadata: dict[str, Any] | None = None,
     message_id: str | None = None,
-    own_turn_only: bool = False,
-    hold_for_turn: str | None = None,
 ) -> QueuePendingMessageResponse:
     """Push *message* into the per-session pending buffer.
 
@@ -331,9 +293,6 @@ async def queue_user_message(
     ``metadata`` lands on the user row the message is persisted as. It is
     for internal senders only (a session messaging another session); the
     HTTP path never passes it.
-
-    ``own_turn_only`` and ``hold_for_turn`` go with ``require_turn_in_flight``:
-    see :func:`push_pending_message_if_session_running`.
 
     The text gets the same input normalisation as a message that starts a
     turn: server-only blocks are stripped here, because a queued message
@@ -380,9 +339,6 @@ async def queue_user_message(
             session_meta_key=get_session_meta_key(session_id),
             hold_field=STOP_HOLD_FIELD,
             deduplicate=message_id is not None,
-            hold_seconds=STOP_HOLD_SECONDS,
-            hold_for_turn=hold_for_turn,
-            sender_id=user_id if own_turn_only else None,
         )
         return QueuePendingMessageResponse(
             buffer_length=new_len or 0,
@@ -435,7 +391,6 @@ async def queue_pending_for_http(
     expert_id: str | None,
     client_message_id: str | None = None,
     on_queued: Callable[[], Awaitable[None]] | None = None,
-    hold_for_turn: str | None = None,
 ) -> QueuePendingMessageResponse:
     """HTTP-facing wrapper around :func:`queue_user_message`.
 
@@ -508,10 +463,6 @@ async def queue_pending_for_http(
     # endpoint and the POST /stream queue-fall-through can hit.  Pushing
     # first lets the gate own the no-op short-circuit.
     claim_owner = uuid.uuid4().hex
-    if hold_for_turn is not None:
-        # Closing the turn's queue counts as a call, made before it, so a
-        # client past the limit can't.
-        await _charge_pending_call(user_id)
     if client_message_id is not None:
         claim = await claim_client_message(session_id, client_message_id, claim_owner)
         if claim == "accepted":
@@ -535,8 +486,6 @@ async def queue_pending_for_http(
             file_ids=sanitized_file_ids,
             require_turn_in_flight=True,
             message_id=client_message_id,
-            own_turn_only=True,
-            hold_for_turn=hold_for_turn,
         )
     )
     try:
@@ -558,10 +507,6 @@ async def queue_pending_for_http(
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
         raise HTTPException(status_code=404, detail="Session not found") from exc
-    except RedisHashNotTheSenders as exc:
-        if client_message_id is not None:
-            await release_client_message(session_id, client_message_id, claim_owner)
-        raise SomeoneElsesTurnError() from exc
     except RedisListCapacityExceeded as exc:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
@@ -591,13 +536,6 @@ async def queue_pending_for_http(
     # Push landed — now charge the rate counter.  If this tick crosses the
     # limit we still keep the queued message (next drain will pick it up)
     # but report 429 so the client backs off further pushes.
-    if hold_for_turn is None:
-        await _charge_pending_call(user_id)
-
-    return response
-
-
-async def _charge_pending_call(user_id: str) -> None:
     call_count = await check_pending_call_rate(user_id)
     if call_count > PENDING_CALL_LIMIT:
         track_chat_blocked(
@@ -615,6 +553,8 @@ async def _charge_pending_call(user_id: str) -> None:
                 "across all sessions"
             ),
         )
+
+    return response
 
 
 async def _settle_claim_of_cancelled_push(

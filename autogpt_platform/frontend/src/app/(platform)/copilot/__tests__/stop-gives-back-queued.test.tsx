@@ -150,40 +150,48 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
     20_000,
   );
 
-  // The Stop and the send take different routes to the server, so only the
-  // send itself can say which came first (SECRT-4304).
-  it("the first message sent before the Stop is answered says it comes after one", async () => {
+  // The Stop goes through the app's proxy and the message straight to the
+  // backend, where it could arrive first and be discarded (SECRT-4304).
+  it.each(["answered", "failed"])(
+    "a message sent right after Stop shows at once and leaves once the Stop is %s",
+    async (outcome) => {
+      const { buffer } = await ottoAnswers();
+      const cancel = hold();
+      buffer.cancelGate = cancel.until;
+      buffer.cancelFails = outcome === "failed";
+      const sent = answerEachMessage(buffer);
+
+      await clickStop();
+      await typeAndSend("Just Monday");
+      await screen.findByText("Just Monday");
+      expect(sent).toEqual([]);
+
+      cancel.release();
+      await screen.findByText("Answer to Just Monday", undefined, {
+        timeout: 5000,
+      });
+      expect(sent).toEqual(["Just Monday, after 1 Stop"]);
+    },
+    20_000,
+  );
+
+  it("a second message waits behind the one still held", async () => {
     const { buffer } = await ottoAnswers();
     const cancel = hold();
     buffer.cancelGate = cancel.until;
-    const sent: { message: string; after_stop?: boolean }[] = [];
-    server.use(
-      http.post(`${SESSION_URL}/stream`, async ({ request }) => {
-        const body = (await request.json()) as (typeof sent)[number];
-        sent.push(body);
-        const id = `answer-${sent.length}`;
-        return streamSseResponse(
-          assistantTextChunks(`Answer to ${body.message}`, {
-            messageId: id,
-            textPartId: `${id}-text`,
-          }),
-          { abortSignal: request.signal },
-        );
-      }),
-    );
+    const sent = answerEachMessage(buffer);
 
     await clickStop();
     await typeAndSend("Just Monday");
-    await screen.findByText("Answer to Just Monday", undefined, {
+    await screen.findByText("Just Monday");
+    await sendFollowUp("And Tuesday");
+    expect(buffer.messages).toEqual([]);
+
+    cancel.release();
+    await waitFor(() => expect(buffer.messages).toEqual(["And Tuesday"]), {
       timeout: 5000,
     });
-    await typeAndSend("Thanks");
-    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 5000 });
-
-    expect(sent.map((s) => [s.message, s.after_stop ?? false])).toEqual([
-      ["Just Monday", true],
-      ["Thanks", false],
-    ]);
+    expect(sent).toEqual(["Just Monday, after 1 Stop"]);
   }, 20_000);
 
   it("Stop puts every follow-up queued before it back, under one notice", async () => {
@@ -395,6 +403,25 @@ async function ottoAnswers() {
   return { buffer, host };
 }
 
+/** Lists each new message with how many Stops had been answered before it. */
+function answerEachMessage(buffer: ReturnType<typeof serverPendingBuffer>) {
+  const sent: string[] = [];
+  server.use(
+    http.post(`${SESSION_URL}/stream`, async ({ request }) => {
+      const { message } = (await request.json()) as { message: string };
+      sent.push(`${message}, after ${buffer.cancelsAnswered} Stop`);
+      return streamSseResponse(
+        assistantTextChunks(`Answer to ${message}`, {
+          messageId: "next-answer",
+          textPartId: "next-answer-text",
+        }),
+        { abortSignal: request.signal },
+      );
+    }),
+  );
+  return sent;
+}
+
 async function sendFollowUp(text = QUEUED) {
   const user = userEvent.setup();
   await user.type(composer(), text);
@@ -414,6 +441,7 @@ function serverPendingBuffer() {
     // False when the cancel's own step failed and it can't say what it took.
     discardsKnown: true,
     cancelReason: null as string | null,
+    cancelFails: false,
     // True while the backend is unreachable: a re-read gets the proxy's 502.
     peeksFail: false,
     peeksFailed: 0,
@@ -452,6 +480,7 @@ function serverPendingBuffer() {
       const discarded = buffer.messages;
       buffer.messages = [];
       buffer.cancelsAnswered += 1;
+      if (buffer.cancelFails) return HttpResponse.json({}, { status: 502 });
       return HttpResponse.json({
         cancelled: true,
         reason: buffer.cancelReason,
