@@ -90,6 +90,9 @@ remains. A chat holds at most 20 people.
   `user_id` = sender. The executor loads the chat with `participants=True`
   and checks the sender's leases, so billing, rate limits, credentials,
   workspace files and approvals are all the sender's.
+- A turn's cloud computer is the sender's too: each person in the chat has
+  their own, with their own workspace volume, and gets it back on their next
+  message.
 - At the start of each turn the executor reads `isMultiplayer` from the
   database (`refresh_multiplayer`), because a cached copy of the chat can
   predate people being added and the flag decides memory and the prompt.
@@ -162,8 +165,8 @@ Slices 1 and 2 stand on their own and can merge first; 3 needs 1; 3b needs 1–3
   else presses Stop.
 - The "needs you" question Otto raises in someone else's turn doesn't reach
   their Home yet, and the chat title is generated only from the creator's turns.
-- Files Otto creates in one person's turn live in that person's workspace, and
-  the others can't open them (slice 4).
+- Files Otto creates in one person's turn live in that person's workspace, or
+  on their computer, and the others can't open them (slice 4).
 - Participant rows aren't removed when someone leaves the organization; their
   access ends anyway, because every request checks it (slice 8 cleans up).
 - No end-to-end test runs a full turn with a model yet; the tests cover the

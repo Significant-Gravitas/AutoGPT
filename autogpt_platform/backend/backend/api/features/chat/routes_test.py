@@ -5231,13 +5231,18 @@ def test_delete_session_kills_sandbox_in_background(
         "ChatConfig",
         return_value=SimpleNamespace(e2b_active=True, e2b_api_key="test-e2b-key"),
     )
+    # Forgotten before the response; only the kill waits.
+    forget = mocker.patch.object(
+        chat_routes, "forget_chat_sandbox", AsyncMock(return_value="sb-1")
+    )
     kill = mocker.patch.object(chat_routes, "kill_sandbox", new_callable=AsyncMock)
     spawn = mocker.patch.object(chat_routes, "spawn_background_task")
 
     response = client.delete("/sessions/sess-1")
 
     assert response.status_code == 204
-    kill.assert_called_once_with("sess-1", "test-e2b-key")
+    forget.assert_awaited_once_with("sess-1")
+    kill.assert_called_once_with("sess-1", "test-e2b-key", sandbox_id="sb-1")
     kill.assert_not_awaited()
     spawn.assert_called_once()
     assert spawn.call_args.kwargs["name"] == "e2b-session-kill-sess-1"
@@ -7115,6 +7120,7 @@ def test_get_session_computer_uses_the_expert_owner_for_expert_chats(
     assert response.status_code == 200
     assert response.json()["owner_kind"] == "expert"
     owner, mounts = describe.await_args.args
+    assert describe.await_args.kwargs == {"user_id": None}
     assert owner.kind == "expert" and owner.id == "exp-9"
     assert "/home/user/shared" in mounts
 
@@ -7138,6 +7144,7 @@ def test_get_session_computer_plain_chat_is_session_owned(
     )
     assert client.get("/sessions/sess-1/computer").status_code == 200
     owner, _mounts = describe.await_args.args
+    assert describe.await_args.kwargs == {"user_id": TEST_USER_ID}
     assert owner.kind == "session" and owner.id == "sess-1"
 
 

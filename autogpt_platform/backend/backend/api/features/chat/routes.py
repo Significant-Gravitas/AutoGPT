@@ -183,7 +183,7 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
 )
 from backend.copilot.session_permissions import resolve_session_permissions
-from backend.copilot.tools.e2b_sandbox import kill_sandbox
+from backend.copilot.tools.e2b_sandbox import forget_chat_sandbox, kill_sandbox
 from backend.copilot.tools.local_pc_machine import (
     MachineConnectionStaleError,
     MachineControlError,
@@ -1806,6 +1806,8 @@ async def get_session_computer(
     return await describe_computer(
         computer_owner(session_id, session.expert_id),
         mounts_for(user_id, session.expert_id),
+        # An expert's computer is one box, whoever's turn made it.
+        user_id=None if session.expert_id else user_id,
     )
 
 
@@ -1929,6 +1931,9 @@ async def delete_session(
             detail=f"Session {session_id} not found or access denied",
         )
 
+    # An idle chat can still hold messages a turn put back for the next one.
+    await _clear_pending_best_effort(session_id)
+
     execution_target = session.metadata.execution_target
     if execution_target.kind == "local":
         try:
@@ -1954,13 +1959,17 @@ async def delete_session(
                 exc_info=True,
             )
 
-    # Best-effort cleanup of the E2B sandbox (if any), after the response.
-    # sandbox_id is in Redis; kill_sandbox() fetches it from there.
+    # The chat's E2B sandbox (if any) is forgotten before the response, so its
+    # id leads nowhere however long the kill takes, and killed after it.
     e2b_cfg = ChatConfig()
     if e2b_cfg.e2b_active:
         assert e2b_cfg.e2b_api_key  # guaranteed by e2b_active check
         spawn_background_task(
-            kill_sandbox(session_id, e2b_cfg.e2b_api_key),
+            kill_sandbox(
+                session_id,
+                e2b_cfg.e2b_api_key,
+                sandbox_id=await forget_chat_sandbox(session_id),
+            ),
             name=f"e2b-session-kill-{session_id[:12]}",
         )
 

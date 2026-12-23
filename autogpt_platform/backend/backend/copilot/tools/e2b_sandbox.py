@@ -10,7 +10,9 @@ Ownership
 ---------
 A sandbox belongs to a :class:`SandboxOwner`:
 
-* ``session`` — scratch for one chat; killed when the chat is deleted.
+* ``session`` — scratch for one chat; killed when the chat is deleted.  A turn
+  only gets the box made for the person it runs as, so in a chat several people
+  talk in each of them has their own.
 * ``expert`` — the hired expert's own computer.  Every session that runs as
   that expert (chats, ``delegate_to_expert`` sub-sessions, scheduled
   kickoffs) reconnects to the same box, so tools it installs, files it writes
@@ -22,9 +24,10 @@ A sandbox belongs to a :class:`SandboxOwner`:
   at ``~/workspace`` and the owning user's volume at ``~/shared`` (see
   ``workspace_volume_mounts``).
 
-There is exactly one sandbox per owner.  It runs our desktop image
-(``backend.util.e2b_template``), and ``backend.copilot.computer`` turns its
-screen on *in place* when a desktop is wanted: no second box.
+There is exactly one sandbox per owner (per person, in a shared chat).  It runs
+our desktop image (``backend.util.e2b_template``), and
+``backend.copilot.computer`` turns its screen on *in place* when a desktop is
+wanted: no second box.
 
 Lifecycle
 ---------
@@ -38,7 +41,9 @@ Lifecycle
    cost.  An expert's box is only paused once its *last* concurrent turn
    ends — two sessions of the same expert may be mid-command on it at once,
    and pausing under one of them would sever its command stream.
-4. **Session delete** – ``kill_sandbox()`` fully terminates a session sandbox.
+4. **Session delete** – ``forget_chat_sandbox()`` drops the cached id, then
+   ``kill_sandbox()`` fully terminates every box made for the chat.  Nothing
+   else ends a chat's box, so a kill that keeps failing is logged as an error.
 
 Cost control
 ------------
@@ -76,6 +81,7 @@ import logging
 import math
 from asyncio import sleep
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime, timezone
 from time import time
 from typing import Any, Literal
 
@@ -145,6 +151,7 @@ Ceiling = tuple[str, ...] | None | _KeepCeiling
 # E2B sandbox metadata that lets an owner find its box without Redis.
 METADATA_OWNER = "autogpt_owner"
 METADATA_KIND = "autogpt_kind"
+METADATA_USER = "autogpt_user"
 # "attached" when the workspace volumes were mounted, "none" when creation had
 # to fall back to a volume-less box — visible in the E2B dashboard and API.
 METADATA_MOUNTS = "autogpt_mounts"
@@ -178,6 +185,10 @@ _MAX_WAIT_ATTEMPTS = math.ceil(_CREATION_LOCK_TTL / _WAIT_INTERVAL_SECONDS * 1.2
 # control-plane operations; if the sandbox is unreachable, fail fast and retry
 # on the next turn.
 _E2B_API_TIMEOUT_SECONDS = 10
+
+# How often a deleted chat's boxes are tried before giving up on them, 2 s then
+# 4 s apart: the chat is gone, so no later turn or delete tries again.
+_CHAT_KILL_ATTEMPTS = 3
 
 # Serialises the read-compare-set of one box's running-time limit, so two
 # commands started together cannot each read the old limit and the shorter
@@ -357,6 +368,10 @@ class SandboxOwner(BaseModel):
 
 class SandboxNotOwnedError(Exception):
     """A sandbox id resolved to a box that is not the owner's."""
+
+
+class SandboxOfAnotherPersonError(Exception):
+    """The chat's cached box was made for somebody else than the person asking."""
 
 
 class SandboxUnavailableError(Exception):
@@ -577,8 +592,11 @@ class SandboxLookupError(Exception):
     """
 
 
-async def list_owned_sandboxes(owner: SandboxOwner, api_key: str) -> list[SandboxInfo]:
-    """The owner's boxes as E2B lists them, newest first.
+async def list_owned_sandboxes(
+    owner: SandboxOwner, api_key: str, *, user_id: str | None = None
+) -> list[SandboxInfo]:
+    """The owner's boxes as E2B lists them, newest first; with *user_id*, only
+    the ones made for that person.
 
     A running box sorts before a paused one.  Listing never connects, so a
     paused box stays paused — connecting is what auto-resume reacts to.
@@ -587,10 +605,11 @@ async def list_owned_sandboxes(owner: SandboxOwner, api_key: str) -> list[Sandbo
     try:
         paginator = AsyncSandbox.list(
             query=SandboxQuery(
-                metadata=owner.metadata(),
+                metadata=owner.metadata()
+                | ({METADATA_USER: user_id} if user_id else {}),
                 state=[SandboxState.RUNNING, SandboxState.PAUSED],
             ),
-            limit=10,
+            limit=100,
             api_key=api_key,
         )
         infos = await asyncio.wait_for(
@@ -606,21 +625,24 @@ async def list_owned_sandboxes(owner: SandboxOwner, api_key: str) -> list[Sandbo
     return running + paused
 
 
-async def find_owned_sandbox_id(owner: SandboxOwner, api_key: str) -> str | None:
+async def find_owned_sandbox_id(
+    owner: SandboxOwner, api_key: str, *, user_id: str | None = None
+) -> str | None:
     """Recover an expert's box through the E2B API when Redis has forgotten it.
 
     Session sandboxes are Redis-only: their key outlives any gap between turns
     a chat is likely to have, so a lookup on every new chat's first turn is
-    not worth the control-plane round-trip.  For an
-    expert the box *is* the state, so we query E2B by the owner metadata every
+    not worth the control-plane round-trip.  One is only looked up for a given
+    *user_id*, when the cached box is somebody else's.  For an expert
+    the box *is* the state, so we query E2B by the owner metadata every
     sandbox is stamped with, preferring a running box over a paused one and
     the newest of several (a lost creation race can leave duplicates).
     A failed lookup raises :class:`SandboxLookupError` rather than answering
     ``None``: "unknown" must never turn into a second box.
     """
-    if not owner.is_expert:
+    if not owner.is_expert and not user_id:
         return None
-    infos = await list_owned_sandboxes(owner, api_key)
+    infos = await list_owned_sandboxes(owner, api_key, user_id=user_id)
     if not infos:
         return None
     chosen = infos[0]
@@ -654,6 +676,11 @@ async def _try_reconnect(
     The box may be perfectly fine, and replacing it on a guess would fork
     everything on it that is not in a volume: the screen, running processes,
     installed tools.  *timeout* re-arms the box's running-time limit.
+
+    A chat's box made for somebody else than *user_id* raises
+    :class:`SandboxOfAnotherPersonError`, untouched.  A box with no user on it
+    was made for nobody, so nobody signed in gets it: every chat box has had
+    its user on it since boxes were first stamped with an owner.
     """
     owner = _as_owner(owner)
     try:
@@ -661,6 +688,11 @@ async def _try_reconnect(
         # wakes anything.  The state read with it says whether this connect is
         # what resumes the box.
         info = await _owned_info(sandbox_id, owner, api_key)
+        made_for = (info.metadata or {}).get(METADATA_USER)
+        if not owner.is_expert and made_for != user_id:
+            raise SandboxOfAnotherPersonError(
+                f"Sandbox {sandbox_id[:12]} for {owner} was made for somebody else"
+            )
         if template and await _retire_superseded_box(
             sandbox_id, info, owner, template, api_key
         ):
@@ -975,6 +1007,16 @@ async def get_or_create_owner_sandbox(
                 )
             except SandboxLimitError:
                 raise
+            except SandboxOfAnotherPersonError as exc:
+                # Theirs stays as it is.  This person's own may be there too,
+                # from before the other one's was cached.
+                logger.info("[E2B] %s", exc)
+                own_id = await find_owned_sandbox_id(owner, api_key, user_id=user_id)
+                if own_id and own_id != value:
+                    await _set_stored_sandbox_id(owner, own_id)
+                else:
+                    await _clear_stored_sandbox_id(owner)
+                continue
             except Exception as exc:
                 if value in retried_ids:
                     raise
@@ -1230,11 +1272,10 @@ async def _act_on_sandbox(
 ) -> bool:
     """Connect to the owner's sandbox and run *fn* on it.
 
-    Shared by ``pause_sandbox``, ``kill_sandbox`` and
-    ``kill_expert_sandbox``.  Returns ``True`` on success, ``False`` when no
-    sandbox is found or the action fails.  If *clear_stored_id* is ``True``,
-    the sandbox_id is removed from Redis only after the action succeeds so a
-    failed kill can be retried.
+    Shared by ``pause_sandbox`` and ``kill_expert_sandbox``.  Returns ``True``
+    on success, ``False`` when no sandbox is found or the action fails.  If
+    *clear_stored_id* is ``True``, the sandbox_id is removed from Redis only
+    after the action succeeds so a failed kill can be retried.
     """
     if sandbox_id is None:
         sandbox_id = await _get_stored_sandbox_id(owner)
@@ -1413,33 +1454,92 @@ async def _extend_running_limit(sandbox: "AsyncSandbox", seconds: int) -> bool:
     return True
 
 
-async def kill_sandbox(session_id: str, api_key: str) -> bool:
-    """Kill a session's box: the chat is gone, so is its scratch computer.
+async def forget_chat_sandbox(session_id: str) -> str | None:
+    """Forget a deleted chat's box and its screen; return the box's id, if any.
 
-    Only ever touches a *session* box: an expert session has none under its
+    Called before the kill starts, and the id handed to it: however long the
+    kill takes, and if it fails, the chat's id leads to no box any more.
+    Never raises, since the chat is already gone; ``kill_sandbox`` finds a box
+    whose id could not be read by its stamp.
+    """
+    owner = SandboxOwner(kind="session", id=session_id)
+    try:
+        redis = await get_redis_async()
+        raw = await redis.getdel(owner.key())
+    except Exception:
+        logger.warning("[E2B] Could not forget the box of %s", owner, exc_info=True)
+        return None
+    await _forget_owner_state(owner)
+    value = raw.decode() if isinstance(raw, bytes) else raw
+    return None if value == _CREATING_SENTINEL else value
+
+
+async def kill_sandbox(
+    session_id: str, api_key: str, *, sandbox_id: str | None
+) -> bool:
+    """Kill a deleted chat's boxes: the chat is gone, so is its scratch computer.
+
+    *sandbox_id* is what ``forget_chat_sandbox`` returned.  The cache is not
+    read here: a new chat may be using the same id by now.  Boxes stamped for
+    the chat are ended as well, except one made since this call.
+
+    Only ever touches *session* boxes: an expert session has none under its
     own id, so deleting an expert chat leaves the expert's computer alone
     (see ``kill_expert_sandbox`` for the archive path).
 
-    Returns ``True`` if a sandbox was found and killed, ``False`` otherwise.
-    Safe to call even when no sandbox exists for the session.
+    Returns ``True`` if a sandbox was found and none is left, ``False``
+    otherwise.  Safe to call even when no sandbox exists for the session.
     """
     owner = SandboxOwner(kind="session", id=session_id)
-    sandbox_id = await _get_stored_sandbox_id(owner)
-    if not sandbox_id:
-        return await _kill_legacy_desktops(owner, api_key) > 0
-    killed = await _act_on_sandbox(
-        owner,
-        api_key,
-        "kill",
-        lambda sb: sb.kill(),
-        sandbox_id=sandbox_id,
-        clear_stored_id=True,
-    )
-    if killed:
-        await _forget_owner_state(owner)
+    called_at = datetime.now(timezone.utc)
+    left = {sandbox_id} if sandbox_id else set()
+    listed = killed = False
+    for attempt in range(_CHAT_KILL_ATTEMPTS):
+        if attempt:
+            await sleep(2**attempt)
+        if not listed:
+            try:
+                boxes = await list_owned_sandboxes(owner, api_key)
+                left |= {box.sandbox_id for box in boxes if box.started_at < called_at}
+                listed = True
+            except SandboxLookupError as exc:
+                logger.warning("[E2B] Delete of %s: %s", owner, exc)
+        for box_id in tuple(left):
+            try:
+                killed |= await _kill_chat_box(box_id, owner, api_key)
+                left.discard(box_id)
+            except Exception as exc:
+                logger.warning(
+                    "[E2B] Could not kill %s's box %s: %s", owner, box_id, exc
+                )
+        if listed and not left:
+            break
+    else:
+        # An error, so that it raises an alert: a paused box has no expiry.
+        logger.error(
+            "[E2B] Deleted chat %s may have left boxes behind that nothing else "
+            "ends: %s",
+            session_id,
+            ", ".join(sorted(left)) or "they could not be listed",
+        )
     await _kill_legacy_desktops(owner, api_key)
-    # The current box is the verdict: a swept old desktop must not report a
-    # failed kill of it as done.
+    return killed and not left
+
+
+async def _kill_chat_box(sandbox_id: str, owner: SandboxOwner, api_key: str) -> bool:
+    """Kill one box if it is *owner*'s; ``False`` when there is none to kill.
+
+    By id, without connecting: a connect would first resume a paused box.
+    """
+    try:
+        async with asyncio.timeout(_E2B_API_TIMEOUT_SECONDS):
+            await _owned_info(sandbox_id, owner, api_key)
+            killed = await AsyncSandbox.kill(sandbox_id, api_key=api_key)
+    except (NotFoundException, SandboxNotOwnedError) as exc:
+        logger.info("[E2B] Nothing to kill for %s: %s", owner, exc)
+        return False
+    await forget_sandbox(sandbox_id)
+    logger.info("[E2B] Killed sandbox %.12s for %s", sandbox_id, owner)
     return killed
 
 

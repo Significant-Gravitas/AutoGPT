@@ -49,6 +49,7 @@ from .e2b_sandbox import (
     connect_owned,
     count_expert_turn,
     find_owned_sandbox_id,
+    forget_chat_sandbox,
     get_or_create_sandbox,
     kill_expert_sandbox,
     kill_sandbox,
@@ -262,6 +263,102 @@ class TestTryReconnect:
         mock_cls.connect.assert_awaited_once_with(
             _SANDBOX_ID, api_key=_API_KEY, timeout=_TIMEOUT
         )
+
+
+class TestAChatsBoxIsForThePersonItWasMadeFor:
+    """The cached id says which box; the stamp says whose."""
+
+    _KEY = f"copilot:e2b:sandbox:{_SESSION_ID}"
+
+    def _ask(self, *, cached_for, asking, listed=()):
+        """``(box, sdk, redis values)`` when *asking* opens a chat whose cached
+        box was made for *cached_for*."""
+        _mock_sandbox("sb-cached")
+        for box_id, made_for in [("sb-cached", cached_for), *listed]:
+            _mock_sandbox(box_id)
+            _STAMPS[box_id].metadata = _stamp_for(made_for)
+        values: dict[str, str | None] = {self._KEY: "sb-cached"}
+        redis = _keyed_redis(values)
+        redis.set = AsyncMock(
+            side_effect=lambda key, value, **_: values.update({key: value}) or True
+        )
+        redis.delete = AsyncMock(
+            side_effect=lambda *keys: [values.pop(k, None) for k in keys]
+        )
+        with _patch_sdk() as mock_cls, _patch_redis(redis):
+            mock_cls.list = MagicMock(
+                side_effect=lambda query, **_: MagicMock(
+                    next_items=AsyncMock(
+                        return_value=[
+                            _info(box_id, SandboxState.PAUSED)
+                            for box_id, made_for in listed
+                            if query.metadata.get("autogpt_user") == made_for
+                        ]
+                    )
+                )
+            )
+            mock_cls.connect = AsyncMock(
+                side_effect=lambda box_id, **_: _mock_sandbox(box_id)
+            )
+            mock_cls.create = AsyncMock(side_effect=lambda **_: _mock_sandbox("sb-new"))
+            box = asyncio.run(
+                get_or_create_sandbox(
+                    _SESSION_ID, _API_KEY, timeout=_TIMEOUT, user_id=asking
+                )
+            )
+        return box, mock_cls, values
+
+    @pytest.mark.parametrize("person", ["user-a", None])
+    def test_theirs_is_handed_back(self, person):
+        box, sdk, _ = self._ask(cached_for=person, asking=person)
+        assert box.sandbox_id == "sb-cached"
+        sdk.create.assert_not_awaited()
+        sdk.list.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "cached_for, asking",
+        [("user-a", "user-b"), (None, "user-b"), ("user-a", None)],
+    )
+    def test_somebody_elses_is_left_alone_and_a_new_one_made(self, cached_for, asking):
+        box, sdk, values = self._ask(cached_for=cached_for, asking=asking)
+        assert box.sandbox_id == "sb-new"
+        assert values[self._KEY] == "sb-new"
+        # Neither woken nor killed, and no word of a computer that was lost.
+        sdk.connect.assert_not_awaited()
+        sdk.kill.assert_not_awaited()
+        assert sandbox_replaced_key(_SESSION_ID) not in values
+
+    def test_their_own_is_found_again_behind_somebody_elses(self):
+        box, sdk, values = self._ask(
+            cached_for="user-a",
+            asking="user-b",
+            listed=[("sb-cached", "user-a"), ("sb-of-b", "user-b")],
+        )
+        assert box.sandbox_id == "sb-of-b"
+        assert values[self._KEY] == "sb-of-b"
+        sdk.create.assert_not_awaited()
+
+    def test_a_failed_lookup_of_their_own_makes_no_second_box(self):
+        _mock_sandbox()
+        _STAMPS[_SANDBOX_ID].metadata = _stamp_for("user-a")
+        redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
+        with _patch_sdk() as mock_cls, _patch_redis(redis):
+            mock_cls.list = MagicMock(side_effect=RuntimeError("e2b down"))
+            mock_cls.create = AsyncMock()
+            with pytest.raises(SandboxLookupError):
+                asyncio.run(
+                    get_or_create_sandbox(
+                        _SESSION_ID, _API_KEY, timeout=_TIMEOUT, user_id="user-b"
+                    )
+                )
+        mock_cls.create.assert_not_awaited()
+        # The next try still finds that the cached box is not theirs.
+        redis.delete.assert_not_awaited()
+
+
+def _stamp_for(user_id: str | None) -> dict[str, str]:
+    owner = SandboxOwner(kind="session", id=_SESSION_ID)
+    return owner.creation_metadata(user_id=user_id, session_id=_SESSION_ID)
 
 
 # ---------------------------------------------------------------------------
@@ -707,96 +804,120 @@ class TestGetOrCreateSandbox:
 # ---------------------------------------------------------------------------
 
 
-class TestKillSandbox:
-    def test_kill_existing_sandbox(self):
-        """Kill a running sandbox and clear its Redis entry."""
-        sb = _mock_sandbox()
-        redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
-        with (
-            _patch_sdk() as mock_cls,
-            _patch_redis(redis),
-        ):
-            mock_cls.connect = AsyncMock(return_value=sb)
-            result = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
+@pytest.fixture
+def no_wait():
+    """The pause between two tries at a kill, or at a reconnect."""
+    with patch("backend.copilot.tools.e2b_sandbox.sleep", AsyncMock()) as waited:
+        yield waited
 
-        assert result is True
-        sb.kill.assert_awaited_once()
-        # The cached id is cleared after a successful kill, then the screen
-        # flag and turn counter that belonged to the box.
-        deleted = [key for call in redis.delete.await_args_list for key in call.args]
-        assert deleted[0] == f"copilot:e2b:sandbox:{_SESSION_ID}"
-        assert set(deleted[1:]) == {
+
+class TestForgetChatSandbox:
+    def test_hands_over_the_id_and_drops_all_the_chat_had(self):
+        redis = _mock_redis()
+        redis.getdel = AsyncMock(return_value=_SANDBOX_ID.encode())
+        with _patch_redis(redis):
+            assert asyncio.run(forget_chat_sandbox(_SESSION_ID)) == _SANDBOX_ID
+
+        redis.getdel.assert_awaited_once_with(f"copilot:e2b:sandbox:{_SESSION_ID}")
+        deleted = {key for call in redis.delete.await_args_list for key in call.args}
+        assert deleted == {
             f"copilot:e2b:sandbox:{_SESSION_ID}:display",
             f"copilot:e2b:sandbox:{_SESSION_ID}:stream",
             f"copilot:e2b:sandbox:{_SESSION_ID}:active",
             f"{{copilot:e2b:sandbox:{_SESSION_ID}:active}}:ceilings",
-            f"copilot:e2b:desktop:{_SESSION_ID}",
         }
 
-    def test_kill_refuses_a_foreign_box_and_forgets_it(self):
-        """A cached id stamped for someone else is dropped so the next
-        pause or kill does not fail the same way; the box is never touched."""
-        foreign = _mock_sandbox(owner=SandboxOwner(kind="session", id="other"))
-        redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
-        with _patch_sdk() as mock_cls, _patch_redis(redis):
-            mock_cls.connect = AsyncMock(return_value=foreign)
-            result = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
+    @pytest.mark.parametrize("stored", [None, _CREATING_SENTINEL.encode()])
+    def test_there_may_be_no_id_to_hand_over(self, stored):
+        redis = _mock_redis()
+        redis.getdel = AsyncMock(return_value=stored)
+        with _patch_redis(redis):
+            assert asyncio.run(forget_chat_sandbox(_SESSION_ID)) is None
 
-        assert result is False
+    def test_an_unreadable_cache_does_not_fail_the_delete(self):
+        redis = _mock_redis()
+        redis.getdel = AsyncMock(side_effect=ConnectionError("redis down"))
+        with _patch_redis(redis):
+            assert asyncio.run(forget_chat_sandbox(_SESSION_ID)) is None
+
+
+@pytest.mark.usefixtures("no_wait")
+class TestKillSandbox:
+    def _kill(self, redis: AsyncMock | None = None, sandbox_id=_SANDBOX_ID) -> bool:
+        with _patch_redis(redis or _mock_redis()):
+            return asyncio.run(
+                kill_sandbox(_SESSION_ID, _API_KEY, sandbox_id=sandbox_id)
+            )
+
+    def test_kills_the_box_by_id_without_waking_it(self):
+        _mock_sandbox()
+        with _patch_sdk() as mock_cls:
+            mock_cls.connect = AsyncMock()
+            assert self._kill() is True
+        mock_cls.kill.assert_awaited_once_with(_SANDBOX_ID, api_key=_API_KEY)
         mock_cls.connect.assert_not_awaited()
-        foreign.kill.assert_not_awaited()
+
+    def test_leaves_what_is_cached_for_the_chat_by_then(self):
+        """A new chat may be using the id: its box is neither read nor forgotten."""
+        redis = _mock_redis(stored_sandbox_id="sb-of-the-new-chat")
+        with _patch_sdk() as mock_cls:
+            assert self._kill(redis, sandbox_id=None) is False
+        mock_cls.kill.assert_not_awaited()
         deleted = {key for call in redis.delete.await_args_list for key in call.args}
-        assert f"copilot:e2b:sandbox:{_SESSION_ID}" in deleted
-        assert f"copilot:e2b:sandbox:{_SESSION_ID}:display" not in deleted
+        assert deleted == {f"copilot:e2b:desktop:{_SESSION_ID}"}
 
-    def test_kill_no_sandbox(self):
-        """No-op when Redis has no sandbox_id."""
-        redis = _mock_redis(stored_sandbox_id=None)
-        with _patch_sdk(), _patch_redis(redis):
-            result = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
+    def test_kills_every_box_stamped_for_the_chat_but_a_newer_one(self):
+        with _patch_sdk() as mock_cls:
+            mock_cls.list = _mock_list(
+                [
+                    _info(_SANDBOX_ID, SandboxState.PAUSED, age_seconds=900),
+                    _info("sb-other-person", SandboxState.PAUSED, age_seconds=60),
+                    _info("sb-made-since", SandboxState.RUNNING, age_seconds=-60),
+                ]
+            )
+            assert self._kill() is True
+        killed = {call.args[0] for call in mock_cls.kill.await_args_list}
+        assert killed == {_SANDBOX_ID, "sb-other-person"}
 
-        assert result is False
+    def test_refuses_a_foreign_box(self):
+        _mock_sandbox(owner=SandboxOwner(kind="session", id="other"))
+        with _patch_sdk() as mock_cls:
+            assert self._kill() is False
+        mock_cls.kill.assert_not_awaited()
 
-    def test_kill_connect_failure_keeps_redis(self):
-        """Returns False and leaves Redis entry intact when connect/kill fails.
+    def test_a_box_already_gone_is_no_failure(self, caplog):
+        with _patch_sdk() as mock_cls:
+            mock_cls.get_info = AsyncMock(side_effect=SandboxNotFoundException("404"))
+            assert self._kill() is False
+        mock_cls.kill.assert_not_awaited()
+        assert [r for r in caplog.records if r.levelname == "ERROR"] == []
 
-        Keeping the sandbox_id in Redis allows the kill to be retried.
-        """
-        redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
-        with (
-            _patch_sdk() as mock_cls,
-            _patch_redis(redis),
-        ):
-            mock_cls.connect = AsyncMock(side_effect=ConnectionError("gone"))
-            result = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
+    def test_a_failed_kill_is_tried_again(self, no_wait):
+        with _patch_sdk() as mock_cls:
+            mock_cls.kill = AsyncMock(side_effect=[ConnectionError("blip"), True])
+            assert self._kill() is True
+        assert mock_cls.kill.await_count == 2
+        no_wait.assert_awaited_once_with(2)
 
-        assert result is False
-        deleted = {key for call in redis.delete.await_args_list for key in call.args}
-        assert f"copilot:e2b:sandbox:{_SESSION_ID}" not in deleted
+    @pytest.mark.parametrize("failing", ["kill", "get_info"])
+    def test_a_kill_that_keeps_failing_is_an_error_naming_the_box(
+        self, failing, caplog
+    ):
+        with _patch_sdk() as mock_cls:
+            setattr(mock_cls, failing, AsyncMock(side_effect=ConnectionError("down")))
+            assert self._kill() is False
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert len(errors) == 1
+        assert _SESSION_ID in errors[0] and _SANDBOX_ID in errors[0]
 
-    def test_kill_timeout_keeps_redis(self):
-        """Returns False and leaves Redis entry intact when the E2B call times out."""
-        redis = _mock_redis(stored_sandbox_id=_SANDBOX_ID)
-        with (
-            _patch_redis(redis),
-            patch(
-                "backend.copilot.tools.e2b_sandbox.asyncio.wait_for",
-                new_callable=AsyncMock,
-                side_effect=asyncio.TimeoutError,
-            ),
-        ):
-            result = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
-
-        assert result is False
-        redis.delete.assert_not_awaited()
-
-    def test_kill_creating_sentinel_returns_false(self):
-        """No-op when the key holds the 'creating' sentinel (no real sandbox yet)."""
-        redis = _mock_redis(stored_sandbox_id=_CREATING_SENTINEL)
-        with _patch_sdk(), _patch_redis(redis):
-            result = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
-
-        assert result is False
+    def test_a_listing_that_keeps_failing_is_an_error_too(self, caplog):
+        """The box whose id is known still goes; there may be others."""
+        with _patch_sdk() as mock_cls:
+            mock_cls.list = MagicMock(side_effect=RuntimeError("e2b down"))
+            assert self._kill() is True
+        mock_cls.kill.assert_awaited_once_with(_SANDBOX_ID, api_key=_API_KEY)
+        errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert len(errors) == 1 and "could not be listed" in errors[0]
 
 
 # ---------------------------------------------------------------------------
@@ -1800,16 +1921,18 @@ class TestExpertPause:
 
 class TestExpertKill:
     def test_deleting_an_expert_chat_leaves_the_expert_box_alone(self):
-        """kill_sandbox only knows session keys; an expert box has none."""
+        """kill_sandbox only looks for session boxes; an expert's is none."""
         redis = _keyed_redis({_EXPERT_SHELL_KEY: "sb-expert"})
         with (
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
         ):
-            mock_cls.connect = AsyncMock()
-            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
+            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY, sandbox_id=None))
         assert ok is False
-        mock_cls.connect.assert_not_awaited()
+        mock_cls.kill.assert_not_awaited()
+        for listed in mock_cls.list.call_args_list:
+            query = listed.kwargs["query"].metadata
+            assert query["autogpt_owner"] == f"session:{_SESSION_ID}"
 
     def test_archive_kills_the_box_and_clears_its_state(self):
         expert = SandboxOwner(kind="expert", id=_EXPERT_ID)
@@ -1868,50 +1991,22 @@ class TestExpertKill:
         assert _EXPERT_SHELL_KEY not in deleted
 
 
-class TestKillSandboxForgetsScreen:
-    def test_deleting_a_chat_drops_its_screen_flag_and_turn_counter(self):
-        """The screen lives in the same box, so nothing else needs killing,
-        but the flag that says it was on must not outlive the box."""
-        box = _mock_sandbox("sb-box")
-        redis = _keyed_redis({f"copilot:e2b:sandbox:{_SESSION_ID}": "sb-box"})
-        with (
-            _patch_sdk() as mock_cls,
-            _patch_redis(redis),
-        ):
-            mock_cls.connect = AsyncMock(return_value=box)
-            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
-        assert ok is True
-        box.kill.assert_awaited_once()
-        deleted = {key for call in redis.delete.await_args_list for key in call.args}
-        assert deleted == {
-            f"copilot:e2b:sandbox:{_SESSION_ID}",
-            f"copilot:e2b:sandbox:{_SESSION_ID}:display",
-            f"copilot:e2b:sandbox:{_SESSION_ID}:stream",
-            f"copilot:e2b:sandbox:{_SESSION_ID}:active",
-            f"{{copilot:e2b:sandbox:{_SESSION_ID}:active}}:ceilings",
-            f"copilot:e2b:desktop:{_SESSION_ID}",
-        }
-
-
 class TestLegacyDesktopSweep:
     """Boxes from before one box per owner: a separate desktop, stamped
     ``autogpt_kind=desktop``, that nothing opens any more.  The kill paths
     take it along so it does not sit paused on E2B, browser profile and all."""
 
     def test_deleting_a_chat_kills_its_old_desktop_by_id_without_waking_it(self):
-        box = _mock_sandbox("sb-box")
-        redis = _keyed_redis({f"copilot:e2b:sandbox:{_SESSION_ID}": "sb-box"})
-        with _patch_sdk() as mock_cls, _patch_redis(redis):
+        with _patch_sdk() as mock_cls, _patch_redis(_keyed_redis({})):
             mock_cls.list = _mock_list(
                 [_info("sb-old-desktop", SandboxState.PAUSED, kind="desktop")]
             )
-            mock_cls.connect = AsyncMock(return_value=box)
-            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
+            mock_cls.connect = AsyncMock()
+            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY, sandbox_id="sb-box"))
         assert ok is True
-        box.kill.assert_awaited_once()
-        mock_cls.kill.assert_awaited_once_with("sb-old-desktop", api_key=_API_KEY)
-        # Connected once, to the shell box; the desktop was killed by id.
-        mock_cls.connect.assert_awaited_once()
+        killed = [call.args[0] for call in mock_cls.kill.await_args_list]
+        assert killed == ["sb-box", "sb-old-desktop"]
+        mock_cls.connect.assert_not_awaited()
         query = mock_cls.list.call_args.kwargs["query"].metadata
         assert query["autogpt_kind"] == "desktop"
         assert query["autogpt_owner"] == f"session:{_SESSION_ID}"
@@ -1944,18 +2039,24 @@ class TestLegacyDesktopSweep:
         mock_cls.kill.assert_awaited_once_with("sb-old-desktop", api_key=_API_KEY)
         mock_cls.connect.assert_not_awaited()
 
+    @pytest.mark.usefixtures("no_wait")
     def test_a_swept_old_desktop_does_not_hide_a_failed_shell_kill(self):
         """The current box is what the caller asked about; reporting it
-        killed because an old desktop went would end its retries."""
-        redis = _keyed_redis({f"copilot:e2b:sandbox:{_SESSION_ID}": "sb-box"})
-        with _patch_sdk() as mock_cls, _patch_redis(redis):
+        killed because an old desktop went would hide that it is still there."""
+
+        async def _kill(sandbox_id: str, **_) -> bool:
+            if sandbox_id == "sb-box":
+                raise ConnectionError("gone")
+            return True
+
+        with _patch_sdk() as mock_cls, _patch_redis(_keyed_redis({})):
             mock_cls.list = _mock_list(
                 [_info("sb-old-desktop", SandboxState.PAUSED, kind="desktop")]
             )
-            mock_cls.connect = AsyncMock(side_effect=ConnectionError("gone"))
-            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
+            mock_cls.kill = AsyncMock(side_effect=_kill)
+            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY, sandbox_id="sb-box"))
         assert ok is False
-        mock_cls.kill.assert_awaited_once_with("sb-old-desktop", api_key=_API_KEY)
+        assert mock_cls.kill.await_args.args == ("sb-old-desktop",)
 
     def test_an_expert_lookup_failure_is_not_done_whatever_was_swept(self):
         redis = _keyed_redis({})
@@ -1963,17 +2064,6 @@ class TestLegacyDesktopSweep:
             mock_cls.list = MagicMock(side_effect=RuntimeError("e2b down"))
             killed = asyncio.run(kill_expert_sandbox(_EXPERT_ID, _API_KEY))
         assert killed is False
-
-    def test_a_failed_sweep_does_not_stop_the_shell_kill(self):
-        box = _mock_sandbox("sb-box")
-        redis = _keyed_redis({f"copilot:e2b:sandbox:{_SESSION_ID}": "sb-box"})
-        with _patch_sdk() as mock_cls, _patch_redis(redis):
-            mock_cls.list = MagicMock(side_effect=RuntimeError("e2b down"))
-            mock_cls.connect = AsyncMock(return_value=box)
-            ok = asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY))
-        assert ok is True
-        box.kill.assert_awaited_once()
-        mock_cls.kill.assert_not_awaited()
 
 
 class TestExpertBoxRecovery:
@@ -2101,14 +2191,15 @@ class TestProxyCredentialIsRevoked:
     _FORGET = "backend.copilot.tools.e2b_sandbox.forget_sandbox"
 
     def test_on_kill(self):
-        sb = _mock_sandbox()
         with (
-            _patch_sdk() as mock_cls,
-            _patch_redis(_mock_redis(stored_sandbox_id=_SANDBOX_ID)),
+            _patch_sdk(),
+            _patch_redis(_mock_redis()),
             patch(self._FORGET, AsyncMock()) as forget,
         ):
-            mock_cls.connect = AsyncMock(return_value=sb)
-            assert asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY)) is True
+            killed = asyncio.run(
+                kill_sandbox(_SESSION_ID, _API_KEY, sandbox_id=_SANDBOX_ID)
+            )
+        assert killed is True
         forget.assert_awaited_once_with(_SANDBOX_ID)
 
     def test_on_pause(self):
@@ -2131,17 +2222,19 @@ class TestProxyCredentialIsRevoked:
             assert asyncio.run(pause_sandbox_direct(sb, _SESSION_ID)) is True
         forget.assert_awaited_once_with(sb.sandbox_id)
 
+    @pytest.mark.usefixtures("no_wait")
     def test_not_when_the_kill_failed(self):
         """The box is still there and may yet egress: keep its credential."""
-        sb = _mock_sandbox()
-        sb.kill = AsyncMock(side_effect=RuntimeError("e2b error"))
         with (
             _patch_sdk() as mock_cls,
-            _patch_redis(_mock_redis(stored_sandbox_id=_SANDBOX_ID)),
+            _patch_redis(_mock_redis()),
             patch(self._FORGET, AsyncMock()) as forget,
         ):
-            mock_cls.connect = AsyncMock(return_value=sb)
-            assert asyncio.run(kill_sandbox(_SESSION_ID, _API_KEY)) is False
+            mock_cls.kill = AsyncMock(side_effect=RuntimeError("e2b error"))
+            killed = asyncio.run(
+                kill_sandbox(_SESSION_ID, _API_KEY, sandbox_id=_SANDBOX_ID)
+            )
+        assert killed is False
         forget.assert_not_awaited()
 
 
