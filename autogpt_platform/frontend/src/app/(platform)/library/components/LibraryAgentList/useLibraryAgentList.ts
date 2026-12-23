@@ -38,7 +38,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { getTenantEntityKey } from "@/services/org-team/identity";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
@@ -74,7 +74,9 @@ export function useLibraryAgentList({
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
   const teams = useOrgTeamStore((s) => s.teams);
-  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const areTeamsLoaded = useOrgTeamStore((s) => s.isLoaded);
+  const isLeaving = useOrgTeamStore((s) => s.leavingPath !== null);
   const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const [storedFolderScope, setSelectedFolderScope] = useState<{
     organizationId: string | null;
@@ -99,13 +101,13 @@ export function useLibraryAgentList({
   const selectedFolderId = isFolderScopeUnavailable ? null : requestedFolderId;
 
   useEffect(() => {
-    if (isFolderScopeUnavailable) {
+    if (isFolderScopeUnavailable && !isLeaving) {
       setSelectedFolderScope(null);
       setEditingFolder(null);
       setDeletingFolder(null);
       onFolderSelect(null);
     }
-  }, [isFolderScopeUnavailable, onFolderSelect]);
+  }, [isFolderScopeUnavailable, isLeaving, onFolderSelect]);
 
   const agentParams = {
     page: 1,
@@ -186,7 +188,12 @@ export function useLibraryAgentList({
     : {
         // The list waits for the workspace, and a query that waits reports
         // it isn't loading: the empty Library would show before it was asked.
-        agentLoading: allAgentsLoading || !isTenantReady,
+        // With no workflows outside a folder, the folders decide whether it is
+        // empty, and they wait for the teams.
+        agentLoading:
+          allAgentsLoading ||
+          !isTenantReady ||
+          (!areTeamsLoaded && allAgentsList.length === 0),
         agentCount: allAgentsCount,
         allAgents: allAgentsList,
         hasNextPage: hasNextPage,
@@ -234,7 +241,8 @@ export function useLibraryAgentList({
         teamIds: organizationTeamIds,
       },
     ],
-    enabled: shouldAggregateOrganizationRootFolders,
+    // One request per team, so this one waits for the teams.
+    enabled: shouldAggregateOrganizationRootFolders && areTeamsLoaded,
     queryFn: async () => {
       const responses = await Promise.all(
         [null, ...organizationTeamIds].map((teamId) =>
@@ -492,8 +500,10 @@ export function useLibraryAgentList({
     statusFilter !== "all" && consecutiveEmptyPages >= FILTER_EXHAUST_THRESHOLD;
 
   // When a filter is active, show the filtered count instead of the API total.
-  const displayedCount =
+  // Null until the list has answered: 0 would say the library is empty.
+  const loadedCount =
     statusFilter === "all" ? allAgentsCount : filteredAgents.length;
+  const displayedCount = agentsQueryData ? loadedCount : null;
 
   function retrySchedules() {
     void queryClient.invalidateQueries({

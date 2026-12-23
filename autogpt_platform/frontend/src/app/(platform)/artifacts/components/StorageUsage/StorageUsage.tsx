@@ -12,12 +12,12 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export function StorageUsage() {
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const { data, isLoading, isError } = useGetWorkspaceStorageUsage({
     query: {
       enabled: isTenantReady,

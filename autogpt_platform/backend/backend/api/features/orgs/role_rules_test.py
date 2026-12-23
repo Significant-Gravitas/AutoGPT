@@ -35,7 +35,7 @@ def _client() -> MagicMock:
         return_value=MagicMock(isPersonal=False)
     )
     client.orgmember.find_unique = AsyncMock(return_value=None)
-    client.orginvitation.find_first = AsyncMock(return_value=None)
+    client.orginvitation.find_many = AsyncMock(return_value=[])
     client.orginvitation.create = AsyncMock(
         return_value=MagicMock(
             id="inv",

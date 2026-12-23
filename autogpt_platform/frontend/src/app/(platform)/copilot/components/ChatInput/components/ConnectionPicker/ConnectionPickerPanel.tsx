@@ -37,6 +37,7 @@ export function ConnectionPickerPanel({ picker, rows }: Props) {
   const {
     active,
     chooseConnection,
+    offersPlans,
     tier,
     setTier,
     showTiers,
@@ -44,9 +45,11 @@ export function ConnectionPickerPanel({ picker, rows }: Props) {
     isConnecting,
     canConnectChatGPT,
   } = picker;
-  const advancedLock = tierLock(active, "advanced");
+  const advancedLock = tierLock(active, "advanced", offersPlans);
   const showMaxUpgrade =
-    active?.auth_method === "deployment" && Boolean(advancedLock);
+    offersPlans &&
+    active?.auth_method === "deployment" &&
+    Boolean(advancedLock);
   const connectionOptions = rows.map((offer) => ({
     value: offer.offer_id,
     disabled: !isSelectable(offer),
@@ -109,7 +112,7 @@ export function ConnectionPickerPanel({ picker, rows }: Props) {
                   offer.lock_reason
                     ? {
                         reason: offer.lock_reason,
-                        href: offer.unlock_href ?? null,
+                        href: offersPlans ? (offer.unlock_href ?? null) : null,
                       }
                     : undefined
                 }
@@ -147,7 +150,7 @@ export function ConnectionPickerPanel({ picker, rows }: Props) {
                 label: tierLabel(active, candidate),
                 name: tierName(active, candidate),
                 model: tierModel(active, candidate),
-                lock: tierLock(active, candidate),
+                lock: tierLock(active, candidate, offersPlans),
               }))}
             />
           </div>

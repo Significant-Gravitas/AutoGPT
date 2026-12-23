@@ -121,7 +121,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/orgs/{org_id}/members",
     "DELETE /api/orgs/{org_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/members/{uid}",
-    # The banner that says the plan has ended, so it reads while refused.
+    # The Billing page says a plan is missing or has ended, so it reads while
+    # refused, as does the banner.
+    "GET /api/orgs/{org_id}/plan",
     "GET /api/orgs/{org_id}/plan-status",
     "POST /api/orgs/{org_id}/transfer-ownership",
     "GET /api/orgs/{org_id}/workspaces",

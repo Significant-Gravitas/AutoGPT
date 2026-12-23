@@ -492,7 +492,10 @@ describe("Out of budget", () => {
 
     await waitFor(() =>
       expect(
-        queryClient.getQueryState(getGetV2GetCopilotUsageQueryKey())?.status,
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: getGetV2GetCopilotUsageQueryKey(), exact: false })
+          ?.state.status,
       ).toBe("success"),
     );
     const user = userEvent.setup();

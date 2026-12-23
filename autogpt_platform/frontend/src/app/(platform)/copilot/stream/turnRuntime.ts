@@ -4,12 +4,13 @@ import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import { environment } from "@/services/environment";
 import {
   organizationRefusalMessage,
-  withLostOrganizationHandling,
+  withRefusedScopeHandling,
 } from "@/services/org-team/lost-organization";
 import * as Sentry from "@sentry/nextjs";
 import type { FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
+import { holdBehindStops } from "../chatRequestOrder";
 import { streamRequestBody } from "../copilotStreamTransport";
 import {
   CopilotAuthError,
@@ -1946,10 +1947,13 @@ function defaultDeps(sessionId: string): RuntimeDeps {
     baseUrl: () => environment.getAGPTServerBaseUrl(),
     headers: getCopilotAuthHeaders,
     // The token devtool reads the `: usage` comments off the same response.
-    fetch: withLostOrganizationHandling(
-      isTokenDevtoolEnabled()
-        ? createUsageCapturingFetch(sessionId)
-        : (input, init) => fetch(input, init),
+    fetch: holdBehindStops(
+      sessionId,
+      withRefusedScopeHandling(
+        isTokenDevtoolEnabled()
+          ? createUsageCapturingFetch(sessionId)
+          : (input, init) => fetch(input, init),
+      ),
     ),
     fetchSession: async () => {
       const response = await getV2GetSession(sessionId);

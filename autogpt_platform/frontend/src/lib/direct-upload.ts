@@ -74,9 +74,12 @@ interface DirectUploadArgs {
   path: string;
   file: File;
   searchParams?: Record<string, string>;
-  scope?: UploadTenantScope;
+  scope: UploadTenantScope;
 }
 
+// Required on every upload. These requests skip the API client, which would
+// add the open organization, and one that names none is answered from the
+// person's own: their plan is checked, and the file is kept there.
 export interface UploadTenantScope {
   organizationId: string | null;
   teamId: string | null;
@@ -103,14 +106,12 @@ async function postFileToBackend({
 
   const formData = new FormData();
   formData.append("file", file);
-  const tenantHeaders = scope
-    ? {
-        ...(scope.organizationId
-          ? { [ORG_HEADER_NAME]: scope.organizationId }
-          : {}),
-        [TEAM_HEADER_NAME]: scope.teamId ?? "",
-      }
-    : {};
+  const tenantHeaders = {
+    ...(scope.organizationId
+      ? { [ORG_HEADER_NAME]: scope.organizationId }
+      : {}),
+    [TEAM_HEADER_NAME]: scope.teamId ?? "",
+  };
 
   return fetch(url.toString(), {
     method: "POST",
@@ -171,8 +172,8 @@ function isMarkup(text: string): boolean {
 
 export async function uploadFileDirect(
   file: File,
-  sessionID?: string,
-  scope?: UploadTenantScope,
+  sessionID: string | undefined,
+  scope: UploadTenantScope,
 ): Promise<WorkspaceUploadResponse> {
   const res = await postFileToBackend({
     path: "/api/workspace/files/upload",
@@ -193,7 +194,7 @@ export async function uploadFileDirect(
  */
 export async function uploadSubmissionMediaDirect(
   file: File,
-  scope?: UploadTenantScope,
+  scope: UploadTenantScope,
   purpose: "submission" | "expert-avatar" = "submission",
 ): Promise<string> {
   const res = await postFileToBackend({
@@ -212,10 +213,12 @@ export async function uploadSubmissionMediaDirect(
 export async function uploadOAuthAppLogoDirect(
   appId: string,
   file: File,
+  scope: UploadTenantScope,
 ): Promise<void> {
   const res = await postFileToBackend({
     path: `/api/oauth/apps/${encodeURIComponent(appId)}/logo/upload`,
     file,
+    scope,
   });
   if (!res.ok) throw await uploadError(res);
 }

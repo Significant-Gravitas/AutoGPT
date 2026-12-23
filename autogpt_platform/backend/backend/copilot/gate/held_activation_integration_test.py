@@ -89,7 +89,7 @@ async def test_queued_approvals_charge_their_original_allowances(
 
         monkeypatch.setattr("backend.copilot.active_turns.acquire_turn_slot", full)
         await held.wake(user_id, session.session_id)
-        queued = await chat_db.get_latest_user_message_in_session(session.session_id)
+        queued = await chat_db.get_queued_chat_message(session.session_id)
         expected_paid = TrialCostContext(
             user_id=user_id, trial_id=None, generation=generation
         )

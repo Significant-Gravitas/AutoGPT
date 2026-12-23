@@ -37,6 +37,7 @@ from backend.util.exceptions import (
     OrgAccessRefusedError,
     OrganizationBusyError,
     PreconditionFailed,
+    PrivateConflictError,
     RemovalUnfinishedError,
     RequestSlotUnavailableError,
     SchedulerUnavailableError,
@@ -112,6 +113,7 @@ def add_exception_handlers(
         PrismaRecordNotFoundError: _handle_error(status.HTTP_404_NOT_FOUND),
         FolderAlreadyExistsError: _handle_error(status.HTTP_409_CONFLICT),
         ConflictError: _handle_error(status.HTTP_409_CONFLICT),
+        PrivateConflictError: _handle_error(status.HTTP_409_CONFLICT, log_error=False),
         FolderValidationError: _handle_error(status.HTTP_400_BAD_REQUEST),
         # Bad/revoked node credentials during graph activation are the
         # client's problem, not an opaque 500.

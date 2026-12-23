@@ -20,7 +20,7 @@ from typing import (
 )
 
 from prisma import Json
-from prisma.enums import AgentExecutionStatus, ResourceVisibility, SharedVia
+from prisma.enums import AgentExecutionStatus, SharedVia
 from prisma.errors import ForeignKeyViolationError, UniqueViolationError
 from prisma.models import (
     AgentGraph,
@@ -53,9 +53,11 @@ from pydantic.fields import Field
 from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
+from backend.data.expert_access import owner_access_where
 from backend.data.expert_run_output import reconstruct_run_outputs
 from backend.data.expert_spend import SpendReceipt
 from backend.data.keyed_writes import created_once, inserted_once
+from backend.data.personal_scope import personal_org_ids
 from backend.data.run_visibility import run_access_filters
 from backend.data.sharing.execution_shares import (
     live_execution_share,
@@ -709,8 +711,9 @@ async def get_graph_executions(
     if personal_only:
         if organization_id is not None or team_id is not None:
             raise ValueError("personal_only cannot be combined with org/team filters")
-        where_filter["organizationId"] = None
-        where_filter["teamId"] = None
+        if not user_id:
+            raise ValueError("personal_only requires a user_id")
+        where_filter["organizationId"] = {"in": await personal_org_ids(user_id)}
     if graph_id:
         where_filter["agentGraphId"] = graph_id
     if graph_version is not None:
@@ -1405,10 +1408,8 @@ async def _create_graph_execution_locked(
         expert = await Expert.prisma().find_first(
             where={
                 "id": expert_id,
-                "ownerUserId": user_id,
-                "isTemplate": False,
+                **owner_access_where(user_id),
                 "isArchived": False,
-                "visibility": ResourceVisibility.PRIVATE,
             }
         )
         if expert is None:

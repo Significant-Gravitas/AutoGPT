@@ -1,8 +1,17 @@
-from typing import Any, Optional
+from collections.abc import AsyncIterator
+from typing import Annotated, Any, Optional
 
 import autogpt_libs.auth as autogpt_auth_lib
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, status
+from fastapi import (
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Query,
+    Security,
+    status,
+)
 
 from backend.api.features.experts import experts_db
 from backend.api.live_auth import live_dependency, requires_live_resource_permission
@@ -22,7 +31,8 @@ from backend.util.models import MAX_PAGE
 from .. import db
 from .. import model as models
 from ..triggers import (
-    delete_preset_with_webhook_cleanup,
+    delete_preset_detaching_webhook,
+    pruning_detached_webhooks,
     refuse_direct_run,
     setup_triggered_preset,
     update_triggered_preset,
@@ -314,6 +324,16 @@ async def update_preset(
         )
 
 
+async def _webhooks_to_prune(
+    user_id: str = Security(autogpt_auth_lib.get_user_id),
+) -> AsyncIterator[list[str]]:
+    """The webhooks a delete detached, pruned once the request is done: after
+    its answer is sent, or, when the delete failed, before the error is. Either
+    way the route's barrier, whose scope is the function, has let go by then."""
+    async with pruning_detached_webhooks(user_id) as detached:
+        yield detached
+
+
 @router.delete(
     "/presets/{preset_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -323,6 +343,7 @@ async def update_preset(
 )
 async def delete_preset(
     preset_id: str,
+    detached: Annotated[list[str], Depends(_webhooks_to_prune, scope="request")],
     user_id: str = Security(autogpt_auth_lib.get_user_id),
     ctx: autogpt_auth_lib.RequestContext = Security(
         autogpt_auth_lib.requires_resource_permission(
@@ -340,12 +361,14 @@ async def delete_preset(
     Raises:
         HTTPException: If an error occurs while deleting the preset.
     """
-    # Webhook detach + prune-if-dangling lives in the shared
-    # delete_preset_with_webhook_cleanup (see triggers.py) so the copilot
-    # delete_preset tool reuses it. NotFoundError → 404 via the global handler.
-    await delete_preset_with_webhook_cleanup(
+    # Deleted under the route's barrier, which lets go once this returns or
+    # raises (its dependency's scope is the function). Deregistering the webhook
+    # calls its provider, so it runs after (`_webhooks_to_prune`): a membership
+    # change there doesn't wait on it. NotFoundError → 404 via the global handler.
+    await delete_preset_detaching_webhook(
         user_id=user_id,
         preset_id=preset_id,
+        detached=detached,
         organization_id=ctx.org_id,
         team_id=ctx.team_id,
         enforce_team_scope=True,

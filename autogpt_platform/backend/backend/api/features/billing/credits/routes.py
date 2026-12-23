@@ -48,7 +48,7 @@ BillingManagerContext = Annotated[
     requires_org_permission(OrgAction.MANAGE_BILLING),
 ]
 
-# A team organization's wallet has no checkout of its own yet: AutoGPT adds
+# A team organization's wallet has no checkout of its own: AutoGPT adds
 # its credits, so the Stripe steps that buy, refund and settle them refuse.
 TEAM_ORG_TOP_UP_REFUSED = (
     "A team organization's credits are added by AutoGPT for now, so they "

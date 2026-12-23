@@ -28,6 +28,13 @@ class CreateOrgRequest(BaseModel):
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    for_team_plan: bool = Field(
+        default=False,
+        description=(
+            "Create it only together with the team plan AutoGPT set up for the "
+            "caller (`team_plan_waiting`); refused (409) when that can't start."
+        ),
+    )
 
 
 class UpdateOrgRequest(BaseModel):
@@ -96,7 +103,7 @@ class OrgResponse(BaseModel):
     memory_hold_buffer: bool = True
 
     @staticmethod
-    def from_db(org, member_count: int = 0) -> "OrgResponse":
+    def from_db(org, member_count: int) -> "OrgResponse":
         return OrgResponse(
             id=org.id,
             name=org.name,
@@ -139,6 +146,21 @@ class DefaultOrgResponse(OrgResponse):
             "organization would ask them for a plan (none of their own, "
             "payments on). A device with no workspace saved opens it rather "
             "than that paywall. Null otherwise, and with organizations off."
+        ),
+    )
+    team_plan_waiting: bool | None = Field(
+        default=False,
+        description=(
+            "AutoGPT set up a team plan for the caller, which starts when they "
+            "create their team organization. The paywall offers that first. "
+            "Null when that couldn't be read."
+        ),
+    )
+    team_plan_organization_name: str | None = Field(
+        default=None,
+        description=(
+            "The name that organization has to have, when the plan was set up "
+            "for one."
         ),
     )
 
@@ -212,12 +234,17 @@ class CreateInvitationRequest(BaseModel):
     def _normalize_email(cls, email: str) -> str:
         # One address, stored lowercase: it goes to the email provider's To
         # field as it is, and the invitee's pending list matches it exactly.
-        email = email.strip().lower()
-        if not email:
-            raise ValueError("email must not be blank")
-        if not _one_address(email):
-            raise ValueError("email must be one email address")
-        return email
+        return one_email_address(email)
+
+
+def one_email_address(email: str) -> str:
+    """*email* trimmed and lowercased, refused unless it is one address."""
+    email = email.strip().lower()
+    if not email:
+        raise ValueError("email must not be blank")
+    if not _one_address(email):
+        raise ValueError("email must be one email address")
+    return email
 
 
 def _one_address(email: str) -> bool:
@@ -303,14 +330,22 @@ InvitationStatus = Literal["pending", "accepted", "revoked", "expired"]
 
 
 class InvitationDetailsResponse(BaseModel):
-    """An invitation as its link shows it to a signed-in account."""
+    """An invitation as its link shows it to a signed-in account. An account
+    it wasn't sent to gets only the organization's name and, partly hidden,
+    the address it went to; the rest is None for it."""
 
-    org_id: str
+    org_id: str | None = Field(
+        description=(
+            "None for an account the invitation wasn't sent to, unless it is "
+            "already a member of the org."
+        )
+    )
     org_name: str
     invited_by: str | None = Field(
         description=(
             "Who sent it, as the members list shows them: name, else email. "
-            "None once their account is gone."
+            "None once their account is gone, and for an account it wasn't "
+            "sent to."
         )
     )
     email: str = Field(
@@ -320,13 +355,21 @@ class InvitationDetailsResponse(BaseModel):
         )
     )
     email_matches: bool
-    status: InvitationStatus
+    status: InvitationStatus | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
     is_member: bool = Field(
         description="Whether the signed-in account is already a member of the org."
     )
-    is_admin: bool
-    is_billing_manager: bool
-    expires_at: datetime
+    is_admin: bool | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
+    is_billing_manager: bool | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
+    expires_at: datetime | None = Field(
+        description="None for an account the invitation wasn't sent to."
+    )
 
 
 class UserInvitationResponse(BaseModel):

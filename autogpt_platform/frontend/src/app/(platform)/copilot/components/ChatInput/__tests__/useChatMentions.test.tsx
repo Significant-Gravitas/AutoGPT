@@ -17,6 +17,7 @@ const mockFolders = vi.fn(() => ({ data: { folders: [] } }));
 vi.mock("@/app/api/__generated__/endpoints/workspace/workspace", () => ({
   listWorkspaceFiles: (...args: unknown[]) => mockListWorkspaceFiles(...args),
   useListWorkspaceFolders: () => mockFolders(),
+  getListWorkspaceFoldersQueryKey: () => ["/api/workspace/folders"],
 }));
 
 const FILE = {
@@ -105,10 +106,11 @@ describe("useChatMentions", () => {
 
     await waitFor(() => expect(result.current.options).toHaveLength(2));
     await waitFor(() =>
-      expect(mockListWorkspaceFiles).toHaveBeenCalledWith({
-        limit: 8,
-        q: "al",
-      }),
+      expect(mockListWorkspaceFiles).toHaveBeenCalledWith(
+        { limit: 8, q: "al" },
+        // The chat's own workspace; here, none is open.
+        { headers: { "X-Org-Id": "", "X-Team-Id": "" } },
+      ),
     );
   });
 

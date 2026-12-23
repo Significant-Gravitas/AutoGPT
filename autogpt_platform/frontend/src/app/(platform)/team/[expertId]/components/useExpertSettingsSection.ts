@@ -15,7 +15,7 @@ export function useExpertSettingsSection(expertId: string) {
     query: { select: (res) => okData(res) ?? null },
   });
   const filesQuery = useListWorkspaceFiles(
-    { expert_id: expertId, limit: FILES_LIMIT },
+    { expert_id: expertId, limit: FILES_LIMIT, include_team_files: true },
     { query: { select: okData } },
   );
 

@@ -137,6 +137,7 @@ def db(monkeypatch):
     invalidate = AsyncMock()
     clear_skills = AsyncMock(return_value=3)
     monkeypatch.setattr(database, "transaction", transaction)
+    monkeypatch.setattr(database, "lock_account_orgs", AsyncMock())
     monkeypatch.setattr(database, "execute_raw_with_schema", execute)
     monkeypatch.setattr(database, "query_raw_with_schema", query)
     monkeypatch.setattr(database, "_invalidate_user_caches", invalidate)

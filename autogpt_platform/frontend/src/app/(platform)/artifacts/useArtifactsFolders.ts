@@ -2,7 +2,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   getListWorkspaceFoldersQueryKey,
@@ -25,7 +25,7 @@ interface TenantScope {
 export function useArtifactsFolders(requestedScope?: TenantScope) {
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const organizationId = requestedScope
     ? requestedScope.organizationId
     : activeOrgID;
@@ -119,9 +119,22 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
   const moveMutation = useBulkMoveWorkspaceFiles({
     request,
     mutation: {
-      onSuccess: (_, variables) => {
+      onSuccess: (response, variables) => {
         invalidate();
         const count = variables.data.file_ids.length;
+        // A folder holds only files of the team it's in; the rest stay put.
+        const moved = response.status === 200 ? response.data.length : count;
+        if (moved < count) {
+          toast({
+            title:
+              count === 1
+                ? "This file wasn't moved"
+                : `${count - moved} of ${count} files weren't moved`,
+            description: "A file can only go in a folder of its own team.",
+            variant: "destructive",
+          });
+          return;
+        }
         toast({ title: count === 1 ? "File moved" : `${count} files moved` });
       },
       onError: (_, variables) => {

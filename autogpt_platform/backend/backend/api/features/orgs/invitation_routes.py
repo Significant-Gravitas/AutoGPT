@@ -18,8 +18,8 @@ from backend.api.live_auth import requires_live_org_permission
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.db import execute_raw_with_schema, prisma, transaction
 from backend.data.org_access import forget_org_access_best_effort
+from backend.data.proven_email import has_proven_email
 from backend.data.tenancy import lock_live_org_permission_scope
-from backend.data.user import get_user_email_verification
 from backend.util.exceptions import NotFoundError
 
 from . import general_team
@@ -49,9 +49,12 @@ PERSONAL_ORG_INVITE_REFUSED = (
     "A personal organization has a single member. Create a team "
     "organization to invite people."
 )
+# An install that doesn't verify addresses has accounts that never can, so the
+# refusal also says the way round.
 ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL = (
     "Verify your email address to accept an invitation that makes you an admin "
-    "or billing manager."
+    "or billing manager, or ask whoever invited you to invite you as a member "
+    "and then give you the role."
 )
 PERSONAL_ORG_JOIN_REFUSED = (
     "This invitation is to a personal organization, which has a single "
@@ -202,7 +205,7 @@ async def _create_invitation_locked(
                 if membership is not None and membership.status == "ACTIVE":
                     raise HTTPException(409, detail="This user is already a member")
 
-            pending = await tx.orginvitation.find_first(
+            pending = await tx.orginvitation.find_many(
                 where={
                     "orgId": org_id,
                     "email": {"equals": email, "mode": "insensitive"},
@@ -210,8 +213,8 @@ async def _create_invitation_locked(
                     "revokedAt": None,
                 }
             )
-            if pending is not None:
-                raise HTTPException(409, detail="A pending invitation already exists")
+            if pending:
+                await _replace_role_invitation(tx, actor, pending, request, email)
             await assert_free_seat(tx, org_id, user_id, accepting=False)
 
             if team_ids:
@@ -253,6 +256,42 @@ async def _create_invitation_locked(
         # about to get.
         await forget_org_access_best_effort(target_user.id)
     return await _email_invitation(invitation)
+
+
+async def _replace_role_invitation(
+    client: Prisma,
+    actor: RequestContext,
+    pending: list[OrgInvitation],
+    request: CreateInvitationRequest,
+    email: str,
+) -> None:
+    """Revoke the one of *pending* to *email* so that *request*, a plain
+    member's invitation, takes its place: the way round for someone who can't
+    prove the address, which an admin's or billing manager's invitation needs
+    (`ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL`). Revoking one is the owner's.
+
+    Any other invitation to *email* still pending refuses the new one, and so
+    do ones only to other addresses, which the query's case-insensitive match
+    lets through when *email* has a pattern's `_` in it."""
+    replaced = next((row for row in pending if row.email.lower() == email), None)
+    if (
+        replaced is None
+        or request.is_admin
+        or request.is_billing_manager
+        or not (replaced.isAdmin or replaced.isBillingManager)
+    ):
+        raise HTTPException(409, detail="A pending invitation already exists")
+    require_owner_for_role_holder(
+        actor,
+        is_admin=replaced.isAdmin,
+        is_billing_manager=replaced.isBillingManager,
+    )
+    revoked = await client.orginvitation.update_many(
+        where={"id": replaced.id, "acceptedAt": None, "revokedAt": None},
+        data={"revokedAt": datetime.now(timezone.utc)},
+    )
+    if revoked != 1:
+        raise HTTPException(409, detail="Invitation changed concurrently; retry")
 
 
 async def _email_invitation(invitation: OrgInvitation) -> InvitationCreateResponse:
@@ -493,13 +532,6 @@ async def join_from_invitation(
             403,
             detail="This invitation was sent to a different email address",
         )
-    # One that makes someone an admin or a billing manager is accepted only
-    # by an account that has proved the address is its own, by its link or
-    # by its id alike.
-    if (
-        invitation.isAdmin or invitation.isBillingManager
-    ) and not await get_user_email_verification(user_id):
-        raise HTTPException(403, detail=ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL)
 
     accepted_at = datetime.now(timezone.utc)
     already_member = False
@@ -508,6 +540,13 @@ async def join_from_invitation(
         # transaction's isolation.
         await check_membership_count(tx, user_id, joining_org_id=invitation.orgId)
         await lock_org_membership(tx, invitation.orgId, user_id)
+        # One that makes someone an admin or a billing manager is accepted
+        # only by an account that has proved the address it was sent to is its
+        # own, by its link or by its id alike.
+        if (
+            invitation.isAdmin or invitation.isBillingManager
+        ) and not await has_proven_email(user_id, invitation.email, client=tx):
+            raise HTTPException(403, detail=ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL)
         if invitation.isBillingManager:
             await lock_org_membership(tx, invitation.orgId, invitation.invitedByUserId)
             if not await _inviter_may_grant_billing(invitation, client=tx):
@@ -754,7 +793,7 @@ async def list_pending_for_user(
     names each invitation's organization; their emailed links still work."""
     await require_org_collaboration(user_id)
     user = await prisma.user.find_unique(where={"id": user_id})
-    if user is None or not await get_user_email_verification(user_id):
+    if user is None or not await has_proven_email(user_id, user.email):
         return []
 
     invitations = await prisma.orginvitation.find_many(

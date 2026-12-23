@@ -22,6 +22,7 @@ from backend.copilot.tools.skills import (
     read_user_skill_with_body,
 )
 from backend.data.db import transaction
+from backend.data.expert_access import owned_rows_where
 from backend.data.skill_scope import resolve_skill_registry_scope
 from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
@@ -254,7 +255,7 @@ async def _install_marketplace_workflow_once_locked(
         expert = await tx.expert.find_first(
             where={
                 "id": expert_id,
-                "ownerUserId": user_id,
+                **owned_rows_where(user_id),
                 "isTemplate": False,
                 "isArchived": False,
             }

@@ -22,7 +22,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { Flag, useFlagStatus } from "@/services/feature-flags/use-get-flag";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useSchedulerOutage } from "@/services/schedules/useSchedulerOutage";
 import { useSchedulerRetryOptions } from "@/services/schedules/useSchedulerQueryOptions";
 import { useParams } from "next/navigation";
@@ -60,7 +60,7 @@ export function useNewAgentLibraryView() {
   const searchParams = useSearchParams();
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isOrgTeamLoaded = useOrgTeamStore((s) => s.isLoaded);
+  const isOrgTeamLoaded = useOrgTeamStore(isWorkspaceOpen);
   const explicitScope = decodeBuilderTenantScope(
     searchParams.get("organizationId"),
     searchParams.get("teamId"),
@@ -160,14 +160,6 @@ export function useNewAgentLibraryView() {
       : null;
   const isTemplateLoading = templateQuery.isLoading;
   const templateError = onTemplatesTab ? templateQuery.error : null;
-
-  useEffect(() => {
-    if (!activeTabRaw && !activeItem) {
-      setQueryStates({
-        activeTab: "runs",
-      });
-    }
-  }, [activeTabRaw, activeItem, setQueryStates]);
 
   const [sidebarCounts, setSidebarCounts] = useState({
     runsCount: 0,

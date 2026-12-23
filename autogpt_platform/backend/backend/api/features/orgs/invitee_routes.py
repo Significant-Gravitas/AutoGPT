@@ -11,7 +11,7 @@ from prisma.models import OrgInvitation, User
 
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.db import prisma
-from backend.data.user import get_user_email_verification
+from backend.data.proven_email import has_proven_email
 from backend.util.exceptions import NotFoundError
 
 from .invitation_routes import (
@@ -32,9 +32,12 @@ ORG_CLOSED_TO_INVITEES = (
     "This organization can't take new members right now. Ask the person who "
     "invited you."
 )
+# The link may come by hand, from an install that sends no email.
 EMAIL_NOT_PROVEN = (
-    "Verify your email address to answer invitations here, or open the link "
-    "in the invitation email."
+    "Verify your email address to answer invitations here, or open the "
+    "invitation's link. If it makes you an admin or billing manager and you "
+    "can't verify your address, ask whoever invited you to invite you as a "
+    "member and then give you the role."
 )
 
 
@@ -52,8 +55,9 @@ async def get_invitation_details(
     user_id: Annotated[str, Security(get_user_id)],
 ) -> InvitationDetailsResponse:
     """What an invitation's link shows the signed-in account. An account it
-    wasn't sent to sees where it went only partly, so it knows which account
-    to sign in with."""
+    wasn't sent to sees only which organization it is for and, partly, the
+    address it went to, so it knows which account to sign in with; and, as
+    a member of that organization already, how to open it."""
     invitation = await prisma.orginvitation.find_unique(
         where={"token": token}, include={"Org": True}
     )
@@ -80,14 +84,28 @@ async def get_invitation_details(
         ),
         prisma.user.find_unique(where={"id": invitation.invitedByUserId}),
     )
+    is_member = member is not None and member.status == "ACTIVE"
+    if not matches:
+        return InvitationDetailsResponse(
+            org_id=invitation.orgId if is_member else None,
+            org_name=invitation.Org.name,
+            invited_by=None,
+            email=_partly_hidden(invitation.email),
+            email_matches=False,
+            status=None,
+            is_member=is_member,
+            is_admin=None,
+            is_billing_manager=None,
+            expires_at=None,
+        )
     return InvitationDetailsResponse(
         org_id=invitation.orgId,
         org_name=invitation.Org.name,
-        invited_by=_inviter_label(inviter, matches),
-        email=invitation.email if matches else _partly_hidden(invitation.email),
-        email_matches=matches,
+        invited_by=_inviter_label(inviter),
+        email=invitation.email,
+        email_matches=True,
         status=status,
-        is_member=member is not None and member.status == "ACTIVE",
+        is_member=is_member,
         is_admin=invitation.isAdmin,
         is_billing_manager=invitation.isBillingManager,
         expires_at=invitation.expiresAt,
@@ -146,7 +164,7 @@ async def _own_invitation(invitation_id: str, user_id: str) -> OrgInvitation:
         or invitation.email.lower() != user.email.lower()
     ):
         raise NotFoundError("Invitation not found")
-    if not await get_user_email_verification(user_id):
+    if not await has_proven_email(user_id, invitation.email):
         raise HTTPException(403, detail=EMAIL_NOT_PROVEN)
     return invitation
 
@@ -161,15 +179,12 @@ def _status(invitation: OrgInvitation) -> InvitationStatus:
     return "pending"
 
 
-def _inviter_label(inviter: User | None, matches: bool) -> str | None:
-    """Who sent the invitation: their name, or else their address, which an
-    account the invitation wasn't sent to sees only partly, as it does the
-    invitee's."""
+def _inviter_label(inviter: User | None) -> str | None:
+    """Who sent the invitation, as the invitee sees them: their name, or else
+    their address."""
     if inviter is None:
         return None
-    if inviter.name:
-        return inviter.name
-    return inviter.email if matches else _partly_hidden(inviter.email)
+    return inviter.name or inviter.email
 
 
 def _partly_hidden(email: str) -> str:

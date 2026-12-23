@@ -7,7 +7,8 @@ import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { FormEvent } from "react";
+import { FormEvent, useRef } from "react";
+import { flushSync } from "react-dom";
 import {
   MAX_SEATS,
   NOTE_MAX_LENGTH,
@@ -113,6 +114,7 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         min={1}
         max={MAX_SEATS}
         step={1}
+        textSize="body-lg"
         hint={`${org.seats_in_use.toLocaleString("en-GB")} in use`}
         value={form.seats}
         onChange={(event) => update({ seats: event.target.value })}
@@ -123,7 +125,11 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         label="Last day"
         type="date"
         size="small"
-        hint="Optional"
+        textSize="body-lg"
+        hint={
+          <EndDateHint endDate={form.endDate} onClear={dialog.clearEndDate} />
+        }
+        placeholder="No end date"
         value={form.endDate}
         onChange={(event) => update({ endDate: event.target.value })}
         error={dialog.endDateError}
@@ -142,6 +148,7 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         type="textarea"
         rows={2}
         size="small"
+        textSize="body-lg"
         hint="Optional"
         maxLength={NOTE_MAX_LENGTH}
         placeholder="Invoice INV-1042, annual plan"
@@ -150,5 +157,36 @@ function PlanFields({ org, dialog }: PlanFieldsProps) {
         wrapperClassName="mb-0"
       />
     </div>
+  );
+}
+
+interface EndDateHintProps {
+  endDate: string;
+  onClear: () => void;
+}
+
+// iOS fills an empty date field with today the moment it's tapped, and has
+// no way to empty it again; a plan whose last day is today stops tomorrow.
+function EndDateHint({ endDate, onClear }: EndDateHintProps) {
+  const emptyRef = useRef<HTMLSpanElement>(null);
+
+  // The button goes once the date does, so focus moves to the text that
+  // replaces it. Focusing the field could open the iOS picker, which fills
+  // the date in again.
+  function handleClear() {
+    flushSync(onClear);
+    emptyRef.current?.focus();
+  }
+
+  if (!endDate)
+    return (
+      <span ref={emptyRef} tabIndex={-1}>
+        No end date
+      </span>
+    );
+  return (
+    <Button type="button" variant="link" size="inline-xs" onClick={handleClear}>
+      Remove end date
+    </Button>
   );
 }

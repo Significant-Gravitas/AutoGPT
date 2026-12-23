@@ -2444,6 +2444,8 @@ async def test_existing_non_private_hire_is_never_revived():
     no revive, no create."""
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
         isArchived=True,
     )
@@ -2477,6 +2479,8 @@ async def test_existing_non_private_hire_is_never_revived():
 async def test_existing_private_hire_backfills_missing_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
         isArchived=False,
         organizationId=None,
@@ -2521,6 +2525,8 @@ async def test_existing_private_hire_backfills_missing_scope():
 async def test_existing_private_hire_rejects_foreign_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
         isArchived=False,
         organizationId="other-org",
@@ -2610,6 +2616,8 @@ async def test_hire_existing_team_expert_fails_closed():
     )
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
         isArchived=False,
     )
@@ -2670,6 +2678,8 @@ async def test_hire_raced_org_expert_fails_closed():
     )
     raced = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.ORG,
         isArchived=False,
     )
