@@ -111,11 +111,16 @@ async def team_expert_standing(
 def team_experts_where(standing: TeamExpertStanding) -> ExpertWhereInput:
     """The experts the team of *standing* owns: the rows `expert_access`
     answers for that standing."""
+    return all_team_experts_where(standing.organization_id, standing.team_id)
+
+
+def all_team_experts_where(organization_id: str, team_id: str) -> ExpertWhereInput:
+    """The same, for the team's end, which is no one person's standing in it."""
     return {
         "ownerType": OwnerType.TEAM,
         "ownerUserId": None,
-        "organizationId": standing.organization_id,
-        "teamId": standing.team_id,
+        "organizationId": organization_id,
+        "teamId": team_id,
         "visibility": ResourceVisibility.TEAM,
         "isTemplate": False,
     }

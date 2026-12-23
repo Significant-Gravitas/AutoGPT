@@ -21,6 +21,7 @@ from backend.data.db import (
     query_raw_with_schema,
     transaction,
 )
+from backend.data.expert_access import all_team_experts_where
 from backend.data.tenancy import (
     lock_live_org_membership_scopes,
     lock_live_org_or_team_permission_scope,
@@ -480,6 +481,7 @@ async def delete_team(
                 "slug": None,
             },
         )
+        await _archive_experts(tx, effective_org_id, ws_id, actor_user_id)
         await tx.teammember.delete_many(where={"teamId": ws_id})
         await tx.teaminvite.delete_many(where={"teamId": ws_id})
         # A member's key restricted to the workspace also names it as its
@@ -487,6 +489,36 @@ async def delete_team(
         await tx.apikey.delete_many(where={"teamId": ws_id, "teamIdRestriction": None})
         await tx.integrationcredential.delete_many(where={"teamId": ws_id})
         await revoke_api_keys(tx, {"teamIdRestriction": ws_id})
+
+
+async def _archive_experts(
+    tx: Prisma, org_id: str, ws_id: str, actor_user_id: str | None
+) -> None:
+    """Archive the experts the team owns, as nobody can reach them to stop them
+    once it is gone. The team's lock keeps a hire from adding one meanwhile."""
+    experts = await tx.expert.find_many(
+        where={**all_team_experts_where(org_id, ws_id), "isArchived": False}
+    )
+    if not experts:
+        return
+    await tx.expert.update_many(
+        where={"id": {"in": [expert.id for expert in experts]}},
+        data={"isArchived": True},
+    )
+    await tx.auditlog.create_many(
+        data=[
+            {
+                "organizationId": org_id,
+                "teamId": ws_id,
+                "actorUserId": actor_user_id or "system",
+                "entityType": "Expert",
+                "entityId": expert.id,
+                "action": "TEAM_EXPERT_ARCHIVED",
+                "afterJson": SafeJson({"withItsTeam": True}),
+            }
+            for expert in experts
+        ]
+    )
 
 
 async def join_team(ws_id: str, user_id: str, org_id: str) -> TeamResponse:

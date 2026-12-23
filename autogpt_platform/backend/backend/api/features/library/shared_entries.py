@@ -13,7 +13,13 @@ from collections.abc import Iterable, Mapping
 import prisma
 from autogpt_libs.auth.models import RequestContext
 from prisma.enums import OwnerType
-from prisma.models import AgentGraph, LibraryAgent, StoreListingVersion, TeamMember
+from prisma.models import (
+    AgentGraph,
+    ExpertWorkflow,
+    LibraryAgent,
+    StoreListingVersion,
+    TeamMember,
+)
 from prisma.types import LibraryAgentInclude, LibraryAgentWhereInput
 
 from backend.api.features.library._add_to_library import (
@@ -21,8 +27,9 @@ from backend.api.features.library._add_to_library import (
     marketplace_metadata,
 )
 from backend.data import ownership
+from backend.data.expert_access import team_expert_standing
 from backend.data.graph import GraphSettings
-from backend.data.tenancy import roles_already_read
+from backend.data.tenancy import lock_agent_graph_rows, roles_already_read
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.json import SafeJson
 
@@ -215,6 +222,33 @@ async def team_entry(
     )
 
 
+async def require_may_show_or_hide(entry: LibraryAgent, user_id: str) -> None:
+    """An entry that one of a team's experts has is hidden, archived or
+    favourited, for the whole team, only by who manages the team's experts.
+
+    Raises:
+        NotAuthorizedError: *user_id* doesn't.
+    """
+    if (
+        entry.ownerType != OwnerType.TEAM
+        or entry.organizationId is None
+        or entry.teamId is None
+        or not await ExpertWorkflow.prisma().count(
+            where={
+                "libraryAgentId": entry.id,
+                "Expert": {"is": {"ownerType": OwnerType.TEAM}},
+            }
+        )
+    ):
+        return
+    standing = await team_expert_standing(user_id, entry.organizationId, entry.teamId)
+    if standing is None or not standing.may_manage:
+        raise NotAuthorizedError(
+            "One of the team's experts has this workflow. Only someone who manages "
+            "the team's experts can hide it, archive it or make it a favorite."
+        )
+
+
 async def keep_listing_for_team(
     tx: prisma.Prisma,
     listing: StoreListingVersion,
@@ -246,6 +280,9 @@ async def keep_listing_for_team(
         if revived is None:
             raise NotFoundError(f"Library agent #{existing.id} not found")
         return revived
+    # Before the entry is written, which takes a weaker lock on the same rows:
+    # two teams each holding that one would wait for each other at the install.
+    await lock_agent_graph_rows(tx, listing.agentGraphId)
     metadata = marketplace_metadata(listing)
     return await LibraryAgent.prisma(tx).create(
         data={

@@ -213,13 +213,15 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   raised.
 - **Workflows.** Those of a team's expert are library entries the team owns. An
   entry made or brought back for a marketplace workflow is hidden from the
-  library, because members can't open or run it yet.
+  library, because members can't open or run it yet. Only who manages the team's
+  experts may hide, archive or favorite an entry one of them has.
 - **What it can't do yet.** Chat, use a connection, remember, learn a skill, run
   a routine or run a workflow. Those work on a person's memory, skills,
   connections and schedules. Starting a chat with one answers 409 and says so.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
   someone who is the only member of an org deletes the experts its teams own.
-- **Deleting a team** keeps its experts with it, out of reach, as its workflows.
+- **Deleting a team** archives its experts in the same write, each with an audit
+  row. They stay with the team, out of reach, as its workflows.
 
 ## Not yet
 
