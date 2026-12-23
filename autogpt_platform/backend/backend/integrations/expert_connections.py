@@ -73,6 +73,15 @@ async def team_expert_actor(
     return await team_expert_connections_db().team_expert_actor(user_id, expert_id)
 
 
+async def granted_now(actor: TeamExpertActor) -> frozenset[str]:
+    """The connections the expert may use at this moment, by id."""
+    return frozenset(
+        await team_expert_connections_db().team_expert_connection_ids(
+            actor.user_id, actor.expert_id
+        )
+    )
+
+
 async def chat_actor(user_id: str, session_id: str) -> TeamExpertActor | None:
     """The team's expert the chat is with, at work for *user_id*, for work that
     knows only the chat: what its own computer asks for, from the proxy or the
@@ -216,7 +225,7 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         )
         try:
             # The wait for the lease can outlast the grant.
-            if await self.granted(credentials_id) is None:
+            if credentials_id not in await granted_now(self._actor):
                 raise ValueError(f"Credentials #{credentials_id} not found")
         except BaseException:
             await lease.release()

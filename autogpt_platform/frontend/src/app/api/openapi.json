@@ -29157,6 +29157,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -41267,6 +41268,11 @@
             ],
             "title": "Autopilot Mode"
           },
+          "team_expert": {
+            "type": "boolean",
+            "title": "Team Expert",
+            "default": false
+          },
           "kind": { "type": "string", "title": "Kind", "default": "normal" },
           "dream_pass_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -43461,6 +43467,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -46373,7 +46380,7 @@
           "can_chat": {
             "type": "boolean",
             "title": "Can Chat",
-            "description": "Always false: a team's expert has no chats yet.",
+            "description": "Start a chat with one of its experts.",
             "default": false
           }
         },

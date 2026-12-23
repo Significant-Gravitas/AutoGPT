@@ -82,6 +82,17 @@ async def list_team_expert_connections(
     return [shared for row in rows if (shared := to_shared_credential(row))]
 
 
+async def team_expert_connection_ids(user_id: str, expert_id: str) -> list[str]:
+    """Which connections it may use, without reading what is in them: whether one
+    is still granted is asked far more often than for the connection itself.
+
+    Raises:
+        ExpertNotFoundError: as `team_expert_actor`.
+    """
+    expert = await _expert_at_work(user_id, expert_id)
+    return [row.id for row in await granted_rows(_place(expert), _granted_ids(expert))]
+
+
 async def get_team_expert_connection(
     user_id: str, expert_id: str, credential_id: str
 ) -> SharedCredential | None:

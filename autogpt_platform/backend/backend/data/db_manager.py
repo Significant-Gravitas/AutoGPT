@@ -666,6 +666,7 @@ class DatabaseManager(AppService):
     is_team_expert = _(team_expert_connections.is_team_expert)
     team_expert_actor = _(team_expert_connections.team_expert_actor)
     team_expert_of_chat = _(team_expert_connections.team_expert_of_chat)
+    team_expert_connection_ids = _(team_expert_connections.team_expert_connection_ids)
     # A member's chat with a team's expert
     # (backend.api.features.experts.team_expert_chats).
     check_team_expert = _(team_expert_chats.check_team_expert)
@@ -1382,6 +1383,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     is_team_expert = d.is_team_expert
     team_expert_actor = d.team_expert_actor
     team_expert_of_chat = d.team_expert_of_chat
+    team_expert_connection_ids = d.team_expert_connection_ids
     check_team_expert = d.check_team_expert
     team_expert_autopilot_mode = d.team_expert_autopilot_mode
     list_team_expert_connections = d.list_team_expert_connections

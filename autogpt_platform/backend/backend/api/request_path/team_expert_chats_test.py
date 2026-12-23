@@ -12,6 +12,7 @@ from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
 from backend.api.features.chat import routes as chat_routes
+from backend.api.features.chat import share as chat_share
 from backend.api.features.experts import team_expert_chats
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import db as chat_db
@@ -212,6 +213,24 @@ async def test_a_chat_made_for_it_never_takes_a_sign_in_of_the_persons(
     assert changed.status_code == 409, changed.text
 
 
+async def test_nobody_else_gets_into_it(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It may hold what the team's own accounts answered."""
+    chat = await _chat(api, scene)
+    monkeypatch.setattr(
+        chat_share.settings.config, "frontend_base_url", "https://app.example.com"
+    )
+    headers = scene.member.headers(scene.org_id, scene.squad)
+    link = await api.post(f"{SESSIONS}/{chat.session_id}/share", headers=headers)
+    assert link.status_code == 409, link.text
+    others = await api.get(
+        f"{SESSIONS}/{chat.session_id}",
+        headers=scene.owner.headers(scene.org_id, scene.squad),
+    )
+    assert others.status_code in (403, 404)
+
+
 @pytest.mark.parametrize("how", ["left the team", "archived", "team deleted"])
 async def test_it_ends_at_the_next_message(
     api: httpx.AsyncClient, scene: Scene, how: str
@@ -319,6 +338,17 @@ async def test_only_the_tools_on_its_list_run_however_they_are_called(
     hidden = resolve_session_permissions(chat)
     assert hidden is not None and not hidden.tools_exclude
     assert "memory_search" not in hidden.tools
+
+
+async def test_a_call_after_the_expert_is_gone_is_an_answer_not_a_failure(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    chat = await _chat(api, scene)
+    await prisma.expert.update(where={"id": scene.expert_id}, data={"isArchived": True})
+    probe = _Probe("web_search")
+    answered = await probe.execute(scene.member.user_id, chat, "call")
+    assert not answered.success and not probe.ran
+    assert "isn't available any more" in str(answered.output)
 
 
 async def test_the_model_is_told_only_what_is_true_in_this_chat(

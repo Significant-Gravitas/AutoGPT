@@ -50,6 +50,7 @@ from backend.integrations.credential_scope import (
 )
 from backend.integrations.expert_connections import team_expert_actor
 from backend.util import tracing
+from backend.util.exceptions import ExpertNotFoundError
 from backend.util.truncate import truncate
 
 from .capability_gates import gate_denied, gate_denied_error
@@ -620,10 +621,8 @@ class BaseTool:
             Pydantic response object
 
         """
-        actor = await team_expert_actor(user_id, session.expert_id)
         with (
             credential_scope(session.organization_id),
-            acting_as(actor),
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
@@ -639,13 +638,46 @@ class BaseTool:
                 tool_call_id=tool_call_id,
             ) as outcome,
         ):
-            output = await self._execute_checked(
+            output = await self._execute_as_the_expert(
                 user_id, session, tool_call_id, **kwargs
             )
             span.set_tag("copilot.tool.success", "true" if output.success else "false")
             if not output.success and not _awaits_the_user(output):
                 outcome.is_error = True
             return output
+
+    async def _execute_as_the_expert(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
+        """As the team's expert the chat is with, where it is with one."""
+        try:
+            actor = await team_expert_actor(user_id, session.expert_id)
+        except ExpertNotFoundError:
+            return self._refused(
+                session,
+                tool_call_id,
+                "expert_unavailable",
+                "This expert isn't available any more, so nothing was done. Ask the "
+                "user to start a new chat.",
+            )
+        with acting_as(actor):
+            return await self._execute_checked(user_id, session, tool_call_id, **kwargs)
+
+    def _refused(
+        self, session: ChatSession, tool_call_id: str, error: str, message: str
+    ) -> StreamToolOutputAvailable:
+        return StreamToolOutputAvailable(
+            toolCallId=tool_call_id,
+            toolName=self.name,
+            output=ErrorResponse(
+                message=message, error=error, session_id=session.session_id
+            ).model_dump_json(),
+            success=False,
+        )
 
     async def _execute_checked(
         self,
@@ -716,18 +748,12 @@ class BaseTool:
             acting_team_expert() is not None
             and self.name not in TEAM_EXPERT_ALLOWED_TOOLS
         ):
-            return StreamToolOutputAvailable(
-                toolCallId=tool_call_id,
-                toolName=self.name,
-                output=ErrorResponse(
-                    message=(
-                        "An expert a team owns can't do this in a chat. Say so "
-                        "plainly, and don't try another way."
-                    ),
-                    error="not_for_team_experts",
-                    session_id=session.session_id,
-                ).model_dump_json(),
-                success=False,
+            return self._refused(
+                session,
+                tool_call_id,
+                "not_for_team_experts",
+                "An expert a team owns can't do this in a chat. Say so plainly, and "
+                "don't try another way.",
             )
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):

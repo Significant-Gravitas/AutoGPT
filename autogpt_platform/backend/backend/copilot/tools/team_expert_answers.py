@@ -34,8 +34,8 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     )
     if result.rejection is not None:
         why = (
-            f"The team's connection to {_listed(names)} no longer works, so it has to "
-            "be reconnected or replaced."
+            f"The connection to {_listed(names)} this expert was given no longer "
+            "works, so it has to be reconnected or replaced."
         )
         who = (
             "Whoever manages the team's connections can do that, or an owner or "
@@ -61,9 +61,9 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
 def shell_note(names: list[str]) -> str:
     """Why a command found no connection to *names*."""
     return (
-        f"The shell can't use the team's connection to {_listed(names)} on this "
-        "installation, because it would have to hold the real key. Workflows and "
-        "blocks can still use it."
+        f"The shell can't use this expert's connection to {_listed(names)} on this "
+        "installation, because it would have to hold the real key. Blocks can "
+        "still use it."
     )
 
 

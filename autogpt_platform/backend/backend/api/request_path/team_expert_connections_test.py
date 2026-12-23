@@ -301,6 +301,21 @@ async def test_whoever_manages_the_experts_gives_them_the_teams_connections(
     ]
 
 
+async def test_only_who_manages_the_experts_takes_a_connection_away(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """A member works with the expert, and the organization's owner may archive
+    it, yet neither takes what its team gave it."""
+    await _grant(scene, scene.github)
+    taking = scene.path(f"/connections/{scene.github}")
+    for person in (scene.member, scene.owner):
+        refused = await api.delete(taking, headers=scene.headers(person))
+        assert refused.status_code == 403, refused.text
+        assert await prisma.expertcredential.count(where={"expertId": scene.expert_id})
+    taken = await api.delete(taking, headers=scene.headers(scene.lead))
+    assert taken.status_code == 204, taken.text
+
+
 async def test_nobodys_own_and_no_other_teams_connection_can_be_given(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -546,6 +561,7 @@ async def test_a_worker_reads_the_same_through_the_database_manager(
         "team_expert_actor",
         "list_team_expert_connections",
         "get_team_expert_connection",
+        "team_expert_connection_ids",
     } <= set(worker)
     assert opened.times == before
 
@@ -673,7 +689,8 @@ class _Probe(BaseTool):
 
     @property
     def name(self) -> str:
-        return "connection_probe"
+        # One that a team's expert may call.
+        return "web_search"
 
     @property
     def description(self) -> str:
@@ -788,7 +805,7 @@ async def test_the_shell_never_holds_a_teams_key(
         assert "GH_TOKEN" not in envs
         to_box.assert_not_awaited()
         identity.assert_not_awaited()
-        assert "The shell can't use the team's connection to GitHub" in ran.message
+        assert "The shell can't use this expert's connection to GitHub" in ran.message
 
 
 async def test_a_members_own_git_name_is_not_put_on_the_experts_commits(
@@ -962,7 +979,7 @@ async def test_a_missing_connection_is_said_plainly_with_no_card(
     assert "team_connection_missing" in said and "setup_requirements" not in said
     assert "don't ask the user to connect an account of their own" in said
     expected = (
-        "The shell can't use the team's connection to GitHub"
+        "The shell can't use this expert's connection to GitHub"
         if granted
         else "This expert has no connection to GitHub"
     )

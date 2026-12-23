@@ -240,9 +240,28 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   proxy it gets placeholders, and without the proxy no connection at all, which
   it says. It can't post through a posting profile, which belongs to one person,
   and its computer doesn't mount the person's files.
-- **What it can't do yet.** Chat, remember, learn a skill, run a routine or run a
-  workflow. Those work on a person's memory, skills and schedules. Starting a
-  chat with one answers 409 and says so, so nothing uses its connections yet.
+- **Chats.** Where the flag `team-expert-chats` is on, a member of the team
+  chats with it. The chat is theirs, private to them, and sits in the expert's
+  organization and team (`team_expert_chats.py`). Whether they may still work
+  with it is asked for every turn, so leaving the team or archiving the expert
+  ends the chat at the next message. Someone who only looks at the team is told
+  to join it.
+  - `ChatSessionMetadata.team_expert` marks the chat. The server sets it, and it
+    decides what the chat is given; it is never the permission.
+  - It calls only the tools in `TEAM_EXPERT_ALLOWED_TOOLS`
+    (`copilot/session_permissions.py`). `tools/base.py` refuses any other,
+    however it is called.
+  - Its computer is the chat's own, with no volume, so nothing one member did is
+    there for another. The swap proxy and the box's set-up learn the expert from
+    the chat (`chat_actor`).
+  - It neither reads nor feeds anybody's memory, and learns no skill.
+  - Not allowed: a Local PC, other people in the chat, a link to it, and handing
+    work over, either way.
+  - **Turning it on.** An older worker has none of these checks. Switch the flag
+    on only once the database manager, the copilot and graph executors and the
+    credential swap service all run this release.
+- **What it can't do yet.** Remember, learn a skill, run a routine or run a
+  workflow. Those work on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
   someone who is the only member of an org deletes the experts its teams own.
 - **Deleting a team** archives its experts in the same write, each with an audit

@@ -45,7 +45,7 @@ from backend.integrations.creds_manager import (
     IntegrationCredentialsManager,
     register_creds_changed_hook,
 )
-from backend.integrations.expert_connections import turn_connections
+from backend.integrations.expert_connections import granted_now, turn_connections
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import canonical_provider
 from backend.util.e2b_network import proxy_address
@@ -252,13 +252,12 @@ async def _still_allowed(
     if actor is None:
         return allowed_ids
     try:
-        now = await turn_connections().store.get_all_creds(actor.user_id)
+        has = await granted_now(actor)
     except Exception as e:
         logger.warning("Failed to read a team expert's connections", exc_info=True)
         if strict:
             raise ProviderTokenUnavailable(provider) from e
         return frozenset()
-    has = frozenset(c.id for c in now if not is_system_credential(c.id))
     return has if allowed_ids is None else has & allowed_ids
 
 

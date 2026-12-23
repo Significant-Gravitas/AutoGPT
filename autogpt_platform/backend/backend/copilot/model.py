@@ -309,6 +309,8 @@ class PublicChatSessionMetadata(BaseModel):
     source_platform: str | None = None
     origin: ChatSessionOrigin | None = None
     autopilot_mode: AutopilotMode | None = None
+    # The chat's expert is one a team owns, not the person's own.
+    team_expert: bool = False
     kind: str = "normal"
     dream_pass_id: str | None = None
     delegated_by_expert_id: str | None = None
@@ -347,6 +349,7 @@ class PublicChatSessionMetadata(BaseModel):
             source_platform=metadata.source_platform,
             origin=metadata.origin,
             autopilot_mode=metadata.autopilot_mode,
+            team_expert=metadata.team_expert,
             kind=metadata.kind,
             dream_pass_id=metadata.dream_pass_id,
             delegated_by_expert_id=metadata.delegated_by_expert_id,
