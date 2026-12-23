@@ -7,6 +7,7 @@ import {
 } from "@/services/org-team/lost-organization";
 import { v4 as uuidv4 } from "uuid";
 
+import { heldMessageIsTaken } from "../chatRequestOrder";
 import { getCopilotAuthHeaders, type CopilotTenantScope } from "../helpers";
 
 export interface QueueFollowUpResult {
@@ -40,6 +41,9 @@ export async function queueFollowUpMessage(
   message: string,
   scope?: CopilotTenantScope,
 ): Promise<QueueFollowUpResult> {
+  if (!(await heldMessageIsTaken(sessionId))) {
+    throw new QueueFollowUpNotActiveError();
+  }
   const url = `${environment.getAGPTServerBaseUrl()}/api/chat/sessions/${sessionId}/messages/pending`;
   const res = await withRefusedScopeHandling(fetch)(url, {
     method: "POST",
