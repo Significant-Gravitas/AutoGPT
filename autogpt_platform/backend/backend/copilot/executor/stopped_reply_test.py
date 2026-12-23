@@ -3,8 +3,8 @@
 Runs the executor's turn with the real SDK engine behind it. A Stop during one
 of the engine's waits cancels it there. One between two events finds the engine
 paused on the event it just gave: the reloaded chat still draws its "Task
-stopped" card from the marker, and a tool call saved without a result would
-make the next model request invalid.
+stopped" card from the marker. ``billing_e2e/baseline_stop_test.py`` does the
+same for the baseline engine.
 """
 
 import asyncio
@@ -100,18 +100,18 @@ async def test_a_stopped_reply_is_saved_with_its_marker(between_events, monkeypa
 
 
 @pytest.mark.parametrize(
-    "event_type, between_events, saved_calls",
+    "event_type, between_events, saved_calls, results",
     [
-        (StreamToolInputStart, False, ["call-1", "call-2"]),
-        (StreamToolInputStart, True, []),
-        (StreamToolInputAvailable, True, ["call-1"]),
+        (StreamToolInputStart, False, ["call-1", "call-2"], ["call-1", "call-2"]),
+        (StreamToolInputStart, True, [], []),
+        (StreamToolInputAvailable, True, ["call-1"], []),
     ],
 )
-async def test_every_tool_call_of_a_stopped_reply_has_its_result(
-    event_type, between_events, saved_calls, monkeypatch
+async def test_a_stopped_reply_makes_up_no_result_the_engine_did_not_save(
+    event_type, between_events, saved_calls, results, monkeypatch
 ):
     """The first of two calls is announced before it has its row, and again
-    once it has."""
+    once it has. An empty result would read as one the tool gave."""
     calls = [
         ToolUseBlock(id=call_id, name="Read", input={"file_path": call_id})
         for call_id in ("call-1", "call-2")
@@ -125,7 +125,7 @@ async def test_every_tool_call_of_a_stopped_reply_has_its_result(
 
     called = [call["id"] for row in rows for call in row.tool_calls or []]
     answered = [row.tool_call_id for row in rows if row.role == "tool"]
-    assert called == answered == saved_calls
+    assert (called, answered) == (saved_calls, results)
     assert _is_stopped_marker(rows[-1])
 
 
@@ -165,29 +165,6 @@ async def test_a_reply_whose_user_lost_access_is_not_marked(monkeypatch):
     completed = stream_registry.mark_session_completed
     assert isinstance(completed, AsyncMock)
     completed.assert_awaited_once()
-
-
-async def test_a_call_left_open_before_a_follow_up_gets_its_result(monkeypatch):
-    """The first of two calls had its result when a queued follow-up was read
-    into the reply. A call an earlier reply left open is not this one's."""
-    chat = ChatSession.new("user-1", dry_run=False)
-    chat.messages = _rows(_calling("earlier"), _user("both, please"))
-    reply = stopped_reply.StoppedReply(chat, "turn-1")
-    saved = chat.model_copy(deep=True)
-    saved.messages = _rows(
-        *chat.messages,
-        _calling("call-1", "call-2"),
-        ChatMessage(role="tool", content="done", tool_call_id="call-1"),
-        _user("and Friday"),
-    )
-    store = _ChatStore(saved, monkeypatch)
-    store.may_save.set()
-
-    await reply.save_marker()
-
-    [result, marker] = store.rows[5:]
-    assert (result.role, result.tool_call_id, result.name) == ("tool", "call-2", "Read")
-    assert _is_stopped_marker(marker)
 
 
 async def test_a_reply_the_next_turn_followed_is_left_alone(monkeypatch):

@@ -21,10 +21,12 @@ from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
 )
+from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
+from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.data.workspace import WorkspaceFile
 
 from .get_sub_session_result import GetSubSessionResultTool
@@ -924,6 +926,42 @@ class TestGetSubSessionResult:
         assert isinstance(r, SubSessionStatusResponse)
         assert r.status == "completed"
         assert r.response == "done"
+
+    @pytest.mark.asyncio
+    async def test_a_sub_that_ended_stopped_is_not_completed(
+        self, monkeypatch, mock_waiter
+    ):
+        """Its last row is the marker of the card in its own chat, which is no
+        answer to hand back."""
+        sub = MagicMock(
+            user_id="alice",
+            organization_id=None,
+            team_id=None,
+            expert_id=None,
+            messages=[
+                ChatMessage(role="user", content="look into Nova"),
+                ChatMessage(role="assistant", content="Looking"),
+            ],
+        )
+        sub.metadata.delegated_by_session_id = None
+        append_error_marker(sub, CANCELLED_MESSAGE, retryable=False)
+        tool = "backend.copilot.tools.get_sub_session_result"
+        monkeypatch.setattr(f"{tool}.get_chat_session", AsyncMock(return_value=sub))
+        monkeypatch.setattr(
+            f"{tool}.stream_registry.get_session", AsyncMock(return_value=None)
+        )
+
+        r = await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            sub_session_id="inner-stopped",
+            wait_if_running=30,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert r.status == "error"
+        assert "COPILOT" not in r.model_dump_json()
+        mock_waiter.result_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_already_terminal_skips_waiter(self, monkeypatch, mock_waiter):
