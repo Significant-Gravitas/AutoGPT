@@ -85,6 +85,8 @@ def test_what_feeds_the_stdin_of_a_command(text, stdin):
 @pytest.mark.parametrize(
     "text",
     [
+        "!(a); last",
+        "if (a)then last; fi",
         "a <<E\nit's ( {\nE\nlast",
         "a <<'E' <<-\"F\"\n$(x\nE\n\t`\n\tF\nlast",
         "a <<E | b &&\nE x\nE\nlast",
@@ -195,6 +197,14 @@ def test_a_heredoc_without_its_end_takes_the_rest():
         "coproc { a; }",
         "a (b)",
         "coproc (a)",
+        # A pattern's group, where one is allowed, can be any part of a name.
+        "a b@(c|d).e",
+        "a !(b)",
+        "!(a)/b",
+        "!((a))/b",
+        "a <@(b)",
+        "<+(a).b c",
+        "a <<@(b)\nc\n@(b)\nd",
         'a "$(coproc { case b in c) d ;; esac; })"',
         "a >",
         # An operator or its like split over two lines, and the old arithmetic.
@@ -232,10 +242,6 @@ def test_a_heredoc_without_its_end_takes_the_rest():
 def test_what_cannot_be_read_is_unfinished(text):
     """Read on regardless, it would hide the commands after it, or misplace them."""
     assert read_syntax(text).unfinished
-
-
-def test_a_pattern_in_brackets_is_not_another_shell_syntax():
-    assert _commands("a !(b|c) *.@(d|e); last")[-1].words == ["last"]
 
 
 def test_brackets_that_could_be_arithmetic_are_not_read_again_at_every_level():

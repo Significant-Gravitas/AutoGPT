@@ -7,9 +7,9 @@ Not found is one through ``make``, a test runner's own search, ``eval`` or ``tra
 wrapper not listed here or another script; a program run by its name alone (``deploy``);
 and code an interpreter reads from a pipe, a heredoc, a substitution or a redirect
 outside its command, or loads as a module, by its name (``python3 -m x``), or for a
-variable (``BASH_ENV``). Code for ``sh`` is read as bash reads it, so what only ``sh``
-runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a value
-comes out empty (``env -u $X A ./x.sh``).
+variable (``BASH_ENV``, ``PS4``). Code for ``sh`` is read as bash reads it, so what only
+``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a
+value comes out empty (``env -u $X A ./x.sh``).
 """
 
 import asyncio
@@ -49,7 +49,7 @@ _BY_NAME = BY_NAME | CDS | {"exit"}
 # Options of the shell that change where commands run, or which: these of ``shopt`` and
 # of ``set``, and the variables a shell takes them from, or the file a name runs.
 _SHOPTS = frozenset({"lastpipe", "expand_aliases", "cdable_vars"})
-_SET_OPTIONS = re.compile(r"physical|posix|keyword|-[A-Za-z]*[Pk][A-Za-z]*")
+_SET_OPTIONS = re.compile(r"physical|posix|keyword|histexpand|-[A-Za-z]*[PkH][A-Za-z]*")
 _OPTION_VARIABLES = re.compile(
     r"(BASHOPTS|SHELLOPTS|POSIXLY_CORRECT)=|BASH_CMDS(\[|\+?=)"
 )

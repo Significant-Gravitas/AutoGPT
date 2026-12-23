@@ -95,10 +95,10 @@ _ONLY_IN: dict[str, str | None] = {
     **{"then": "fi", "elif": "fi", "else": "fi", "do": "done"},
     **dict.fromkeys(("}", "fi", "esac", "done", "function", "coproc")),
 }
+# What ends a word, unquoted.
+_ENDS_WORD = " \t\n()|&;<>"
 # `time` and its options. It times a whole block as well as a command.
 _TIME = frozenset({"time", "-p", "--"})
-# What comes before the bracket of a pattern, as in `ls !(a|b)`.
-_PATTERN_MARKS = "!@+?*"
 # What a shell takes for the home folder, unquoted, and how that is written.
 HOME_FOLDER = re.compile(r"(~|\$HOME|\$\{HOME\})(?=/|$)")
 _WRITTEN_HOME = re.compile(r'~(/|$)|"*(\$HOME|\$\{HOME\})')
@@ -248,10 +248,9 @@ class _Reader:
         elif text[at] == "(" and level.words and text[at - 1] == "=":
             level.skip_to = ")"  # `x=(…)`
         elif text[at] == "(":
-            if level.at_command:
-                level.words, level.start = [], None
-            elif text[at - 1] not in _PATTERN_MARKS:
-                raise _Unfinished
+            if not level.at_command:
+                raise _Unfinished  # Also a pattern's group, any part of a name: `x@(1|2)`.
+            level.words, level.start = [], None
             double = text.startswith("((", at)
             if double and self._arithmetic():
                 level.header = False  # A `for`'s ends here; its `do` may come next.
@@ -260,6 +259,9 @@ class _Reader:
                 self.doubled += double
                 self._subshell()
                 self.doubled -= double
+            after = text[self.at : self.at + 1]
+            if text[at - 1 : at] == "!" and after not in _ENDS_WORD:
+                raise _Unfinished  # `!(a)/b` is a pattern too.
         elif text[at] == ")":
             if level.closer != ")":
                 raise _Unfinished
@@ -276,7 +278,7 @@ class _Reader:
             self._filled_in()
         elif char == "#":
             self.at = self._line_end()
-        elif char in " \t\n()|&;<>":
+        elif char in _ENDS_WORD:
             self.at += 1
             if char == level.skip_to:
                 level.skip_to = ""
@@ -376,7 +378,7 @@ class _Reader:
         target = self._word()
         written = self._written_since(start)
         level.end = self.at
-        if self.at == start:
+        if self.at == start or self.text.startswith("(", self.at):
             raise _Unfinished
         if operator in ("<<", "<<-"):
             if self.doubled:

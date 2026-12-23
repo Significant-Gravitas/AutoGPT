@@ -253,6 +253,7 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "bash -s <<'EOF'\necho hi\nEOF",
         "which nvm; id; ls ~/.nvm 2>&1 | head -2; python3 --version",
         "hash -r; hash pip 2>/dev/null",
+        "set +H; shopt -s extglob; ls",
         # A heredoc inside `"$(...)"` is still one: its body is data.
         'git commit -m "$(cat <<\'EOF\'\nFits a 5" screen.\n./deploy.sh is fixed\nEOF\n)"',
         "node --test tests/ 2>&1 | tail -5",
@@ -281,6 +282,9 @@ def test_other_commands_name_nothing(command):
         "bash $DIR/x.sh",
         "bash '$HOME/x.sh'",
         "cd - && bash x.sh",
+        # A pattern with groups, one of which starts it.
+        "shopt -s extglob\nbash ./x@(1|2).sh",
+        "shopt -s extglob\n!(q)/x.sh",
         # Root's home folder is another, as may be one the command sets.
         "sudo bash -c 'cd && ./x.sh'",
         "HOME=/srv; bash ~/x.sh",
@@ -408,6 +412,9 @@ def test_an_unclear_run_is_named_as_written(command, unclear):
         "set -o posix; PATH=/srv true; ls",
         "set -k; ls PATH=/srv",
         "POSIXLY_CORRECT=1 bash -c ls",
+        # A `!` then runs an earlier command again, here in `a`.
+        "set -o history -H\n./x.sh\ncd a\n!./x",
+        "set -o history -o histexpand; ls",
         # Such an option may be spelled in another way.
         "set $o; cd l/..; ./x.sh",
         "shopt -s $o; true | cd a; ./x.sh",
