@@ -4,13 +4,19 @@ statement by statement, in order, on a connection of its own, as psql runs a
 file. A column or table it names that the migrations rename or drop fails
 here, not on an operator's database before an upgrade.
 
-On the test database every "must be 0" line is 0. With an erased
-organization's leftovers seeded in a transaction (a team's workflow someone
-outside uses, its team gone, and an OAuth app with a live token) and a chat
-in another organization's team, the lines the clean-up
+On the test database, every "must be 0" line that a validated constraint or
+foreign key holds at 0 is 0, whatever another test left there. The other
+"must be 0" lines count rows nothing in the database refuses (runs and chats
+in another organization's team, a workflow left in an organization that is
+gone, a negative skill version), which another test may leave in the shared
+database. So with an erased organization's leftovers seeded in a transaction
+(a team's workflow someone outside uses, its team gone, and an OAuth app with
+a live token) and a chat in another organization's team, what each line counts
+is compared with a run without the seed: the lines the clean-up
 (20261222120000_fill_rows_the_rollout_left) and the validation
-(20261222120300_tenancy_keys_validate) act on count them. The seed is never
-committed: the check's own closing ROLLBACK ends its transaction."""
+(20261222120300_tenancy_keys_validate) act on count the seed, and no other
+line changes. The seed is never committed: the check's own closing ROLLBACK
+ends its transaction."""
 
 import asyncio
 import os
@@ -54,14 +60,22 @@ APP_TO_MOVE = (
 )
 
 
+# The "must be 0" lines a validated constraint holds: the owner-and-place
+# checks, and each team key's (a teamId naming no team).
+HELD_BY_A_CONSTRAINT = 3 + 8
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_on_the_migrated_database_every_must_be_0_line_is_0(
+async def test_on_the_migrated_database_the_lines_a_constraint_holds_are_0(
     server: SpinTestServer,
 ):
     rows = await asyncio.to_thread(_run_check)
 
     assert {section for section, _, _ in rows} == SECTIONS
-    assert [row for row in rows if "must be 0" in row[1] and row[2]] == []
+    held = [row for row in rows if "must be 0" in row[1] and _held(row[1])]
+    assert len(held) == HELD_BY_A_CONSTRAINT
+    not_0 = [f"{section}: {item} = {n}" for section, item, n in held if n]
+    assert not not_0, "\n".join(not_0)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -106,6 +120,11 @@ async def test_an_erased_organizations_leftovers_show_where_the_migrations_act(
     }
     # Never committed: the check's ROLLBACK took the seed with it.
     assert not await prisma.oauthapplication.count(where={"ownerId": outsider})
+
+
+def _held(item: str) -> bool:
+    """Whether a validated constraint keeps line *item* at 0."""
+    return item.endswith(" violators") or item.endswith(" teamId naming no Team")
 
 
 def _counts(rows: list[tuple[str, str, int]]) -> dict[tuple[str, str], int]:
