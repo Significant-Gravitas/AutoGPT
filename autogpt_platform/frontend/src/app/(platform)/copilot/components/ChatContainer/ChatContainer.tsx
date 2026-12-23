@@ -751,9 +751,9 @@ export const ChatContainer = ({
                   droppedFiles={droppedFiles}
                   onDroppedFilesConsumed={onDroppedFilesConsumed}
                   isInteractionLocked={
-                    (isSendLocked && !composer.atReset) ||
-                    !!isAdoptingExpertSession
+                    isTurnLocked || !!isAdoptingExpertSession
                   }
+                  isSendPaused={isLimitReached && !composer.atReset}
                   atReset={composer.atReset}
                   usageNotice={
                     isLimitReached ? (
