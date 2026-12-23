@@ -1,8 +1,9 @@
+import re
 from datetime import datetime
 from enum import Enum
 from logging import getLogger
 from typing import Any, Dict, List, Union
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from pydantic import field_serializer
 
@@ -575,22 +576,71 @@ class PostsResponse(BaseModel):
     meta: Dict[str, Any]
 
 
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_SITE_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+)
+_INVALID_SITE_MESSAGE = (
+    "Expected a site domain, URL, or numeric site ID "
+    "(e.g., 'myblog.wordpress.com', 'https://myblog.wordpress.com/', or '123456789')."
+)
+
+
 def normalize_site(site: str) -> str:
     """
-    Normalize a site identifier by stripping protocol and trailing slashes.
+    Normalize a site identifier to a bare domain or numeric site ID.
+
+    Handles case-insensitive http/https schemes, protocol-relative URLs,
+    surrounding whitespace, trailing slashes, and pasted paths, query strings,
+    or fragments.
 
     Args:
         site: Site URL, domain, or ID (e.g., "https://myblog.wordpress.com/", "myblog.wordpress.com", "123456789")
 
     Returns:
         Normalized site identifier (domain or ID only)
+
+    Raises:
+        ValueError: If the input is empty or not a valid site domain, URL, or numeric ID.
     """
-    site = site.strip()
-    if site.startswith("https://"):
-        site = site[8:]
-    elif site.startswith("http://"):
-        site = site[7:]
-    return site.rstrip("/")
+    raw = site.strip()
+    if not raw:
+        raise ValueError(f"Invalid WordPress site {site!r}. {_INVALID_SITE_MESSAGE}")
+
+    if raw.isascii() and raw.isdigit():
+        return raw
+
+    if raw.startswith("//"):
+        candidate = f"https:{raw}"
+    elif _SCHEME_RE.match(raw):
+        scheme_end = raw.index(":")
+        if not raw[scheme_end:].startswith("://"):
+            raise ValueError(
+                f"Invalid WordPress site {site!r}. {_INVALID_SITE_MESSAGE}"
+            )
+        candidate = raw
+    else:
+        candidate = f"https://{raw}"
+
+    try:
+        parsed = urlsplit(candidate)
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid WordPress site {site!r}. {_INVALID_SITE_MESSAGE}"
+        ) from exc
+
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or parsed.username is not None
+        or parsed.password is not None
+        or port is not None
+        or not _SITE_HOST_RE.fullmatch(host)
+    ):
+        raise ValueError(f"Invalid WordPress site {site!r}. {_INVALID_SITE_MESSAGE}")
+
+    return host
 
 
 async def get_posts(
