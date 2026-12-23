@@ -717,9 +717,11 @@ Its first `env` line names the database schema it read: the one that holds
 Prisma's `_prisma_migrations` table, `platform` first if more than one does.
 The check doesn't read `DB_SCHEMA`, so make sure the name after
 `tables read with search_path` is your `DB_SCHEMA` (`platform` unless you set
-it). If it isn't, don't rely on the counts, and ask for help as below. If
-there is no such line (`(0 rows)`), the database has no platform tables: run
-the check against the platform's database.
+it). If it isn't, don't rely on the counts: run the check again naming your
+schema, with `-e PGOPTIONS='-c autogpt.check_schema=<your schema>'` after
+`exec` in the command above. If there is no such line (`(0 rows)`), the
+database, or the schema you named, has no platform tables: run the check
+against the platform's database.
 
 The check reads tables that `autogpt-platform-beta-v0.12.7` added, so on an
 older install it stops at its first query, with

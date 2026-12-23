@@ -17,7 +17,11 @@ run without the seed: the lines the clean-up
 (20261222120300_tenancy_keys_validate) act on count the seed, as does the
 information line for chats in another organization's team, and no other line
 changes. The seed is never committed: the check's own closing ROLLBACK ends
-its transaction."""
+its transaction.
+
+The check finds the tables' schema itself, so it also runs on a connection
+whose search_path holds none of them, as psql's does unless they are in
+public, and reads only the schema an operator names for it."""
 
 import asyncio
 import os
@@ -65,6 +69,8 @@ APP_TO_MOVE = (
 # test leaves there: those a validated constraint holds (the owner-and-place
 # checks, and each team key's teamId naming no team) and the encoding's.
 HELD_AT_0 = 3 + 8 + 1
+# A schema that holds none of the platform's tables (it doesn't exist).
+NO_TABLES = "no_platform_tables_here"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -81,6 +87,34 @@ async def test_on_the_migrated_database_the_lines_a_constraint_holds_are_0(
     assert len(held) == HELD_AT_0
     not_0 = [f"{section}: {item} = {n}" for section, item, n in held if n]
     assert not not_0, "\n".join(not_0)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_check_finds_the_tables_schema_on_its_own(server: SpinTestServer):
+    """psql's search_path doesn't hold the platform's tables unless their
+    schema is public: the check reads the schema that holds
+    _prisma_migrations, names it on its first line, and runs every section
+    there."""
+    rows = await asyncio.to_thread(_run_check, search_path=NO_TABLES)
+
+    assert ("env", f"tables read with search_path {_schema()}, public", 0) in rows
+    assert {section for section, _, _ in rows} == SECTIONS
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_schema_named_for_the_check_is_the_only_one_it_reads(
+    server: SpinTestServer,
+):
+    named = await asyncio.to_thread(
+        _run_check, search_path=NO_TABLES, check_schema=_schema()
+    )
+    assert ("env", f"tables read with search_path {_schema()}, public", 0) in named
+
+    # A schema without the tables: no first line, and the first table fails.
+    with pytest.raises(psycopg2.errors.UndefinedTable):
+        await asyncio.to_thread(
+            _run_check, search_path=NO_TABLES, check_schema=NO_TABLES
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -178,17 +212,23 @@ def _leftovers(
     ]
 
 
-def _run_check(seed: list[str] | None = None) -> list[tuple[str, str, int]]:
+def _run_check(
+    seed: list[str] | None = None,
+    *,
+    search_path: str | None = None,
+    check_schema: str | None = None,
+) -> list[tuple[str, str, int]]:
     """The check's statements in order on a connection of its own, and the
     rows they print. *seed* runs first, in a transaction it opens: the
     check's BEGIN then only warns that one is open, and its ROLLBACK ends
-    it."""
+    it. The connection's search_path is the tables' schema unless
+    *search_path* says otherwise; *check_schema* names a schema for the
+    check, as an operator does with PGOPTIONS."""
     url = urlsplit(os.environ["DATABASE_URL"])
-    schema = parse_qs(url.query).get("schema", ["public"])[0]
-    connection = psycopg2.connect(
-        urlunsplit(url._replace(query="")),
-        options=f"-c search_path={schema} -c lock_timeout=30s",
-    )
+    options = f"-c search_path={search_path or _schema()} -c lock_timeout=30s"
+    if check_schema is not None:
+        options += f" -c autogpt.check_schema={check_schema}"
+    connection = psycopg2.connect(urlunsplit(url._replace(query="")), options=options)
     rows: list[tuple[str, str, int]] = []
     try:
         connection.autocommit = True
@@ -201,6 +241,12 @@ def _run_check(seed: list[str] | None = None) -> list[tuple[str, str, int]]:
     finally:
         connection.close()
     return rows
+
+
+def _schema() -> str:
+    """The schema the test database's tables are in, as DATABASE_URL says."""
+    url = urlsplit(os.environ["DATABASE_URL"])
+    return parse_qs(url.query).get("schema", ["public"])[0]
 
 
 def _statements(sql: str) -> list[str]:
