@@ -1,6 +1,5 @@
 """Tests for the Teams adapter: inbound auth, activity mapping, and sends."""
 
-import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,6 +17,7 @@ from backend.copilot.bot.adapters.teams.text import mention_entities, to_teams_m
 from backend.copilot.bot.choices import ResolvedChoice
 from backend.copilot.bot.turn_stream import _clarification_message
 from backend.util.settings import AppEnvironment
+from backend.util.testing import wait_for_background_tasks
 
 _APP_ID = "11111111-2222-3333-4444-555555555555"
 _SERVICE_URL = "https://smba.trafficmanager.net/teams/"
@@ -1036,11 +1036,7 @@ async def _drain(adapter: TeamsAdapter) -> None:
     the TestClient builds a portal per request and tears it down when the call
     returns, taking the loop that would run the dispatch with it.
     """
-    while tasks := list(adapter._activity_tasks):
-        await asyncio.gather(*tasks)
-        # Done tasks leave the set in a callback, and waiting for done tasks
-        # doesn't yield on Python 3.12 and later: let it run, or this never ends.
-        await asyncio.sleep(0)
+    await wait_for_background_tasks(adapter._activity_tasks)
 
 
 def test_unauthenticated_request_is_rejected_when_not_in_playground_mode(app_id):
