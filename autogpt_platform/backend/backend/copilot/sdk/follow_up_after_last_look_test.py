@@ -36,6 +36,26 @@ _SVC = "backend.copilot.sdk.service"
 FOLLOW_UP = "What about tomorrow?"
 
 
+@pytest.fixture(autouse=True)
+def allow_workspace_access():
+    """Queueing a follow-up checks its sender's access to the chat's workspace
+    and that the chat is still in it; no database manager runs here to
+    answer."""
+    with (
+        patch.object(
+            pending_message_helpers,
+            "credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
+        ),
+        patch.object(
+            pending_message_helpers, "require_exact_chat_session_scope", AsyncMock()
+        ),
+    ):
+        yield
+
+
 @pytest.fixture
 async def redis() -> AsyncIterator[FakeRedis]:
     async with FakeRedis(decode_responses=True) as fake:
@@ -57,6 +77,8 @@ async def _send_follow_up(session: ChatSession) -> int:
         await queue_pending_for_http(
             session_id=session.session_id,
             user_id=session.user_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
             message=FOLLOW_UP,
             context=None,
             file_ids=None,

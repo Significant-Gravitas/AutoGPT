@@ -70,6 +70,9 @@ class NightlyBatchResult(BaseModel):
     user_id: str
     # The expert whose memory scope this pass ran on; None for the account.
     expert_id: str | None = None
+    # The saved organization whose memory scope this pass ran on; None for
+    # the owner's personal one.
+    organization_id: str | None = None
     nightly_id: str = Field(
         description=(
             "UUID naming this fan-out in its logs and result. Cost "
@@ -103,9 +106,19 @@ class NightlyBatchResult(BaseModel):
     skip_reason: str | None = None
     error: str | None = None
 
+    # The account's run fans out to the memory scopes of the owner's saved
+    # organizations (``graphiti/maintenance.py``): each one's own result,
+    # keyed by its scope key.
+    scope_results: dict[str, NightlyBatchResult] = Field(default_factory=dict)
+
 
 async def run_nightly_batch_submit(
-    user_id: str, *, expert_id: str | None = None, trigger: DreamTrigger = "cron"
+    user_id: str,
+    *,
+    expert_id: str | None = None,
+    organization_id: str | None = None,
+    include_learning: bool = True,
+    trigger: DreamTrigger = "cron",
 ) -> NightlyBatchResult:
     """Fan out one memory scope's nightly batch-family submissions, in order.
 
@@ -125,6 +138,11 @@ async def run_nightly_batch_submit(
 
     ``trigger`` is recorded on the dream pass: ``cron`` from the nightly
     job, ``admin`` when an admin ran the fan-out on demand.
+
+    ``organization_id`` names the saved organization whose memory scope runs
+    (``None``: the owner's personal one); every submitter reads and writes
+    that scope only. Skill learning is the account's, so it runs only for
+    the personal account scope, and only with ``include_learning``.
     """
     nightly_id = str(uuidlib.uuid4())
     started_at = datetime.now(timezone.utc)
@@ -132,25 +150,30 @@ async def run_nightly_batch_submit(
     # One pre-flight billing check for the whole fan-out: a paywalled /
     # over-budget user costs us one LD lookup + one Redis read for the
     # night, not one per submitter.
-    budget_ok, budget_skip = await check_dream_budget(user_id)
+    budget_ok, budget_skip = await check_dream_budget(user_id, org_id=organization_id)
     if not budget_ok:
-        return _budget_stopped(user_id, expert_id, nightly_id, started_at, budget_skip)
+        return _budget_stopped(
+            user_id, expert_id, organization_id, nightly_id, started_at, budget_skip
+        )
 
     result = NightlyBatchResult(
         user_id=user_id,
         expert_id=expert_id,
+        organization_id=organization_id,
         nightly_id=nightly_id,
         started_at=started_at,
     )
     await _submit_dream(result, trigger)
     await _submit_ratification(result)
-    await _submit_learning(result)
+    if include_learning:
+        await _submit_learning(result)
     return _finished(result)
 
 
 def _budget_stopped(
     user_id: str,
     expert_id: str | None,
+    organization_id: str | None,
     nightly_id: str,
     started_at: datetime,
     budget_skip: str | None,
@@ -163,6 +186,7 @@ def _budget_stopped(
         return NightlyBatchResult(
             user_id=user_id,
             expert_id=expert_id,
+            organization_id=organization_id,
             nightly_id=nightly_id,
             started_at=started_at,
             completed_at=completed_at,
@@ -172,6 +196,7 @@ def _budget_stopped(
     return NightlyBatchResult(
         user_id=user_id,
         expert_id=expert_id,
+        organization_id=organization_id,
         nightly_id=nightly_id,
         started_at=started_at,
         completed_at=completed_at,
@@ -191,7 +216,10 @@ async def _submit_dream(result: NightlyBatchResult, trigger: DreamTrigger) -> No
         from .orchestrator import execute_dream_pass
 
         result.dream = await execute_dream_pass(
-            user_id, expert_id=result.expert_id, trigger=trigger
+            user_id,
+            expert_id=result.expert_id,
+            organization_id=result.organization_id,
+            trigger=trigger,
         )
         if result.dream.error:
             logger.warning(
@@ -223,7 +251,9 @@ async def _submit_ratification(result: NightlyBatchResult) -> None:
     user_id = result.user_id
     try:
         result.ratification = await run_ratification_pass(
-            user_id, expert_id=result.expert_id
+            user_id,
+            expert_id=result.expert_id,
+            organization_id=result.organization_id,
         )
         if result.ratification.error:
             logger.warning(
@@ -246,11 +276,15 @@ async def _submit_ratification(result: NightlyBatchResult) -> None:
 
 async def _submit_learning(result: NightlyBatchResult) -> None:
     """Skill learning, when its own flag is on for the user: the dream pass
-    never implies it. A failure stays isolated, as the other submitters' do."""
+    never implies it. It reviews the account's skills, so it runs for the
+    account's personal scope only, never an expert's or an organization's.
+    A failure stays isolated, as the other submitters' do."""
     user_id = result.user_id
     try:
-        if result.expert_id is None and await is_feature_enabled(
-            Flag.DREAM_SKILL_LEARNING_ENABLED, user_id
+        if (
+            result.expert_id is None
+            and result.organization_id is None
+            and await is_feature_enabled(Flag.DREAM_SKILL_LEARNING_ENABLED, user_id)
         ):
             result.learning = await run_skill_learning_pass(user_id, trigger="nightly")
     except Exception as exc:

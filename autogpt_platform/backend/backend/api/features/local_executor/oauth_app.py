@@ -3,13 +3,16 @@
 
 The executor is the public OAuth client named by
 ``ChatConfig.local_pc_executor_oauth_client_id``. Each deployment registers
-it in its own database: an admin through ``POST /api/oauth/admin/local-executor``
-on a real deployment, and the preview seed (``seed-preview-marketplace``) on a
-preview. Both write the row defined here, and
-``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
+it in its own database: the installer through ``register-local-executor-app``
+on a self-hosted install, an admin through
+``POST /api/oauth/admin/local-executor``, and the preview seed
+(``seed-preview-marketplace``) on a preview. All of them write the row defined
+here, and ``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
 """
 
 import asyncio
+import functools
+import os
 import secrets
 import uuid
 from typing import Literal
@@ -64,15 +67,37 @@ class RegistrationCheck(BaseModel):
 def is_local_pc_app(client_id: str) -> bool:
     """Whether `client_id` is this deployment's own app for connecting a
     computer. The consent page asks about the computer for it, where any
-    other app gets the page that names the app and lists what it asks for."""
-    return client_id == ChatConfig().local_pc_executor_oauth_client_id
+    other app gets the page that names the app and lists what it asks for,
+    and the OAuth routes don't take its row for a self-registered app when it
+    has no owner."""
+    return client_id == _local_pc_client_id(
+        os.environ.get("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID")
+    )
+
+
+# Building ChatConfig reads the environment and the .env file (about 75 ms),
+# and the OAuth routes ask is_local_pc_app about every app with no owner
+# they look up, more than once a request. So the ID is read once for each
+# value its variable takes, and a test that sets the variable reads its own.
+@functools.lru_cache(maxsize=8)
+def _local_pc_client_id(variable: str | None) -> str:
+    return ChatConfig().local_pc_executor_oauth_client_id
 
 
 async def ensure_local_executor_oauth_app(
-    owner_id: str,
+    owner_id: str | None,
 ) -> Literal["created", "existing"]:
     """Register the executor's public OAuth app unless one with its client
-    id exists: "created", or "existing" for one left as it is."""
+    id exists: "created", or "existing" for one left as it is.
+
+    `owner_id` is None for the registration an install makes before any
+    account exists. The OAuth routes take that row for this deployment's own
+    app, not one that registered itself (``is_self_registered``), and the
+    idle-client cleanup spares it. That holds only for a client ID that is not
+    a metadata document's address: under one, the routes take a row with no
+    owner for the document's client, so the installer's command registers
+    none there.
+    """
     client_id = ChatConfig().local_pc_executor_oauth_client_id
     if await OAuthApplication.prisma().find_unique(where={"clientId": client_id}):
         return "existing"

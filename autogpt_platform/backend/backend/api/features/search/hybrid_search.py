@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Literal, cast
 
 from prisma.enums import ContentType
+from pydantic import BaseModel
 from rank_bm25 import BM25Okapi
 
 # Source TypedDict/NotRequired from typing_extensions: pydantic's TypeAdapter
@@ -50,6 +51,16 @@ ContentTypeValue = Literal[
 Raw query rows carry the bare enum value (e.g. ``"STORE_AGENT"``), not a
 ``ContentType`` member — so this, not the enum, is the honest row type.
 """
+
+
+class SearchReach(BaseModel):
+    """Where a v2 credential reaches the user's own library agents and
+    workspace files (`api.external.v2.tenancy.reaches`): its organization's,
+    and those from before organizations existed; or, restricted to a team of
+    its organization, that team's only."""
+
+    organization_id: str
+    team_id_restriction: str | None = None
 
 
 class HybridSearchRow(TypedDict):
@@ -190,6 +201,22 @@ DEFAULT_UNIFIED_WEIGHTS = UnifiedSearchWeights()
 DEFAULT_MIN_SCORE = 0.15  # For unified search (more permissive)
 DEFAULT_STORE_AGENT_MIN_SCORE = 0.20  # For store agent search (original threshold)
 
+# The longest query the search engines read. The search routes refuse a longer
+# one; text a tool or a block passes is cut to it.
+MAX_SEARCH_QUERY_LENGTH = 512
+# Query terms ``ts_rank_cd`` ranks a row by; the ``@@`` match still uses every
+# term. Measured on Dev, 2026-12-15: a whole search costs 0.02 s of ranking at
+# 20 terms against 0.06 s by a full 512-character query, over its 500-row
+# candidate cap and the longest rows that index actually holds. Re-measure
+# before raising it; the cost grows superlinearly in terms and in row length.
+MAX_LEXICAL_RANK_TERMS = 20
+# One message for every hit, so Sentry groups them; the detail goes in ``extra``.
+SEARCH_QUERY_TRUNCATED = "Search query longer than the engine's bound; it was cut"
+# Said to a caller whose query was cut, in one place so the wording cannot drift.
+SEARCH_QUERY_CUT_NOTICE = (
+    f"Only the first {MAX_SEARCH_QUERY_LENGTH} characters of the query were searched."
+)
+
 
 async def unified_hybrid_search(
     query: str,
@@ -200,9 +227,12 @@ async def unified_hybrid_search(
     weights: UnifiedSearchWeights | None = None,
     min_score: float | None = None,
     user_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
     lexical_query: str | None = None,
     prefix_match: bool = False,
     public_search: bool = False,
+    reach: SearchReach | None = None,
 ) -> tuple[list[HybridSearchRow], int]:
     """
     Unified hybrid search across all content types.
@@ -219,6 +249,8 @@ async def unified_hybrid_search(
         weights: Custom weights for search signals
         min_score: Minimum relevance score threshold (0-1)
         user_id: User ID for searching private content (library agents)
+        organization_id: Exact organization scope for library-agent content.
+        team_id: Exact team scope for library-agent content.
         lexical_query: Optional override for the tsvector ``@@`` candidate
             selection and ``ts_rank_cd`` scoring. Use when the natural-
             language query is too long for ``plainto_tsquery``'s
@@ -228,19 +260,24 @@ async def unified_hybrid_search(
             ``query`` when None.
         public_search: Count a new query embedding against store search's
             per-minute budget, and rank by text alone once it is spent.
+        reach: With ``user_id``, keep the user's own library agents and
+            workspace files to those this credential reaches, before the
+            candidates are scored, counted and paged.
 
     Returns:
         Tuple of (results list, total count)
     """
     # Validate inputs
-    query = query.strip()
+    query, _ = bound_search_query(query, user_id=user_id)
     if not query:
         return [], 0
     # Default the lexical query to the semantic query for backwards-
     # compatibility; callers (e.g. library similarity search) override
     # when ``plainto_tsquery``'s AND semantics over a long natural goal
     # would zero out every match.
-    lexical_query = (lexical_query or query).strip() or query
+    # Silent: ``query`` above already reported, and the one caller that sets
+    # this cuts it itself, so a single search never reports two cuts.
+    lexical_query = truncate_search_text(lexical_query or query) or query
 
     # Lexical matching mode. ``plainto_tsquery`` matches whole words only,
     # which is wrong for search-as-you-type callers (e.g. /search/global):
@@ -251,11 +288,13 @@ async def unified_hybrid_search(
     # lexical hits and falls back to the semantic signal.
     lexical_fn = "plainto_tsquery"
     lexical_tsquery = lexical_query
+    lexical_rank_text = lexical_query
     if prefix_match:
         tokens = tokenize(lexical_query)
         if tokens:
             lexical_fn = "to_tsquery"
             lexical_tsquery = " & ".join(f"{t}:*" for t in tokens)
+            lexical_rank_text = " ".join(tokens)
 
     if page < 1:
         page = 1
@@ -318,6 +357,20 @@ async def unified_hybrid_search(
     query_param = f"${param_idx}"
     param_idx += 1
 
+    # In prefix mode the rank reads the match's own tokens, so both sides derive
+    # the same lexemes. The built ``term:*`` string stems each word twice
+    # (``agreed`` matches as ``agre``, ranks as ``agr``), and the raw text emits
+    # lexemes the tokens never produce (``email-sender`` adds ``email-send``,
+    # which the rank would then require of every row the match accepted).
+    rank_param = query_param
+    if lexical_fn == "to_tsquery":
+        params.append(lexical_rank_text)
+        rank_param = f"${param_idx}"
+        param_idx += 1
+    rank_tsquery = lexical_rank_tsquery_sql(
+        rank_param, prefix_match=lexical_fn == "to_tsquery"
+    )
+
     # Query lowercase for category matching — keep tied to the
     # natural-language ``query`` so categories still match the user's
     # intent words, not the stripped lexical form. Escaped, because it is a
@@ -352,7 +405,48 @@ async def unified_hybrid_search(
         "'CHAT_SESSION'::{schema_prefix}\"ContentType\")"
     )
     user_filter = ""
-    if user_id is not None:
+    if user_id is not None and organization_id is not None:
+        params.append(user_id)
+        user_id_param = f"${param_idx}"
+        param_idx += 1
+        params.append(organization_id)
+        organization_id_param = f"${param_idx}"
+        param_idx += 1
+        params.append(team_id)
+        team_id_param = f"${param_idx}"
+        user_filter = (
+            "AND ("
+            '(uce."contentType" = '
+            "'LIBRARY_AGENT'::{schema_prefix}\"ContentType\" "
+            "AND EXISTS ("
+            'SELECT 1 FROM {schema_prefix}"LibraryAgent" la '
+            'WHERE la.id = uce."contentId" '
+            f'AND la."organizationId" = {organization_id_param} '
+            f'AND la."teamId" IS NOT DISTINCT FROM {team_id_param} '
+            'AND la."isDeleted" = false AND la."isHidden" = false)) '
+            'OR (uce."contentType" <> '
+            "'LIBRARY_AGENT'::{schema_prefix}\"ContentType\" "
+            f'AND (uce."userId" = {user_id_param} OR uce."userId" IS NULL) '
+            f'AND NOT (uce."contentType" IN {_USER_SCOPED_TYPES_SQL} '
+            'AND uce."userId" IS NULL)))'
+        )
+        param_idx += 1
+    elif user_id is not None and reach is not None:
+        params.append(user_id)
+        user_id_param = f"${param_idx}"
+        param_idx += 1
+        params.append(reach.organization_id)
+        organization_id_param = f"${param_idx}"
+        param_idx += 1
+        team_id_param = None
+        if reach.team_id_restriction is not None:
+            params.append(reach.team_id_restriction)
+            team_id_param = f"${param_idx}"
+            param_idx += 1
+        user_filter = _reach_filter(
+            user_id_param, organization_id_param, team_id_param, _USER_SCOPED_TYPES_SQL
+        )
+    elif user_id is not None:
         params.append(user_id)
         user_filter = (
             f'AND (uce."userId" = ${param_idx} OR uce."userId" IS NULL) '
@@ -432,7 +526,7 @@ async def unified_hybrid_search(
                 -- Semantic score: cosine similarity (1 - distance)
                 COALESCE(1 - (uce.embedding <=> {embedding_param}::vector), 0) as semantic_score,
                 -- Lexical score: ts_rank_cd
-                COALESCE(ts_rank_cd(uce.search, {lexical_fn}('english', {query_param})), 0) as lexical_raw,
+                COALESCE(ts_rank_cd(uce.search, {rank_tsquery}), 0) as lexical_raw,
                 -- Category match from metadata
                 CASE
                     WHEN uce.metadata ? 'categories' AND EXISTS (
@@ -523,6 +617,75 @@ async def unified_hybrid_search(
     return results, total
 
 
+def bound_search_query(query: str, *, user_id: str | None = None) -> tuple[str, bool]:
+    """Bound a query a person sent, and report the cut when there was one.
+
+    The engines call this again as a backstop, where an already-bounded query
+    reports nothing."""
+    stripped = query.strip()
+    bounded = truncate_search_text(stripped)
+    if bounded == stripped:
+        return bounded, False
+    logger.error(
+        SEARCH_QUERY_TRUNCATED,
+        extra={
+            "limit": "search_query_length",
+            "cap": MAX_SEARCH_QUERY_LENGTH,
+            "measured_length": len(stripped),
+            "user_id": user_id,
+        },
+    )
+    return bounded, True
+
+
+def truncate_search_text(text: str) -> str:
+    """Strip *text* and cut it to ``MAX_SEARCH_QUERY_LENGTH``, reporting nothing.
+
+    For text the product itself built, where reading the first
+    ``MAX_SEARCH_QUERY_LENGTH`` characters is the design rather than a limit
+    somebody ran into. Anything a person typed goes through
+    ``bound_search_query``, so that a cut reaches Sentry.
+
+    The cut falls back to a whole word, because a half word is a term
+    ``plainto_tsquery`` then requires of every row, which can empty the match.
+    """
+    text = text.strip()
+    if len(text) <= MAX_SEARCH_QUERY_LENGTH:
+        return text
+    cut = text[:MAX_SEARCH_QUERY_LENGTH]
+    if cut[-1].isspace() or text[MAX_SEARCH_QUERY_LENGTH].isspace():
+        return cut.rstrip()
+    # Scanned, not matched: a trailing-context pattern backtracks from every
+    # start position, which costs milliseconds even at this length.
+    return cut.rsplit(None, 1)[0]
+
+
+def lexical_rank_tsquery_sql(text_param: str, prefix_match: bool = False) -> str:
+    """SQL for the tsquery ``ts_rank_cd`` scores by: the first
+    ``MAX_LEXICAL_RANK_TERMS`` distinct lexemes of *text_param*, AND-ed (as
+    ``term:*`` with *prefix_match*); NULL when it has none.
+
+    Postgres picks the lexemes, as it does for the ``@@`` match: what reads as
+    one word can be several terms there (``a-b``, ``a_b``)."""
+    # Interpolated verbatim into SQL below, so it is a placeholder, never text.
+    if not re.fullmatch(r"\$\d+", text_param):
+        raise ValueError(f"text_param must be a SQL placeholder, got {text_param!r}")
+    prefix = " || ':*'" if prefix_match else ""
+    # Quoted as tsquery input reads a lexeme back: quote and backslash doubled.
+    return rf"""(
+                    SELECT string_agg(
+                        '''' || replace(replace(lexeme, '\', '\\'), '''', '''''') || ''''{prefix},
+                        ' & ' ORDER BY positions[1]
+                    )::tsquery
+                    FROM (
+                        SELECT lexeme, positions
+                        FROM unnest(to_tsvector('english', {text_param}::text))
+                        ORDER BY positions[1]
+                        LIMIT {MAX_LEXICAL_RANK_TERMS}
+                    ) first_terms
+                )"""
+
+
 # ============================================================================
 # Diagnostics
 # ============================================================================
@@ -602,3 +765,37 @@ async def _log_vector_error_diagnostics(error: Exception) -> None:
         )
     except Exception as diag_error:
         logger.error(f"Failed to collect vector error diagnostics: {diag_error}")
+
+
+def _reach_filter(
+    user: str, organization: str, team: str | None, user_scoped_types: str
+) -> str:
+    """The user's own rows and the public ones, as without a reach, but a
+    library agent or workspace file only where the credential reaches it
+    (`SearchReach`), as the post-filter of `api.external.v2.search` keeps it.
+    *user*, *organization* and *team* are the query's parameter markers."""
+
+    def reached(row: str) -> str:
+        if team is None:
+            return (
+                f'({row}."organizationId" = {organization} '
+                f'OR {row}."organizationId" IS NULL)'
+            )
+        return f'{row}."organizationId" = {organization} AND {row}."teamId" = {team}'
+
+    return (
+        f'AND (uce."userId" = {user} OR uce."userId" IS NULL) '
+        f'AND NOT (uce."contentType" IN {user_scoped_types} AND uce."userId" IS NULL) '
+        'AND (uce."contentType" NOT IN ('
+        "'LIBRARY_AGENT'::{schema_prefix}\"ContentType\", "
+        "'WORKSPACE_FILE'::{schema_prefix}\"ContentType\") "
+        'OR (uce."contentType" = \'LIBRARY_AGENT\'::{schema_prefix}"ContentType" '
+        'AND EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la '
+        f'WHERE la.id = uce."contentId" AND la."userId" = {user} '
+        f'AND NOT la."isDeleted" AND {reached("la")})) '
+        'OR (uce."contentType" = \'WORKSPACE_FILE\'::{schema_prefix}"ContentType" '
+        'AND EXISTS (SELECT 1 FROM {schema_prefix}"UserWorkspaceFile" f '
+        'JOIN {schema_prefix}"UserWorkspace" w ON w.id = f."workspaceId" '
+        f'WHERE f.id = uce."contentId" AND w."userId" = {user} '
+        f'AND NOT f."isDeleted" AND {reached("f")})))'
+    )

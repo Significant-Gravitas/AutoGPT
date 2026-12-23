@@ -264,7 +264,7 @@ async def test_session_id_override_targets_a_different_owned_session(tool, sessi
     mock_user_db().get_user_by_id = AsyncMock(return_value=mock_user)
 
     mock_get_session = AsyncMock(
-        return_value=MagicMock(expert_id=None)
+        return_value=MagicMock(organization_id=None, team_id=None, expert_id=None)
     )  # session exists + owned
     mock_client = AsyncMock()
     mock_client.add_copilot_turn_schedule = AsyncMock(return_value=_info())
@@ -341,7 +341,7 @@ async def test_session_id_override_rejects_an_onboarding_interview(tool, session
 async def test_session_id_override_rejects_different_memory_scope(tool, session):
     session.expert_id = "expert-a"
     other_session_id = "session-for-expert-b"
-    other_session = MagicMock(expert_id="expert-b")
+    other_session = MagicMock(organization_id=None, team_id=None, expert_id="expert-b")
     mock_get_session = AsyncMock(return_value=other_session)
     mock_client = AsyncMock()
 
@@ -366,7 +366,9 @@ async def test_session_id_override_rejects_different_memory_scope(tool, session)
 async def test_session_id_override_accepts_same_expert_scope(tool, session):
     session.expert_id = "expert-a"
     other_session_id = "another-session-for-expert-a"
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-a"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(organization_id=None, team_id=None, expert_id="expert-a")
+    )
     mock_user_db = MagicMock()
     mock_user_db().get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
     mock_client = AsyncMock()
@@ -480,13 +482,19 @@ async def test_schedule_created_is_attributed_to_the_scheduling_chat(
     mock_client = AsyncMock()
     mock_client.add_copilot_turn_schedule = AsyncMock(return_value=_info())
     tracked = MagicMock()
+    # The target chat is in the scheduling chat's workspace.
+    target_chat = MagicMock(
+        expert_id=None,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+    )
 
     with (
         patch(f"{_TOOL_PATH}.user_db", return_value=mock_user_db()),
         patch(f"{_TOOL_PATH}.get_scheduler_client", return_value=mock_client),
         patch(
             f"{_TOOL_PATH}.get_chat_session",
-            new=AsyncMock(return_value=MagicMock(expert_id=None)),
+            new=AsyncMock(return_value=target_chat),
         ),
         patch(f"{_TOOL_PATH}.track_chat_outcome", new=tracked),
     ):

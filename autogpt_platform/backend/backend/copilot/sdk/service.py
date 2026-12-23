@@ -82,6 +82,7 @@ from backend.copilot.segments import Segment, stamp_segment
 from backend.copilot.tools.skill_matching import build_matched_skills_notice
 from backend.copilot.graphiti.ingest import enqueue_conversation_turn
 from backend.copilot.learning.capture import capture_chat_turn, find_initiating_user_row
+from backend.copilot.multiplayer_prompt import multiplayer_supplement
 from backend.copilot.sdk.cli_prelaunch import CLIPrelaunch
 from backend.copilot.sdk.codex_compat_gateway import (
     GATEWAY_REFUSED_CODE,
@@ -97,7 +98,8 @@ from backend.copilot.tool_display import tool_calls_for_provider
 from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
-from backend.data.db_accessors import chat_db
+from backend.data.db_accessors import chat_db, detached_context
+from backend.copilot.graphiti.rollout import shared_memory_enabled
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
 from backend.integrations.codex.models import CodexReasoningEffort, CodexTokenUsage
@@ -227,6 +229,7 @@ from ..expert_context import build_expert_identity_suffix
 from ..expert_kickoff import is_expert_kickoff_turn, is_hidden_chat_message
 from ..service import (
     _build_system_prompt,
+    _set_expert_kickoff_title,
     _update_title_async,
     first_message_expert_context,
     inject_user_context,
@@ -294,7 +297,11 @@ from .compaction import (
     transcript_stats,
 )
 from .cli_io import send_user_blocks, send_user_text
-from .env import DISABLE_SLASH_COMMANDS_FLAG, cli_prompt_text
+from .env import (
+    DISABLE_SLASH_COMMANDS_FLAG,
+    SYSTEM_PROMPT_SNAPSHOT_FLAG,
+    cli_prompt_text,
+)
 from .env import build_sdk_env  # noqa: F401 — re-export for backward compat
 from .first_turn_context import FirstTurnContext, context_after_compaction
 from .governor import TurnGovernor
@@ -2072,9 +2079,8 @@ async def _apply_building_mode_restart(
         system_prompt,
         cross_user_cache=config.claude_agent_cross_user_prompt_cache,
     )
-    # Resume the CLI session the interrupted run was writing —
-    # spike-verified: --resume accepts a changed append and the
-    # new content is live on the resumed turn.
+    # Resume the CLI session the interrupted run was writing; with the
+    # prompt snapshot off, the rebuilt prompt is live on the resumed turn.
     sdk_options_restart.resume = session_id
     sdk_options_restart.session_id = None
     state.options = sdk_options_restart
@@ -4149,6 +4155,8 @@ def _dispatch_response(
             if not acc.has_appended_assistant:
                 ctx.session.messages.append(acc.assistant_response)
                 acc.has_appended_assistant = True
+                # This row follows the results; the next delta extends it.
+                acc.has_tool_results = False
 
     elif isinstance(response, StreamToolDisplayAvailable):
         display = response.data
@@ -4183,6 +4191,7 @@ def _dispatch_response(
         if not acc.has_appended_assistant:
             ctx.session.messages.append(acc.assistant_response)
             acc.has_appended_assistant = True
+            acc.has_tool_results = False
 
     elif isinstance(response, StreamToolOutputAvailable):
         # Dedupe: the response adapter can emit the same tool_use_id more than
@@ -4213,6 +4222,7 @@ def _dispatch_response(
             if isinstance(response.output, str)
             else json.dumps(response.output, ensure_ascii=False)
         )
+        _drop_unused_placeholder(acc, ctx.session)
         ctx.session.messages.append(
             ChatMessage(
                 role="tool",
@@ -4231,9 +4241,31 @@ def _dispatch_response(
         acc.has_tool_results = True
 
     elif isinstance(response, StreamFinish):
+        _drop_unused_placeholder(acc, ctx.session)
         acc.stream_completed = True
 
     return response
+
+
+def _drop_unused_placeholder(acc: "_StreamAccumulator", session: ChatSession) -> None:
+    """Remove the pre-created assistant row that no text or tool call landed in.
+
+    Saved, it is an empty row the stream never carried, so every client's
+    rows for the turn sit one off from the saved ones.
+    """
+    placeholder = acc.assistant_response
+    if (
+        not acc.has_appended_assistant
+        or placeholder.sequence is not None
+        or placeholder.content
+        or placeholder.tool_calls
+    ):
+        return
+    for index in range(len(session.messages) - 1, -1, -1):
+        if session.messages[index] is placeholder:
+            del session.messages[index]
+            acc.has_appended_assistant = False
+            return
 
 
 class _BuildingModeRestart(Exception):
@@ -4482,6 +4514,11 @@ async def _run_stream_attempt(
         options=launch_options(state.options), transport=transport
     )
     client = await sdk_client.__aenter__()
+    # Before the ``try``: its ``finally`` reads how the attempt ended.
+    loop_state = _SDKLoopState(
+        last_real_msg_time=time.monotonic(),
+        last_flush_time=time.monotonic(),
+    )
     try:
         logger.info(
             "%s Sending query — resume=%s, total_msgs=%d, "
@@ -4519,11 +4556,6 @@ async def _run_stream_attempt(
         else:
             await send_user_text(client, state.query_message, ctx.session_id)
             state.transcript_builder.append_user(content=ctx.current_message)
-
-        loop_state = _SDKLoopState(
-            last_real_msg_time=time.monotonic(),
-            last_flush_time=time.monotonic(),
-        )
 
         async for ev in _consume_sdk_until_done(client, ctx, state, acc, loop_state):
             yield ev
@@ -4593,6 +4625,14 @@ async def _run_stream_attempt(
         raise
     finally:
         await _safe_close_sdk_client(sdk_client, ctx.log_prefix)
+        # A stopped attempt gets no ResultMessage; the CLI saved its spend as it
+        # exited. An attempt that raised an error is the retry loop's to absorb.
+        if (
+            isinstance(sys.exception(), (asyncio.CancelledError, GeneratorExit))
+            and not acc.stream_completed
+            and not loop_state.ended_with_stream_error
+        ):
+            await _record_unreported_cli_spend(ctx, state)
 
     # --- Post-stream processing (only on success) ---
     if state.adapter.has_unresolved_tool_calls:
@@ -4628,17 +4668,7 @@ async def _run_stream_attempt(
 
     hangup_pause: TurnPause | None = None
     if not acc.stream_completed and not loop_state.ended_with_stream_error:
-        snapshot = await asyncio.to_thread(
-            read_cli_session_usage,
-            ctx.sdk_cwd,
-            state.options.resume or state.options.session_id or ctx.session_id,
-            ctx.log_prefix,
-        )
-        state.usage.record_unreported(
-            snapshot,
-            state.observed_model or getattr(state.options, "model", None),
-            ctx.log_prefix,
-        )
+        await _record_unreported_cli_spend(ctx, state)
         # User cancels raise ``asyncio.CancelledError`` upstream; reaching this
         # branch means the CLI hung up — per-query budget exhausted, max_turns,
         # OOM, or crash — without ever emitting a ResultMessage.
@@ -4700,6 +4730,23 @@ async def _run_stream_attempt(
                 loop_state.stream_error_code not in _OUTER_LOOP_YIELDS_ERROR_CODES
             ),
         )
+
+
+async def _record_unreported_cli_spend(
+    ctx: _StreamContext, state: "_RetryState"
+) -> None:
+    """Charge what the CLI saved in its session file beyond the results seen."""
+    snapshot = await asyncio.to_thread(
+        read_cli_session_usage,
+        ctx.sdk_cwd,
+        state.options.resume or state.options.session_id or ctx.session_id,
+        ctx.log_prefix,
+    )
+    state.usage.record_unreported(
+        snapshot,
+        state.observed_model or getattr(state.options, "model", None),
+        ctx.log_prefix,
+    )
 
 
 async def _seed_transcript(
@@ -5157,6 +5204,7 @@ async def _maybe_prepend_skills_update(
             prior_contents=[
                 m.content or "" for m in session.messages if m.role == "user"
             ],
+            organization_id=session.organization_id,
         )
     except Exception:
         logger.exception("[skills] failed to build skills update notice")
@@ -5180,6 +5228,8 @@ def _start_follow_up_warm_context(
     user_id: str | None,
     expert_id: str | None,
     current_message: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> context_refresh.PendingRefresh | None:
     """Start the SECRT-2378 refresh before the query is built.
 
@@ -5203,7 +5253,13 @@ def _start_follow_up_warm_context(
     """
     if not (graphiti_enabled and has_history and is_user_message and user_id):
         return None
-    return context_refresh.start_refresh(user_id, current_message, expert_id=expert_id)
+    return context_refresh.start_refresh(
+        user_id,
+        current_message,
+        expert_id=expert_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
 
 
 async def _append_warm_context(
@@ -5218,6 +5274,8 @@ async def _append_warm_context(
     was_compacted: bool,
     pending: context_refresh.PendingRefresh | None = None,
     first_turn_block: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> str:
     """Append this send's warm-context block to *query_message*, marked.
 
@@ -5242,7 +5300,8 @@ async def _append_warm_context(
     query goes out without a block. No-op on non-user turns and when Graphiti
     is disabled. ``expert_id`` scopes the refresh to the memory owner the
     first turn's fetch read, so an expert chat never refreshes from the
-    user's personal graph.
+    user's personal graph, and ``organization_id`` / ``team_id`` to the
+    session's organization and team, as the first turn's fetch read them.
 
     The block goes into the query only. Neither the stored user message nor
     the transcript builder holds it, and ``_strip_ephemeral_memory_from_cli_jsonl``
@@ -5260,6 +5319,8 @@ async def _append_warm_context(
             user_id,
             current_message,
             expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
             force=was_compacted or not has_history,
         )
     if pending is None:
@@ -5357,7 +5418,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             (``backend/copilot/load_test.py``).
     """
     if session is None:
-        session = await get_chat_session(session_id, user_id)
+        session = await get_chat_session(session_id, user_id, participants=True)
 
     if not session:
         raise NotFoundError(
@@ -5379,12 +5440,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # by the current turn and get model/routing_source at persist time.
     # Pre-feature history rows (NULL model) must never be back-stamped.
     routing_source: "RoutingSource" = "env"
-
-    # The session row is the tenancy anchor; the turn entry's org/team only
-    # backfills sessions created before org tagging (pre-migration rows).
-    if session.organization_id is None and organization_id:
-        session.organization_id = organization_id
-        session.team_id = team_id
 
     # Clean up ALL trailing error markers from previous turn before starting
     # a new turn.  Multiple markers can accumulate when a mid-stream error is
@@ -5507,14 +5562,23 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         ]
         if len(user_messages) == 1:
             first_message = user_messages[0].content or message or ""
-            if first_message:
+            # A hire's kickoff is a prompt the server wrote: the chat is
+            # titled after the expert instead of from that prompt.
+            if is_expert_kickoff_turn(session):
+                task = asyncio.create_task(
+                    _set_expert_kickoff_title(session_id, user_id, session.expert_id)
+                )
+                _background_tasks.add(task)
+                task.add_done_callback(_background_tasks.discard)
+            elif first_message:
                 task = asyncio.create_task(
                     _update_title_async(
                         session_id,
                         first_message,
                         user_id,
                         bridge_origin=session.metadata.source_platform is not None,
-                    )
+                    ),
+                    context=detached_context(),
                 )
                 _background_tasks.add(task)
                 task.add_done_callback(_background_tasks.discard)
@@ -5623,7 +5687,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
     # Make sure there is no more code between the lock acquisition and try-block.
     try:
-        # Build system prompt (reuses non-SDK path with Langfuse prompt
+        # Build system prompt (reuses non-SDK path with PostHog prompt
         # management).
         # Pre-compute the cwd here so the exact working directory path can be
         # injected into the supplement instead of the generic placeholder.
@@ -5651,7 +5715,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         )
 
         # --- Run independent async I/O operations in parallel ---
-        # E2B sandbox setup, system prompt build (Langfuse prompt + DB), Graphiti
+        # E2B sandbox setup, system prompt build (PostHog prompt + DB), Graphiti
         # warm-context, and CLI session restore are all independent network
         # calls. Running them concurrently saves ~500-1000ms vs sequential.
 
@@ -5728,13 +5792,27 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         if not has_history and persisted_invocation is None:
             first_turn_context = FirstTurnContext(
                 (
-                    build_session_context(session_id=session_id, user_id=user_id)
+                    build_session_context(
+                        session_id=session_id,
+                        user_id=user_id,
+                        organization_id=session.organization_id,
+                        team_id=session.team_id,
+                        expert_id=session.expert_id,
+                    )
                     if user_id
                     else None
                 ),
-                skills_context_block(user_id, expert_id=session.expert_id),
+                skills_context_block(
+                    user_id,
+                    expert_id=session.expert_id,
+                    organization_id=session.organization_id,
+                ),
                 first_message_expert_context(
-                    user_id, session.expert_id, session.messages
+                    user_id,
+                    session.expert_id,
+                    session.messages,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
                 ),
             )
 
@@ -5814,7 +5892,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         use_e2b = e2b_sandbox is not None
         # Append appropriate supplement (Claude gets tool schemas automatically)
 
-        graphiti_supplement = get_graphiti_supplement() if graphiti_enabled else ""
+        shared_memory = graphiti_enabled and await shared_memory_enabled(user_id)
+        graphiti_supplement = (
+            get_graphiti_supplement(shared_memory=shared_memory)
+            if graphiti_enabled
+            else ""
+        )
         auto_mode_supplement = approval_mode_supplement(
             await active_mode(user_id, session),
             interactive=not is_unattended_turn(),
@@ -5862,6 +5945,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             + auto_mode_supplement
             + builder_session_suffix
             + expert_session_suffix
+            + await multiplayer_supplement(session, user_id)
         )
 
         transcript_content = _restore.transcript_content
@@ -5998,6 +6082,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         mcp_server = create_copilot_mcp_server(
             use_e2b=use_e2b,
             hidden_tool_names=hidden_tools,
+            shared_memory=shared_memory,
             use_local_pc_computer=use_local_pc_computer,
             local_pc_computer_tool_names=local_pc_computer_tool_names,
             use_recording=use_recording,
@@ -6068,7 +6153,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 else (
                     credit_turn.budget
                     if credit_turn is not None
-                    else await resolve_turn_budget(user_id)
+                    else await resolve_turn_budget(user_id, session.organization_id)
                 )
             ),
             step_checkin=config.sdk_step_checkin,
@@ -6183,7 +6268,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # compaction thrash on the very first turn.  Prod containers
             # have a clean HOME, so this is a no-op there.
             setting_sources=[],
-            extra_args={"strict-mcp-config": None, DISABLE_SLASH_COMMANDS_FLAG: None},
+            extra_args={
+                "strict-mcp-config": None,
+                DISABLE_SLASH_COMMANDS_FLAG: None,
+                SYSTEM_PROMPT_SNAPSHOT_FLAG: "off",
+            },
             # The CLI hands every prompt to the model exactly as written.
             verbatim_prompts=True,
             allowed_tools=allowed,
@@ -6415,6 +6504,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     skills_ctx=skills_block.body if skills_block else "",
                     user_id=user_id,
                     expert_id=session.expert_id,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
                     expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
@@ -6431,6 +6522,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session.messages,
                     user_id=user_id,
                     expert_id=session.expert_id,
+                    organization_id=session.organization_id,
                 )
                 if invoked_message is not None:
                     current_message = invoked_message
@@ -6495,6 +6587,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             expert_id=session.expert_id,
             current_message=recall_message,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
         # The turn's warm-context inputs, bound once for every send of its
         # query.
@@ -6506,6 +6600,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             expert_id=session.expert_id,
             current_message=recall_message,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
 
         forecast = _expect_pre_query_compaction(
@@ -6525,7 +6621,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # never to ``current_message``: that is what the transcript records and
         # the next turn replays, and it must not accumulate one stale figure
         # per turn.
-        budget_status = await build_turn_budget_block(envelope, user_id)
+        budget_status = await build_turn_budget_block(
+            envelope, user_id, session.organization_id
+        )
         # Same rule: true of this turn only, so never in ``current_message``.
         if use_e2b and not is_local_pc:
             budget_status += await build_sandbox_replaced_notice(session_id)
@@ -7146,33 +7244,25 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                         yield StreamProviderFailure(failure=provider_failure.as_part())
                     yield StreamError(errorText=failure.display_msg, code=failure.code)
 
-        # Copy token usage from retry state to outer-scope accumulators
-        # so the finally block can persist them.
-        if state is not None:
-            turn_prompt_tokens = state.usage.prompt_tokens
-            turn_completion_tokens = state.usage.completion_tokens
-            turn_cache_read_tokens = state.usage.cache_read_tokens
-            turn_cache_creation_tokens = state.usage.cache_creation_tokens
-            turn_cost_usd = state.usage.cost_usd
-
         # Emit token usage to the client (must be in try to reach SSE stream).
         # Session persistence of usage is in finally to stay consistent with
         # rate-limit recording even if an exception interrupts between here
         # and the finally block.
-        if turn_prompt_tokens > 0 or turn_completion_tokens > 0:
+        if state is not None and (
+            state.usage.prompt_tokens > 0 or state.usage.completion_tokens > 0
+        ):
             # total_tokens = prompt (uncached input) + completion (output).
             # Cache tokens are tracked separately and excluded from total
             # so that the semantics match the baseline path (OpenRouter)
             # which folds cache into prompt_tokens. Keeping total_tokens
             # = prompt + completion everywhere makes cross-path comparisons
             # and session-level aggregation consistent.
-            total_tokens = turn_prompt_tokens + turn_completion_tokens
             yield StreamUsage(
-                prompt_tokens=turn_prompt_tokens,
-                completion_tokens=turn_completion_tokens,
-                total_tokens=total_tokens,
-                cache_read_tokens=turn_cache_read_tokens,
-                cache_creation_tokens=turn_cache_creation_tokens,
+                prompt_tokens=state.usage.prompt_tokens,
+                completion_tokens=state.usage.completion_tokens,
+                total_tokens=state.usage.prompt_tokens + state.usage.completion_tokens,
+                cache_read_tokens=state.usage.cache_read_tokens,
+                cache_creation_tokens=state.usage.cache_creation_tokens,
             )
 
         if ended_with_stream_error:
@@ -7291,6 +7381,15 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # turn (see drain_pending_messages call above), so there's
             # nothing to clean up here — any message pushed after that
             # point belongs to the next turn.
+
+            # Here, not at the end of the try: a stopped or failed turn is
+            # charged for the model calls it made too.
+            if state is not None:
+                turn_prompt_tokens = state.usage.prompt_tokens
+                turn_completion_tokens = state.usage.completion_tokens
+                turn_cache_read_tokens = state.usage.cache_read_tokens
+                turn_cache_creation_tokens = state.usage.cache_creation_tokens
+                turn_cost_usd = state.usage.cost_usd
 
             if codex_gateway is not None:
                 deferred_codex_cleanup_error = await _close_codex_gateway_for_finally(
@@ -7498,7 +7597,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session,
                     session_id,
                     message,
-                )
+                ),
+                context=detached_context(),
             )
             _background_tasks.add(_ingest_task)
             _ingest_task.add_done_callback(_background_tasks.discard)
@@ -7791,11 +7891,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
 
 def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
-    """Memory is on for every signed-in user, except in an onboarding
-    interview, whose words reach the memory graph once, when the take is
-    handed off. The setup reads it without waiting for a first turn's recall
-    (``_fetch_graphiti_context``)."""
-    return bool(user_id) and not is_onboarding_interview(session)
+    """Private memory is unavailable to multiplayer chats and onboarding interviews."""
+    return (
+        bool(user_id)
+        and not session.is_multiplayer
+        and not is_onboarding_interview(session)
+    )
 
 
 async def _fetch_graphiti_context(
@@ -7819,7 +7920,13 @@ async def _fetch_graphiti_context(
         return True, ""
 
     ctx = (
-        await fetch_warm_context(user_id, message or "", expert_id=session.expert_id)
+        await fetch_warm_context(
+            user_id,
+            message or "",
+            expert_id=session.expert_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+        )
         or ""
     )
     return True, ctx
@@ -7853,6 +7960,7 @@ async def _enqueue_graphiti_turn(
         session_id,
         message,
         expert_id=session.expert_id,
+        organization_id=session.organization_id,
         bridge_origin=session.metadata.source_platform is not None,
     )
 

@@ -5,6 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   copilotStreamErrorHandler,
@@ -336,6 +337,8 @@ describe("Send at reset", () => {
   });
 
   it("creates the chat first from the new-chat screen, then schedules it", async () => {
+    // A new chat is created in the active organization, so one must be loaded.
+    useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
     const atReset = fakeAtReset();
     server.use(
       ...budgetHandlers({ usage: weeklyExhausted() }),
@@ -489,7 +492,10 @@ describe("Out of budget", () => {
 
     await waitFor(() =>
       expect(
-        queryClient.getQueryState(getGetV2GetCopilotUsageQueryKey())?.status,
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: getGetV2GetCopilotUsageQueryKey(), exact: false })
+          ?.state.status,
       ).toBe("success"),
     );
     const user = userEvent.setup();

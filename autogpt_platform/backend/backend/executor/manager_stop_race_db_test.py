@@ -110,12 +110,17 @@ async def _a_queued_run(server: SpinTestServer) -> GraphExecutionEntry:
         ),
         user.id,
     )
+    # Read back with the organization and team it was saved in, where its run goes.
+    saved = await graph.get_graph(workflow.id, workflow.version, user_id=user.id)
+    assert saved is not None
     run = await create_graph_execution(
         graph_id=workflow.id,
         graph_version=workflow.version,
         starting_nodes_input=[(node.id, node.input_default) for node in workflow.nodes],
         inputs={},
         user_id=user.id,
+        organization_id=saved.organization_id,
+        team_id=saved.team_id,
     )
     await update_graph_execution_stats(run.id, status=ExecutionStatus.QUEUED)
     return GraphExecutionEntry(
@@ -143,16 +148,18 @@ def _a_stop_held_after_its_read(
     cancel: threading.Event,
     on_update: Callable[[GraphExecutionMeta], None] | None = None,
 ) -> tuple[asyncio.Task[None], asyncio.Event, asyncio.Event]:
-    """The real stop of ``entry``, held after it has read the run until its
-    ``write`` event is set. Returns the stop, its ``read`` event and its ``write``
-    event.
+    """The real stop of ``entry``, held after the read its write follows until
+    its ``write`` event is set. Returns the stop, its ``read`` event and its
+    ``write`` event.
 
     Its cancels for ``entry`` reach ``cancel`` only once ``started`` is set, and
     the update it publishes goes to ``on_update``.
     """
+    sent: list[str] = []
 
     def deliver_cancel(*, message: str, **_: Any) -> None:
         cancelled = CancelExecutionEvent.model_validate_json(message).graph_exec_id
+        sent.append(cancelled)
         if started.is_set() and cancelled == entry.graph_exec_id:
             cancel.set()
 
@@ -165,16 +172,20 @@ def _a_stop_held_after_its_read(
     event_bus.publish = mocker.AsyncMock(side_effect=on_update)
 
     read, write = asyncio.Event(), asyncio.Event()
-    real_read: Callable[..., Awaitable[Any]] = execution_db.get_graph_execution_meta
+    real_read: Callable[..., Awaitable[Any]] = execution_db.get_graph_execution_status
 
     async def held_read(**kwargs: Any) -> Any:
         run = await real_read(**kwargs)
-        if not read.is_set():
+        # The read before the first cancel only checks the run is the user's to
+        # stop; the one after it is the read the stop's write follows.
+        if sent and not read.is_set():
             read.set()
             await write.wait()
         return run
 
-    mocker.patch.object(execution_db, "get_graph_execution_meta", side_effect=held_read)
+    mocker.patch.object(
+        execution_db, "get_graph_execution_status", side_effect=held_read
+    )
     stop = asyncio.create_task(
         stop_graph_execution(
             user_id=entry.user_id, graph_exec_id=entry.graph_exec_id, cascade=False

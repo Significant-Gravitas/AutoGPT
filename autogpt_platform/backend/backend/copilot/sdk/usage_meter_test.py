@@ -100,6 +100,8 @@ def test_an_unknown_model_is_priced_like_the_reference():
     [
         # OpenRouter's slug, as the CLI reports a call on that route.
         ("anthropic/claude-sonnet-5-5", "claude-sonnet-5-5"),
+        ("anthropic/claude-sonnet-5.6", "claude-sonnet-5-6"),
+        ("anthropic/claude-opus-5.6", "claude-opus-5-6"),
         ("anthropic/claude-opus-4.6", "claude-opus-4-6"),
         # The API's dated snapshot of an alias the card keys undated.
         ("claude-sonnet-5-5-20260930", "claude-sonnet-5-5"),

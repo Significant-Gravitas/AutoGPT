@@ -116,7 +116,7 @@ describe("getSessionActivity", () => {
         libraryAgentId: null,
         status: "RUNNING",
         startedAt: "2026-05-20T10:00:00Z",
-        href: "/library/agents/graph-1?activeTab=runs&activeItem=exec-1",
+        href: "/library/agents/graph-1?organizationId=__personal__&teamId=__org_home__&activeTab=runs&activeItem=exec-1",
       },
     ]);
   });
@@ -327,4 +327,57 @@ describe("getSessionActivity", () => {
     const { runs } = getSessionActivity(messages);
     expect(runs.map((r) => r.executionId)).toEqual(["exec-new", "exec-old"]);
   });
+
+  it.each([
+    [
+      "its schedule reply",
+      {
+        type: "schedule_created",
+        schedule_id: "sched-1",
+        name: "Morning digest",
+        graph_name: "Daily Digest",
+        next_run_time: "2026-08-21T08:00:00+01:00",
+        cron: "0 8 * * *",
+        timezone: "Europe/London",
+        message: "Workflow 'Daily Digest' scheduled successfully.",
+      },
+    ],
+    [
+      "the run reply a chat saved before schedules had their own",
+      {
+        type: "execution_started",
+        execution_id: "sched-1",
+        graph_name: "Daily Digest",
+        status: "SCHEDULED",
+      },
+    ],
+  ])(
+    "lists a run_agent schedule from %s as one that says what it runs",
+    (_, output) => {
+      const messages = messageOf(
+        toolPart({
+          input: {
+            library_agent_id: "lib-1",
+            schedule_name: "Morning digest",
+            cron: "0 8 * * *",
+            timezone: "Europe/London",
+          },
+          output,
+        }),
+      );
+
+      const { runs, schedules } = getSessionActivity(messages);
+
+      expect(runs).toEqual([]);
+      expect(schedules).toEqual([
+        expect.objectContaining({
+          scheduleId: "sched-1",
+          name: "Morning digest",
+          detail: "Runs Daily Digest",
+          cron: "0 8 * * *",
+          timezone: "Europe/London",
+        }),
+      ]);
+    },
+  );
 });

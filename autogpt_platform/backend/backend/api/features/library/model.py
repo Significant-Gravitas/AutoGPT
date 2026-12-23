@@ -12,6 +12,7 @@ from backend.data.graph import (
     GraphModel,
     GraphSettings,
     GraphTriggerInfo,
+    graph_model_reusing_sub_graph_models,
 )
 from backend.data.includes import MAX_NODE_INPUT_OUTPUT_FETCH
 from backend.data.model import (
@@ -246,6 +247,8 @@ class LibraryAgentRef(pydantic.BaseModel):
     id: str
     graph_id: str
     name: str
+    organization_id: str | None = None
+    team_id: str | None = None
     # The agent's own picture, so a surface listing runs can show the agent
     # instead of a generic glyph.
     image_url: str | None = None
@@ -271,11 +274,13 @@ class ScheduleInfo(pydantic.BaseModel):
     ``available=False`` means the schedules are unknown, not absent.
     """
 
-    next_runs: dict[str, str] = pydantic.Field(default_factory=dict)
+    next_runs: dict[str | tuple[str, int, str | None, str | None], str] = (
+        pydantic.Field(default_factory=dict)
+    )
     available: bool = True
 
 
-def _parse_settings(settings: dict | str | None) -> GraphSettings:
+def parse_settings(settings: dict | str | None) -> GraphSettings:
     """Parse settings from database, handling both dict and string formats."""
     if settings is None:
         return GraphSettings()
@@ -324,9 +329,6 @@ class LibraryAgent(pydantic.BaseModel):
     has_human_in_the_loop: bool = pydantic.Field(
         description="Whether the agent has human-in-the-loop blocks"
     )
-    has_sensitive_action: bool = pydantic.Field(
-        description="Whether the agent has sensitive action blocks"
-    )
     trigger_setup_info: Optional[GraphTriggerInfo] = None
 
     new_output: bool
@@ -344,6 +346,17 @@ class LibraryAgent(pydantic.BaseModel):
     is_favorite: bool
     folder_id: str | None = None
     folder_name: str | None = None  # Denormalized for display
+
+    organization_id: str | None = None
+    team_id: str | None = None
+    owner_type: prisma.enums.OwnerType = pydantic.Field(
+        default=prisma.enums.OwnerType.USER,
+        description="Who owns the entry: its person, its team, or its organization",
+    )
+    can_delete: bool | None = pydantic.Field(
+        default=None,
+        description="Whether the reader may delete it; null where it wasn't checked",
+    )
 
     is_hidden: bool = False
 
@@ -364,9 +377,8 @@ class LibraryAgent(pydantic.BaseModel):
         ),
     )
     settings: GraphSettings = pydantic.Field(default_factory=GraphSettings)
-    organization_id: str | None = None
-    team_id: str | None = None
     marketplace_listing: Optional["MarketplaceListing"] = None
+    store_listing_version_id: str | None = None
 
     @staticmethod
     def from_db(
@@ -375,21 +387,38 @@ class LibraryAgent(pydantic.BaseModel):
         store_listing: Optional[prisma.models.StoreListing] = None,
         execution_count_override: Optional[int] = None,
         schedule_info: Optional[ScheduleInfo] = None,
+        store_listing_version_id: Optional[str] = None,
+        graph: Optional[GraphModel] = None,
+        can_delete: Optional[bool] = None,
     ) -> "LibraryAgent":
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
-        model instance.
+        model instance. A caller reading several agents passes `graph`, built by
+        `graph_model_reusing_sub_graph_models`, instead of `sub_graphs`. That graph
+        must already be this reader's view of it: the picked files are cleared
+        while it is built, not here.
         """
         if not agent.AgentGraph:
             raise ValueError("Associated Agent record is required.")
         next_runs = schedule_info.next_runs if schedule_info else {}
 
-        graph = GraphModel.from_db(agent.AgentGraph, sub_graphs=sub_graphs)
-        if agent.AgentGraph.userId != agent.userId:
-            # Someone else's agent in this user's library (e.g. from the
-            # marketplace): its input defaults mustn't carry the owner's
-            # picked files or the credentials embedded in them.
-            graph.clear_auto_credentials()
+        with_sub_graphs = graph is not None or sub_graphs is not None
+        if graph is None:
+            # Built by the same rule a batch read uses, so one decision covers
+            # the workflow and each of its sub-workflows: whoever does not own
+            # one sees none of the files picked in it, nor the credentials
+            # embedded in them. That is the case for someone else's agent in
+            # this user's library, e.g. one from the marketplace.
+            graph = graph_model_reusing_sub_graph_models(
+                agent.AgentGraph, sub_graphs or [], {}, agent.userId
+            )
+        elif (graph.id, graph.version) != (
+            agent.agentGraphId,
+            agent.agentGraphVersion,
+        ):
+            # Every field below is read off `graph`, so the wrong one would
+            # describe another workflow under this agent's name.
+            raise ValueError("The graph passed is not this library agent's graph")
 
         created_at = agent.createdAt
 
@@ -491,6 +520,18 @@ class LibraryAgent(pydantic.BaseModel):
             else None
         )
 
+        schedule_scope_key = (
+            agent.agentGraphId,
+            agent.agentGraphVersion,
+            agent.organizationId,
+            agent.teamId,
+        )
+        next_scheduled_run = (
+            next_runs.get(schedule_scope_key) or next_runs.get(agent.agentGraphId)
+            if schedule_info
+            else None
+        )
+
         return LibraryAgent(
             id=agent.id,
             graph_id=agent.agentGraphId,
@@ -516,11 +557,10 @@ class LibraryAgent(pydantic.BaseModel):
             input_schema=graph.input_schema,
             output_schema=graph.output_schema,
             credentials_input_schema=(
-                graph.credentials_input_schema if sub_graphs is not None else None
+                graph.credentials_input_schema if with_sub_graphs else None
             ),
             has_external_trigger=graph.has_external_trigger,
             has_human_in_the_loop=graph.has_human_in_the_loop,
-            has_sensitive_action=graph.has_sensitive_action,
             trigger_setup_info=graph.trigger_setup_info,
             new_output=new_output,
             execution_count=execution_count,
@@ -532,17 +572,20 @@ class LibraryAgent(pydantic.BaseModel):
             is_favorite=agent.isFavorite,
             is_hidden=agent.isHidden,
             folder_id=agent.folderId,
+            folder_name=agent.Folder.name if agent.Folder else None,
             organization_id=agent.organizationId,
             team_id=agent.teamId,
-            folder_name=agent.Folder.name if agent.Folder else None,
+            owner_type=agent.ownerType,
+            can_delete=can_delete,
             recommended_schedule_cron=agent.AgentGraph.recommendedScheduleCron,
-            is_scheduled=agent.agentGraphId in next_runs,
-            next_scheduled_run=next_runs.get(agent.agentGraphId),
+            is_scheduled=next_scheduled_run is not None,
+            next_scheduled_run=next_scheduled_run,
+            settings=parse_settings(agent.settings),
             schedule_info_unavailable=bool(
                 schedule_info and not schedule_info.available
             ),
-            settings=_parse_settings(agent.settings),
             marketplace_listing=marketplace_listing_info,
+            store_listing_version_id=store_listing_version_id,
         )
 
 

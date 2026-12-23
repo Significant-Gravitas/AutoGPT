@@ -3,10 +3,21 @@ import {
   SidebarProvider,
   useSidebar,
 } from "@/components/molecules/Sidebar/Sidebar";
+import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
+import { server } from "@/mocks/mock-server";
+import { Flag } from "@/services/feature-flags/use-get-flag";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 const capture = vi.hoisted(() => vi.fn());
 vi.mock("posthog-js", () => ({ default: { capture } }));
@@ -155,7 +166,7 @@ describe("first-run walkthrough", () => {
     openTour();
 
     const steps = [
-      ["Every task gets its own chat", "1 of 5"],
+      ["Every request gets its own chat", "1 of 5"],
       ["Experts take tasks off your plate", "2 of 5"],
       ["Your results are saved in Files", "3 of 5"],
       ["See what you have left", "4 of 5"],
@@ -208,6 +219,37 @@ describe("first-run walkthrough", () => {
       ),
     ).toBeDefined();
   });
+
+  it.each([
+    [
+      "off",
+      false,
+      "Otto can add experts to your team to own a task from start to finish. Team shows who's on what.",
+    ],
+    [
+      "on",
+      true,
+      "Otto can bring in experts to own a task from start to finish. The Experts page shows who's on what.",
+    ],
+  ])(
+    "calls the experts link what the sidebar calls it, with organizations %s",
+    async (_state, organizations, body) => {
+      // Flags are read once the session is known.
+      act(() => useAuthStore.setState({ isUserLoading: false }));
+      onTestFinished(() => useAuthStore.setState({ isUserLoading: true }));
+      server.use(
+        getGetFeatureFlagsMockHandler({
+          flags: { [Flag.SHOW_ORG_SETTINGS]: organizations },
+          configured: true,
+        }),
+      );
+      renderTour();
+      openTour();
+      act(() => useFirstRunTourStore.getState().goTo("team"));
+
+      expect(await screen.findByText(body)).toBeDefined();
+    },
+  );
 
   it("points at the sidebar footer while the wallet has not rendered", async () => {
     // The wallet draws nothing until credits load, and nothing at all if
@@ -442,7 +484,7 @@ describe("first-run walkthrough", () => {
       renderTour();
       openTour();
       await screen.findByRole("dialog", {
-        name: "Every task gets its own chat",
+        name: "Every request gets its own chat",
       });
       await waitFor(() =>
         expect(screen.getByTestId("sheet-state").textContent).toBe("open"),
@@ -473,13 +515,17 @@ describe("first-run walkthrough", () => {
   it("reports each step it shows once, and never as the emitter's source", async () => {
     renderTour();
     openTour("menu");
-    await screen.findByRole("dialog", { name: "Every task gets its own chat" });
+    await screen.findByRole("dialog", {
+      name: "Every request gets its own chat",
+    });
     await userEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByRole("dialog", {
       name: "Experts take tasks off your plate",
     });
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("dialog", { name: "Every task gets its own chat" });
+    await screen.findByRole("dialog", {
+      name: "Every request gets its own chat",
+    });
     await userEvent.click(screen.getByRole("button", { name: "Next" }));
     await screen.findByRole("dialog", {
       name: "Experts take tasks off your plate",
@@ -558,14 +604,16 @@ describe("first-run walkthrough", () => {
       openTour();
 
       const card = await screen.findByRole("dialog", {
-        name: "Every task gets its own chat",
+        name: "Every request gets its own chat",
       });
       await waitFor(() =>
         expect(card.closest("[aria-hidden=true]")).toBeNull(),
       );
       await waitFor(() =>
         expect(
-          screen.getByRole("dialog", { name: "Every task gets its own chat" }),
+          screen.getByRole("dialog", {
+            name: "Every request gets its own chat",
+          }),
         ).toBeDefined(),
       );
       // The card mounts again a couple of frames after the sheet: look the
@@ -599,11 +647,13 @@ describe("first-run walkthrough", () => {
     hidden.add("chats");
     renderTour();
     openTour();
-    await screen.findByRole("dialog", { name: "Every task gets its own chat" });
+    await screen.findByRole("dialog", {
+      name: "Every request gets its own chat",
+    });
 
     const announcement = document.querySelector('[aria-live="polite"]');
     expect(announcement?.textContent).toBe(
-      "Step 1 of 5. Every task gets its own chat. Ask Otto for something and it starts a new chat. They all stay here, so you can pick any of them back up. Open the menu to find it.",
+      "Step 1 of 5. Every request gets its own chat. Ask Otto for something and it starts a new chat. They all stay here, so you can pick any of them back up. Open the menu to find it.",
     );
   });
 
@@ -632,7 +682,9 @@ describe("first-run walkthrough", () => {
     );
 
     openTour("menu");
-    await screen.findByRole("dialog", { name: "Every task gets its own chat" });
+    await screen.findByRole("dialog", {
+      name: "Every request gets its own chat",
+    });
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(capture).toHaveBeenCalledWith("first_run_tour_skipped", {
@@ -656,7 +708,9 @@ describe("first-run walkthrough", () => {
 
     composer.blur();
     openTour("menu");
-    await screen.findByRole("dialog", { name: "Every task gets its own chat" });
+    await screen.findByRole("dialog", {
+      name: "Every request gets its own chat",
+    });
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(document.activeElement).toBe(composer));
   });
@@ -697,7 +751,7 @@ describe("first-run walkthrough", () => {
     await waitFor(() => expect(document.activeElement).toBe(next));
     await userEvent.tab();
     const dialog = screen.getByRole("dialog", {
-      name: "Every task gets its own chat",
+      name: "Every request gets its own chat",
     });
     expect(dialog.contains(document.activeElement)).toBe(true);
     await userEvent.tab();

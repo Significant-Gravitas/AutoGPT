@@ -283,50 +283,6 @@
   }
 }
 
-/* The chat message table's header: brand, indigo and blue glows over a
-   surface-to-muted fade. */
-@utility bg-message-table-header {
-  background-image:
-    radial-gradient(
-      35% 160% at 8% 0%,
-      rgb(var(--color-brand) / 0.05),
-      transparent
-    ),
-    radial-gradient(
-      35% 160% at 50% 0%,
-      rgb(var(--color-indigo) / 0.04),
-      transparent
-    ),
-    radial-gradient(
-      35% 160% at 92% 0%,
-      rgb(var(--color-info) / 0.05),
-      transparent
-    ),
-    linear-gradient(
-      to bottom,
-      rgb(var(--color-surface) / 1),
-      rgb(var(--color-surface-muted) / 1)
-    );
-}
-
-/* The chat message table's glowing header text. The violet glow is the
-   brand purple. */
-@utility text-shadow-message-table-violet {
-  text-shadow:
-    0 0 6px rgb(var(--color-brand) / 0.45),
-    0 0 18px rgb(var(--color-brand) / 0.55);
-}
-@utility text-shadow-message-table-indigo {
-  text-shadow:
-    0 0 6px rgb(var(--color-indigo) / 0.45),
-    0 0 18px rgb(var(--color-indigo) / 0.55);
-}
-@utility text-shadow-message-table-blue {
-  text-shadow:
-    0 0 6px rgb(var(--color-info) / 0.45),
-    0 0 18px rgb(var(--color-info) / 0.55);
-}
-
 /* The scrollbar utilities of tailwind-scrollbar 3.1.0 (MIT License,
    https://github.com/adoxography/tailwind-scrollbar), with `nocompatible`
    on. tailwind-scrollbar 3 reads Tailwind 3 internals and does not load

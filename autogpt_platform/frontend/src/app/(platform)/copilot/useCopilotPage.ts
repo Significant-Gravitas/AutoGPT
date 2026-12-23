@@ -1,3 +1,6 @@
+import { useSearchParams } from "next/navigation";
+import { decodeBuilderTenantScope } from "@/services/org-team/builder";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { useCompleteBrainDumpGreeting } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useStableCallback } from "@/hooks/useStableCallback";
@@ -57,6 +60,10 @@ import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { canPickCreateTeam } from "./helpers/createTeamPicker";
 
 function trimVisibleMessagesForActiveRestore(messages: UIMessage[]) {
   const lastUserIndex = messages.findLastIndex(
@@ -101,6 +108,9 @@ function getLatestKickoffAttemptToken(messages: UIMessage[]) {
 function useCopilotPageSession() {
   const { user, isUserLoading, isLoggedIn } = useAuth();
   const isLocalPCEnabled = useGetFlag(Flag.LOCAL_PC_EXECUTOR);
+  const newChatExecutionTarget = useCopilotUIStore(
+    (s) => s.newChatExecutionTarget,
+  );
   const [expertIdParam] = useQueryState("expertId", parseAsString);
   const [newThreadParam] = useQueryState("new", parseAsString);
   const expertId = expertIdParam;
@@ -108,12 +118,106 @@ function useCopilotPageSession() {
     "kickoff",
     parseAsString,
   );
+  const copilotLlmModel = useCopilotUIStore((s) => s.copilotLlmModel);
+  const isDryRun = useCopilotUIStore((s) => s.isDryRun);
+  const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  const setArtifactTenantScope = useCopilotUIStore(
+    (state) => state.setArtifactTenantScope,
+  );
+  const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
+  const { mutate: completeGreeting } = useCompleteBrainDumpGreeting();
+  const {
+    teamId: selectedCreateTeamId,
+    setTeamId: setCreateTeamId,
+    hasTeams: hasCreateTeams,
+    isReady: isSelectedTeamContextReady,
+  } = useCreateTeamSelection(CreateSurface.Copilot);
+  const searchParams = useSearchParams();
+  const explicitCreateScope = decodeBuilderTenantScope(
+    searchParams.get("organizationId"),
+    searchParams.get("teamId"),
+  );
+  const createOrganizationId = explicitCreateScope
+    ? explicitCreateScope.organizationId
+    : activeOrgID;
+  // From a new chat's send until its create succeeds or fails, the chat's
+  // team is the one it was sent to, whatever is picked meanwhile.
+  const [startingChat, setStartingChat] = useState<{
+    teamId: string | null;
+  } | null>(null);
+  const createTeamId = startingChat
+    ? startingChat.teamId
+    : explicitCreateScope
+      ? explicitCreateScope.teamId
+      : selectedCreateTeamId;
+  const isTeamContextReady =
+    explicitCreateScope !== null || isSelectedTeamContextReady;
+  const teamRequestInit = getTenantRequestInit(
+    createOrganizationId,
+    createTeamId,
+    isTeamContextReady,
+  );
+
+  const {
+    sessionId,
+    setSessionId,
+    sessionView,
+    sessionLlmAuthProvider,
+    sessionLlmCredentialId,
+    chatLlmAuthProvider,
+    sessionExpertId,
+    sessionOrganizationId,
+    usageOrganizationId,
+    isUsageOrganizationPending,
+    sessionTeamId,
+    sessionTenantScope,
+    isAdoptingExpertSession,
+    hydratedMessages,
+    rawSessionMessages,
+    historicalTurnStats,
+    activeTurnStartMessageId,
+    hasActiveStream,
+    activeStreamStartedAt,
+    hasMoreMessages,
+    oldestSequence,
+    isLoadingSession,
+    isChatTransportPending,
+    isSessionError,
+    isSessionNotFound,
+    removedChat,
+    createSession,
+    isCreatingSession,
+    refetchSession,
+    sessionDryRun,
+    sessionExecutionTarget,
+    sessionChatStatus,
+    sessionSentFrom,
+    sessionAutopilotMode,
+    sessionIsMultiplayer,
+    isInterviewSession,
+  } = useChatSession({
+    dryRun: isDryRun,
+    executionTarget: isLocalPCEnabled ? newChatExecutionTarget : undefined,
+    expertId,
+    adoptLatestExpertThread: !newThreadParam,
+    createRequestInit: teamRequestInit,
+  });
+
+  async function startChat(...args: Parameters<typeof createSession>) {
+    setStartingChat({ teamId: createTeamId });
+    return await createSession(...args).finally(() => setStartingChat(null));
+  }
+
   const {
     expertsById,
     isLoadingExperts,
     hasExpertsSettled,
     hasExpertsErrored,
-  } = useExpertMap();
+  } = useExpertMap({
+    organizationId: sessionId ? sessionOrganizationId : createOrganizationId,
+    teamId: sessionId ? sessionTeamId : createTeamId,
+    isReady: sessionId ? sessionTenantScope !== undefined : isTeamContextReady,
+  });
   const validExpertIdParam =
     expertIdParam && isValidUUID(expertIdParam) ? expertIdParam : null;
   // Day one only fires for an expert we can still address. `onKickoff` writes
@@ -136,51 +240,6 @@ function useCopilotPageSession() {
     void setKickoffParam(null, { history: "replace" });
   }, [hasExpertsSettled, kickoffExpertId, kickoffParam, setKickoffParam]);
 
-  const copilotLlmModel = useCopilotUIStore((s) => s.copilotLlmModel);
-  const isDryRun = useCopilotUIStore((s) => s.isDryRun);
-  const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
-  const newChatExecutionTarget = useCopilotUIStore(
-    (s) => s.newChatExecutionTarget,
-  );
-  const { mutate: completeGreeting } = useCompleteBrainDumpGreeting();
-
-  const {
-    sessionId,
-    setSessionId,
-    sessionView,
-    sessionLlmAuthProvider,
-    sessionLlmCredentialId,
-    chatLlmAuthProvider,
-    sessionExpertId,
-    isAdoptingExpertSession,
-    hydratedMessages,
-    rawSessionMessages,
-    historicalTurnStats,
-    activeTurnStartMessageId,
-    hasActiveStream,
-    activeStreamStartedAt,
-    hasMoreMessages,
-    oldestSequence,
-    isLoadingSession,
-    isSessionError,
-    isSessionNotFound,
-    removedChat,
-    createSession,
-    isCreatingSession,
-    refetchSession,
-    sessionDryRun,
-    sessionExecutionTarget,
-    sessionChatStatus,
-    sessionSentFrom,
-    sessionAutopilotMode,
-    isInterviewSession,
-  } = useChatSession({
-    dryRun: isDryRun,
-    executionTarget: isLocalPCEnabled ? newChatExecutionTarget : undefined,
-    expertId,
-    adoptLatestExpertThread: !newThreadParam,
-  });
-
   // An open session owns its identity: the URL param only describes who the
   // NEXT session will address, and it is absent whenever a thread is reached
   // from global search, a bookmark or a shared link.
@@ -195,9 +254,24 @@ function useCopilotPageSession() {
   const isExpertSendLocked =
     isResolvingExpertIdentity || Boolean(expertIdentity?.isArchived);
 
+  useEffect(() => {
+    setArtifactTenantScope(
+      sessionId
+        ? (sessionTenantScope ?? null)
+        : { organizationId: createOrganizationId, teamId: createTeamId },
+    );
+  }, [
+    createOrganizationId,
+    createTeamId,
+    sessionId,
+    sessionTenantScope,
+    setArtifactTenantScope,
+  ]);
+
   const streamArgs = {
     userId: user?.id ?? null,
     sessionId,
+    sessionTenantScope,
     sessionView,
     hydratedMessages,
     rawSessionMessages,
@@ -238,19 +312,33 @@ function useCopilotPageSession() {
     isSessionError,
     isSessionNotFound,
     removedChat,
-    createSession,
-    isCreatingSession,
+    createSession: startChat,
+    isCreatingSession: isCreatingSession || startingChat !== null,
     sessionDryRun,
     sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    sessionIsMultiplayer,
     isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
     isExpertSendLocked,
     streamArgs,
+    expertId,
+    sessionOrganizationId,
+    usageOrganizationId,
+    isUsageOrganizationPending,
+    sessionTeamId,
+    sessionTenantScope,
+    createOrganizationId,
+    createTeamId,
+    setCreateTeamId,
+    hasCreateTeams,
+    createLinkScope: explicitCreateScope,
+    isTeamContextReady,
+    isChatTransportPending,
   };
 }
 
@@ -294,11 +382,25 @@ function useCopilotPageChat(
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    sessionIsMultiplayer,
     isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
     isExpertSendLocked,
+    expertId,
+    sessionOrganizationId,
+    usageOrganizationId,
+    isUsageOrganizationPending,
+    sessionTeamId,
+    sessionTenantScope,
+    createOrganizationId,
+    createTeamId,
+    setCreateTeamId,
+    hasCreateTeams,
+    createLinkScope,
+    isTeamContextReady,
+    isChatTransportPending,
   } = session;
   const runtimeStream = "appendLocalUserRows" in stream ? stream : null;
   const {
@@ -324,6 +426,7 @@ function useCopilotPageChat(
   const { pagedMessages, pagedTurnStats, hasMore, isLoadingMore, loadMore } =
     useLoadMoreMessages({
       sessionId,
+      sessionTenantScope,
       initialOldestSequence: runtimeStream
         ? runtimeStream.oldestSequence
         : oldestSequence,
@@ -438,6 +541,7 @@ function useCopilotPageChat(
   // Chip state machine (peek sync + auto-continue promotion + mid-turn poll)
   // lives in a dedicated hook so this component is just glue.
   const { queuedMessages, queueMessage, holdForStop } = useCopilotPendingChips({
+    sessionTenantScope,
     sessionId,
     status,
     messages,
@@ -494,6 +598,12 @@ function useCopilotPageChat(
     setPendingFileParts,
   } = useSendMessage({
     sessionId,
+    isSessionScopeReady: sessionTenantScope !== undefined,
+    sessionOrganizationId: sessionId
+      ? sessionOrganizationId
+      : createOrganizationId,
+    sessionTeamId: sessionId ? sessionTeamId : createTeamId,
+    usageOrganizationId,
     sendMessage: sendTimedMessage,
     createSession,
     isUserStoppingRef,
@@ -551,7 +661,7 @@ function useCopilotPageChat(
       }
 
       try {
-        await queueFollowUpMessage(sessionId, trimmed);
+        await queueFollowUpMessage(sessionId, trimmed, sessionTenantScope);
         if (heldForLocalSettle) releaseFollowUp(sessionId, trimmed);
         queueMessage(trimmed);
         return;
@@ -595,7 +705,9 @@ function useCopilotPageChat(
         workspaceFiles,
         metadata,
         timing,
-      ).catch((err: unknown) => recoverFailedDeferredSend(trimmed, [], err));
+      ).catch((err: unknown) =>
+        recoverFailedDeferredSend(trimmed, [], err, usageOrganizationId),
+      );
       return;
     }
     return await sendNewMessage(
@@ -635,10 +747,12 @@ function useCopilotPageChat(
   useWorkflowImportAutoSubmit({
     onSend: sendOrQueue,
     setPendingFileParts,
-    isSendLocked: isExpertSendLocked,
+    isSendLocked:
+      isExpertSendLocked || isChatTransportPending || !isTeamContextReady,
   });
 
   const { isKickoffStarting } = useExpertKickoff({
+    organizationId: sessionId ? sessionOrganizationId : createOrganizationId,
     userId: user?.id ?? null,
     expertId: kickoffExpertId,
     kickoff: kickoffParam === "1",
@@ -670,6 +784,12 @@ function useCopilotPageChat(
 
   return {
     sessionId,
+    sessionOrganizationId: sessionId
+      ? sessionOrganizationId
+      : createOrganizationId,
+    usageOrganizationId,
+    isUsageOrganizationPending,
+    sessionTeamId: sessionId ? sessionTeamId : createTeamId,
     messages: displayMessages,
     status,
     error,
@@ -681,6 +801,7 @@ function useCopilotPageChat(
     activeStreamStartedAt,
     isUserStopping,
     isLoadingSession,
+    isSessionLoaded: sessionTenantScope !== undefined,
     isSessionError,
     isSessionNotFound,
     removedChat,
@@ -717,12 +838,18 @@ function useCopilotPageChat(
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    sessionIsMultiplayer,
     isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
     isAdoptingExpertSession,
     isKickoffStarting: isKickoffResolving || isKickoffStarting,
+    createTeamId,
+    setCreateTeamId,
+    isTeamContextReady,
+    canSelectCreateTeam:
+      hasCreateTeams && canPickCreateTeam(expertId, createLinkScope),
     followBackendTurn,
   };
 }

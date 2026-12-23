@@ -150,7 +150,12 @@ function journeyEmailDomain() {
   return isLoopbackHost(appOrigin()) ? "example.com" : "previews.agpt.co";
 }
 
-async function signUp(page: Page, user: JourneyUser) {
+/**
+ * Signs a user up through Better Auth alone: signed in, with no account set
+ * up yet (POST /auth/user), the state an OAuth or email-link sign-up hands
+ * /auth/callback. Nothing else may call the API as them before that runs.
+ */
+export async function signUp(page: Page, user: JourneyUser) {
   const response = await page.request.post("/api/auth/sign-up/email", {
     headers: authHeaders(),
     data: user,
@@ -183,7 +188,7 @@ export async function signIn(page: Page, user: JourneyUser) {
 
 // The app's sign-up, sign-in and /auth/callback do this before the user's
 // first page; among other things it creates their personal org.
-async function finishAccountSetup(page: Page) {
+export async function finishAccountSetup(page: Page) {
   const response = await page.request.post("/api/proxy/api/auth/user");
   expect(
     response.ok(),

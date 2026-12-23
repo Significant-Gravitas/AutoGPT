@@ -13,7 +13,7 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -69,12 +69,10 @@ async def _save(output: Any, *, digest: bool) -> tuple[WorkspaceFile, bytes, str
     """Save *output* as copilot/tools/base.py saves a large tool output: the
     file its write makes, the bytes it holds, and the wrapper the chat stores
     in its place."""
-    db = AsyncMock()
-    db.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="ws-1"))
     manager = AsyncMock()
-    with (
-        patch("backend.copilot.tools.base.workspace_db", return_value=db),
-        patch("backend.copilot.tools.base.WorkspaceManager", return_value=manager),
+    with patch(
+        "backend.copilot.tools.base.get_workspace_manager",
+        AsyncMock(return_value=manager),
     ):
         wrapper = await _persist_and_summarize(
             json.dumps(output), "owner-1", SESSION_ID, "call-1", digest

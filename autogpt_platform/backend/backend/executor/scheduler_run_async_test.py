@@ -85,7 +85,13 @@ def test_a_timed_out_graph_dispatch_still_publishes_its_execution(scheduler_loop
     def scaled(coro, timeout=None, **kwargs):
         return run_async(coro, timeout=0.05, **kwargs)
 
-    db = MagicMock(increment_onboarding_runs=AsyncMock())
+    db = MagicMock(
+        increment_onboarding_runs=AsyncMock(),
+        # The job's org/team, and its owner's live access there, are looked
+        # up before the dispatch.
+        resolve_unique_library_agent_scope=AsyncMock(return_value=("org-1", None)),
+        has_live_resource_access=AsyncMock(return_value=True),
+    )
     with (
         patch(f"{_SCHEDULER_PATH}.run_async", new=scaled),
         patch(

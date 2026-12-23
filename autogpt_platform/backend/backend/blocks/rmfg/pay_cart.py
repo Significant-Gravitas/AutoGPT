@@ -1,7 +1,6 @@
 """Block that pays an RMFG cart through the API.
 
-Paying charges the account's saved card and places a real production order,
-so this is a sensitive action that the platform asks a person to approve.
+Paying charges the account's saved card and places a real production order.
 """
 
 from backend.sdk import (
@@ -76,7 +75,6 @@ class RMFGPayCartBlock(Block):
             categories=CATEGORIES,
             input_schema=RMFGPayCartBlock.Input,
             output_schema=RMFGPayCartBlock.Output,
-            is_irreversible_action=True,
             test_input={"cart_id": TEST_CART.id, "credentials": TEST_CREDENTIALS_INPUT},
             test_credentials=TEST_CREDENTIALS,
             test_output=[

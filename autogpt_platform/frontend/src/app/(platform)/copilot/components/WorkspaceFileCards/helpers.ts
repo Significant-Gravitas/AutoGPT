@@ -1,5 +1,10 @@
 import type { ToolUIPart, UIMessage } from "ai";
-import { asObject, str } from "../ToolChain/resultHelpers";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
+import {
+  asObject,
+  isLegacyScheduleReply,
+  str,
+} from "../ToolChain/resultHelpers";
 import {
   getAgentDisplayName,
   withToolDisplayNames,
@@ -36,7 +41,10 @@ const RUN_TOOLS = new Set(["tool-run_agent", "tool-schedule_agent"]);
  * tool outputs — there is no session-scoped REST list for either, the chat
  * transcript is the source of truth.
  */
-export function getSessionActivity(messages: UIMessage[]): {
+export function getSessionActivity(
+  messages: UIMessage[],
+  scope?: { organizationId: string | null; teamId: string | null },
+): {
   runs: SessionRun[];
   schedules: SessionSchedule[];
 } {
@@ -88,9 +96,9 @@ export function getSessionActivity(messages: UIMessage[]): {
           (execution ? str(execution, "status") : null);
         const graphId = str(output, "graph_id", "agent_id");
         if (executionId) {
-          // Agent schedules ride the same execution_started envelope with a
-          // SCHEDULED status and the schedule id in execution_id.
-          if (status === "SCHEDULED") {
+          // A chat saved before schedules got their own reply holds one as a
+          // run's reply, with status SCHEDULED and its id in execution_id.
+          if (isLegacyScheduleReply(output)) {
             schedules.set(executionId, {
               scheduleId: executionId,
               name:
@@ -115,7 +123,13 @@ export function getSessionActivity(messages: UIMessage[]): {
               href:
                 str(output, "library_agent_link") ??
                 (graphId
-                  ? `/library/agents/${graphId}?activeTab=runs&activeItem=${executionId}`
+                  ? getLibraryAgentHref(
+                      graphId,
+                      scope?.organizationId ?? null,
+                      scope?.teamId ?? null,
+                      executionId,
+                      "runs",
+                    )
                   : null),
             });
           }
@@ -134,6 +148,7 @@ export function getSessionActivity(messages: UIMessage[]): {
       if (isCreatedSchedule && scheduleId) {
         const cron =
           str(output, "cron") ?? (toolInput ? str(toolInput, "cron") : null);
+        const workflowName = str(output, "graph_name");
         schedules.set(scheduleId, {
           scheduleId,
           name:
@@ -141,13 +156,17 @@ export function getSessionActivity(messages: UIMessage[]): {
             (part.type === "tool-schedule_followup" ? "Follow-up" : "Schedule"),
           nextRunTime: str(output, "next_run_time"),
           isRecurring: !!cron || output.is_recurring === true,
-          // A follow-up's payload is the message it will send — the single
-          // most useful thing to show, and only the input has it.
-          detail:
-            str(output, "message") ??
-            (toolInput ? str(toolInput, "message", "prompt") : null),
+          // A workflow's schedule says what it runs. A follow-up's payload is
+          // the message it will send — the single most useful thing to show,
+          // and only the input has it.
+          detail: workflowName
+            ? `Runs ${workflowName}`
+            : (str(output, "message") ??
+              (toolInput ? str(toolInput, "message", "prompt") : null)),
           cron,
-          timezone: toolInput ? str(toolInput, "timezone") : null,
+          timezone:
+            str(output, "timezone") ??
+            (toolInput ? str(toolInput, "timezone") : null),
         });
       }
     }

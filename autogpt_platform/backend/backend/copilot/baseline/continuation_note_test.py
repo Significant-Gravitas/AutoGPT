@@ -85,7 +85,10 @@ async def _sent_messages(
         ):
             pass
 
-    await asyncio.wait_for(consume(), timeout=5)
+    # Only a hang guard. The turn's first token count can download tiktoken's
+    # encoding file on the event loop, which took 8 s on a CI runner.
+    async with asyncio.timeout(90):
+        await consume()
 
     assert provider.await_args is not None
     return provider.await_args.kwargs["messages"]

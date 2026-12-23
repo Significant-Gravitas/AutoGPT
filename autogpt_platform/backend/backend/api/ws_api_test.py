@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import logging
 from typing import cast, get_args
@@ -159,10 +160,13 @@ def test_every_websocket_request_string_is_length_bounded() -> None:
 
 
 def test_an_overlong_id_is_refused() -> None:
-    with pytest.raises(pydantic.ValidationError):
-        api_model.WSSubscribeGraphExecutionsRequest.model_validate(
-            {"graph_id": "g" * (api_model.WS_ID_MAX_LENGTH + 1)}
-        )
+    request = {"graph_id": "g", "organization_id": None, "team_id": None}
+    api_model.WSSubscribeGraphExecutionsRequest.model_validate(request)
+    for field in ("graph_id", "organization_id", "team_id"):
+        with pytest.raises(pydantic.ValidationError):
+            api_model.WSSubscribeGraphExecutionsRequest.model_validate(
+                {**request, field: "g" * (api_model.WS_ID_MAX_LENGTH + 1)}
+            )
 
 
 @pytest.mark.asyncio
@@ -377,6 +381,10 @@ async def test_a_socket_cancelled_at_shutdown_still_stops_counting(
     ]
 
 
+# A graph's runs outside any organization or team: the scope is always named.
+_PERSONAL_GRAPH_RUNS = {"graph_id": "g-1", "organization_id": None, "team_id": None}
+
+
 async def _reply_to(
     request: str, mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
 ) -> WSRequestFailed:
@@ -418,7 +426,7 @@ async def test_a_failed_subscribe_is_answered_with_itself_and_whether_to_send_it
     """#16922: the error names the subscription and says whether sending it
     again can succeed, so the client retries what may and drops what can't."""
     mock_manager.subscribe_graph_execs.side_effect = failure
-    request = {"method": "subscribe_graph_executions", "data": {"graph_id": "g-1"}}
+    request = {"method": "subscribe_graph_executions", "data": _PERSONAL_GRAPH_RUNS}
 
     reply = await _reply_to(json.dumps(request), mock_websocket, mock_manager, mocker)
 
@@ -443,7 +451,7 @@ async def test_a_socket_reports_each_kind_of_retryable_failure_once_as_an_error(
     )
     mocker.patch("backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False))
     request = json.dumps(
-        {"method": "subscribe_graph_executions", "data": {"graph_id": "g-1"}}
+        {"method": "subscribe_graph_executions", "data": _PERSONAL_GRAPH_RUNS}
     )
     mock_websocket.receive_text.side_effect = [request] * 3 + [WebSocketDisconnect()]
     mock_manager.subscribe_graph_execs.side_effect = [
@@ -468,7 +476,10 @@ async def test_a_socket_reports_each_kind_of_retryable_failure_once_as_an_error(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "data",
-    [{"graph_id": "g" * (api_model.WS_ID_MAX_LENGTH + 1)}, None],
+    [
+        {**_PERSONAL_GRAPH_RUNS, "graph_id": "g" * (api_model.WS_ID_MAX_LENGTH + 1)},
+        None,
+    ],
     ids=["invalid", "missing"],
 )
 async def test_a_subscribe_with_bad_data_is_not_worth_sending_again(
@@ -626,10 +637,14 @@ async def test_handle_subscribe_graph_execs_branch(
     not subscribe_graph_exec — regression guard for the aggregate channel."""
     message = WSMessage(
         method=WSMethod.SUBSCRIBE_GRAPH_EXECS,
-        data={"graph_id": "graph-abc"},
+        data={
+            "graph_id": "graph-abc",
+            "organization_id": "org-1",
+            "team_id": "team-1",
+        },
     )
     mock_manager.subscribe_graph_execs.return_value = (
-        "user-1|graph#graph-abc|executions"
+        "user-1|org#org-1|team#team-1|graph#graph-abc|executions"
     )
 
     await handle_subscribe(
@@ -642,6 +657,8 @@ async def test_handle_subscribe_graph_execs_branch(
     mock_manager.subscribe_graph_execs.assert_called_once_with(
         user_id="user-1",
         graph_id="graph-abc",
+        organization_id="org-1",
+        team_id="team-1",
         websocket=mock_websocket,
     )
     mock_manager.subscribe_graph_exec.assert_not_called()
@@ -649,6 +666,43 @@ async def test_handle_subscribe_graph_execs_branch(
     assert (
         '"method":"subscribe_graph_executions"'
         in mock_websocket.send_text.call_args[0][0]
+    )
+    assert '"success":true' in mock_websocket.send_text.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_a_tab_of_the_web_app_before_organizations_keeps_its_live_updates(
+    mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
+) -> None:
+    """The web app from before organizations, still open while this release
+    rolls out, subscribes with the workflow alone. Its subscription watches
+    the personal organization's default team, where all its work is."""
+    default_team = mocker.patch.object(
+        ws_api,
+        "orgs_db",
+        return_value=mocker.Mock(
+            get_user_default_team=AsyncMock(return_value=("org-own", "team-own"))
+        ),
+    )
+    mock_manager.subscribe_graph_execs.return_value = "channel"
+
+    await handle_subscribe(
+        connection_manager=cast(ConnectionManager, mock_manager),
+        websocket=cast(WebSocket, mock_websocket),
+        user_id="user-1",
+        message=WSMessage.model_validate_json(
+            '{"method": "subscribe_graph_executions",'
+            ' "data": {"graph_id": "graph-abc"}}'
+        ),
+    )
+
+    default_team.return_value.get_user_default_team.assert_awaited_once_with("user-1")
+    mock_manager.subscribe_graph_execs.assert_called_once_with(
+        user_id="user-1",
+        graph_id="graph-abc",
+        organization_id="org-own",
+        team_id="team-own",
+        websocket=mock_websocket,
     )
     assert '"success":true' in mock_websocket.send_text.call_args[0][0]
 
@@ -1227,6 +1281,274 @@ def test_the_account_checks_bound_fits_its_two_cache_reads() -> None:
     ``ACCOUNT_CHECK_TIMEOUT_S``."""
     assert _PRODUCT_REDIS_OP_TIMEOUT_S <= 1.0
     assert 2 * _PRODUCT_REDIS_OP_TIMEOUT_S < ws_api.ACCOUNT_CHECK_TIMEOUT_S
+
+
+@pytest.mark.asyncio
+async def test_other_sockets_get_a_turn_between_two_buffered_messages(
+    mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
+) -> None:
+    mocker.patch(
+        "backend.api.ws_api.authenticate_websocket", return_value=DEFAULT_USER_ID
+    )
+    mocker.patch("backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False))
+    heartbeat = WSMessage(method=WSMethod.HEARTBEAT).model_dump_json()
+    mock_websocket.receive_text.side_effect = [heartbeat] * 5 + [WebSocketDisconnect()]
+    other_socket_turns = 0
+    turns_at_each_reply: list[int] = []
+
+    async def other_socket() -> None:
+        nonlocal other_socket_turns
+        while True:
+            await asyncio.sleep(0)
+            other_socket_turns += 1
+
+    async def reply(_: dict) -> None:
+        turns_at_each_reply.append(other_socket_turns)
+
+    mock_websocket.send_json.side_effect = reply
+    other = asyncio.create_task(other_socket())
+    try:
+        await websocket_router(
+            cast(WebSocket, mock_websocket), cast(ConnectionManager, mock_manager)
+        )
+    finally:
+        other.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await other
+
+    assert len(set(turns_at_each_reply)) == 5
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_messages_looks_the_account_up_once(
+    mock_websocket: AsyncMock, mock_manager: AsyncMock, account_db, mocker
+) -> None:
+    mocker.patch(
+        "backend.api.ws_api.authenticate_websocket", return_value=DEFAULT_USER_ID
+    )
+    banned = mocker.patch(
+        "backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False)
+    )
+    # Infinite, so no recheck falls due however long the runner pauses: the
+    # first message still checks, since the socket has no earlier check.
+    mocker.patch.object(ws_api, "ACCOUNT_RECHECK_INTERVAL_S", float("inf"))
+    heartbeat = WSMessage(method=WSMethod.HEARTBEAT).model_dump_json()
+    mock_websocket.receive_text.side_effect = [heartbeat] * 50 + [WebSocketDisconnect()]
+
+    await websocket_router(
+        cast(WebSocket, mock_websocket), cast(ConnectionManager, mock_manager)
+    )
+
+    assert mock_websocket.send_json.await_count == 50
+    assert banned.await_count == 1
+    assert account_db.closed.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "banned, closed, close_code",
+    [
+        pytest.param([False, True], [False, False], 4004, id="banned"),
+        pytest.param([False, False], [False, True], 4003, id="closed"),
+    ],
+)
+async def test_an_account_ended_later_closes_the_socket_once_a_recheck_is_due(
+    mock_websocket: AsyncMock,
+    mock_manager: AsyncMock,
+    account_db,
+    mocker,
+    banned: list[bool],
+    closed: list[bool],
+    close_code: int,
+) -> None:
+    mocker.patch(
+        "backend.api.ws_api.authenticate_websocket", return_value=DEFAULT_USER_ID
+    )
+    mocker.patch("backend.api.ws_api.ACCOUNT_RECHECK_INTERVAL_S", 0)
+    mocker.patch("backend.api.ws_api.is_user_banned", new=AsyncMock(side_effect=banned))
+    account_db.closed.side_effect = closed
+    heartbeat = WSMessage(method=WSMethod.HEARTBEAT).model_dump_json()
+    mock_websocket.receive_text.side_effect = [heartbeat, heartbeat]
+
+    await websocket_router(
+        cast(WebSocket, mock_websocket), cast(ConnectionManager, mock_manager)
+    )
+
+    assert mock_websocket.send_json.await_count == 1
+    assert mock_websocket.close.call_args.kwargs["code"] == close_code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pytest.param("not json", id="unparseable"),
+        pytest.param(
+            WSMessage(
+                method=WSMethod.SUBSCRIBE_GRAPH_EXEC, data={"wrong": 1}
+            ).model_dump_json(),
+            id="invalid-data",
+        ),
+    ],
+)
+async def test_a_clients_invalid_message_is_logged_below_error(
+    mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker, caplog, frame: str
+) -> None:
+    """An error-level log raises a Sentry event; a client's bad input is not one."""
+    mocker.patch(
+        "backend.api.ws_api.authenticate_websocket", return_value=DEFAULT_USER_ID
+    )
+    mocker.patch("backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False))
+    mock_websocket.receive_text.side_effect = [frame, WebSocketDisconnect()]
+
+    with caplog.at_level(logging.DEBUG, logger="backend.api.ws_api"):
+        await websocket_router(
+            cast(WebSocket, mock_websocket), cast(ConnectionManager, mock_manager)
+        )
+
+    levels = [r.levelno for r in caplog.records if r.name == "backend.api.ws_api"]
+    assert logging.WARNING in levels
+    assert max(levels) < logging.ERROR
+    assert '"method":"error"' in mock_websocket.send_text.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_an_error_message_from_the_client_is_logged_below_warning(
+    mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker, caplog
+) -> None:
+    mocker.patch(
+        "backend.api.ws_api.authenticate_websocket", return_value=DEFAULT_USER_ID
+    )
+    mocker.patch("backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False))
+    client_data = "client-sent detail " * 50
+    mock_websocket.receive_text.side_effect = [
+        WSMessage(method=WSMethod.ERROR, data=client_data).model_dump_json(),
+        WebSocketDisconnect(),
+    ]
+
+    with caplog.at_level(logging.DEBUG, logger="backend.api.ws_api"):
+        await websocket_router(
+            cast(WebSocket, mock_websocket), cast(ConnectionManager, mock_manager)
+        )
+
+    records = [r for r in caplog.records if r.name == "backend.api.ws_api"]
+    assert max(r.levelno for r in records) < logging.WARNING
+    assert not any("client-sent detail" in r.getMessage() for r in records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "recheck_interval, replies, close_code",
+    [
+        pytest.param(float("inf"), 5, None, id="inside-the-interval"),
+        pytest.param(0, 1, 1013, id="recheck-due"),
+    ],
+)
+async def test_a_lookup_that_hangs_after_the_first_matters_only_once_a_recheck_is_due(
+    mock_websocket: AsyncMock,
+    mock_manager: AsyncMock,
+    mocker,
+    recheck_interval: float,
+    replies: int,
+    close_code: int | None,
+) -> None:
+    lookups = 0
+
+    async def ban_lookup(user_id: str) -> bool:
+        nonlocal lookups
+        lookups += 1
+        return False if lookups == 1 else await _never_answers(user_id)
+
+    mocker.patch(
+        "backend.api.ws_api.authenticate_websocket", return_value=DEFAULT_USER_ID
+    )
+    mocker.patch("backend.api.ws_api.is_user_banned", new=ban_lookup)
+    mocker.patch.object(ws_api, "ACCOUNT_RECHECK_INTERVAL_S", recheck_interval)
+    mocker.patch.object(ws_api, "ACCOUNT_CHECK_TIMEOUT_S", 0.05)
+    heartbeat = WSMessage(method=WSMethod.HEARTBEAT).model_dump_json()
+    mock_websocket.receive_text.side_effect = [heartbeat] * 5 + [WebSocketDisconnect()]
+    other_socket_turns = 0
+    turns_at_each_reply: list[int] = []
+
+    async def other_socket() -> None:
+        nonlocal other_socket_turns
+        while True:
+            await asyncio.sleep(0)
+            other_socket_turns += 1
+
+    async def reply(_: dict) -> None:
+        turns_at_each_reply.append(other_socket_turns)
+
+    mock_websocket.send_json.side_effect = reply
+    other = asyncio.create_task(other_socket())
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await websocket_router(
+                cast(WebSocket, mock_websocket), cast(ConnectionManager, mock_manager)
+            )
+    finally:
+        other.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await other
+
+    assert len(turns_at_each_reply) == replies
+    assert len(set(turns_at_each_reply)) == replies
+    if close_code is None:
+        mock_websocket.close.assert_not_called()
+        assert lookups == 1
+    else:
+        assert mock_websocket.close.call_args.kwargs["code"] == close_code
+
+
+@pytest.mark.asyncio
+async def test_messages_buffered_behind_the_sign_in_are_handled_after_it_in_turns(
+    mock_manager: AsyncMock, mocker
+) -> None:
+    parse = mocker.patch(
+        "backend.api.ws_api.parse_jwt_token_async",
+        new=AsyncMock(return_value={"sub": "user-X", "sid": "session-X"}),
+    )
+    mocker.patch("backend.api.ws_api.require_active_auth_session", new=AsyncMock())
+    banned = mocker.patch(
+        "backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False)
+    )
+    mocker.patch.object(ws_api, "ACCOUNT_RECHECK_INTERVAL_S", float("inf"))
+    ws = _unsigned_socket()
+    heartbeat = WSMessage(method=WSMethod.HEARTBEAT).model_dump_json()
+    ws.receive_text.side_effect = (
+        [_auth_frame()] + [heartbeat] * 5 + [WebSocketDisconnect()]
+    )
+    other_socket_turns = 0
+    turns_at_each_reply: list[int] = []
+
+    async def other_socket() -> None:
+        nonlocal other_socket_turns
+        while True:
+            await asyncio.sleep(0)
+            other_socket_turns += 1
+
+    async def reply(_: dict) -> None:
+        turns_at_each_reply.append(other_socket_turns)
+
+    ws.send_json.side_effect = reply
+    other = asyncio.create_task(other_socket())
+    try:
+        async with asyncio.timeout(_HANG_SECONDS):
+            await websocket_router(
+                cast(WebSocket, ws), cast(ConnectionManager, mock_manager)
+            )
+    finally:
+        other.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await other
+
+    parse.assert_awaited_once_with("first-message-token")
+    mock_manager.connect_socket.assert_awaited_once_with(ws, user_id="user-X")
+    assert len(set(turns_at_each_reply)) == 5
+    ws.send_text.assert_not_called()
+    ws.close.assert_not_called()
+    # Once at sign-in, once at the first message after it, then not until due.
+    assert banned.await_count == 2
 
 
 # ---------- get_connection_manager singleton ----------
