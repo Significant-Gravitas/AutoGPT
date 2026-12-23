@@ -1,5 +1,6 @@
 import { isKey } from "@/lib/keyboard";
 
+import { stopWithPendingOpen } from "./pending-open";
 import { useOrgTeamStore } from "./store";
 
 const CHECK_MS = 100;
@@ -51,4 +52,5 @@ export function insistOnHome({ isWanted, goHome }: Args) {
   window.addEventListener("click", stop, true);
   window.addEventListener("keydown", stopOnEnter, true);
   window.addEventListener("popstate", stop);
+  stopWithPendingOpen(stop);
 }
