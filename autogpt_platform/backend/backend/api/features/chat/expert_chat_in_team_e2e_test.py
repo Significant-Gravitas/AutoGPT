@@ -37,6 +37,7 @@ from backend.api.features.orgs.team_plan_test_support import (
     make_team_org,
 )
 from backend.api.rest_api import app
+from backend.copilot import transports
 from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.model import get_chat_session
 from backend.copilot.stream_registry import mark_session_completed
@@ -70,6 +71,10 @@ class World(BaseModel):
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch, set_platform_payment):
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    # The deployment offers chats on its own model route, as the hosted
+    # platform does; this stack has no model key, so its dummy engine stands
+    # in. Without a route, a chat with an expert is refused before its plan.
+    monkeypatch.setattr(transports.config, "test_mode", True)
     set_platform_payment(True)
     pin_usage_clock(monkeypatch)
 
