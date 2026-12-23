@@ -11,6 +11,7 @@ import {
 } from "@/services/schedules/schedule-create-key";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { defaultScheduleNameFor } from "./components/ModalScheduleSection/helpers";
 
 interface UseScheduleAgentModalCallbacks {
@@ -36,8 +37,14 @@ export function useScheduleAgentModal(
   const [cronExpression, setCronExpression] = useState(
     agent.recommended_schedule_cron || "0 9 * * 1",
   );
+  // A schedule for a saved workflow belongs to that workflow's team.
+  const teamRequestInit = getTenantRequestInit(
+    agent.organization_id ?? null,
+    agent.team_id ?? null,
+  );
 
   const createScheduleMutation = useCreateSchedule({
+    request: teamRequestInit,
     mutation: {
       onSuccess: (response, create) => {
         forgetScheduleCreateKey({ userId, create });

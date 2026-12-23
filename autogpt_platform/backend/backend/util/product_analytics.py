@@ -368,7 +368,10 @@ CheckoutKind = Literal["subscription", "top_up", "trial"]
 def track_signup_completed(
     *, user_id: str, signup_method: str | None, marketing_consent: bool | None = None
 ) -> None:
-    """The user row was just created. ``signup_method`` is the auth provider.
+    """A new account's sign-up, reported once (``User.signupReported``):
+    by ``POST /api/auth/user`` for an account that owes the report, or by the
+    call that set up an account from before the mark. ``signup_method`` is
+    the auth provider.
 
     ``marketing_consent``, the signup browser's Cookiebot marketing answer,
     rides on the event itself, so the Meta Ads destination reads it from this

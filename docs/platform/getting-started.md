@@ -562,6 +562,162 @@ services:
 
 Remove the override once it has started.
 
+### Upgrading: check your data before the tenancy keys
+
+Stop the stack and back up the database before you upgrade. This upgrade's
+clean-up deletes leftover rows for good, and once a newer version's
+migrations have run, an older version can't run against the database: the
+backup is the only way back. With Docker Compose, from `autogpt_platform/`,
+this writes it to your home folder, outside the checkout, readable by you
+alone, and deletes the copy it made in the database container. Each command
+runs only if the one before it worked, so a dump that wasn't copied out
+isn't deleted:
+
+```bash
+docker compose stop &&
+  docker compose up -d --wait db &&
+  docker compose exec -T db sh -c 'umask 077 && pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump' &&
+  docker compose cp db:/tmp/autogpt-before-upgrade.dump ~/autogpt-before-upgrade.dump &&
+  docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
+```
+
+In PowerShell, which on Windows PowerShell 5.1 has no `&&`, each line checks
+the one before it:
+
+```powershell
+docker compose stop
+if ($LASTEXITCODE -eq 0) { docker compose up -d --wait db }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db sh -c 'umask 077 && pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump' }
+if ($LASTEXITCODE -eq 0) { docker compose cp db:/tmp/autogpt-before-upgrade.dump "$HOME/autogpt-before-upgrade.dump" }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump }
+```
+
+`umask 077` makes the dump readable by its owner only, and
+`docker compose cp` keeps that as it copies the file out. On Windows your
+home folder is private to you already.
+
+The backup holds everything in the database, passwords and tokens included,
+so keep it private, and delete `~/autogpt-before-upgrade.dump` once the
+upgraded stack works. Before `git pull`, note the release you run now
+(`git describe --tags` prints it), in case you have to go back to it.
+
+The version that adds the database migration
+`20261222120300_tenancy_keys_validate` first cleans up rows that an earlier
+account erasure left behind, then makes the database refuse data that breaks
+the organization rules. A few rare leftovers can't be cleaned up on their own,
+and they stop that upgrade at `20261222120300_tenancy_keys_validate`. So before
+you upgrade an install that is on the organizations release or later and
+doesn't have that migration yet, run the read-only check that comes with the
+new version, `backend/scripts/check_before_tenancy_keys.sql`. It changes
+nothing.
+
+An install from before the organizations release can't hold what the check
+looks for, so skip the check there and upgrade. If you aren't sure which you
+have, run it: on an older install it stops at its first query with
+`ERROR: column ... does not exist`, which means the same. It finds the
+schema your `DB_SCHEMA` names by itself. `ERROR: relation ... does not exist`
+is different: it found no platform tables, so it isn't connected to the
+platform's database. Don't skip the check for that; run it against the
+platform's database.
+
+With Docker Compose, run it from `autogpt_platform/` after `git pull` and
+before you build and start the new version, with the rest of the stack
+stopped. `--wait` holds the next command until the database accepts
+connections (the database's service starts RabbitMQ first if it's stopped):
+
+```bash
+docker compose up -d --wait db
+docker compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 < backend/scripts/check_before_tenancy_keys.sql
+```
+
+PowerShell has no `<`, so pipe the file in there:
+
+```powershell
+docker compose up -d --wait db
+Get-Content backend/scripts/check_before_tenancy_keys.sql | docker compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1
+```
+
+For the single container, see
+[Upgrade and rollback](single-container.md#upgrade-and-rollback).
+
+Each line it prints is a section, a description and a count. Every line whose
+description starts with `must be 0:` has to be 0 before you upgrade. If one
+isn't, don't upgrade yet: keep running the version you have, which nothing
+has changed, and ask for help on [Discord](https://discord.gg/autogpt) or in a
+[GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues), with
+the check's output (it holds only counts). The other lines say what the upgrade
+will change, such as how many leftover rows the clean-up moves or deletes.
+
+Then build the new version and run its database migrations on their own,
+before the rest of the stack, so that a migration that stops says so on
+screen. `migrate` starts the database on its own:
+
+```bash
+docker compose build migrate
+docker compose run --rm migrate
+docker compose up -d --build
+```
+
+`docker compose run --rm migrate` ends without an error once every migration
+has run. If one stops, it ends with `P3018`, the name of the migration that
+stopped and the database's error: don't start the stack then. Started straight
+away with `docker compose up -d`, the same stop shows nothing on screen: `up`
+doesn't return, because the `migrate` container restarts (with `P3009`) while
+the services that need it wait. `docker compose logs migrate`, in a second
+terminal, shows why; press Ctrl+C where `up` waits and run
+`docker compose stop` before going on.
+
+If the error is `canceling statement due to lock timeout` or
+`deadlock detected`, another connection to the database, such as a `psql`
+session you left open, held a table that migration needed (migrations
+`20261222120200`, `20261222120202` to `20261222120212` and `20261222120400`
+keep trying for about 40 seconds first). The migration can run again: close
+that connection, mark the migration rolled back with its full name from the
+output, and run the migrations again before you start the stack:
+
+```bash
+docker compose run --rm migrate prisma migrate resolve --rolled-back <migration name>
+docker compose run --rm migrate
+docker compose up -d --build
+```
+
+If it stopped at `20261222120300_tenancy_keys_validate` with any other error,
+go back to the version you had, and ask for help the same way. With Docker
+Compose, first restore the backup you took before the upgrade into a new,
+empty database. These commands replace the whole database: everything
+written to it since the backup, the upgrade's own changes included, is gone.
+Each runs only if the one before it worked, so the database isn't dropped
+unless the backup was copied in, and if `pg_restore` fails, the copy in the
+container stays for another try:
+
+```bash
+docker compose up -d --wait db &&
+  docker compose cp ~/autogpt-before-upgrade.dump db:/tmp/autogpt-before-upgrade.dump &&
+  docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0' &&
+  docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump &&
+  docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
+```
+
+In PowerShell:
+
+```powershell
+docker compose up -d --wait db
+if ($LASTEXITCODE -eq 0) { docker compose cp "$HOME/autogpt-before-upgrade.dump" db:/tmp/autogpt-before-upgrade.dump }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0' }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump }
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump }
+```
+
+Then check out the release you noted before `git pull` (what
+`git describe --tags` printed), and start it with a build, so that only its
+code runs on the restored database. Put your release's tag in place of
+`autogpt-platform-beta-v0.12.12`:
+
+```bash
+git checkout autogpt-platform-beta-v0.12.12
+docker compose up -d --build
+```
+
 ### Upgrading an existing (Supabase-based) installation
 
 Older versions of the platform ran authentication on a bundled Supabase

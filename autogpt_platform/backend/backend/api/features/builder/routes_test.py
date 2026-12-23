@@ -1,5 +1,6 @@
 """Builder routes: pagination bounds (#15277) and the batch block lookup."""
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -48,6 +49,18 @@ def _pagination(page: int = 1, page_size: int = 50) -> Pagination:
     return Pagination(
         total_items=0, total_pages=0, current_page=page, page_size=page_size
     )
+
+
+@pytest.fixture(autouse=True)
+def allow_live_scope(mocker):
+    """The live tenancy barrier reads memberships from the database; these
+    tests pin the routes' bounds, so the scope is held open."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", allowed)
 
 
 @pytest.fixture

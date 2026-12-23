@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 import prisma.models
 import prisma.types
-from prisma.enums import ResourceVisibility
 
 from backend.api.features.experts import routine_jobs
 from backend.api.features.experts.errors import (
@@ -24,6 +23,8 @@ from backend.api.features.experts.errors import (
 from backend.api.features.experts.models import ExpertDetachPreview
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
+from backend.data.db_accessors import experts_db as expert_data
+from backend.data.expert_access import owned_rows_where, owner_access_where
 from backend.data.expert_spend import (
     SpendWindow,
     get_reset_count,
@@ -35,9 +36,14 @@ from backend.data.expert_spend import (
     window_start,
 )
 from backend.data.model import CredentialsMetaInput
+from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
-from backend.util.exceptions import ExpertRunPausedError, NotFoundError
+from backend.util.exceptions import (
+    ExpertRunPausedError,
+    NotFoundError,
+    ScheduleCreatorAccessRevoked,
+)
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -101,20 +107,30 @@ async def create_workflow_schedule(
     A graph that still needs user-supplied input gets no schedule at all,
     for the same reason: a surprise run whose input node yields nothing is
     worse than no run, and the missing fields are named on the setup card.
+
+    The workflow's attachment lock is held while its graph and credentials
+    are read, and while the schedule is recorded: never across the call to
+    the scheduler, which checks the owner's access itself just before it
+    writes the job (`add_graph_execution_schedule`). So a grant, a transfer
+    or a membership change never waits for the scheduler.
     """
     try:
-        graph = await _load_workflow_graph(user_id, graph_id, graph_version)
-        input_credentials: dict[str, CredentialsMetaInput] = {}
-        if graph is not None:
-            if missing := unsatisfied_required_inputs(graph):
-                logger.info(
-                    f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
-                    f"not created (needs input): {', '.join(missing)}"
-                )
-                return False
-            input_credentials = await _resolve_workflow_credentials(
-                user_id, expert_id, graph
+        async with agent_graph_attachment_barrier(graph_id):
+            graph = await _load_workflow_graph(
+                user_id, expert_id, graph_id, graph_version
             )
+            input_credentials: dict[str, CredentialsMetaInput] = {}
+            if graph is not None:
+                if missing := unsatisfied_required_inputs(graph):
+                    logger.info(
+                        f"Schedule for expert #{expert_id} workflow "
+                        f"#{workflow_row_id} not created (needs input): "
+                        f"{', '.join(missing)}"
+                    )
+                    return False
+                input_credentials = await _resolve_workflow_credentials(
+                    user_id, expert_id, graph
+                )
         schedule = await get_scheduler_client().add_execution_schedule(
             user_id=user_id,
             graph_id=graph_id,
@@ -126,6 +142,14 @@ async def create_workflow_schedule(
             user_timezone=user_timezone,
             expert_id=expert_id,
         )
+    except ScheduleCreatorAccessRevoked as e:
+        # The scheduler's own check of the owner's access refused it
+        # (`add_graph_execution_schedule`): access lost, not setup to finish.
+        logger.info(
+            f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
+            f"not created (access refused): {e}"
+        )
+        return False
     except Exception as e:
         logger.warning(
             f"Schedule for expert #{expert_id} workflow #{workflow_row_id} "
@@ -135,11 +159,13 @@ async def create_workflow_schedule(
     try:
         # Guarded write makes registration idempotent: only the first
         # concurrent registration claims the row; any loser's job is a
-        # duplicate that must be deleted, never left firing twice.
-        updated = await prisma.models.ExpertWorkflow.prisma().update_many(
-            where={"id": workflow_row_id, "scheduleId": None},
-            data={"scheduleId": schedule.id},
-        )
+        # duplicate that must be deleted, never left firing twice. The lock is
+        # taken again for the record only, never across the scheduler call.
+        async with agent_graph_attachment_barrier(graph_id):
+            updated = await prisma.models.ExpertWorkflow.prisma().update_many(
+                where={"id": workflow_row_id, "scheduleId": None},
+                data={"scheduleId": schedule.id},
+            )
     except Exception as e:
         logger.warning(
             f"Failed to record schedule #{schedule.id} on workflow "
@@ -172,13 +198,24 @@ def unsatisfied_required_inputs(graph: "GraphModel") -> list[str]:
 
 
 async def _load_workflow_graph(
-    user_id: str, graph_id: str, graph_version: int
+    user_id: str, expert_id: str, graph_id: str, graph_version: int
 ) -> "GraphModel | None":
     # Imported here: graph loading pulls in the executor, which imports this
     # package at module load.
     from backend.data.graph import get_graph
 
-    return await get_graph(graph_id, graph_version, user_id, include_subgraphs=True)
+    # The expert's workflows are in the library of the organization it works
+    # in, which a read outside that organization doesn't find.
+    organization_id, _team_id = await expert_data().resolve_private_expert_tenancy(
+        user_id, expert_id
+    )
+    return await get_graph(
+        graph_id,
+        graph_version,
+        user_id,
+        include_subgraphs=True,
+        organization_id=organization_id,
+    )
 
 
 async def _resolve_workflow_credentials(
@@ -194,7 +231,12 @@ async def _resolve_workflow_credentials(
     # package at module load.
     from backend.copilot.tools.utils import match_user_credentials_to_graph
 
-    matched, _missing = await match_user_credentials_to_graph(user_id, graph, expert_id)
+    organization_id, _team_id = await expert_data().resolve_private_expert_tenancy(
+        user_id, expert_id
+    )
+    matched, _missing = await match_user_credentials_to_graph(
+        user_id, graph, expert_id, organization_id=organization_id
+    )
     return matched
 
 
@@ -212,7 +254,7 @@ async def create_pending_workflow_schedules(user_id: str, expert_id: str) -> int
         where={
             "expertId": expert_id,
             "scheduleId": None,
-            "Expert": {"is": {"ownerUserId": user_id}},
+            "Expert": {"is": owned_rows_where(user_id)},
         },
         include={"LibraryAgent": True, "StoreListingVersion": True},
     )
@@ -480,10 +522,8 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
             "schedulesPausedAt": None,
         },
         data={"schedulesPausedAt": datetime.now(timezone.utc)},
@@ -545,10 +585,8 @@ async def resume_expert_schedules(
     and fails soft."""
     owned: prisma.types.ExpertWhereInput = {
         "id": expert_id,
-        "ownerUserId": user_id,
-        "isTemplate": False,
+        **owner_access_where(user_id),
         "isArchived": False,
-        "visibility": ResourceVisibility.PRIVATE,
     }
     if reset_all_windows:
         # Only the owner's own expert gets its counters reset.
@@ -595,9 +633,7 @@ async def enforce_expert_run_budget(
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
-            "visibility": ResourceVisibility.PRIVATE,
+            **owner_access_where(user_id),
         }
     )
     if expert is None:
@@ -686,6 +722,8 @@ async def _post_window_message(
     message id: once per expert per window, and once more each time the
     owner resets it there, so a limit reset and used up again in the same
     window is said again. Never raises."""
+    if expert.organizationId is None:
+        return
     label = _WINDOW_LABELS[window]
     bucket = window_start(window, now).isoformat()
     resets_so_far = await get_reset_count(expert.id, window, now)
@@ -707,6 +745,8 @@ async def _post_window_message(
             expert_id=expert.id,
             content=content,
             message_id=message_id,
+            organization_id=expert.organizationId,
+            team_id=expert.teamId,
         )
     except Exception as e:
         logger.warning(
@@ -725,6 +765,8 @@ async def _post_budget_message(
     """Post the warning/pause message into the expert's thread. Deduped to
     once per expert per week per kind via the deterministic message id.
     Never raises — a failed post must not affect the run decision."""
+    if expert.organizationId is None:
+        return
     year, week, _ = datetime.now(timezone.utc).isocalendar()
     kind = "pause" if breached else "warn"
     message_id = str(
@@ -749,6 +791,8 @@ async def _post_budget_message(
             expert_id=expert.id,
             content=content,
             message_id=message_id,
+            organization_id=expert.organizationId,
+            team_id=expert.teamId,
         )
     except Exception as e:
         logger.warning(

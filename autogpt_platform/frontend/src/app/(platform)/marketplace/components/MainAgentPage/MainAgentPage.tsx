@@ -26,6 +26,7 @@ export function MainAgentPage({ params }: Props) {
     similarAgents,
     otherAgents,
     libraryAgent,
+    isLibraryAgentPending,
   } = useMainAgentPage({ params });
 
   if (isLoading) {
@@ -99,6 +100,7 @@ export function MainAgentPage({ params }: Props) {
           <div className="w-full lg:w-2/5">
             <AgentInfo
               user={user}
+              agentGraphID={agentData.graph_id}
               name={agentData.agent_name ?? ""}
               creator={agentData.creator ?? ""}
               creatorAvatar={agentData.creator_avatar ?? ""}
@@ -118,7 +120,8 @@ export function MainAgentPage({ params }: Props) {
                   : "1"
               }
               storeListingVersionId={agentData.store_listing_version_id ?? ""}
-              isAgentAddedToLibrary={Boolean(libraryAgent)}
+              libraryAgent={libraryAgent}
+              libraryAgentPending={isLibraryAgentPending}
               creatorSlug={params.creator}
               agentSlug={params.slug}
             />

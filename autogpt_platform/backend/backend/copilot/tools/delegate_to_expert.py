@@ -50,10 +50,12 @@ from backend.copilot.sdk.session_waiter import (
 )
 from backend.copilot.tree import SpawnRequest
 from backend.data.db_accessors import experts_db
+from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .expert_delegation import (
     chain_refusal,
+    expert_matches_session_workspace,
     is_card_retry,
     is_first_task,
     resolve_target_expert,
@@ -69,6 +71,7 @@ from .run_sub_session import (
     list_sub_workspace_files,
     response_from_outcome,
 )
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,13 @@ class DelegateToExpertTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
+        return ("execute",)
 
     @property
     def description(self) -> str:
@@ -209,7 +219,7 @@ class DelegateToExpertTool(BaseTool):
     ) -> Expert | ErrorResponse:
         """Resolve the teammate, refusing anyone who can't safely take work."""
         try:
-            target = await resolve_target_expert(user_id, target_id)
+            target = await resolve_target_expert(user_id, target_id, session)
         except Exception as e:
             logger.warning(f"Delegate target lookup failed for {target_id}: {e}")
             return self._error(
@@ -217,7 +227,15 @@ class DelegateToExpertTool(BaseTool):
             )
         if target is None or target.is_archived:
             return self._error(
-                await unknown_target_message(user_id, target_id, session.expert_id),
+                await unknown_target_message(
+                    user_id, target_id, session.expert_id, session
+                ),
+                session,
+            )
+        if not await expert_matches_session_workspace(user_id, target, session):
+            return self._error(
+                f"No active expert with id {target_id} on this team. Pick one "
+                "of the teammates listed in your team context.",
                 session,
             )
         if (paused := paused_refusal(target)) is not None:
@@ -305,7 +323,7 @@ async def run_delegated_turn(
     (``TurnNotDispatched`` is re-raised after). ``first_task`` marks the
     expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
     """
-    caller = await _caller_name(user_id, session.expert_id)
+    caller = await _caller_name(user_id, session.expert_id, session)
     started_at = time.monotonic()
     try:
         outcome, result = await run_copilot_turn_via_queue(
@@ -352,14 +370,27 @@ async def run_delegated_turn(
         if outcome == "completed"
         else None
     )
-    delegated = response_from_outcome(
-        outcome=outcome,
-        result=result,
-        inner_session_id=inner_session_id,
-        parent_session_id=session.session_id,
-        elapsed=elapsed,
-        workspace_files=workspace_files,
-        actor=target.name,
+    stopped = await stopped_while_waiting(outcome, inner_session_id)
+    delegated = (
+        stopped_response(
+            stopped,
+            parent_session_id=session.session_id,
+            actor=target.name,
+            borrowed=True,
+            elapsed=elapsed,
+        )
+        if stopped is not None
+        else response_from_outcome(
+            outcome=outcome,
+            result=result,
+            inner_session_id=inner_session_id,
+            parent_session_id=session.session_id,
+            elapsed=elapsed,
+            workspace_files=workspace_files,
+            actor=target.name,
+            organization_id=target.organization_id,
+            team_id=target.team_id,
+        )
     )
     delegated.message += await _spawn_note()
     return apply_delegated_expert(
@@ -417,6 +448,8 @@ async def _resolve_session(
     if (
         prior is None
         or prior.user_id != user_id
+        or prior.organization_id != session.organization_id
+        or prior.team_id != session.team_id
         or prior.expert_id != target.id
         or prior.metadata.delegated_by_session_id != session.session_id
         or prior.metadata.handed_off_from_expert_id is not None
@@ -448,6 +481,8 @@ async def open_delegation_thread(
     new_session = await create_chat_session(
         user_id,
         dry_run=session.dry_run,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
         llm_auth_provider=session.metadata.llm_auth_provider,
         llm_credential_id=session.metadata.llm_credential_id,
         expert_id=target.id,
@@ -461,7 +496,9 @@ async def open_delegation_thread(
     return new_session.session_id
 
 
-async def _caller_name(user_id: str, caller_expert_id: str | None) -> str:
+async def _caller_name(
+    user_id: str, caller_expert_id: str | None, session: ChatSession
+) -> str:
     """Who to introduce the hand-off as. Plain sessions are Otto."""
     if caller_expert_id is None:
         return "Otto"
@@ -472,7 +509,11 @@ async def _caller_name(user_id: str, caller_expert_id: str | None) -> str:
     except Exception as e:
         logger.warning(f"Delegating expert lookup failed: {e}")
         return "a teammate"
-    return caller.name if caller else "a teammate"
+    if caller is None or not await expert_matches_session_workspace(
+        user_id, caller, session
+    ):
+        return "a teammate"
+    return caller.name
 
 
 # An expert's first task from the hire card is also the user's first look at

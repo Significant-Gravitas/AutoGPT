@@ -36,6 +36,7 @@ from backend.util.test import SpinTestServer
 
 pytestmark = [pytest.mark.asyncio(loop_scope="session"), pytest.mark.real_org_access]
 REFUSED = "Organization collaboration is not enabled for this account"
+NOT_ITS_MEMBER = "User is not an active member of this workspace"
 
 
 class _Account:
@@ -142,13 +143,13 @@ async def test_an_org_header_is_refused_with_orgs_off(
     assert credits.json()["detail"] == "Missing org permission: MANAGE_BILLING"
 
 
-async def test_a_named_team_the_resolver_would_drop_is_refused_with_orgs_off(
+async def test_a_named_team_outside_the_requests_organization_is_refused(
     server: SpinTestServer, client: httpx.AsyncClient
 ):
-    """The resolver runs a request at the organization's home when the team it
-    names isn't in that organization. With organizations off, such a request
-    is refused like any other that names a shared scope, not run in the
-    personal organization instead."""
+    """A request naming a team that isn't in the organization it runs in is
+    refused, with organizations off or on, never run in the personal
+    organization instead: the resolver rejects a team scope it can't honour.
+    With organizations on, the team is used in its own organization."""
     owner, member, admin = [await _account(n) for n in ("owner", "member", "admin")]
     org_id = await _team_org(owner)
     await add_org_member(org_id, member.user_id)
@@ -162,13 +163,18 @@ async def test_a_named_team_the_resolver_would_drop_is_refused_with_orgs_off(
 
     own = await _as(client, member, "GET", library, headers={"X-Team-Id": default_team})
     assert own.status_code == 200, own.text
-    shared = {"X-Team-Id": team.id}
-    refused = await _as(client, member, "GET", library, headers=shared)
-    assert (refused.status_code, refused.json()["detail"]) == (403, REFUSED)
+    elsewhere = {"X-Team-Id": team.id}
+    refused = await _as(client, member, "GET", library, headers=elsewhere)
+    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_ITS_MEMBER)
 
-    # With organizations on, the resolver's own rule answers again.
     await org_access.grant_org_access(member.user_id, admin.user_id, None)
-    allowed = await _as(client, member, "GET", library, headers=shared)
+    still_refused = await _as(client, member, "GET", library, headers=elsewhere)
+    assert (still_refused.status_code, still_refused.json()["detail"]) == (
+        403,
+        NOT_ITS_MEMBER,
+    )
+    in_its_org = {"X-Org-Id": org_id, "X-Team-Id": team.id}
+    allowed = await _as(client, member, "GET", library, headers=in_its_org)
     assert allowed.status_code == 200, allowed.text
 
 
