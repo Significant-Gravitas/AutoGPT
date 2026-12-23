@@ -26,7 +26,9 @@ from backend.copilot import stream_registry
 from backend.copilot.background_delivery import cancel_background_subtasks
 from backend.copilot.background_task import BackgroundChildResult
 from backend.copilot.executor.utils import enqueue_cancel_task
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
+from backend.copilot.markers import is_error_marker
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_QUEUED,
@@ -43,8 +45,10 @@ from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.tools.models import WorkspaceFileInfoData
 from backend.copilot.turn_queue import cancel_queued_turn, queued_turn_refusal
 from backend.data.db_accessors import background_task_db, experts_db
+from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
+from .expert_delegation import expert_matches_session_workspace
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -59,6 +63,7 @@ from .run_sub_session import (
     list_sub_workspace_files,
     response_from_outcome,
 )
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +82,13 @@ class GetSubSessionResultTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
+        return ("execute",) if kwargs.get("cancel") else ()
 
     @property
     def description(self) -> str:
@@ -201,7 +213,11 @@ class GetSubSessionResultTool(BaseTool):
                     status="cancelled",
                     sub_session_id=inner_session_id,
                     sub_autopilot_session_id=inner_session_id,
-                    sub_autopilot_session_link=_sub_session_link(inner_session_id),
+                    sub_autopilot_session_link=_sub_session_link(
+                        inner_session_id,
+                        sub.organization_id,
+                        sub.team_id,
+                    ),
                     elapsed_seconds=0.0,
                 ).from_outside(),
                 delegate,
@@ -257,7 +273,12 @@ class GetSubSessionResultTool(BaseTool):
                 session_id=inner_session_id, user_id=user_id, timeout=effective_wait
             )
         elif terminal_result is not None:
-            outcome, result = "completed", terminal_result
+            # A turn that was stopped or failed has no answer to give back.
+            outcome, result = (
+                ("failed", SessionResult())
+                if is_error_marker(sub.messages[-1])
+                else ("completed", terminal_result)
+            )
         elif effective_wait > 0:
             outcome, result = await wait_for_session_result(
                 session_id=inner_session_id,
@@ -269,12 +290,35 @@ class GetSubSessionResultTool(BaseTool):
 
         elapsed = time.monotonic() - started_at
 
+        # A background child's record says how it ended: one that ran out of time
+        # can leave the same marker as a stopped one.
+        stopped = (
+            await stopped_while_waiting(outcome, inner_session_id)
+            if recorded is None
+            else None
+        )
+        if stopped is not None:
+            return apply_delegated_expert(
+                stopped_response(
+                    stopped,
+                    parent_session_id=session.session_id,
+                    actor=actor,
+                    borrowed=borrowed,
+                    elapsed=elapsed,
+                ),
+                delegate,
+            )
+
         if outcome == "running" and include_progress and not borrowed:
             # Running + caller wants progress — hand-assemble the response
             # with the progress snapshot attached. response_from_outcome
             # doesn't carry progress, so we build the response here.
             progress = await _build_progress_snapshot(inner_session_id)
-            link = _sub_session_link(inner_session_id)
+            link = _sub_session_link(
+                inner_session_id,
+                sub.organization_id,
+                sub.team_id,
+            )
             return apply_delegated_expert(
                 SubSessionStatusResponse(
                     message=(
@@ -314,6 +358,8 @@ class GetSubSessionResultTool(BaseTool):
                 parent_session_id=session.session_id,
                 elapsed=elapsed,
                 workspace_files=workspace_files,
+                organization_id=sub.organization_id,
+                team_id=sub.team_id,
                 actor=actor,
             ),
             delegate,
@@ -379,7 +425,9 @@ def _nothing_reached_response(
         status="unconfirmed",
         sub_session_id=inner_session_id,
         sub_autopilot_session_id=inner_session_id,
-        sub_autopilot_session_link=_sub_session_link(inner_session_id),
+        sub_autopilot_session_link=_sub_session_link(
+            inner_session_id, sub.organization_id, sub.team_id
+        ),
         elapsed_seconds=0.0,
     ).from_outside()
 
@@ -401,6 +449,11 @@ def _in_caller_scope(sub: ChatSession, session: ChatSession) -> bool:
     restriction that stops a session steering a sub it did not open lives on
     the resume path in ``run_sub_session``, where the prompt is written.
     """
+    if (sub.organization_id, sub.team_id) != (
+        session.organization_id,
+        session.team_id,
+    ):
+        return False
     if sub.expert_id == session.expert_id:
         return True
     return (
@@ -439,7 +492,9 @@ async def _delegated_expert_info(
     except Exception as e:
         logger.warning(f"Delegated expert lookup failed for {sub.expert_id}: {e}")
         return None
-    if expert is None:
+    if expert is None or not await expert_matches_session_workspace(
+        user_id, expert, session
+    ):
         return None
     return DelegatedExpertInfo(
         id=expert.id,
@@ -517,7 +572,7 @@ async def _build_progress_snapshot(
         )
         return None
 
-    tail = messages[-_PROGRESS_MESSAGE_LIMIT:]
+    tail = visible_to_model(messages)[-_PROGRESS_MESSAGE_LIMIT:]
     previews: list[dict[str, Any]] = []
     for msg in tail:
         content = getattr(msg, "content", "") or ""
