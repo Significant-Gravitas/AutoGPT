@@ -207,13 +207,16 @@ function useCopilotPageSession() {
     sessionLlmCredentialId,
   );
   const wasQueuedRef = useRef(false);
-  const isQueued = sessionChatStatus === "queued";
   useEffect(() => {
+    // Not known while the chat is fetched again, which says nothing about the
+    // queue.
+    if (sessionChatStatus === undefined) return;
+    const isQueued = sessionChatStatus === "queued";
     // A turn that leaves the queue may have been sent back because the plan
     // changed, so ask again what the picker may offer.
     if (wasQueuedRef.current && !isQueued) void refetchConnections();
     wasQueuedRef.current = isQueued;
-  }, [isQueued, refetchConnections]);
+  }, [sessionChatStatus, refetchConnections]);
 
   const {
     expertsById,

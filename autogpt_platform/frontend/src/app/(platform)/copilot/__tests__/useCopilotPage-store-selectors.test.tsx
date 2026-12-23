@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // drag) must not re-render it, because it re-renders the whole chat host.
 
 const sentWith = vi.hoisted(() => ({ model: undefined as string | undefined }));
-const chat = vi.hoisted(() => ({ status: "idle" }));
+const chat = vi.hoisted(() => ({
+  status: "idle" as string | undefined,
+}));
 const streamState = vi.hoisted(() => ({
   status: "ready" as "ready" | "submitted" | "streaming" | "error",
 }));
@@ -196,23 +198,38 @@ describe("useCopilotPage — copilot UI store reads", () => {
     expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
   });
 
-  it("asks what the picker may offer again once a queued turn left the queue", async () => {
-    const asked = vi.fn();
-    server.use(
-      getGetV2ListChatConnectionsMockHandler200(() => {
-        asked();
-        return { offers: [] };
-      }),
-    );
-    chat.status = "queued";
-    const { rerender } = renderCountedPage();
-    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+  // The status is undefined while the chat is fetched again.
+  it.each([
+    ["leaves the queue", ["idle"], 1],
+    ["leaves the queue during a refetch", [undefined, "idle"], 1],
+    ["is still queued after a refetch", [undefined, "queued"], 0],
+  ])(
+    "asks what the picker may offer again only when a turn %s",
+    async (_case, statuses, times) => {
+      const asked = vi.fn();
+      server.use(
+        getGetV2ListChatConnectionsMockHandler200(() => {
+          asked();
+          return { offers: [] };
+        }),
+      );
+      chat.status = "queued";
+      const { rerender, client } = renderCountedPage();
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
 
-    chat.status = "idle";
-    rerender();
+      for (const status of statuses) {
+        // Nothing is asked before the status is known again.
+        expect(client.isFetching()).toBe(0);
+        chat.status = status;
+        rerender();
+      }
 
-    await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
-  });
+      expect(client.isFetching()).toBe(times);
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(asked).toHaveBeenCalledTimes(1 + times);
+    },
+  );
 
   it("does not re-render for writes to fields it does not read", async () => {
     const { counter, client } = renderCountedPage();
