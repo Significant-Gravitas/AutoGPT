@@ -3,6 +3,7 @@
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { cn } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { parseAsString, useQueryState } from "nuqs";
 import { useState } from "react";
@@ -12,7 +13,10 @@ import { CopilotModals } from "./components/CopilotModals/CopilotModals";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
 import { ScaleLoader } from "./components/ScaleLoader/ScaleLoader";
-import { FLOATING_CONTROLS_BAND_ID } from "./helpers/floatingControlsBand";
+import {
+  FLOATING_CONTROLS_BAND_CLASS,
+  FLOATING_CONTROLS_BAND_ID,
+} from "./helpers/floatingControlsBand";
 import { useIsMobile } from "./useIsMobile";
 
 const ArtifactPanel = dynamic(
@@ -120,7 +124,10 @@ function MainArea({
             <div
               aria-hidden
               id={FLOATING_CONTROLS_BAND_ID}
-              className="absolute inset-x-0 top-0 z-raised h-16 bg-canvas md:hidden"
+              className={cn(
+                "absolute inset-x-0 top-0 z-raised bg-canvas",
+                FLOATING_CONTROLS_BAND_CLASS,
+              )}
             />
           )}
           {/* Owns the session-entry reset that forgets the previous chat's

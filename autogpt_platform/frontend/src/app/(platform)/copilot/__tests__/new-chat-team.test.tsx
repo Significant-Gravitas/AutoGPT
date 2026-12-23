@@ -517,10 +517,16 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     );
     setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
     renderHost({ newChat: true });
-    const chip = await screen.findByRole("button", startingIn("Research"));
+    await screen.findByRole("button", startingIn("Research"));
     await typeAndSend("plan the launch");
 
-    await waitFor(() => expect(chip.hasAttribute("disabled")).toBe(true));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", startingIn("Research"))
+          .hasAttribute("disabled"),
+      ).toBe(true),
+    );
     expect(scopes).toEqual([]);
     releaseHeld();
     await waitFor(() =>
@@ -540,6 +546,8 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     ) as HTMLTextAreaElement;
     await waitFor(() => expect(composer.value).toBe("plan the launch"));
     await waitFor(() => expect(composer.disabled).toBe(false));
+    const recipient = screen.getByRole("button", { name: /^Sending to Otto/ });
+    expect(recipient.hasAttribute("disabled")).toBe(false);
     const list = await openMenu("Research");
     fireEvent.click(within(list).getByRole("radio", { name: /^Finance/ }));
     await screen.findByRole("button", startingIn("Finance"));

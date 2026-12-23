@@ -10,6 +10,7 @@ import { motion } from "framer-motion";
 import { useEffect, type ComponentProps, type ReactNode } from "react";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useCopilotUIStore } from "../../store";
+import { CLEAR_OF_BAND_CLASS } from "../../helpers/floatingControlsBand";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
 import { ConnectionPicker } from "../ChatInput/components/ConnectionPicker/ConnectionPicker";
 import { RecipientChip } from "../ChatInput/components/RecipientChip";
@@ -197,7 +198,12 @@ export function EmptySession({
   }
 
   return (
-    <div className="relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 max-md:scroll-pt-16 md:px-6 md:py-10">
+    <div
+      className={cn(
+        "relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 md:px-6 md:py-10",
+        CLEAR_OF_BAND_CLASS,
+      )}
+    >
       {/* Which connection the new chat runs on, kept out of the composer and
           in the page corner, level with the inset header's controls. */}
       <div className="absolute top-3 right-3 z-floating empty:hidden">
