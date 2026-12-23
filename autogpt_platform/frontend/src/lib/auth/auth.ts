@@ -42,6 +42,7 @@ import { isAwaitingEmailVerification } from "./email-verification";
 import { emailRepeatSignUp } from "./existing-user-sign-up";
 import { capAuthEmailsPerIP, IP_CAPPED_PATHS } from "./ip-email-cap";
 import { recordAuthIP } from "./ip-log";
+import { isLinkForAnotherAccount, OTHER_ACCOUNT_PATH } from "./link-account";
 import { assertFollowedAsPage } from "./page-loads";
 import {
   AUTH_PASSWORD_BCRYPT_COST,
@@ -192,6 +193,13 @@ export const auth = betterAuth({
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
       assertFollowedAsPage(ctx.path, ctx.headers ?? ctx.request?.headers);
+      // Before the endpoint reads the link, so it still works after a sign-out.
+      if (
+        ctx.path === "/verify-email" &&
+        isLinkForAnotherAccount(ctx.query?.token, await readSession(ctx))
+      ) {
+        throw ctx.redirect(OTHER_ACCOUNT_PATH);
+      }
       // Before the lookups, so a sign-up is answered alike with or without an account.
       assertProfileFieldsFit(ctx.body);
       assertAppleSignInRequest(ctx.path, ctx.body);
@@ -645,17 +653,21 @@ function assertSignUpPolicy(email: string, ctx: { path?: string } | null) {
   }
 }
 
+// The session a hook's endpoint will see, a bearer token included: hooks.before
+// runs ahead of the bearer plugin's own.
+async function readSession(ctx: { headers?: Headers }) {
+  return auth.api.getSession({
+    headers: ctx.headers ?? new Headers(),
+    query: { disableCookieCache: true, disableRefresh: true },
+  });
+}
+
 async function assertEmailChangePolicy(
   ctx: { path?: string; headers?: Headers },
   newEmail: string,
 ) {
   if (!isTeamEmail(newEmail)) return;
-  // Read as the endpoint will, a bearer token included: this hook runs before
-  // the bearer plugin's.
-  const session = await auth.api.getSession({
-    headers: ctx.headers ?? new Headers(),
-    query: { disableCookieCache: true, disableRefresh: true },
-  });
+  const session = await readSession(ctx);
   if (!session || session.user.emailVerified === true) return;
   assertTeamEmailUsesGoogle(newEmail, ctx);
 }

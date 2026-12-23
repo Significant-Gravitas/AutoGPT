@@ -2,6 +2,7 @@ import { Resolver } from "node:dns/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isWaitlistError } from "@/app/api/auth/utils";
 import { AUTH_EMAILS_PER_IP } from "../auth-email-cooldown";
+import { OTHER_ACCOUNT_PATH } from "../link-account";
 import { UNDELIVERABLE_EMAIL_CODE } from "../undeliverable-email";
 
 // Runs the real Better Auth handler with this app's auth options (from
@@ -222,6 +223,15 @@ function openedAs(url: string, destination: string) {
   return new Request(url, { headers: { "Sec-Fetch-Dest": destination } });
 }
 
+// A person opening a link in a browser that holds this session, or none.
+function openedBy(session: Headers | null, url: string) {
+  const request = openedAs(url, "document");
+  // Set afterwards: the test DOM's Request drops the cookies it's made with.
+  const cookie = session?.get("cookie");
+  if (cookie) request.headers.set("cookie", cookie);
+  return request;
+}
+
 function lastResetToken(to: string, type = "set_password") {
   const email = sentEmails.filter(
     (sent) => sent.to === to && sent.type === type,
@@ -346,6 +356,34 @@ describe("with AUTH_REQUIRE_EMAIL_VERIFICATION=true", () => {
 
       const followed = await handler(openedAs(link, "document"));
       expect(followed.status).toBe(302);
+      expect(db.UserAuthSession).toHaveLength(1);
+      expect(db.UserAuthIdentity[0].emailVerified).toBe(true);
+    },
+  );
+
+  it.each([
+    ["Sec-Purpose", "prefetch"],
+    ["Sec-Purpose", "prefetch;prerender"],
+    ["Purpose", "prefetch"],
+  ])(
+    "leaves a link the browser loads ahead of time (%s: %s) for when it's opened",
+    async (name, value) => {
+      const { handler, db } = await createAuthHandler(true);
+      await signUp(handler, "new@example.com");
+      await emailsSent();
+      const link = lastVerifyLink("new@example.com") ?? "";
+      const before = structuredClone(db);
+      const ahead = openedAs(link, "document");
+      ahead.headers.set(name, value);
+
+      const refused = await handler(ahead);
+
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("cache-control")).toBe("no-store");
+      expect(db).toEqual(before);
+
+      const opened = await handler(openedAs(link, "document"));
+      expect(opened.headers.get("location")).toBe(callbackURL);
       expect(db.UserAuthSession).toHaveLength(1);
       expect(db.UserAuthIdentity[0].emailVerified).toBe(true);
     },
@@ -1563,6 +1601,140 @@ describe("change-email verification emails", () => {
     await emailsSent();
 
     expect(sentEmails).toEqual([]);
+  });
+});
+
+describe("opening an emailed link while signed in", () => {
+  // Someone signed in, and another address waiting on its sign-up link.
+  async function signedInBesideASignUp() {
+    const before = await createAuthHandler(false);
+    const session = await signUpSignedIn(before.api, "me@example.com");
+    const { handler, api, db } = await createAuthHandler(true, before.db);
+    await signUp(handler, "other@example.com");
+    await emailsSent();
+    const link = lastVerifyLink("other@example.com") ?? "";
+    return { handler, api, db, session, link };
+  }
+
+  function idOf(db: TestDB, email: string) {
+    return db.UserAuthIdentity.find((row) => row.email === email)?.id;
+  }
+
+  it("keeps the session when the link is for another account, which can use it after a sign-out", async () => {
+    const { handler, api, db, session, link } = await signedInBesideASignUp();
+    const before = structuredClone(db);
+
+    const response = await handler(openedBy(session, link));
+
+    expect(response.status).toBe(302);
+    // The page's address says nothing about the link or whom it is for.
+    expect(response.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
+    expect(db).toEqual(before);
+    const current = await api.getSession({ headers: session });
+    expect(current?.user.email).toBe("me@example.com");
+
+    await api.signOut({ headers: session });
+    const reopened = await handler(openedBy(session, link));
+
+    expect(reopened.headers.get("location")).toBe(callbackURL);
+    expect(db.UserAuthSession).toEqual([
+      expect.objectContaining({ userId: idOf(db, "other@example.com") }),
+    ]);
+  });
+
+  it("keeps the session when the other account has already used the link", async () => {
+    const { handler, db, session, link } = await signedInBesideASignUp();
+    await handler(openedBy(null, link));
+    const before = structuredClone(db);
+
+    const response = await handler(openedBy(session, link));
+
+    expect(response.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
+    expect(db).toEqual(before);
+  });
+
+  it("verifies the address of the account that's signed in, on every click", async () => {
+    const before = await createAuthHandler(false);
+    const session = await signUpSignedIn(before.api, "me@example.com");
+    const { handler, db } = await createAuthHandler(true, before.db);
+    await signIn(handler, "me@example.com");
+    await emailsSent();
+    const link = lastVerifyLink("me@example.com") ?? "";
+
+    for (let click = 0; click < 2; click++) {
+      const response = await handler(openedBy(session, link));
+      expect(response.headers.get("location")).toBe(callbackURL);
+    }
+
+    expect(db.UserAuthIdentity[0].emailVerified).toBe(true);
+    expect(db.UserAuthSession).toHaveLength(1);
+  });
+
+  it("signs in someone who is signed out", async () => {
+    const { handler, db, link } = await signedInBesideASignUp();
+
+    const response = await handler(openedBy(null, link));
+
+    expect(response.headers.get("location")).toBe(callbackURL);
+    expect(db.UserAuthSession.at(-1)?.userId).toBe(
+      idOf(db, "other@example.com"),
+    );
+  });
+
+  it("lets the account change its address through both links, and click the last one again", async () => {
+    const before = await createAuthHandler(false);
+    const session = await signUpSignedIn(before.api, "old@example.com");
+    before.db.UserAuthIdentity[0].emailVerified = true;
+    const { handler, api, db } = await createAuthHandler(true, before.db);
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/settings" },
+      headers: session,
+    });
+    await emailsSent();
+    const approve = sentEmails.find((sent) => sent.type === "change_email");
+
+    const approved = await handler(openedBy(session, approve?.url ?? ""));
+    await emailsSent();
+    const confirm = lastNewAddressLink("new@example.com") ?? "";
+    const confirmed = await handler(openedBy(session, confirm));
+
+    expect(approved.headers.get("location")).toBe("/settings");
+    expect(confirmed.headers.get("location")).toBe("/settings");
+    expect(db.UserAuthIdentity[0].email).toBe("new@example.com");
+    // The link names the old address, which the account no longer has.
+    const again = await handler(openedBy(session, confirm));
+    expect(again.headers.get("location")).toMatch(/^\/settings\?error=/);
+    expect(db.UserAuthSession).toHaveLength(1);
+  });
+
+  it("leaves another account's change of address waiting for its own account", async () => {
+    const before = await createAuthHandler(false);
+    const session = await signUpSignedIn(before.api, "me@example.com");
+    const owner = await signUpSignedIn(before.api, "old@example.com");
+    before.db.UserAuthIdentity[1].emailVerified = true;
+    const { handler, api, db } = await createAuthHandler(true, before.db);
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/settings" },
+      headers: owner,
+    });
+    await emailsSent();
+    const approve =
+      sentEmails.find((sent) => sent.type === "change_email")?.url ?? "";
+
+    const approvedByOther = await handler(openedBy(session, approve));
+    await emailsSent();
+    expect(approvedByOther.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
+    expect(lastNewAddressLink("new@example.com")).toBeUndefined();
+
+    await handler(openedBy(owner, approve));
+    await emailsSent();
+    const confirm = lastNewAddressLink("new@example.com") ?? "";
+    const confirmedByOther = await handler(openedBy(session, confirm));
+    expect(confirmedByOther.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
+    expect(db.UserAuthIdentity[1].email).toBe("old@example.com");
+
+    await handler(openedBy(owner, confirm));
+    expect(db.UserAuthIdentity[1].email).toBe("new@example.com");
   });
 });
 
