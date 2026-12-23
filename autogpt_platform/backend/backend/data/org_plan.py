@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 settings = Settings()
 
 PLAN_CACHE_SECONDS = 60
+# The shape of the snapshot, part of its cache key: bump it whenever
+# OrgPlanSnapshot's fields change, so no read finds one of the old shape.
+_SNAPSHOT_SHAPE = 2
 # A generation outlives any snapshot cached under it.
 _GENERATION_SECONDS = 24 * 60 * 60
 ACTIVE_STATUS = "active"
@@ -113,6 +116,9 @@ class OrgPlanSnapshot(BaseModel):
     # open to read.
     is_deleted: bool = False
     plan: OrgPlan | None = None
+    # Features set for this organization apart from its tier, by entitlement
+    # key (``backend.util.entitlements``): true or false beats the tier.
+    feature_overrides: dict[str, bool] = {}
 
     def counting_plan(self, now: datetime | None = None) -> OrgPlan | None:
         return self.plan if self.plan is not None and self.plan.counts(now) else None
@@ -159,7 +165,7 @@ async def get_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
             org_id,
             lambda: org_plan_db().query_org_plan_snapshot(org_id),
         )
-    return await _snapshot_of_generation(org_id, generation)
+    return await _snapshot_of_generation(org_id, generation, _SNAPSHOT_SHAPE)
 
 
 def forget_org_plan(org_id: str) -> None:
@@ -176,8 +182,11 @@ def forget_org_plan(org_id: str) -> None:
 
 
 @cached(maxsize=4096, ttl_seconds=PLAN_CACHE_SECONDS, shared_cache=True)
-async def _snapshot_of_generation(org_id: str, generation: str) -> OrgPlanSnapshot:
-    """The snapshot as read during *generation* of the organization's plan."""
+async def _snapshot_of_generation(
+    org_id: str, generation: str, shape: int
+) -> OrgPlanSnapshot:
+    """The snapshot as read during *generation* of the organization's plan, in
+    this version's *shape*."""
     return await org_plan_db().query_org_plan_snapshot(org_id)
 
 
@@ -197,8 +206,8 @@ async def _plan_generation(org_id: str) -> str:
 
 
 def _generation_key(org_id: str) -> str:
-    # Bump the version whenever OrgPlanSnapshot's fields change, so no read
-    # finds a snapshot of the old shape.
+    # Keep this key as it is: servers of the version before and after a deploy
+    # share it, so a change made through either drops both's snapshots.
     return f"org-plan-generation:v2:{org_id}"
 
 
@@ -221,6 +230,7 @@ async def read_org_plan_snapshot(client: Prisma, org_id: str) -> OrgPlanSnapshot
         is_live=org.archivedAt is None and org.deletedAt is None,
         is_deleted=org.deletedAt is not None,
         plan=plan_from_row(org.Subscription),
+        feature_overrides=feature_overrides_from_row(org.Subscription),
     )
 
 
@@ -315,3 +325,13 @@ def plan_from_row(row: OrganizationSubscription | None) -> OrgPlan | None:
         note=row.note,
         updated_at=row.updatedAt,
     )
+
+
+def feature_overrides_from_row(row: OrganizationSubscription | None) -> dict[str, bool]:
+    """The explicit true and false values in the row's ``entitlements``.
+    Anything else in that field says nothing, so the tier decides."""
+    if row is None or not isinstance(row.entitlements, dict):
+        return {}
+    return {
+        key: value for key, value in row.entitlements.items() if isinstance(value, bool)
+    }

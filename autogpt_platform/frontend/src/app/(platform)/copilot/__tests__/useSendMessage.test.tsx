@@ -46,6 +46,8 @@ function renderSendMessage(sessionId: string | null = SESSION_ID) {
   const hook = renderHook(() =>
     useSendMessage({
       isSessionScopeReady: true,
+      isTierKnown: true,
+      trackDispatch: (send) => send(),
       sessionId,
       sendMessage: sendMessage as never,
       createSession,

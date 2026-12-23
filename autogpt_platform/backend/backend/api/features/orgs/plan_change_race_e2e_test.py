@@ -25,13 +25,17 @@ from pydantic import BaseModel
 
 from backend.api.features.orgs.team_plan_test_support import (
     Account,
+    Plan,
     clean_up,
     make_account,
     make_team_org,
+    set_plan,
 )
 from backend.api.rest_api import app
 from backend.data import org_plan
 from backend.data.db import prisma
+from backend.data.redis_client import get_redis_async
+from backend.data.redis_helpers import as_str
 
 # Far above any step here.
 WAIT_S = 30
@@ -177,6 +181,34 @@ async def test_a_plan_staff_set_counts_at_once_though_a_request_read_it_before(
     _signed_in(world.member)
     after = await client.get(PAYWALLED, headers=in_the_org)
     assert after.status_code == 200, after.text
+
+
+async def test_servers_of_two_versions_drop_each_others_snapshots(
+    world: World, client: httpx.AsyncClient, real_entitlement: None
+):
+    """While a deploy runs both versions, a change made through either counts
+    at once on the other: both start snapshots over under this one key, which
+    the version before this one has too."""
+    shared_key = f"org-plan-generation:v2:{world.org_id}"
+    in_the_org = {"X-Org-Id": world.org_id, "X-Team-Id": world.team_id}
+    redis = await get_redis_async()
+    _signed_in(world.member)
+    before = await client.get(PAYWALLED, headers=in_the_org)
+
+    # The other version's staff route: the plan's row, then the shared key.
+    await set_plan(world.org_id, Plan(tier="BUSINESS"))
+    await redis.set(shared_key, "from-the-other-version", ex=3600)
+    after = await client.get(PAYWALLED, headers=in_the_org)
+
+    _signed_in(world.staff, role="admin")
+    changed_here = await client.put(
+        f"/api/admin/org-plans/orgs/{world.org_id}", json={"tier": "MAX", "seats": 5}
+    )
+
+    assert before.status_code == 402, before.text
+    assert after.status_code == 200, after.text
+    assert changed_here.status_code == 200, changed_here.text
+    assert as_str(await redis.get(shared_key)) != "from-the-other-version"
 
 
 async def test_with_the_plan_generation_out_of_reach_the_plan_is_read_from_the_database(
