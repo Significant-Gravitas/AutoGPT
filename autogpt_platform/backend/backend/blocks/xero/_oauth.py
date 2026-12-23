@@ -23,6 +23,7 @@ from backend.sdk import BaseOAuthHandler, OAuth2Credentials, ProviderName, Secre
 from backend.util.request import HTTPServerError, Response
 
 from ._api import (
+    REQUEST_TIMEOUT,
     XeroClient,
     XeroConnection,
     XeroError,
@@ -156,7 +157,7 @@ class XeroOAuthHandler(BaseOAuthHandler):
                 credentials.access_token.get_secret_value(), connection_id
             )
         except Exception as e:
-            logger.warning(f"Xero disconnection failed: {e}")
+            logger.warning(f"Xero disconnection failed: {type(e).__name__}")
             return False
 
     def _scopes(self, scopes: list[str]) -> list[str]:
@@ -177,6 +178,7 @@ class XeroOAuthHandler(BaseOAuthHandler):
             data=form,
             # The form carries a code or a refresh token; a redirect would resend it.
             allow_redirects=False,
+            timeout=REQUEST_TIMEOUT,
         )
         _raise_for_token_error(response)
         try:
@@ -229,7 +231,8 @@ async def _connected_organisation(access_token: str) -> XeroConnection:
     except XeroError:
         raise
     except Exception as e:
-        logger.warning(f"Xero connections lookup failed: {e}")
+        # The type only: a validation error quotes the organisations it read.
+        logger.warning(f"Xero connections lookup failed: {type(e).__name__}")
         raise HTTPServerError(
             "Xero signed you in but did not say which organisation was "
             "connected. Try again.",

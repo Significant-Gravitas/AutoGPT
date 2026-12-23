@@ -39,6 +39,9 @@ MAX_RETRY_AFTER_SECONDS = 60
 # Xero forgets an Idempotency-Key six minutes after its first call and would act
 # on a later repeat as a new write. This leaves half a minute for the send.
 KEY_LIFETIME_SECONDS = 330
+# Per send: aiohttp waits five minutes by default, which would hold a run on one
+# stalled call and use up the key's lifetime.
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=60)
 # Reconnecting is what fixes a connection that lost its organisation.
 NO_TENANT_STATUS = 401
 # Two decimal places by default; four keeps unit prices such as 0.1235.
@@ -525,6 +528,7 @@ class XeroClient:
                 headers=headers,
                 params=params,
                 json=json,
+                timeout=REQUEST_TIMEOUT,
             )
         except _LOST_REPLY as e:
             if not keyed:
@@ -621,6 +625,7 @@ async def list_connections(
             "Accept": "application/json",
         },
         params={"authEventId": auth_event_id} if auth_event_id else None,
+        timeout=REQUEST_TIMEOUT,
     )
     raise_for_xero_error(response)
     return TypeAdapter(list[XeroConnection]).validate_python(response.json())
@@ -632,6 +637,7 @@ async def delete_connection(access_token: str, connection_id: str) -> bool:
         f"{CONNECTIONS_URL}/{xero_id(connection_id, 'A Xero connection id')}",
         headers={"Authorization": f"Bearer {access_token}"},
         allow_redirects=False,
+        timeout=REQUEST_TIMEOUT,
     )
     return response.ok
 

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -38,6 +39,10 @@ from backend.sdk import (
 from backend.util.request import HTTPServerError
 
 logger = logging.getLogger(__name__)
+
+# How long a sent invoice may take to be read back. Short, because a run that
+# reaches its own deadline loses the output saying the email went out.
+READ_BACK_SECONDS = 15
 
 MAX_INVOICES = 1000
 SALES_INVOICE = "ACCREC"
@@ -237,7 +242,7 @@ class XeroInvoiceLineInput(BaseModel):
         description="Item code from Find Xero Products and Services, whose "
         "price, account and description fill what the line leaves out",
     )
-    quantity: float = Field(default=1, gt=0)
+    quantity: float = Field(default=1, gt=0, description="How many units")
     unit_price: float | None = Field(
         default=None,
         ge=0,
@@ -484,7 +489,8 @@ class XeroSendInvoiceBlock(Block):
         await self.send(credentials, input_data.invoice_id)
         yield "sent", True
         try:
-            invoice = await self.get_invoice(credentials, input_data.invoice_id)
+            async with asyncio.timeout(READ_BACK_SECONDS):
+                invoice = await self.get_invoice(credentials, input_data.invoice_id)
         except (HTTPServerError, ClientError, TimeoutError, ValueError) as e:
             # The email is out. Failing the run here would invite a second one,
             # which emails the customer again.

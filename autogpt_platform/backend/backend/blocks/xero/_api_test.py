@@ -1,5 +1,6 @@
 """Xero client, filters, invoice body and block logic against a mocked HTTP layer."""
 
+import asyncio
 from datetime import date
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -122,6 +123,7 @@ async def test_a_list_names_the_organisation_and_reads_flat_invoices():
     call = http.request.await_args
     assert call.args == ("GET", f"{API_URL}/Invoices")
     assert call.kwargs["params"] == {"page": "1"}
+    assert call.kwargs["timeout"].total == 60
     assert call.kwargs["headers"] == {
         "Authorization": "Bearer mock-xero-access-token",
         "Accept": "application/json",
@@ -407,7 +409,7 @@ async def test_a_write_is_not_resent_once_xero_may_have_forgotten_its_key(
     """Xero keeps a key for six minutes from the first call; a send after that
     is a new invoice."""
     client, http = _client(*answers)
-    # Each lost reply takes the transport's five-minute timeout.
+    # Slow enough that two sends outlast the key.
     clock = [0.0]
 
     async def slow(*args, **kwargs):
@@ -939,6 +941,31 @@ async def test_a_sent_invoice_succeeds_even_if_reading_it_back_fails(read):
     http = Mock()
     http.request = AsyncMock(side_effect=[_response(204), read])
     with patch.object(XeroClient, "raw_requests", return_value=http):
+        outputs = [
+            output
+            async for output in XeroSendInvoiceBlock().execute(
+                {"credentials": TEST_CREDENTIALS_INPUT, "invoice_id": INVOICE_ID},
+                credentials=TEST_CREDENTIALS,
+                execution_context=ExecutionContext(),
+            )
+        ]
+
+    assert outputs == [("sent", True)]
+
+
+async def test_a_sent_invoice_does_not_wait_long_to_be_read_back():
+    """A run stopped at its deadline loses `sent`, and invites a second email."""
+    never = asyncio.Event()
+
+    async def answer(method: str, url: str, **kwargs):
+        if method == "GET":
+            await never.wait()
+        return _response(204)
+
+    with (
+        patch.object(XeroClient, "raw_requests", return_value=Mock(request=answer)),
+        patch("backend.blocks.xero.invoices.READ_BACK_SECONDS", 0),
+    ):
         outputs = [
             output
             async for output in XeroSendInvoiceBlock().execute(
