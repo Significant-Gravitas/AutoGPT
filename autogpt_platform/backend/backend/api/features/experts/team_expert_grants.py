@@ -15,12 +15,15 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertConnectionList,
     TeamExpertPermissions,
 )
-from backend.api.features.experts.team_expert_writes import changing_team_experts
+from backend.api.features.experts.team_expert_writes import (
+    EXPERT_NOT_FOUND,
+    changing_team_experts,
+)
 from backend.api.features.experts.team_experts import team_standing
 from backend.data.expert_access import ExpertAccess, team_experts_where
 from backend.data.shared_credentials import to_shared_credential
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
-from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+from backend.util.exceptions import NotFoundError
 
 NOT_THE_TEAMS = (
     "Connection not found. Only one the team or the organization owns can be given."
@@ -42,7 +45,7 @@ async def list_connections(
         include={"Credentials": True},
     )
     if expert is None:
-        raise ExpertNotFoundError(expert_id)
+        raise NotFoundError(EXPERT_NOT_FOUND)
     rows = await granted_rows(
         ConnectionPlace(organization_id=organization_id, team_id=team_id),
         [grant.credentialId for grant in expert.Credentials or []],

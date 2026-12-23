@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 # Bounded at the create, because the listing has no page to truncate.
 MAX_TEAMS_PER_ORG = 500
+# The actor of an audit row for a change no person asked for.
+_NO_PERSON = "system"
 
 
 async def _lock_team_manager(
@@ -510,7 +512,7 @@ async def _archive_experts(
             {
                 "organizationId": org_id,
                 "teamId": ws_id,
-                "actorUserId": actor_user_id or "system",
+                "actorUserId": actor_user_id or _NO_PERSON,
                 "entityType": "Expert",
                 "entityId": expert.id,
                 "action": "TEAM_EXPERT_ARCHIVED",

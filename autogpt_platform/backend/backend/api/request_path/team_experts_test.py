@@ -476,6 +476,7 @@ async def test_a_hires_name_is_trimmed_and_never_blank(
     if saved is None:
         assert hired.status_code == 422
     else:
+        assert hired.status_code == 200, hired.text
         assert hired.json()["expert"]["name"] == saved
 
 
@@ -508,6 +509,16 @@ async def test_only_who_manages_the_experts_shows_or_hides_their_workflow(
         where={"id": scene.squad}, data={"expertManagers": "MEMBERS"}
     )
     body = {change: change == "is_hidden"}
+    assert (await patch(scene.member)).status_code == 200
+
+    # No live expert has it any more.
+    await prisma.team.update(
+        where={"id": scene.squad}, data={"expertManagers": "ADMINS"}
+    )
+    await api.delete(
+        scene.experts(f"/{expert['id']}"), headers=scene.headers(scene.lead)
+    )
+    body = {change: change != "is_hidden"}
     assert (await patch(scene.member)).status_code == 200
 
 
@@ -602,6 +613,60 @@ async def test_an_open_teams_experts_are_read_by_the_organization(
     found, permissions = seen["outsider"]
     assert (len(found), permissions) == (1, ("view", False, False))
     assert hired.status_code == 403
+
+
+async def test_a_hirer_who_may_no_longer_manage_leaves_a_setup_an_admin_finishes(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hire is committed; each workflow after it asks for the role again."""
+    await prisma.team.update(
+        where={"id": scene.squad}, data={"expertManagers": "MEMBERS"}
+    )
+    set_up = team_expert_hiring._set_up
+
+    async def after_the_setting_changed(*args: Any) -> None:
+        await prisma.team.update(
+            where={"id": scene.squad}, data={"expertManagers": "ADMINS"}
+        )
+        await set_up(*args)
+
+    with monkeypatch.context() as between:
+        between.setattr(team_expert_hiring, "_set_up", after_the_setting_changed)
+        hired = await _hire(api, scene, scene.member)
+
+    assert hired.status_code == 200, hired.text
+    left = hired.json()["expert"]
+    assert (left["setup_status"], left["setup_failures"], left["workflows"]) == (
+        "failed",
+        ["Weekly brief"],
+        [],
+    )
+    assert (await _hire(api, scene, scene.member)).status_code == 403
+    finished = (await _hire(api, scene, scene.lead)).json()["expert"]
+    assert (finished["id"], finished["setup_status"]) == (left["id"], "ready")
+    assert [workflow["name"] for workflow in finished["workflows"]] == ["Weekly brief"]
+
+
+async def test_an_expert_the_team_doesnt_have_is_not_named(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    for method, path, body in (
+        ("GET", "", None),
+        ("PATCH", "/avatar", {"avatar_url": None}),
+        ("POST", "/pause", None),
+        ("POST", "/resume", None),
+        ("DELETE", "", None),
+    ):
+        answer = await api.request(
+            method,
+            scene.experts(f"/{uuid.uuid4()}{path}"),
+            json=body,
+            headers=scene.headers(scene.lead),
+        )
+        assert (answer.status_code, answer.json()["detail"]) == (
+            404,
+            "Expert not found",
+        ), (method, path)
 
 
 async def test_two_hires_at_once_make_one_expert(

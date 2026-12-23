@@ -1,4 +1,5 @@
 import { postV1CompleteOnboardingStep } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
+import { useWaitingTeamPlan } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import * as Sentry from "@sentry/nextjs";
 import { trackAdsConversion } from "@/services/analytics/google-ads";
@@ -24,6 +25,8 @@ export function useOnboardingPage() {
   const goToStep = useOnboardingWizardStore((s) => s.goToStep);
 
   const {
+    teamPlanWaiting,
+    teamPlanOrganizationName,
     steps,
     preparingStep,
     totalSteps,
@@ -49,6 +52,11 @@ export function useOnboardingPage() {
     isPaymentEnabled && !environment.isLocal()
       ? (Math.min(storedStep, steps.subscription!) as Step)
       : storedStep;
+  // One set up since the wizard was laid out. It takes the place of the
+  // personal checkout alone, so no step before that is cut short.
+  const laterTeamPlan = useWaitingTeamPlan({
+    enabled: isReady && isPaymentEnabled && currentStep === steps.subscription,
+  });
   const profile = useOnboardingProfile({
     user,
     enabled: progress.isReady && currentStep === preparingStep,
@@ -161,6 +169,10 @@ export function useOnboardingPage() {
     progressError: progress.error,
     progressConflict: progress.conflict,
     retryProgress: progress.retry,
+    teamPlanWaiting: teamPlanWaiting || laterTeamPlan !== null,
+    teamPlanOrganizationName: teamPlanWaiting
+      ? teamPlanOrganizationName
+      : (laterTeamPlan?.organizationName ?? null),
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),

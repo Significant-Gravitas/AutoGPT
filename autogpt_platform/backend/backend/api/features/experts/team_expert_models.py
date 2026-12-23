@@ -62,8 +62,10 @@ class TeamExpertPermissions(BaseModel):
             access = "team_admin"
         elif standing.access is ExpertAccess.TEAM_MEMBER:
             access = "team_member"
-        else:
+        elif standing.access is ExpertAccess.VIEW:
             access = "view"
+        else:
+            raise ValueError(f"{standing.access} is nobody's in a team")
         return TeamExpertPermissions(
             access=access,
             can_manage=standing.may_manage,

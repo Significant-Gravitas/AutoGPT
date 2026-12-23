@@ -1658,7 +1658,8 @@ async def create_session(
     if isinstance(expert, BaseException):
         raise expert
     if expert_id is not None and (expert is None or expert.is_archived):
-        # Read only here: a chat with the person's own expert asks nothing more.
+        # Asked only for an id that isn't one of their own experts: it may be
+        # a team's, which has no chats yet, and the refusal says so.
         refusal = (
             await team_experts.chat_refusal(user_id, expert_id)
             if expert is None

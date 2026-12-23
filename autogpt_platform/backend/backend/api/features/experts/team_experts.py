@@ -11,6 +11,7 @@ see, and NotAuthorizedError when they may see it and their role refuses.
 import prisma.models
 from prisma.types import ExpertUpdateManyMutationInput
 
+from backend.api.features.experts.experts_db import WORKFLOW_INCLUDE
 from backend.api.features.experts.models import ExpertBudgetUpdate, ExpertSoulUpdate
 from backend.api.features.experts.team_expert_models import (
     TeamExpert,
@@ -19,8 +20,8 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertPermissions,
 )
 from backend.api.features.experts.team_expert_writes import (
+    EXPERT_NOT_FOUND,
     TEAM_NOT_FOUND,
-    WORKFLOW_INCLUDE,
     changing_team_experts,
 )
 from backend.api.features.orgs.rollout import org_collaboration_enabled
@@ -31,7 +32,7 @@ from backend.data.expert_access import (
     team_experts_where,
 )
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
-from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+from backend.util.exceptions import NotFoundError
 
 
 async def list_team_experts(
@@ -71,7 +72,7 @@ async def get_team_expert(
         include=WORKFLOW_INCLUDE,
     )
     if row is None:
-        raise ExpertNotFoundError(expert_id)
+        raise NotFoundError(EXPERT_NOT_FOUND)
     services = await _connected_services(standing, [row])
     return TeamExpertDetail(
         expert=TeamExpert.of(row, standing, services.get(row.id, [])),
@@ -96,7 +97,11 @@ async def update_profile(
                 "boundaries": profile.boundaries,
             },
         )
-        await change.record("TEAM_EXPERT_CHANGED", expert_id, changed=["profile"])
+        await change.record(
+            "TEAM_EXPERT_CHANGED",
+            expert_id,
+            changed=sorted(ExpertSoulUpdate.model_fields),
+        )
 
 
 async def update_avatar(
@@ -108,7 +113,7 @@ async def update_avatar(
 ) -> None:
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         await change.update(expert_id, {"avatarUrl": avatar_url})
-        await change.record("TEAM_EXPERT_CHANGED", expert_id, changed=["avatar"])
+        await change.record("TEAM_EXPERT_CHANGED", expert_id, changed=["avatar_url"])
 
 
 async def update_budget(
@@ -178,7 +183,7 @@ async def archive(
         if not await change.tx.expert.count(
             where={"id": expert_id, **team_experts_where(change.standing)}
         ):
-            raise ExpertNotFoundError(expert_id)
+            raise NotFoundError(EXPERT_NOT_FOUND)
 
 
 async def chat_refusal(user_id: str, expert_id: str) -> str | None:

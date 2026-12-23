@@ -10,7 +10,7 @@
 -- EXISTS then skips. To recover: DROP INDEX CONCURRENTLY
 -- "Expert_teamId_sourceTemplateId_team_owned_key", mark this migration rolled
 -- back (prisma migrate resolve --rolled-back
--- 20261223120200_team_owned_expert_template_key) and deploy again.
+-- 20261223130200_team_owned_expert_template_key) and deploy again.
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "Expert_teamId_sourceTemplateId_team_owned_key"
     ON "Expert"("teamId", "sourceTemplateId")
     WHERE "ownerType" = 'TEAM';

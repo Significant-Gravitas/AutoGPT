@@ -16,13 +16,23 @@ describe("transformDates", () => {
     expect(out.started_at).toBe("2024-03-10T09:30:00");
   });
 
-  it("leaves a name or description that looks like a time as text", () => {
+  it.each([
+    "name",
+    "description",
+    "note",
+    "reference",
+    "credit_reference",
+    "organization_name",
+    "org_name",
+    "named",
+    "team_plan_organization_name",
+  ])("leaves a typed %s that looks like a time as text", (key) => {
     const at = "2024-03-10T09:30:00Z";
-    const [team] = transformDates([
-      { name: at, description: at, created_at: at },
+    const [item] = transformDates<Record<string, unknown>[]>([
+      { [key]: at, created_at: at },
     ]);
-    expect(team).toMatchObject({ name: at, description: at });
-    expect(team.created_at).toBeInstanceOf(Date);
+    expect(item[key]).toBe(at);
+    expect(item.created_at).toBeInstanceOf(Date);
   });
 
   it("does not touch user graph inputs/outputs", () => {
