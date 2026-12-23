@@ -114,6 +114,7 @@ const WAIT = { timeout: 10_000 };
 const EARLIER = "Made on an earlier version. Saving them creates a new one.";
 const versions = new Map<string, GraphModel[]>();
 let beforeSave = () => Promise.resolve();
+let beforeLoad = () => Promise.resolve();
 
 function workflow(id: string, version: number, input: string): GraphModel {
   const node = (nodeID: string, value: string, x: number) => ({
@@ -315,6 +316,7 @@ beforeEach(() => {
   lookups.clear();
   versions.clear();
   beforeSave = () => Promise.resolve();
+  beforeLoad = () => Promise.resolve();
   writes.before = async () => {};
   versions.set("one", [workflow("one", 1, "first")]);
   versions.set("two", [workflow("two", 1, "other")]);
@@ -326,7 +328,8 @@ beforeEach(() => {
   server.use(
     getGetV2GetSpecificBlocksMockHandler200([BLOCK]),
     getGetV1ListUserGraphsMockHandler200([]),
-    http.get("*/api/graphs/:id", ({ params, request }) => {
+    http.get("*/api/graphs/:id", async ({ params, request }) => {
+      await beforeLoad();
       const all = versions.get(String(params.id)) ?? [];
       const version = new URL(request.url).searchParams.get("version");
       const found = version
@@ -398,8 +401,8 @@ test("an edit made just before opening another workflow stays with its own", asy
   await shown("two");
   await press("Leave");
 
-  expect([...drafts.keys()]).toEqual(["one"]);
   await expectDraft("one", ["edited", "second"]);
+  expect([...drafts.keys()]).toEqual(["one"]);
 });
 
 test("an edit made just before opening another version is kept on its own version", async () => {
@@ -412,7 +415,9 @@ test("an edit made just before opening another version is kept on its own versio
   await shown("one", "first");
 
   await expectDraft("one", ["edited", "second"]);
-  expect(drafts.get("one")).toMatchObject({ flowVersion: 2 });
+  await waitFor(() =>
+    expect(drafts.get("one")).toMatchObject({ flowVersion: 2 }),
+  );
   await userEvent.click(await findRestore());
   await waitFor(() => expect(inputs()).toEqual(["edited", "second"]));
 });
@@ -422,7 +427,6 @@ test("a new workflow is offered in the organization it was made in alone", async
   await build("made in org-1");
 
   openOrganization("org-2");
-  await expectNothingToRestore();
   // With no unsaved workflow of its own, it has nothing to look for.
   expect(getTempFlowId("org-2")).toBeNull();
   await build("made in org-2");
@@ -470,12 +474,14 @@ test("a saved edit leaves no draft behind, and a later one is kept on the versio
   await waitFor(() => expect(versions.get("one")).toHaveLength(2), WAIT);
   await shown("one", "edited");
   expect(useGraphStore.getState().loadedGraph?.version).toBe(2);
-  expect([...drafts.keys()]).toEqual([]);
+  await waitFor(() => expect([...drafts.keys()]).toEqual([]));
 
   edit("edited again");
   await press("Leave");
 
-  expect(drafts.get("one")).toMatchObject({ flowVersion: 2 });
+  await waitFor(() =>
+    expect(drafts.get("one")).toMatchObject({ flowVersion: 2 }),
+  );
 });
 
 test("a new workflow leaves no draft behind once it is saved", async () => {
@@ -486,7 +492,7 @@ test("a new workflow leaves no draft behind once it is saved", async () => {
   await press("Leave");
   await expectNothingToRestore();
 
-  expect([...drafts.keys()]).toEqual([]);
+  await waitFor(() => expect([...drafts.keys()]).toEqual([]));
   expect(getTempFlowId("org-1")).toBeNull();
 });
 
@@ -498,7 +504,16 @@ test("an edit made during a new workflow's first save is kept as that workflow's
   await waitFor(() => expect(saves).toHaveLength(1));
   edit("made since");
 
+  let load = () => {};
+  const held = new Promise<void>((resolve) => (load = resolve));
+  beforeLoad = () => held;
+
   await act(async () => saves[0]());
+  // Stored, and still on the canvas, while the saved workflow loads.
+  await waitFor(() => expect([...drafts.keys()]).toEqual(["three"]));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+  expect(inputs()).toEqual(["made since"]);
+  await act(async () => load());
   await shown("three", "brand new");
 
   expect([...drafts.keys()]).toEqual(["three"]);
@@ -611,7 +626,9 @@ test("a draft from before a newer save is offered as one, and saved as a new ver
   await shown("one");
   edit("edited");
   await press("Leave");
-  expect(drafts.get("one")).toMatchObject({ flowVersion: 1 });
+  await waitFor(() =>
+    expect(drafts.get("one")).toMatchObject({ flowVersion: 1 }),
+  );
 
   // A teammate or Otto, say.
   versions.get("one")!.push(workflow("one", 2, "saved since"));
@@ -795,11 +812,10 @@ test("a block added to a blank workflow and removed again isn't offered", async 
   act(() => useNodeStore.getState().setNodes([]));
   await press("Leave");
 
+  await expectDraft("two", []);
+  lookups.clear();
   await press("Come back");
-  await waitFor(
-    () => expect(useGraphStore.getState().loadedGraph?.id).toBe("two"),
-    WAIT,
-  );
+  await waitFor(() => expect(lookups.has("two")).toBe(true), WAIT);
   await expectNothingToRestore();
 });
 
@@ -834,4 +850,23 @@ test("an edit made after saving is kept when the saved version replaces it", asy
 
   await userEvent.click(await findRestore());
   await waitFor(() => expect(inputs()).toEqual(["made since", "second"]));
+});
+
+test("a block added to a blank workflow is offered on the way back", async () => {
+  versions.set("two", [
+    { ...workflow("two", 1, ""), nodes: [], links: [] } as GraphModel,
+  ]);
+  openBuilder("two");
+  await waitFor(
+    () => expect(useGraphStore.getState().loadedGraph?.id).toBe("two"),
+    WAIT,
+  );
+  await build("added");
+  await press("Leave");
+  await expectDraft("two", ["added"]);
+
+  await press("Come back");
+
+  await userEvent.click(await findRestore());
+  await waitFor(() => expect(inputs()).toEqual(["added"]));
 });

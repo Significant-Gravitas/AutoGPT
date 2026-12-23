@@ -372,15 +372,17 @@ export const useFlow = () => {
     }
   }, [customNodes, graph?.links]);
 
-  // Also mark as complete for new flows (no flowID) after a short delay
+  // Also mark as complete for new flows (no flowID), and saved ones with no
+  // blocks to wait for, after a short delay
+  const isBlank = !flowID || (!!graph && !graph.nodes?.length);
   useEffect(() => {
-    if (!flowID && !isGraphLoading && !isBlocksLoading) {
+    if (isBlank && !isGraphLoading && !isBlocksLoading) {
       const timer = setTimeout(() => {
         setIsInitialLoadComplete(true);
       }, 200);
       return () => clearTimeout(timer);
     }
-  }, [flowID, isGraphLoading, isBlocksLoading]);
+  }, [isBlank, flowID, flowVersion, isGraphLoading, isBlocksLoading]);
 
   useEffect(() => {
     return () => {
