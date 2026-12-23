@@ -46264,7 +46264,7 @@
               { "type": "null" }
             ],
             "title": "Autopilot Mode",
-            "description": "The approval mode new chats with it start on; null is the platform's default."
+            "description": "The approval mode new chats with it start on, and the loosest a member may choose; null is the platform's default."
           },
           "paused_at": {
             "anyOf": [

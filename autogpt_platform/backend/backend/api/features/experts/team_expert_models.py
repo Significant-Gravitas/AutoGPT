@@ -121,8 +121,8 @@ class TeamExpert(BaseModel):
     )
     autopilot_mode: AutopilotMode | None = Field(
         default=None,
-        description="The approval mode new chats with it start on; null is the "
-        "platform's default.",
+        description="The approval mode new chats with it start on, and the "
+        "loosest a member may choose; null is the platform's default.",
     )
     paused_at: datetime | None
     setup_status: ExpertSetupStatus

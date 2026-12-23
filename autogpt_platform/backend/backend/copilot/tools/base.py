@@ -71,6 +71,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# What a tool answers in a chat whose expert, a team's, can't be worked with now.
+_EXPERT_GONE = (
+    "This expert isn't available any more, so nothing was done. Ask the user to "
+    "start a new chat."
+)
+
 # Outputs that stop a call to wait on the user (an approval card, a sign-in),
 # which is not the tool failing.  The chat mounts the card from the output's
 # own JSON, so these are never digested or previewed, however long.
@@ -661,8 +667,12 @@ class BaseTool:
                 session,
                 tool_call_id,
                 "expert_unavailable",
-                "This expert isn't available any more, so nothing was done. Ask the "
-                "user to start a new chat.",
+                _EXPERT_GONE,
+            )
+        if session.expert_id is None and session.metadata.team_expert:
+            # Its expert is gone, and the chat isn't the person's own instead.
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
             )
         with acting_as(actor):
             return await self._execute_checked(user_id, session, tool_call_id, **kwargs)

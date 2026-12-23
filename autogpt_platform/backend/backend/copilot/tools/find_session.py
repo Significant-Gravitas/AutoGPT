@@ -111,7 +111,8 @@ class FindSessionTool(BaseTool):
                 and (row.organization_id, row.team_id)
                 == (session.organization_id, session.team_id)
                 and row.session_id != session.session_id
-                and _matches_task(row, task.strip())
+                # A chat with a team's expert takes no message from another.
+                and not row.metadata.team_expert and _matches_task(row, task.strip())
             )
             if len(rows) < _SCAN_LIMIT:
                 exhausted = True

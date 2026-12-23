@@ -8,3 +8,12 @@ from typing import Literal, get_args
 
 AutopilotMode = Literal["ask_first", "auto", "unsupervised"]
 AUTOPILOT_MODES: frozenset[str] = frozenset(get_args(AutopilotMode))
+
+DEFAULT_MODE: AutopilotMode = "auto"
+
+# Strictest first: a chat in ``ask_first`` asks the most.
+_MODES_BY_STRICTNESS: tuple[AutopilotMode, ...] = ("ask_first", "auto", "unsupervised")
+
+
+def strictest_mode(*modes: AutopilotMode) -> AutopilotMode:
+    return min(modes, key=_MODES_BY_STRICTNESS.index)

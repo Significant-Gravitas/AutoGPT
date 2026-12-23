@@ -40,6 +40,7 @@ from backend.data.understanding import (
     BusinessUnderstanding,
     format_understanding_for_prompt,
 )
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.llm.providers import call_provider_openai_compat_sync
 from backend.util.per_loop_cache import per_loop_cached, same_loop_hooks
@@ -940,7 +941,8 @@ async def _user_context_block(
     organization_id: str | None = None,
 ) -> ContextBlock | None:
     """``<user_context>``: the business understanding, with the user's plan."""
-    if understanding is None:
+    if understanding is None or acting_team_expert() is not None:
+        # What someone told Otto about themselves isn't for their team's experts.
         return None
     raw_ctx = format_understanding_for_prompt(understanding)
     # Append subscription tier so the agent has ambient awareness.

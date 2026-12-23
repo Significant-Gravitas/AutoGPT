@@ -135,6 +135,13 @@ class MessageSessionTool(BaseTool):
                 f"No session {target_id} of yours. Use tool:find_session.", session
             )
 
+        if target.metadata.team_expert:
+            return self._error(
+                "That chat is with an expert a team owns, which takes only the "
+                "user's own messages. Tell them what you would have sent.",
+                session,
+            )
+
         refusal = take_session_message_slot()
         if refusal:
             return self._error(refusal, session)

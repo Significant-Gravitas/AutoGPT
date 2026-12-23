@@ -254,12 +254,35 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   - Its computer is the chat's own, with no volume, so nothing one member did is
     there for another. The swap proxy and the box's set-up learn the expert from
     the chat (`chat_actor`).
-  - It neither reads nor feeds anybody's memory, and learns no skill.
+  - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
+    told what the person told Otto about themselves, or which experts and chat
+    platforms are theirs.
+  - A block is handed the person's id, so it could use what is kept under that
+    with no connection. One that can tell who the person is declares a
+    `person_use` (`blocks/_person.py`), and a team's expert is refused a block
+    that uses something of theirs or doesn't say. `Block.execute` refuses it, in
+    a chat and in a workflow, and `architecture_block_person_test.py` fails on a
+    block that doesn't say. What "Persist information" saves is kept apart for
+    each expert and person.
+  - The approval mode its managers give it is the loosest a chat with it may
+    have. A member may choose a stricter one. Asking for a looser one answers
+    409, and an open chat that is looser moves to it at its next turn.
+  - The person's own Otto neither finds the chat nor writes into it.
+  - `POST /api/chat/sessions` refuses it (409) unless `llm_auth_provider` is
+    `platform`, so the page has to send that, whatever sign-in the person uses
+    by default.
   - Not allowed: a Local PC, other people in the chat, a link to it, and handing
     work over, either way.
+  - **After leaving the team** the person can neither read nor delete the chat,
+    since it may hold what the team's accounts answered. It stays, and so does
+    its computer, paused, which nobody can open. Erasing the person's account
+    removes both (`data/account_erasure`: the rows, the files, the computers).
+    Deleting the chat while still in the team removes both too. Archiving the
+    expert or deleting the team removes neither.
   - **Turning it on.** An older worker has none of these checks. Switch the flag
     on only once the database manager, the copilot and graph executors and the
-    credential swap service all run this release.
+    credential swap service all run this release. Switching it off stops new
+    chats, new messages and turns still waiting; one that runs finishes.
 - **What it can't do yet.** Remember, learn a skill, run a routine or run a
   workflow. Those work on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing

@@ -36,7 +36,11 @@ from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
     chat_removed_error,
 )
-from backend.api.features.experts import experts_db, team_experts
+from backend.api.features.experts import (
+    experts_db,
+    team_expert_chats,
+    team_experts,
+)
 from backend.api.features.experts.models import Expert
 from backend.api.features.local_executor.gating import is_local_executor_enabled
 from backend.api.features.onboarding_dump.interview import (
@@ -56,6 +60,7 @@ from backend.copilot.active_turns import (
     inflight_turn_limit_message,
 )
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
+from backend.copilot.autopilot_mode import DEFAULT_MODE, strictest_mode
 from backend.copilot.background_delivery import (
     cancel_background_subtasks,
     cancel_orphaned_background_subtasks,
@@ -467,10 +472,12 @@ async def _validate_session_expert_writable_by_user(
     hired — fired, template, deleted, and other people's experts all fail, and
     all fail as the same non-enumerable 404.
     """
-    if session.expert_id is None:
-        return
     if session.metadata.team_expert:
+        if session.expert_id is None:
+            raise HTTPException(status_code=404, detail="Expert not found")
         await _require_team_expert(user_id, session.expert_id)
+    elif session.expert_id is None:
+        return
     elif not await experts_db.owns_active_expert(user_id, session.expert_id):
         raise HTTPException(status_code=404, detail="Expert not found")
 
@@ -479,7 +486,7 @@ async def _require_team_expert(user_id: str, expert_id: str) -> TeamExpertActor:
     """The team's expert, when *user_id* may start a chat with it or go on with
     one."""
     try:
-        actor = await team_experts.expert_for_new_chat(user_id, expert_id)
+        actor = await team_experts.team_expert_for_chat(user_id, expert_id)
     except team_experts.TeamExpertChatRefused as refusal:
         raise HTTPException(status_code=409, detail=str(refusal)) from refusal
     if actor is None:
@@ -1518,7 +1525,15 @@ async def _new_session_expert(user_id: str, expert_id: str | None) -> Expert | N
     return await experts_db.get_expert(user_id, expert_id)
 
 
-TEAM_EXPERT_PLATFORM_MODEL = "A team's expert always uses AutoGPT's own models."
+TEAM_EXPERT_MODEL_IS_FIXED = "A team's expert always uses AutoGPT's own models."
+TEAM_EXPERT_MODE_IS_THE_LOOSEST = (
+    "This expert's team decides how much it may do without asking. You can choose "
+    "a stricter approval mode for your chat, not a looser one."
+)
+TEAM_EXPERT_CONNECTIONS_ONLY = (
+    "A team's expert uses only the connections its team gave it, so none of yours "
+    "can be picked here."
+)
 
 
 def _team_expert_route(
@@ -1528,7 +1543,7 @@ def _team_expert_route(
     a sign-in or a computer of the person's own is theirs, not the team's."""
     refusal = None
     if request.llm_auth_provider != "platform" or request.llm_credential_id:
-        refusal = TEAM_EXPERT_PLATFORM_MODEL
+        refusal = TEAM_EXPERT_MODEL_IS_FIXED
     elif request.execution_target.kind == "local":
         refusal = "A team's expert can't work on your own computer."
     elif request.expert_kickoff:
@@ -1538,6 +1553,21 @@ def _team_expert_route(
     if not is_deployment_chat_available():
         raise HTTPException(status_code=503, detail="chat_transport_not_configured")
     return "platform", None
+
+
+async def _refuse_a_looser_mode(
+    user_id: str, expert_id: str, mode: AutopilotMode | None
+) -> None:
+    """A team's expert acts through the team's accounts, so whoever manages its
+    experts says how much it may do without asking."""
+    if mode is None:
+        return
+    allowed = (
+        await team_expert_chats.team_expert_autopilot_mode(user_id, expert_id)
+        or DEFAULT_MODE
+    )
+    if strictest_mode(mode, allowed) != mode:
+        raise HTTPException(status_code=409, detail=TEAM_EXPERT_MODE_IS_THE_LOOSEST)
 
 
 async def _resolve_new_session_llm_route(
@@ -1705,6 +1735,7 @@ async def create_session(
     if team_expert is not None:
         # Never the person's default sign-in, which *route* may be.
         route = _team_expert_route(request)
+        await _refuse_a_looser_mode(user_id, team_expert.expert_id, autopilot_mode)
     if isinstance(route, BaseException):
         raise route
     llm_auth_provider, llm_credential_id = route
@@ -2077,6 +2108,8 @@ async def select_session_credentials_route(
     it is filed under; one bad entry rejects the request and records nothing.
     """
     session = await _validate_and_get_session(session_id, user_id, ctx, "execute")
+    if session.metadata.team_expert:
+        raise HTTPException(status_code=409, detail=TEAM_EXPERT_CONNECTIONS_ONLY)
     store = IntegrationCredentialsManager().scoped(session.organization_id).store
     selections: dict[str, str] = {}
     for provider, credential_id in request.selections.items():
@@ -2148,7 +2181,7 @@ async def change_session_connection_route(
     if session is not None and is_onboarding_interview(session):
         raise HTTPException(status_code=409, detail=INTERVIEW_NO_CONNECTION_CHANGE)
     if session is not None and session.metadata.team_expert:
-        raise HTTPException(status_code=409, detail=TEAM_EXPERT_PLATFORM_MODEL)
+        raise HTTPException(status_code=409, detail=TEAM_EXPERT_MODEL_IS_FIXED)
 
     transports = await get_chat_transports(user_id)
     target = next(
@@ -2833,6 +2866,8 @@ async def _apply_autopilot_mode(
     """Persist a changed mode before the turn is scheduled, so the turn runs on it."""
     if mode is None or mode == session.metadata.autopilot_mode:
         return
+    if session.metadata.team_expert and session.expert_id is not None:
+        await _refuse_a_looser_mode(user_id, session.expert_id, mode)
     if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
         return
     await update_session_autopilot_mode(session.session_id, user_id, mode)

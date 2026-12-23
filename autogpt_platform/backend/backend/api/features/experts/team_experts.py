@@ -153,8 +153,9 @@ async def update_mode(
     expert_id: str,
     mode: AutopilotMode | None,
 ) -> None:
-    """Set the approval mode the members' new chats with it start on; None puts
-    back the platform's default. Chats already open keep theirs."""
+    """Set the approval mode the members' new chats with it start on, which is
+    also the loosest any may have; None puts back the platform's default. An open
+    chat in a looser one moves to it at its next turn."""
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         await change.update(expert_id, {"autopilotMode": mode})
         await change.record(
@@ -212,22 +213,23 @@ async def archive(
 
 
 class TeamExpertChatRefused(Exception):
-    """*user_id* may see the team's expert and can't start this chat with it."""
+    """*user_id* may see the team's expert and can't chat with it."""
 
 
-async def expert_for_new_chat(user_id: str, expert_id: str) -> TeamExpertActor | None:
-    """The team's expert that *user_id* may start a chat with; None when there is
-    none they may see.
+async def team_expert_for_chat(user_id: str, expert_id: str) -> TeamExpertActor | None:
+    """The team's expert that *user_id* may start a chat with, or go on with one;
+    None when there is none they may see.
 
     Raises:
         TeamExpertChatRefused: they may see it, and may not chat with it.
     """
-    if await team_expert_chats_enabled(user_id):
+    chats = await team_expert_chats_enabled(user_id)
+    if chats:
         try:
             return await team_expert_actor(user_id, expert_id)
         except ExpertNotFoundError:
             pass
-    refusal = await _chat_refusal(user_id, expert_id)
+    refusal = await _chat_refusal(user_id, expert_id, chats=chats)
     if refusal is not None:
         raise TeamExpertChatRefused(refusal)
     return None
@@ -246,7 +248,7 @@ async def team_expert_chats_enabled(user_id: str) -> bool:
     )
 
 
-async def _chat_refusal(user_id: str, expert_id: str) -> str | None:
+async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | None:
     """Why, when the expert is one a team they may see owns; None when it isn't,
     and so is simply not found."""
     row = await prisma.models.Expert.prisma().find_unique(where={"id": expert_id})
@@ -255,13 +257,13 @@ async def _chat_refusal(user_id: str, expert_id: str) -> str | None:
         or row.isArchived
         or row.organizationId is None
         or row.teamId is None
-        or not await org_collaboration_enabled(user_id)
+        or not (chats or await org_collaboration_enabled(user_id))
     ):
         return None
     standing = await team_expert_standing(user_id, row.organizationId, row.teamId)
     if standing is None or expert_access(user_id, row, standing) is None:
         return None
-    if await team_expert_chats_enabled(user_id):
+    if chats:
         return f"{row.name} belongs to a team. Join the team to chat with it."
     return (
         f"{row.name} belongs to a team, and you can't chat with a team's "
