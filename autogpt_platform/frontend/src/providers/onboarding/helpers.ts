@@ -82,6 +82,9 @@ const ONBOARDING_EXEMPT_PAGES = [
   // waits on the answer (a program on a computer, for five minutes), and the
   // wizard never returns here.
   "/auth/authorize",
+  // Where an emailed link for another account leads (lib/auth/link-account.ts).
+  // It says how to use the link, and has the sign-out that takes.
+  "/auth/other-account",
 ];
 
 export function getOnboardingRoute(pathname: string) {

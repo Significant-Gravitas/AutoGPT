@@ -13,6 +13,7 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { getUsageBudget } from "./budget";
 import { getUsageExperience } from "./helpers";
+import { usePlanCheck } from "./usePlanCheck";
 
 export type UsageSnapshot = Pick<
   ReturnType<typeof useUsageExperience>,
@@ -43,23 +44,27 @@ export function useUsageExperience(organizationId?: string | null) {
   const subscription = useGetSubscriptionStatus({
     query: {
       enabled: readsOwnPlan,
+      // The full-page plan picker goes by this answer, so a notice that
+      // appears mid-work doesn't ask for it again.
+      refetchOnMount: false,
       select: (response) =>
         response.status === 200 ? response.data : undefined,
     },
   });
   const subscriptionData = readsOwnPlan ? subscription.data : undefined;
+  const plan = usePlanCheck({
+    enabled: readsOwnPlan,
+    usageTier: usage.data?.tier,
+    subscriptionTier: subscriptionData?.tier,
+    isSubscriptionLoading: subscription.isLoading,
+  });
   const payment = usePlatformPayment();
   const isBillingEnabled = payment.isPaymentEnabled;
-  const experience = getUsageExperience(
-    usage.data,
-    trialData,
-    subscriptionData?.tier,
-    {
-      isTeamPlan: isTeamOrg,
-      isPlanRequired: isBillingEnabled,
-      offersPlans: planScope === "personal",
-    },
-  );
+  const experience = getUsageExperience(usage.data, trialData, plan.tier, {
+    isTeamPlan: isTeamOrg,
+    isPlanRequired: isBillingEnabled,
+    offersPlans: planScope === "personal",
+  });
   // Whether a team with no plan needs one or only waits for its usage to
   // refresh turns on this setting, so not knowing it is not "payments off".
   const asksPayment = isTeamOrg && experience.tier === "NO_TIER";
@@ -86,6 +91,7 @@ export function useUsageExperience(organizationId?: string | null) {
       : undefined,
     isLoading:
       usage.isLoading ||
+      plan.isChecking ||
       (experience.tier === "TRIAL" && trial.isLoading) ||
       (asksPayment && payment.isPending),
     isError:

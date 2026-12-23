@@ -155,10 +155,15 @@ describe("auth callback GET — session handling", () => {
     vi.stubEnv("NODE_ENV", "development");
     loggedInWithCompletedSetup();
 
-    const refused = await GET(
-      makeCallbackRequest("/auth/callback", { "Sec-Fetch-Dest": "image" }),
-    );
-    expect(refused.status).toBe(403);
+    const notOpened: Record<string, string>[] = [
+      { "Sec-Fetch-Dest": "image" },
+      { "Sec-Fetch-Dest": "document", "Sec-Purpose": "prefetch;prerender" },
+    ];
+    for (const headers of notOpened) {
+      const refused = await GET(makeCallbackRequest("/auth/callback", headers));
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("cache-control")).toBe("no-store");
+    }
     expect(postV1GetOrCreateUserMock).not.toHaveBeenCalled();
     expect(rollbackSessionMock).not.toHaveBeenCalled();
 

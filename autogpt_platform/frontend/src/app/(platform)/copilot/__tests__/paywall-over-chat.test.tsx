@@ -1,11 +1,14 @@
 import { getGetSubscriptionStatusQueryKey } from "@/app/api/__generated__/endpoints/credits/credits";
 import { PaywallGate } from "@/app/(platform)/PaywallGate/PaywallGate";
+import type { CoPilotUsagePublic } from "@/app/api/__generated__/models/coPilotUsagePublic";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { setTrialUser } from "@/tests/integrations/trial-fixtures";
 import { act, screen, waitFor } from "@testing-library/react";
-import { HttpResponse } from "msw";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import {
   afterEach,
   beforeEach,
@@ -15,6 +18,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { getOrganizationUsageQueryKey } from "../components/UsageLimits/useCopilotUsage";
 import { resetCopilotChatRegistry } from "../copilotChatRegistry";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import {
@@ -22,7 +26,9 @@ import {
   openChat,
   PERSONAL_CHAT,
   serve,
+  settle,
   TEAM_CHAT,
+  usage,
   whenAnswered,
   workIn,
 } from "./chat-organization-helpers";
@@ -91,6 +97,7 @@ function openOver(chat: string, organizationId: string, path = "/home") {
 beforeEach(() => {
   resetCopilotChatRegistry();
   useCopilotStreamStore.getState().resetAll();
+  sessionStorage.clear();
   setTrialUser("test-user");
   workIn(PERSONAL);
   pickerShown = 0;
@@ -187,5 +194,90 @@ describe("the plan picker, with no personal plan", () => {
     await waitFor(() => expect(pickerShown).toBeGreaterThan(0));
     await waitForInputReady();
     expect(screen.getByText("Plan picker")).toBeDefined();
+  });
+});
+
+describe("the plan picker, when the personal plan ends while the page is open", () => {
+  /** The usage read that says so, with the subscription last read `readAgo`
+   *  milliseconds earlier. */
+  async function endPlan(open: () => ReturnType<typeof openOver>, readAgo = 0) {
+    let tier = "PRO";
+    let usageNow = usage("PRO", 10);
+    serve({ personal: () => usageNow });
+    server.use(
+      http.get("*/api/credits/subscription", () =>
+        HttpResponse.json({
+          tier,
+          monthly_cost: 0,
+          tier_costs: { PRO: 5000, MAX: 32000 },
+          proration_credit_cents: 0,
+        }),
+      ),
+    );
+    const client = open();
+    const subscriptionKey = getGetSubscriptionStatusQueryKey();
+    await waitForInputReady();
+    await whenAnswered(client, subscriptionKey);
+    await userEvent.type(
+      screen.getByLabelText(/chat message input/i),
+      "Half a thou",
+    );
+    client.setQueryData(subscriptionKey, (answer: unknown) => answer, {
+      updatedAt: Date.now() - readAgo,
+    });
+
+    tier = "NO_TIER";
+    usageNow = {
+      ...usage("NO_TIER", 100),
+      state: "exhausted",
+      limiting_window: "weekly",
+      resets_at: null,
+    } satisfies CoPilotUsagePublic;
+    await act(() =>
+      client.refetchQueries({
+        queryKey: getOrganizationUsageQueryKey(PERSONAL.id).slice(0, 1),
+      }),
+    );
+    await settle();
+    return client;
+  }
+
+  it.each([
+    ["just now", 5_000],
+    ["over a minute ago", 120_000],
+  ])(
+    "leaves someone typing alone, the subscription read %s",
+    async (_when, readAgo) => {
+      const client = await endPlan(
+        () => openOver(PERSONAL_CHAT, PERSONAL.id),
+        readAgo,
+      );
+
+      expect(
+        await screen.findByText("Sending needs an active plan"),
+      ).toBeDefined();
+      await settle();
+      expect(pickerShown).toBe(0);
+      expect(screen.getByDisplayValue("Half a thou")).toBeDefined();
+
+      // As when they come back to the tab.
+      await act(() =>
+        client.refetchQueries({ queryKey: getGetSubscriptionStatusQueryKey() }),
+      );
+      expect(await screen.findByText("Plan picker")).toBeDefined();
+      expect(screen.getByDisplayValue("Half a thou")).toBeDefined();
+    },
+  );
+
+  it("never opens over a team's chat, not even once the subscription is read again", async () => {
+    const client = await endPlan(() => openOver(TEAM_CHAT, ACME.id), 120_000);
+    await act(() =>
+      client.refetchQueries({ queryKey: getGetSubscriptionStatusQueryKey() }),
+    );
+    await settle();
+
+    expect(pickerShown).toBe(0);
+    expect(screen.queryByText("Sending needs an active plan")).toBeNull();
+    expect(screen.getByDisplayValue("Half a thou")).toBeDefined();
   });
 });
