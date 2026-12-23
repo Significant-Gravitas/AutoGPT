@@ -4,6 +4,7 @@ Driven through ``BaseTool.execute`` so the subject hook, the gate and the
 approval handed to the run are the ones the engines call.
 """
 
+import asyncio
 import json
 import os
 import shlex
@@ -1039,20 +1040,51 @@ async def test_no_more_is_read_once_there_are_too_many_scripts(gate):
 
 
 async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
+    """Each is looked for in ten places, and most of those are guesses."""
     classify = AsyncMock(return_value=Judgement(allowed=True, reason="tests"))
     with (
         patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
-        patch(f"{_BASH}.SCRIPTS_READ_SECONDS", -1),
+        patch(f"{_BASH}.read_capped", lambda *_: asyncio.sleep(10)),
+        patch(f"{_BASH}.SCRIPTS_READ_SECONDS", 0.01),
         patch(f"{_GATE}.supervise", classify),
     ):
         result = await BashExecTool().execute(
-            "user-1", _session(), "call-1", command="./a.sh; ./b.sh"
+            "user-1",
+            _session(),
+            "call-1",
+            command="; ".join(f"bash {name}.sh" for name in "abcdef"),
         )
     assert _is_held(result)
     classify.assert_not_awaited()
     assert gate.open_review.await_args.args[5] == (
-        "Could not read /home/user/a.sh, /home/user/b.sh, so this could not be checked."
+        "Could not read /home/user/a.sh, so this could not be checked."
     )
+
+
+async def test_no_script_is_read_on_once_the_login_files_cannot_be_checked(gate):
+    """The call is refused by then, so the sandbox is asked for nothing more."""
+    stopped: list[str] = []
+
+    async def read(_, path: str) -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(path)
+
+    async def fail(_) -> None:
+        await asyncio.sleep(0)
+        raise RuntimeError("no baseline")
+
+    run = AsyncMock(return_value=_answer())
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
+        patch(f"{_BASH}.read_capped", read),
+        patch(f"{_BASH}.changed_login_files", fail),
+        patch.object(BashExecTool, "_execute", run),
+    ):
+        await BashExecTool().execute("user-1", _session(), "call-1", command="./a.sh")
+    run.assert_not_awaited()
+    assert stopped == ["/home/user/a.sh"]
 
 
 async def test_the_cap_counts_the_scripts_that_are_there(gate):

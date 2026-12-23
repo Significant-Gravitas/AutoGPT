@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.copilot.gate.shell_commands import read_commands
+from backend.copilot.gate.shell_commands import Shell, read_commands
 
 _HOME = "/home/user"
 
@@ -21,6 +21,9 @@ _PLACES = [
     ("cd a >/dev/null && cd 'b' && pwd >&2", ["a/b"]),
     ("cd a && cd && pwd >&2; cd ~/a && cd $HOME && pwd >&2", [".", "."]),
     ("cd -- a && cd -L b && pwd >&2", ["a/b"]),
+    # A CDPATH leads no such path elsewhere, and this is no new home.
+    ("CDPATH=~/b; cd ./a && pwd >&2; cd ~/a && pwd >&2", ["a", "a"]),
+    ("HOME=$HOME; cd a; cd && pwd >&2", ["."]),
     # What runs in a shell of its own keeps its `cd` to itself: a subshell, a
     # substitution, a part of a pipeline.
     ("(cd a && pwd >&2); pwd >&2", ["a", "."]),
@@ -92,6 +95,11 @@ _PLACES = [
     ("false || { cd a; cd b; }; pwd >&2", ["a a/b b ."]),
     ("if cd a && false; then :; elif pwd >&2; then :; fi", ["a ."]),
     ("cd c && true && exit; pwd >&2", ["c ."]),
+    ("cd a || exit $?; pwd >&2", ["a"]),
+    # So may an `exit`: with a redirect that does, or one that only prints its help.
+    ("cd a && exit < c; pwd >&2", ["a ."]),
+    ("cd a && exit --help; pwd >&2", ["a ."]),
+    ("cd a && -p exit; pwd >&2; cd ~ && cd a && -- cd b; pwd >&2", ["a .", "a ."]),
     # A block whose redirect fails does not run.
     ("{ cd a || exit; } < c; pwd >&2", ["a ."]),
     ("{ cd a && true; } < c || pwd >&2", ["a ."]),
@@ -150,6 +158,12 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
         'cd "$(mktemp -d)" && pwd',
         "cd -; pwd",
         "cd a; pushd b; popd; pwd",
+        "cd -- -L && pwd",
+        # One to a folder that a CDPATH may have elsewhere, or a new home folder.
+        "CDPATH=~/b; cd a && pwd",
+        "CDPATH=~/b cd a/b && pwd",
+        "HOME=~/a; cd && pwd",
+        "HOME+=/a; cd ~ && pwd",
         # One by a function called on the way, straight or through another.
         "go() { cd a; }; go; pwd",
         "go() { if x; then cd a; fi; }; run() { go; }; cd b; run && pwd",
@@ -183,7 +197,7 @@ def _numbered(command: str) -> str:
 
 def _placed(command: str) -> list[frozenset[str] | None]:
     """Where the reader puts each `pwd`, in the order they are written in."""
-    shell = read_commands(_numbered(command), frozenset({_HOME}))
+    shell = read_commands(_numbered(command), Shell(folders=frozenset({_HOME})))
     assert not shell.unfinished
     found = {
         placed.command.words[1]: placed.folders

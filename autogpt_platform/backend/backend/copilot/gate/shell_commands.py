@@ -8,19 +8,21 @@ The folder is unknown:
 - in a loop with a ``cd``, and after it;
 - in a function's body, which runs wherever it is called, and after a call to a
   function with a ``cd``;
-- after a ``cd`` to a path the command does not spell out.
+- after a ``cd`` to a path the command does not spell out, to a home folder it sets, or
+  to one that a CDPATH it sets may have elsewhere.
 
-There, only what follows ``cd /x &&`` is known again. What ``eval``, a sourced file,
-``CDPATH`` or a new ``HOME`` does to it is not followed.
+There, only what follows ``cd /x &&`` is known again. What ``eval`` or a sourced file
+does to it is not followed.
 """
 
 import posixpath
 import re
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
-from backend.copilot.context import E2B_WORKDIR
+from backend.copilot.context import E2B_PATH, E2B_WORKDIR
 
+from .executed_files import assignments
 from .shell_syntax import Mark, SimpleCommand, Step, read_syntax
 
 # Any one of these; None where that cannot be told.
@@ -32,13 +34,46 @@ _MAX_FOLDERS = 16
 # Linux opens no longer path.
 _MAX_PATH_CHARS = 4_096
 _HOME = re.compile(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)")
+# A word that sets HOME, but to what it is, or CDPATH.
+_NEW_HOME = re.compile(rf"HOME(\+=|=(?!(\$HOME|\$\{{HOME\}}|~|{E2B_WORKDIR})/?$))")
+_CDPATH = re.compile(r"CDPATH\+?=")
+# What a ``cd`` finds without looking through CDPATH.
+_NOT_IN_CDPATH = re.compile(r"/|~|\$HOME\b|\$\{HOME\}|\.\.?(/|$)")
 # A pattern, a brace expansion, a descriptor, or what the shell fills in.
 _NOT_LITERAL = re.compile(r"[$`*?\[{<>]|^/(dev/(stdin|fd/)|proc/)")
 _OWN_SHELL = frozenset({"subshell", "substitution", "function"})
 _OPENERS = _OWN_SHELL | {"group", "loop", "branches"}
 CDS = frozenset({"cd", "pushd", "popd"})
-# What a command can come after and still run in the shell itself.
-_IN_THIS_SHELL = re.compile(r"time|-p|--|builtin|command|[A-Za-z_]\w*\+?=.*", re.DOTALL)
+# Where a shell looks for a script given by its name alone, besides its folder: the PATH
+# a command starts with, and what stock login files and sudo add to it.
+_ON_PATH = (
+    *(f"{E2B_WORKDIR}/.local/bin", f"{E2B_WORKDIR}/bin"),
+    *E2B_PATH.split(":"),
+    *("/usr/local/sbin", "/snap/bin"),
+)
+# What a command can come after and still run in the shell itself: these, with their
+# options, and `X=1`.
+_RUN_THE_REST = frozenset({"time", "builtin", "command"})
+_THEIR_OPTIONS = frozenset({"-p", "--"})
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
+# An ``exit`` that cannot fail: the shell goes on past one with a redirect that does.
+_EXITS = re.compile(r"exit([ \t]+(\d+|\$\?|\"\$\?\"))?")
+
+
+class Shell(BaseModel):
+    """What a shell starts with that says where a path, a ``cd`` or a name leads."""
+
+    model_config = ConfigDict(frozen=True)
+
+    folders: Folders
+    # What moves it to another folder: ``cd``, and the functions it knows that do.
+    movers: frozenset[str] = CDS
+    # Its ``~`` is not the box's home folder.
+    new_home: bool = False
+    # It has a CDPATH, so ``cd x`` may go to an x elsewhere.
+    cdpath: bool = False
+    # The folders on its PATH; None where they cannot be told.
+    on_path: tuple[str, ...] | None = _ON_PATH
 
 
 class PlacedCommand(BaseModel):
@@ -48,32 +83,45 @@ class PlacedCommand(BaseModel):
 
 class ShellCommands(BaseModel):
     commands: list[PlacedCommand] = []
-    # The functions it defines, and what moves the shell that runs it, some of them too.
+    # The functions it defines.
     functions: set[str]
-    movers: set[str]
+    # What sets a variable for the shell, or for one it starts, as ``X=1``.
+    assigned: list[str]
     # The rest could not be read.
     unfinished: bool
+    # The one that runs them, with what they change of it, wherever they do.
+    shell: Shell
 
 
-def read_commands(
-    text: str, folders: Folders, known: frozenset[str] = CDS
-) -> ShellCommands:
-    """The simple commands in ``text``, for a shell that starts in one of ``folders``.
-    ``known`` are the names that move it, with those of functions from outside."""
+def read_commands(text: str, shell: Shell) -> ShellCommands:
+    """The simple commands in ``text``, as ``shell`` runs them."""
     syntax = read_syntax(text)
     functions = {step.name for step in syntax.steps if step.mark == "function"}
-    movers = _Movers.among(syntax.steps, known)
-    shell = ShellCommands(
-        functions=functions, movers=movers.names, unfinished=syntax.unfinished
+    movers = _Movers.among(syntax.steps, shell.movers)
+    commands = [step.command for step in syntax.steps if step.command is not None]
+    assigned = [
+        word for command in commands for word in assignments(command.words, functions)
+    ]
+    changes = {
+        "movers": movers.names,
+        "new_home": shell.new_home or any(map(_NEW_HOME.match, assigned)),
+        "cdpath": shell.cdpath or any(map(_CDPATH.match, assigned)),
+    }
+    shell = shell.model_copy(update=changes)
+    read = ShellCommands(
+        functions=functions,
+        assigned=assigned,
+        unfinished=syntax.unfinished,
+        shell=shell,
     )
-    blocks = [_Block("group", folders)]
+    blocks = [_Block("group", shell.folders)]
     for index, step in enumerate(syntax.steps):
         block = blocks[-1]
         if step.command is not None:
-            shell.commands.append(
+            read.commands.append(
                 PlacedCommand(command=step.command, folders=block.here)
             )
-            block.follow(step.command.words, movers.names)
+            block.follow(step.command, shell)
         elif step.mark in _OPENERS:
             unknown = step.mark == "function" or index in movers.loops
             blocks.append(_Block(step.mark, None if unknown else block.here))
@@ -84,13 +132,14 @@ def read_commands(
                 blocks[-1].last = block.outcome(blocks[-1].here)
         else:
             block.next_part(step.mark)
-    return shell
+    return read
 
 
-def resolve_path(folders: Folders, word: str) -> Folders:
+def resolve_path(folders: Folders, word: str, new_home: bool = False) -> Folders:
     """What ``word`` names from each folder; None where that is no literal path to the
-    shell, or none it can open. A ``..`` stays, as it may follow a symlink."""
-    word = _HOME.sub(E2B_WORKDIR, word)
+    shell, or none it can open. A ``..`` stays, as it may follow a symlink. With a
+    ``new_home``, ``~`` cannot be told."""
+    word = word if new_home else _HOME.sub(E2B_WORKDIR, word)
     if _NOT_LITERAL.search(word) or word.startswith(("~", "-")):
         return None
     if word.startswith("/"):
@@ -109,7 +158,7 @@ class _Movers(BaseModel):
     """What moves the shell it runs in to another folder."""
 
     # Commands: a function with such a body moves whoever calls it.
-    names: set[str]
+    names: frozenset[str]
     # Loops, by the step that opens each.
     loops: set[int]
 
@@ -131,7 +180,7 @@ class _Movers(BaseModel):
             for block, called in calls.items()
             if steps[block].mark == "loop" and called & names
         }
-        return cls(names=names, loops=loops)
+        return cls(names=frozenset(names), loops=loops)
 
 
 def _calls(steps: list[Step]) -> dict[int, set[str]]:
@@ -153,10 +202,28 @@ def _calls(steps: list[Step]) -> dict[int, set[str]]:
 
 def _own(words: list[str]) -> list[str]:
     """``words`` without what may come before a ``cd``, as in ``X=1 cd x``."""
+    after = False
     for index, word in enumerate(words):
-        if not _IN_THIS_SHELL.fullmatch(word):
+        if word in _RUN_THE_REST:
+            after = True
+        elif not (after and word in _THEIR_OPTIONS or _ASSIGNMENT.fullmatch(word)):
             return words[index:]
     return words[-1:]
+
+
+def _where_cd_goes(here: Folders, args: list[str], shell: Shell) -> Folders:
+    while args[:1] == ["-L"]:
+        args = args[1:]
+    if args[:1] == ["--"]:
+        args = args[1:]
+    to = args[0] if args else "~"
+    if shell.cdpath and not _NOT_IN_CDPATH.match(to):
+        return None
+    there = resolve_path(here, to, shell.new_home)
+    if there is None:
+        return None
+    # Its `..` is the folder before by name, symlink or not.
+    return frozenset(posixpath.normpath(path) for path in there)
 
 
 class _After(BaseModel):
@@ -205,19 +272,15 @@ class _Block:
         self.piped = False
         self.inverted = False
 
-    def follow(self, words: list[str], movers: set[str]) -> None:
-        name, *args = _own(words)
+    def follow(self, command: SimpleCommand, shell: Shell) -> None:
+        name, *args = _own(command.words)
         if name == "cd":
-            args = [arg for arg in args if arg not in ("-L", "--")]
-            there = resolve_path(self.here, args[0] if args else "~")
-            # Its `..` is the folder before by name, symlink or not.
-            if there is not None:
-                there = frozenset(posixpath.normpath(path) for path in there)
+            there = _where_cd_goes(self.here, args, shell)
             self.last = _After(worked=there, failed=self.here)
-        elif name == "exit":
+        elif _EXITS.fullmatch(command.text):
             self.last = _After.staying(_NOWHERE)
         else:
-            self.last = _After.staying(None if name in movers else self.here)
+            self.last = _After.staying(None if name in shell.movers else self.here)
 
     def next_part(self, mark: Mark) -> None:
         """What follows ``mark``, which joins it to what came before."""

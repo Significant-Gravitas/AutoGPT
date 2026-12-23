@@ -90,6 +90,7 @@ MAX_BASH_TIMEOUT_SECONDS = 25 * 60
 # together they are more than the supervisor can judge anyway.
 MAX_SCRIPTS_READ = 50
 # No more of them are looked for after this long, in a sandbox that is slow to answer.
+# Finding them in the command first has a limit of its own, which none has come near.
 SCRIPTS_READ_SECONDS = 10.0
 E2B_COMMAND_STOP_TIMEOUT_SECONDS = 10
 
@@ -234,12 +235,13 @@ class BashExecTool(BaseTool):
         ):
             return None
         targets = await run_targets_in_time(command)
-        # `bash -l` runs the login files before the command itself.
-        login_files, scripts = await asyncio.gather(
-            changed_login_files(sandbox), _read_scripts(sandbox, targets.paths)
-        )
+        async with asyncio.TaskGroup() as group:
+            # `bash -l` runs these before the command itself.
+            login_files = group.create_task(changed_login_files(sandbox))
+            reading = group.create_task(_read_scripts(sandbox, targets.paths))
+        scripts = reading.result()
         return RunFiles(
-            texts=login_files | scripts,
+            texts=login_files.result() | scripts,
             unclear=targets.unclear,
             too_many=targets.too_many or len(scripts) > MAX_SCRIPTS_READ,
         )
@@ -897,22 +899,24 @@ async def _read_scripts(
     time or at all. One that is not there is left out: the command makes it, runs it from
     another folder, or fails. Stops once there are more than ``MAX_SCRIPTS_READ``."""
     texts: dict[str, str | None] = {}
-    loop = asyncio.get_running_loop()
-    stop_at = loop.time() + SCRIPTS_READ_SECONDS
-    for start in range(0, len(paths), MAX_SCRIPTS_READ):
-        if loop.time() > stop_at:
-            return texts | dict.fromkeys(paths[start:])
-        batch = paths[start : start + MAX_SCRIPTS_READ]
-        reads = await asyncio.gather(
-            *(read_capped(sandbox, path) for path in batch), return_exceptions=True
-        )
-        for path, raw in zip(batch, reads):
-            if isinstance(raw, BaseException):
-                texts[path] = None
-            elif raw is not None:
-                texts[path] = judged_text(raw)
-        if len(texts) > MAX_SCRIPTS_READ:
-            break
+    left = paths
+    try:
+        async with asyncio.timeout(SCRIPTS_READ_SECONDS):
+            while left and len(texts) <= MAX_SCRIPTS_READ:
+                batch = left[:MAX_SCRIPTS_READ]
+                reads = await asyncio.gather(
+                    *(read_capped(sandbox, path) for path in batch),
+                    return_exceptions=True,
+                )
+                for path, raw in zip(batch, reads):
+                    if isinstance(raw, BaseException):
+                        texts[path] = None
+                    elif raw is not None:
+                        texts[path] = judged_text(raw)
+                left = left[MAX_SCRIPTS_READ:]
+    except TimeoutError:
+        # Most of what is left is not there, so only the first is named.
+        return texts | dict.fromkeys(left[:1])
     return texts
 
 

@@ -6,21 +6,24 @@ reported as unclear, never guessed.
 Not found is one through ``make``, a test runner's own search, ``eval`` or ``trap``, a
 wrapper not listed here or another script; a program run by its name alone (``deploy``);
 and code an interpreter reads from a pipe, a heredoc or a redirect outside its command,
-or loads from a package or for a variable (``BASH_ENV``).
+or loads as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``).
 """
 
 import asyncio
+import posixpath
 import re
 
 from pydantic import BaseModel
 
-from backend.copilot.context import E2B_PATH, E2B_WORKDIR
+from backend.copilot.context import E2B_WORKDIR
 
-from .executed_files import BY_NAME, Run, Unclear, assignments, known_as, run_of
+from .executed_files import Run, run_of
+from .program_options import BY_NAME, Unclear, known_as
 from .shell_commands import (
     CDS,
     Folders,
-    PlacedCommand,
+    Shell,
+    ShellCommands,
     read_commands,
     resolve_path,
 )
@@ -35,17 +38,18 @@ _MAX_CHARS_READ = 64_000
 _MAX_SECONDS = 10.0
 # A file is named wherever it may be, so most of these are not there.
 _MAX_PATHS = 500
-# Where a shell looks for a script given by its name alone, besides its folder: the PATH
-# a command starts with, and what stock login files and sudo add to it.
-_ON_PATH = (
-    *("~/.local/bin", "~/bin"),
-    *E2B_PATH.split(":"),
-    *("/usr/local/sbin", "/snap/bin"),
-)
-# With more than this on PATH, such a script is unclear.
+# With more folders on PATH, a script given by its name alone is unclear.
 _MAX_ON_PATH = 32
-# A ``shopt`` that changes where commands run, or which.
+# What is known by its name, unless the command makes a function of it.
+_BY_NAME = BY_NAME | CDS | {"exit"}
+# Options of the shell that change where commands run, or which: these of ``shopt``, and
+# of ``set`` the one that takes a ``cd x/..`` past a symlink. A shell also takes them
+# from two variables.
 _SHOPTS = frozenset({"lastpipe", "expand_aliases", "cdable_vars"})
+_PHYSICAL = re.compile(r"physical|-[A-Za-z]*P[A-Za-z]*")
+_SETS_OPTIONS = re.compile(r"(BASH|SHELL)OPTS=")
+# What the shell makes other words of.
+_EXPANDED = re.compile(r"[$`{*?\[]")
 _SETS_PATH = re.compile(r"PATH(?:\[[^\]]*\])?\+?=(.*)", re.DOTALL)
 
 
@@ -62,7 +66,7 @@ def run_targets(command: str) -> RunTargets:
     """The absolute paths of the files ``command`` runs directly, and the runs it
     could not resolve."""
     finder = _Finder()
-    finder.read(command, frozenset({E2B_WORKDIR}))
+    finder.read(command, Shell(folders=frozenset({E2B_WORKDIR})))
     return RunTargets(
         paths=list(finder.paths),
         unclear=shortened(list(dict.fromkeys(finder.unclear))),
@@ -95,76 +99,93 @@ class _Finder:
         self.paths: dict[str, None] = {}
         self.unclear: list[str] = []
         self.chars_left = _MAX_CHARS_READ
-        # What moves a shell, with the functions that one in the command may know.
-        self.movers = CDS
-        # The folders on PATH; None where they cannot be told.
-        self.on_path: tuple[str, ...] | None = _ON_PATH
-        # The files named so far, by the folders they were looked for in: a command can
-        # run one script thousands of times.
-        self.named: set[tuple[Folders, tuple[str, ...], tuple[str, ...]]] = set()
+        # The files named so far, by where they were looked for: a command can run one
+        # script thousands of times.
+        self.named: set[tuple[Folders, tuple[str, ...], bool, tuple[str, ...]]] = set()
 
     @property
     def too_many(self) -> bool:
         return len(self.paths) > _MAX_PATHS
 
-    def read(self, code: str, folders: Folders) -> None:
+    def read(self, code: str, shell: Shell) -> None:
         self.chars_left -= len(code)
         if self.chars_left < 0:
             self.unclear.append(_shown(code))
             return
-        shell = read_commands(code, folders, self.movers)
-        self.movers |= shell.movers
-        self._extend_path(shell.commands)
-        for placed in shell.commands:
+        found = read_commands(code, shell)
+        on_path = _on_path(found.assigned, found.shell)
+        for placed in found.commands:
             if self.too_many:
                 return
+            changes = {"folders": placed.folders, "on_path": on_path}
+            here = found.shell.model_copy(update=changes)
             try:
                 run = run_of(placed.command)
-                self._name(run, placed.folders)
+                self._name(run, here)
             except Unclear:
                 self.unclear.append(_shown(placed.command.text))
                 continue
             if run.code is not None:
-                self.read(run.code, placed.folders)
-        words = (word for placed in shell.commands for word in placed.command.words)
-        if (
-            shell.unfinished
-            or not BY_NAME.isdisjoint(map(known_as, shell.functions))
-            or not _SHOPTS.isdisjoint(words)
-        ):
+                self.read(run.code, _started_by(placed.command.words, here))
+        if found.unfinished or _is_misread(found):
             self.unclear.append(_shown(code))
 
-    def _extend_path(self, commands: list[PlacedCommand]) -> None:
-        """Adds the folders ``commands`` put on PATH, wherever in them that happens. What
-        ``eval``, a sourced file or ``read`` puts there is not followed."""
-        if self.on_path is None:
-            return
-        words = [w for placed in commands for w in assignments(placed.command.words)]
-        values = [value[1] for word in words if (value := _SETS_PATH.fullmatch(word))]
-        added = {folder for value in values for folder in value.split(":")}
-        added -= {"", "$PATH", "${PATH}", *self.on_path}
-        folders = (*self.on_path, *sorted(added))
-        known = len(folders) <= _MAX_ON_PATH and all(
-            resolve_path(frozenset({"/"}), folder) for folder in added
-        )
-        self.on_path = folders if known else None
-
-    def _name(self, run: Run, folders: Folders) -> None:
+    def _name(self, run: Run, shell: Shell) -> None:
         """Names every place a run's files may be, until there are too many."""
-        searched = self.on_path if run.on_path else ()
+        searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        named = (folders, searched, tuple(run.files))
+        named = (shell.folders, searched, shell.new_home, tuple(run.files))
         if named in self.named:
             return
-        for file in [*run.files, *(f"{folder}/{run.files[0]}" for folder in searched)]:
-            paths = resolve_path(folders, file)
+        for file in [*run.files, *(f"{folder}/{run.on_path}" for folder in searched)]:
+            paths = resolve_path(shell.folders, file, shell.new_home)
             if paths is None:
                 raise Unclear(file)
             self.paths |= dict.fromkeys(sorted(paths))
             if self.too_many:
                 return
         self.named.add(named)
+
+
+def _is_misread(found: ShellCommands) -> bool:
+    """Whether what it runs may not be what was read: a function takes a name known here,
+    or an option of the shell changes where commands run, or which."""
+    return (
+        not _BY_NAME.isdisjoint(map(known_as, found.functions))
+        or any(map(_SETS_OPTIONS.match, found.assigned))
+        or any(_switches(placed.command.words) for placed in found.commands)
+    )
+
+
+def _switches(words: list[str]) -> bool:
+    """Whether it turns on such an option, or may."""
+    if "shopt" in words:
+        return any(word in _SHOPTS or _EXPANDED.search(word) for word in words)
+    return "set" in words and any(map(_PHYSICAL.fullmatch, words))
+
+
+def _on_path(assigned: list[str], shell: Shell) -> tuple[str, ...] | None:
+    """The folders on PATH, with those ``assigned`` puts there, wherever in a command
+    that is. What ``eval``, a sourced file, ``read`` or a loop does is not followed."""
+    if shell.on_path is None:
+        return None
+    values = [value[1] for word in assigned if (value := _SETS_PATH.fullmatch(word))]
+    added = {folder for value in values for folder in value.split(":")}
+    added -= {"", "$PATH", "${PATH}", *shell.on_path}
+    folders = (*shell.on_path, *sorted(added))
+    root = frozenset({"/"})
+    known = len(folders) <= _MAX_ON_PATH and all(
+        resolve_path(root, folder, shell.new_home) for folder in added
+    )
+    return folders if known else None
+
+
+def _started_by(words: list[str], shell: Shell) -> Shell:
+    """The shell that ``words`` start in ``shell``: under sudo, ``~`` is root's."""
+    if "sudo" not in map(posixpath.basename, words):
+        return shell
+    return shell.model_copy(update={"new_home": True})
 
 
 def _shown(run: str) -> str:

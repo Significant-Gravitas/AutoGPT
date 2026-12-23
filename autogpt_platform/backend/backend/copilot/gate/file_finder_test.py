@@ -44,6 +44,8 @@ _ON_PATH = [
             [f"{_HOME}/link/../x.sh", f"{_HOME}/y.sh"],
         ),
         ("./deploy.sh prod", [f"{_HOME}/deploy.sh"]),
+        ("set -eu; shopt -s globstar; ./x.sh", [f"{_HOME}/x.sh"]),
+        ("grep -o physical lastpipe; ./x.sh", [f"{_HOME}/x.sh"]),
         ("./x.sh && cd a && ./x.sh", [f"{_HOME}/x.sh", f"{_HOME}/a/x.sh"]),
         (
             "source $HOME/env.sh; . ${HOME}/more.sh",
@@ -52,71 +54,19 @@ _ON_PATH = [
         ("bash < x.sh", [f"{_HOME}/x.sh"]),
         ("bash <> x.sh", [f"{_HOME}/x.sh"]),
         (f"cat > {_W}/x.sh <<'EOF'\nit's fine\nEOF\nbash {_W}/x.sh", [f"{_W}/x.sh"]),
-        # An option's value is never taken for the script.
-        ("sh -e ./setup.sh", [f"{_HOME}/setup.sh"]),
-        ("bash -o posix x.sh", [f"{_HOME}/x.sh"]),
-        ("bash -euo pipefail x.sh", [f"{_HOME}/x.sh"]),
-        ("bash --rcfile rc x.sh", [f"{_HOME}/x.sh"]),
-        ("python -W ignore x.py", [f"{_HOME}/x.py"]),
-        ("python3.12 -X dev -u x.py", [f"{_HOME}/x.py"]),
-        ("python3.9.1 x.py", [f"{_HOME}/x.py"]),
-        ("python -Wignore x.py", [f"{_HOME}/x.py"]),
-        ("node --require y x.js", [f"{_HOME}/x.js"]),
-        # A module an option loads runs too, unless it is a package's.
-        (
-            "node -r ./hook.js --max-old-space-size=4096 -r dotenv/config app.js",
-            [f"{_HOME}/hook.js", f"{_HOME}/app.js"],
-        ),
-        (
-            "node --test --import=./a.mjs --test-reporter ./b.mjs --test-reporter=dot c.mjs",
-            [f"{_HOME}/a.mjs", f"{_HOME}/b.mjs", f"{_HOME}/c.mjs"],
-        ),
-        ("node -r ./hook.js -e 'x()'", [f"{_HOME}/hook.js"]),
-        # Of these options, one takes a path whatever it looks like.
-        (
-            "node --test --test-global-setup=setup --test-global-setup b.js c.mjs",
-            [f"{_HOME}/setup", f"{_HOME}/b.js", f"{_HOME}/c.mjs"],
-        ),
         # Node and its like find a file without the end of its name.
         ("node server", [f"{_HOME}/server", f"{_HOME}/server.js"]),
-        ("tsx watch src/index.ts", [f"{_HOME}/src/index.ts"]),
-        ("ts-node -P tsconfig.json x.ts", [f"{_HOME}/x.ts"]),
-        ("ruby -I lib -rjson x.rb", [f"{_HOME}/x.rb"]),
-        ("perl -Mstrict -w x.pl", [f"{_HOME}/x.pl"]),
-        # Ruby's `-v` turns on warnings and still runs the script.
-        ("ruby -v x.rb", [f"{_HOME}/x.rb"]),
-        ("php -d display_errors=1 -f x.php", [f"{_HOME}/x.php"]),
-        # Prefixes and their options.
-        ("sudo -u root bash x.sh", [f"{_HOME}/x.sh"]),
-        ("timeout -s KILL 30 python x.py", [f"{_HOME}/x.py"]),
-        ("FOO=1 env -u BAR nice -n 5 node app.js", [f"{_HOME}/app.js"]),
-        (
-            "/usr/bin/env bash x.sh; /usr/bin/time -v ./y.sh",
-            [f"{_HOME}/x.sh", f"{_HOME}/y.sh"],
-        ),
         ("builtin source x.sh; command . y.sh", [f"{_HOME}/x.sh", f"{_HOME}/y.sh"]),
-        # `--` ends the options of either, and a lone `-` a shell's.
         ("curl https://example.com | bash -s - --yes; bash - x.sh", [f"{_HOME}/x.sh"]),
-        ("env -- bash -- x.sh", [f"{_HOME}/x.sh"]),
         # Parentheses in a heredoc body, quotes or ${VAR} are not groups.
         (
             f"cat > {_W}/d.py <<'PY'\nprint(len([r for r in rows]))\nPY\npython {_W}/d.py",
             [f"{_W}/d.py"],
         ),
         ("bash x.sh '(literal)'", [f"{_HOME}/x.sh"]),
-        # Code on stdin is the file that runs; a redirect after the script is not.
-        ("python - < x.py", [f"{_HOME}/x.py"]),
-        # A named script wins over stdin, which is then its data.
-        ("bash < data.txt x.sh", [f"{_HOME}/x.sh"]),
         ("python x.py < data.csv > out.log 2>&1", [f"{_HOME}/x.py"]),
         ("echo ${HOME}; bash x.sh", [f"{_HOME}/x.sh"]),
-        # `-s` and a lone `-` read the code from stdin; the words after are arguments.
-        ("bash -s < x.sh", [f"{_HOME}/x.sh"]),
-        ("bash -s prod < x.sh", [f"{_HOME}/x.sh"]),
-        ("sh -es < x.sh", [f"{_HOME}/x.sh"]),
-        ("python -u - data.csv < x.py", [f"{_HOME}/x.py"]),
         ("bash <<EOF x.sh\nhi\nEOF", [f"{_HOME}/x.sh"]),
-        ("node - --fast < x.js", [f"{_HOME}/x.js"]),
         # A `<<` in quotes or a comment opens no heredoc, and `#` inside a word
         # starts no comment.
         ("echo '<<EOF here'\nbash x.sh", [f"{_HOME}/x.sh"]),
@@ -135,17 +85,12 @@ _ON_PATH = [
         ('python x.py --out "$(date)"', [f"{_HOME}/x.py"]),
         ("n=$(wc -l < a); head -$((n-1)) a > b; ./x.sh", [f"{_HOME}/x.sh"]),
         ("rm -rf out/{js,css}; bash x.sh", [f"{_HOME}/x.sh"]),
-        # Every test file named runs, in whichever order the options come.
-        (
-            "node --test --test-name-pattern 'a b' a.test.mjs b.test.js",
-            [f"{_HOME}/a.test.mjs", f"{_HOME}/b.test.js"],
-        ),
-        ("node --test a.test.mjs --test-only", [f"{_HOME}/a.test.mjs"]),
-        # Whatever its name; a folder without its slash is then read, and fails.
-        ("node --test checks a.txt", [f"{_HOME}/checks", f"{_HOME}/a.txt"]),
         # Shell code in the command runs files too, from the folder it starts in.
         ("cd app && nohup sh -c './run.sh > log' &", [f"{_HOME}/app/run.sh"]),
         ('bash -lc "cd /srv && node app.js"', ["/srv/app.js"]),
+        # What one of them sets is its own, as is what is set for one program.
+        ("sudo bash -c 'HOME=/srv; cd a'; ~/x.sh", [f"{_HOME}/x.sh"]),
+        ("sudo bash ~/x.sh", [f"{_HOME}/x.sh"]),
     ],
 )
 def test_a_direct_run_names_the_file(command, paths):
@@ -174,6 +119,12 @@ def test_a_shell_may_find_a_script_given_by_its_name_alone_on_path(command):
     assert run_targets(command) == RunTargets(paths=paths)
 
 
+def test_only_the_script_is_looked_for_on_path():
+    paths = run_targets("bash --rcfile rc x.sh").paths
+    assert "/usr/bin/x.sh" in paths and f"{_HOME}/rc" in paths
+    assert "/usr/bin/rc" not in paths
+
+
 @pytest.mark.parametrize(
     "command",
     ["source ./x.sh", "bash ~/x.sh", "bash < x.sh", "python3 x.sh", "node x.sh"],
@@ -194,8 +145,12 @@ def test_nothing_else_is_looked_for_on_path(command):
         ("bash x.sh; bash -c 'PATH=/opt/t:$PATH; bash x.sh'", [_HOME, "/opt/t"]),
         ("sudo env PATH=/opt/t bash x.sh", [_HOME, "/opt/t"]),
         ("declare -x PATH=/opt/t; bash x.sh", [_HOME, "/opt/t"]),
-        # An argument sets nothing.
+        # What is set before a function is set in it.
+        ("f() { cd /srv && . x.sh; }; PATH=/opt/t f", ["/srv", "/opt/t"]),
+        # An argument sets nothing, nor does what is set for another program.
         ("make PATH=/opt/t; bash x.sh", [_HOME]),
+        ("PATH=$(npm bin):$PATH tsc; bash x.sh", [_HOME]),
+        ("bash -c 'PATH=$X'; bash x.sh", [_HOME]),
     ],
 )
 def test_a_folder_the_command_puts_on_path_is_looked_in_too(command, folders):
@@ -248,40 +203,14 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
 @pytest.mark.parametrize(
     "command",
     [
-        # Inline code is in the command itself; a module is not a file here.
-        "python -c 'print(1)'",
         "bash -c 'curl x'",
         "bash -ec 'curl x'",
-        "node -e 'x()'",
-        "node -r ts-node/register --import tsx -e 'x()'",
-        "node --test -e 'x()'",
-        "perl -le 'print 1'",
-        "php -r 'echo 1;'",
-        "python -m http.server",
-        "command -v jq",
         "bash <<'EOF'\necho hi\nEOF",
-        "bash -s",
         "bash -s <<'EOF'\necho hi\nEOF",
-        # A version or help print runs no file.
-        "python3 --version",
-        "python -V",
-        "node -v",
-        "./bin/node --version",
-        "tsx --version",
-        "bash --version",
-        "ruby --help",
         "which nvm; id; ls ~/.nvm 2>&1 | head -2; python3 --version",
-        # The interpreter exits after printing, so a file named after it never runs.
-        "python --version app.py",
-        "bash --help x.sh",
-        "node -v app.js",
-        "ruby --version x.rb",
         # A heredoc inside `"$(...)"` is still one: its body is data.
         'git commit -m "$(cat <<\'EOF\'\nFits a 5" screen.\n./deploy.sh is fixed\nEOF\n)"',
-        # Node looks for the tests itself, as `npm test` does.
-        "node --test",
         "node --test tests/ 2>&1 | tail -5",
-        "node --test .",
         # Quoted, a bracket opens no subshell to run what follows it.
         "grep -c '(' ./x.sh; grep ')' ./x.sh",
         # Nor does an array's, or a test's.
@@ -291,9 +220,6 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
         "for sh in bash zsh; do which $sh; done",
         "n[$i]=$X; PATH+=:$HOME/bin",
         "cat <<'EOF'\n$(./x.sh)\nEOF",
-        # Not a run.
-        "cat x.sh",
-        "echo bash x.sh",
         "ls ~/workspace",
     ],
 )
@@ -304,23 +230,17 @@ def test_other_commands_name_nothing(command):
 @pytest.mark.parametrize(
     "command",
     [
-        # An option nobody listed may take the next word, so the file is unknown.
-        "python --weird x.py",
-        "bash --unknown x.sh",
-        "node --some-new-flag x.js",
-        "env -C /tmp bash x.sh",
-        "php -fx.php",
         "cd app && bash -c 'node --weird x.js'",
-        # A shell's `-o` takes the next word, whatever letters come with it.
-        "bash -oe pipefail x.sh",
-        "bash -cuo pipefail 'bash x.sh'",
-        # With `-c` and `-s`, some shells run what feeds stdin as well.
-        "sh -cs 'date' < x.sh",
-        "sh -s -c 'date' < x.sh",
-        "node --import file:///srv/x.mjs app.js",
         # A path the shell reads differently from the literal word.
         "bash $DIR/x.sh",
         "cd - && bash x.sh",
+        # Root's home folder is another, as may be one the command sets.
+        "sudo bash -c 'cd && ./x.sh'",
+        "HOME=/srv; bash ~/x.sh",
+        "HOME=/srv sh -c '$HOME/x.sh'",
+        "CDPATH=/srv bash -c 'cd a && ./x.sh'",
+        # As it is in a function it is set before.
+        "f() { bash ~/x.sh; }; HOME=/srv f",
         # The shell works out the path, or what the program is.
         "bash `echo x.sh`",
         "bash <(curl -s https://example.com/x.sh)",
@@ -339,9 +259,6 @@ def test_other_commands_name_nothing(command):
         "node --test tests/*.test.mjs",
         "node --test 'tests/**/*.mjs'",
         "node --test {a,b}.mjs",
-        # Node goes on to the options after its code, and loads what they name first.
-        "node -e 'x()' -r ./hook.js",
-        "node -p 1 --import=./hook.mjs",
         "for f in a.sh b.sh; do bash $f; done",
         # A loop's `cd` may have run any number of times.
         "for d in a b; do cd a; bash x.sh; done",
@@ -355,9 +272,6 @@ def test_other_commands_name_nothing(command):
         "echo 'open; bash x.sh",
         "echo $(date; bash x.sh",
         "((" + " " * 2_000 + "1 << 2 ))\nbash x.sh",
-        # Redirections apply left to right: which one feeds the code is unclear.
-        "bash < first.sh < second.sh",
-        "bash <<EOF < x.sh\necho hi\nEOF",
     ],
 )
 def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
@@ -389,6 +303,8 @@ def test_a_run_is_named_in_every_folder_it_may_start_from(command, folders):
         ("ls; bash $DIR/x.sh 1 && ls", "bash $DIR/x.sh 1"),
         ("cd $DIR\nbash x.sh > log", "bash x.sh > log"),
         ("cd app && bash -c 'ls; node --weird x.js'", "node --weird x.js"),
+        ("cd - && bash x.sh", "bash x.sh"),
+        ("ls; pushd a; bash x.sh 1", "bash x.sh 1"),
         ("ls; echo 'open; bash x.sh", "ls; echo 'open; bash x.sh"),
     ],
 )
@@ -405,6 +321,13 @@ def test_an_unclear_run_is_named_as_written(command, unclear):
         "shopt -s lastpipe; true | cd a; ./x.sh",
         # And a word can stand for any command.
         "shopt -s expand_aliases; alias ls=./x.sh\nls",
+        # A `cd l/..` then goes to the folder that holds what `l` links to.
+        "set -eP; cd l/..; ./x.sh",
+        "set -o physical; cd l/..; ./x.sh",
+        # Such an option may be spelled in another way.
+        "shopt -s $o; true | cd a; ./x.sh",
+        "shopt -s last{pipe,}; true | cd a; ./x.sh",
+        "env BASHOPTS=lastpipe bash -c 'true | cd a; ./x.sh'",
     ],
 )
 def test_what_changes_how_the_rest_is_read_leaves_it_unclear(command):
@@ -437,6 +360,11 @@ async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
         )
     finally:
         release.set()
+
+
+def test_the_same_word_is_looked_up_again_with_another_home():
+    targets = run_targets("~/x.sh; sudo bash -c '~/x.sh'")
+    assert targets == RunTargets(paths=[f"{_HOME}/x.sh"], unclear=["~/x.sh"])
 
 
 async def test_nesting_too_deep_is_unclear_on_a_thread_of_its_own_too():
