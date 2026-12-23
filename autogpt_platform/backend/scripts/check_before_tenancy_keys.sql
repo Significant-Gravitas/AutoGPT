@@ -3,9 +3,10 @@
 -- General team, the tenancy guards and the team keys) are applied, on the
 -- database those migrations will run on, and again (section A2) once every
 -- server runs them. Nothing here writes: the transaction is READ ONLY and
--- rolled back. Each line it prints is (section, item, n). Every line that
--- says "must be 0" must be 0 before the migrations run: one in section D
--- that isn't stops the deploy at 20261222120300_tenancy_keys_validate.
+-- rolled back. Each line it prints is (section, item, n). Every line whose
+-- item starts with "must be 0:" must be 0 before the migrations run: each
+-- names a migration it would stop (one in section D stops
+-- 20261222120300_tenancy_keys_validate). The other lines are information.
 --
 -- It reads the organizations release's tables, so it runs on a database on
 -- that release or later. An older one stops it at its first query (column
@@ -33,8 +34,11 @@ SET LOCAL search_path TO platform, public;
 SET LOCAL statement_timeout = '10min';
 SET LOCAL lock_timeout = '5s';
 
-SELECT 'env' AS section, 'server_encoding is UTF8 (General team NFKC compare)' AS item,
-       (current_setting('server_encoding') = 'UTF8')::int AS n
+-- 20261222120201_general_team compares team names in normalize(..., NFKC),
+-- which needs a UTF8 database. On another encoding it would stop the upgrade
+-- there, after the clean-up (20261222120000) had already deleted rows.
+SELECT 'env' AS section, 'must be 0: server_encoding is not UTF8 (20261222120201 compares team names in NFKC)' AS item,
+       (current_setting('server_encoding') <> 'UTF8')::int AS n
 UNION ALL SELECT 'env', 'server_version_num', current_setting('server_version_num')::int;
 
 -- A. The clean-up (20261222120000_fill_rows_the_rollout_left): what it fills.
@@ -219,7 +223,7 @@ UNION ALL SELECT 'B owner keys', 'SkillVersion rows of merged heads (renumbered)
           ON f."userId" = s."userId" AND f."skillName" = s."skillName"
          AND f."ownerKey" = 'org:' || s."organizationId" || ':' || s."ownerKey"
         WHERE s."organizationId" IS NOT NULL AND s."ownerKey" NOT LIKE 'org:%')
-UNION ALL SELECT 'B owner keys', 'SkillVersion with a negative version (must be 0: the merge flips every negative one)', count(*) FROM "SkillVersion" WHERE "version" < 0
+UNION ALL SELECT 'B owner keys', 'must be 0: SkillVersion with a negative version (the merge flips every negative one)', count(*) FROM "SkillVersion" WHERE "version" < 0
 UNION ALL SELECT 'B owner keys', 'SkillSuppression short key with an org (rewritten)', count(*) FROM "SkillSuppression" WHERE "ownerKey" NOT LIKE 'org:%' AND "organizationId" IS NOT NULL
 UNION ALL SELECT 'B owner keys', 'SkillSuppression short key without an org (kept short)', count(*) FROM "SkillSuppression" WHERE "ownerKey" NOT LIKE 'org:%' AND "organizationId" IS NULL
 UNION ALL SELECT 'B owner keys', 'SkillSuppression pairs in both forms (merged)', count(*)
@@ -305,10 +309,11 @@ UNION ALL SELECT 'C general team', 'companies the migration changes (renamed, a 
 -- whose team is another organization's. Each "must be 0" line about a check
 -- or a key stops that migration (the deploy fails and retries) if it is not.
 -- A row whose team is another organization's passes the keys, but its team
--- key would refuse that organization's delete: account erasure moves a run
--- or chat off the team first, and the guards (20261222120202_tenancy_guards)
--- refuse new rows of the other six tables, so all eight must be 0 before
--- these migrations run.
+-- key would refuse that organization's delete. The guards
+-- (20261222120202_tenancy_guards) refuse new rows of six of those tables, so
+-- their six lines must be 0 before these migrations run. Runs and chats get
+-- no guard, and account erasure moves one off the team before it deletes
+-- the organization, so their two lines are information.
 SELECT 'D validate' AS section, 'must be 0: AgentGraph_owner_matches_placement violators' AS item, count(*) AS n
     FROM "AgentGraph"
     WHERE NOT (("ownerType" = 'USER' AND "userId" IS NOT NULL)
@@ -341,9 +346,9 @@ UNION ALL SELECT 'D validate', 'must be 0: LibraryAgent rows whose team is in an
     FROM "LibraryAgent" r JOIN "Team" t ON t."id" = r."teamId" WHERE t."orgId" <> r."organizationId"
 UNION ALL SELECT 'D validate', 'must be 0: AgentGraph rows whose team is in another organization (they would block that organization''s erasure)', count(*)
     FROM "AgentGraph" r JOIN "Team" t ON t."id" = r."teamId" WHERE t."orgId" <> r."organizationId"
-UNION ALL SELECT 'D validate', 'must be 0: ChatSession rows whose team is in another organization (they would block that organization''s erasure)', count(*)
+UNION ALL SELECT 'D validate', 'ChatSession rows whose team is in another organization (information: account erasure moves them off that team)', count(*)
     FROM "ChatSession" r JOIN "Team" t ON t."id" = r."teamId" WHERE t."orgId" <> r."organizationId"
-UNION ALL SELECT 'D validate', 'must be 0: AgentGraphExecution rows whose team is in another organization (they would block that organization''s erasure)', count(*)
+UNION ALL SELECT 'D validate', 'AgentGraphExecution rows whose team is in another organization (information: account erasure moves them off that team)', count(*)
     FROM "AgentGraphExecution" r JOIN "Team" t ON t."id" = r."teamId" WHERE t."orgId" <> r."organizationId"
 UNION ALL SELECT 'D validate', 'team foreign keys already ON DELETE RESTRICT (of 8)', count(*)
     FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace s ON s.oid = r.relnamespace
@@ -357,6 +362,11 @@ UNION ALL SELECT 'D validate', 'team foreign keys already ON DELETE RESTRICT (of
 -- that names no person, or whose owner has no live personal organization.
 -- Each would keep naming the gone organization, and a team's, its team gone,
 -- stops the deploy at 20261222120300_tenancy_keys_validate.
+-- "Someone outside uses" is the clean-up's rule (gone_workflow_in_use), as in
+-- section A2. Account erasure's copy for a member who leaves
+-- (shared_agents._LEAVING_MEMBER_GRAPHS_OTHERS_USE) keeps less, and
+-- backend/data/account_erasure/outside_use_rule_test.py checks that all of
+-- them read the same kinds of use.
 WITH RECURSIVE gone AS (
     SELECT ids."id" FROM (
         SELECT DISTINCT "organizationId" AS "id" FROM "AgentGraph"

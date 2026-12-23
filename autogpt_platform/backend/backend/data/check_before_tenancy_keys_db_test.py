@@ -4,19 +4,20 @@ statement by statement, in order, on a connection of its own, as psql runs a
 file. A column or table it names that the migrations rename or drop fails
 here, not on an operator's database before an upgrade.
 
-On the test database, every "must be 0" line that a validated constraint or
-foreign key holds at 0 is 0, whatever another test left there. The other
-"must be 0" lines count rows nothing in the database refuses (runs and chats
-in another organization's team, a workflow left in an organization that is
-gone, a negative skill version), which another test may leave in the shared
-database. So with an erased organization's leftovers seeded in a transaction
-(a team's workflow someone outside uses, its team gone, and an OAuth app with
-a live token) and a chat in another organization's team, what each line counts
-is compared with a run without the seed: the lines the clean-up
+Every "must be 0" line starts so, as the self-hosting docs read it. On the
+test database, each one a validated constraint or foreign key holds at 0, and
+the encoding's, is 0, whatever another test left there. The other "must be 0"
+lines count rows another test may leave in the shared database (a workflow
+left in an organization that is gone, a negative skill version). So with an
+erased organization's leftovers seeded in a transaction (a team's workflow
+someone outside uses, its team gone, and an OAuth app with a live token) and a
+chat in another organization's team, what each line counts is compared with a
+run without the seed: the lines the clean-up
 (20261222120000_fill_rows_the_rollout_left) and the validation
-(20261222120300_tenancy_keys_validate) act on count the seed, and no other
-line changes. The seed is never committed: the check's own closing ROLLBACK
-ends its transaction."""
+(20261222120300_tenancy_keys_validate) act on count the seed, as does the
+information line for chats in another organization's team, and no other line
+changes. The seed is never committed: the check's own closing ROLLBACK ends
+its transaction."""
 
 import asyncio
 import os
@@ -48,8 +49,8 @@ CANT_MOVE = (
     "a live personal organization)"
 )
 CHAT_IN_ANOTHER_ORGS_TEAM = (
-    "must be 0: ChatSession rows whose team is in another organization (they "
-    "would block that organization's erasure)"
+    "ChatSession rows whose team is in another organization (information: "
+    "account erasure moves them off that team)"
 )
 USED_OUTSIDE = (
     "AgentGraph ids there someone outside uses (kept; the sub-workflows they "
@@ -60,9 +61,10 @@ APP_TO_MOVE = (
 )
 
 
-# The "must be 0" lines a validated constraint holds: the owner-and-place
-# checks, and each team key's (a teamId naming no team).
-HELD_BY_A_CONSTRAINT = 3 + 8
+# The "must be 0" lines that read 0 on any migrated database, whatever another
+# test leaves there: those a validated constraint holds (the owner-and-place
+# checks, and each team key's teamId naming no team) and the encoding's.
+HELD_AT_0 = 3 + 8 + 1
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -72,8 +74,11 @@ async def test_on_the_migrated_database_the_lines_a_constraint_holds_are_0(
     rows = await asyncio.to_thread(_run_check)
 
     assert {section for section, _, _ in rows} == SECTIONS
+    # The docs stop an upgrade on a line that starts so, and only on one.
+    gating = [item for _, item, _ in rows if "must be 0" in item]
+    assert gating and all(item.startswith("must be 0: ") for item in gating)
     held = [row for row in rows if "must be 0" in row[1] and _held(row[1])]
-    assert len(held) == HELD_BY_A_CONSTRAINT
+    assert len(held) == HELD_AT_0
     not_0 = [f"{section}: {item} = {n}" for section, item, n in held if n]
     assert not not_0, "\n".join(not_0)
 
@@ -123,8 +128,13 @@ async def test_an_erased_organizations_leftovers_show_where_the_migrations_act(
 
 
 def _held(item: str) -> bool:
-    """Whether a validated constraint keeps line *item* at 0."""
-    return item.endswith(" violators") or item.endswith(" teamId naming no Team")
+    """Whether line *item* reads 0 on any migrated database: a validated
+    constraint keeps it there, or it is the database's encoding."""
+    return (
+        item.endswith(" violators")
+        or item.endswith(" teamId naming no Team")
+        or item.startswith("must be 0: server_encoding is not UTF8")
+    )
 
 
 def _counts(rows: list[tuple[str, str, int]]) -> dict[tuple[str, str], int]:
