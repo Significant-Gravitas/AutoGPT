@@ -601,6 +601,9 @@ class TestCreateFeatureRequestTool:
             )
 
         assert isinstance(resp, ErrorResponse)
+        assert "Need attach failed" in resp.error
+        # Customer upsert + need create: the reuse got past the project check.
+        assert client.mutate.call_count == 2
         assert resp.details is None
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -649,6 +652,8 @@ class TestCreateFeatureRequestTool:
             )
 
         assert isinstance(resp, ErrorResponse)
+        # Customer upsert + need create: the reuse got past the project check.
+        assert client.mutate.call_count == 2
         assert resp.details is None
 
     @pytest.mark.asyncio(loop_scope="session")
