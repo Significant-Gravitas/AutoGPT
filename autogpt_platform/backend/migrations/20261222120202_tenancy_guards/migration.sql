@@ -4,8 +4,8 @@
 -- the workspace guards also make a workspace row's scope immutable. A server
 -- older than the code that writes every row in its place writes rows they
 -- refuse, so they come only once no such server runs. AgentGraphExecution and
--- ChatSession, high-write tables, get no guard, unlike in the retired branch
--- migration 20261219180000_branch_only_run_and_chat_guards.
+-- ChatSession, high-write tables, get no guard: the app creates their rows
+-- behind the tenancy locks.
 --
 -- Each guard function ships once, in its final form, with its search path set
 -- to the app schema as 20260827130000 and 20260827140000 set it.

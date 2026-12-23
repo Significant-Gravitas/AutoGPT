@@ -42,7 +42,7 @@ BEGIN
         'SkillUseEvent'
     ] LOOP
         PERFORM set_config('lock_timeout', '5s', true);
-        DROP TABLE IF EXISTS short_owner_keys_to_rewrite;
+        DROP TABLE IF EXISTS pg_temp.short_owner_keys_to_rewrite;
         EXECUTE format(
             'CREATE TEMP TABLE short_owner_keys_to_rewrite AS '
             'SELECT ROW_NUMBER() OVER (ORDER BY "id") AS row_number, "id" '
