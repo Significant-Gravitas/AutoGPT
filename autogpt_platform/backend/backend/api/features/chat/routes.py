@@ -183,7 +183,11 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
 )
 from backend.copilot.session_permissions import resolve_session_permissions
-from backend.copilot.tools.e2b_sandbox import kill_sandbox
+from backend.copilot.tools.e2b_sandbox import (
+    cached_chat_sandbox_id,
+    forget_chat_sandbox,
+    kill_sandbox,
+)
 from backend.copilot.tools.local_pc_machine import (
     MachineConnectionStaleError,
     MachineControlError,
@@ -1815,6 +1819,8 @@ async def get_session_computer(
     return await describe_computer(
         computer_owner(session_id, session.expert_id),
         mounts_for(user_id, session.expert_id),
+        # An expert's computer is one box, whoever's turn made it.
+        user_id=None if session.expert_id else user_id,
     )
 
 
@@ -1879,7 +1885,22 @@ async def start_session_desktop(
         # The cause is in the server log; provider errors can carry sandbox
         # ids and infrastructure detail that the client has no use for.
         raise HTTPException(status_code=502, detail="Failed to start the desktop.")
+    finally:
+        if not session.expert_id:
+            spawn_background_task(
+                _end_computer_of_deleted_chat(session_id, user_id, api_key),
+                name=f"e2b-session-recheck-{session_id[:12]}",
+            )
     return stream
+
+
+async def _end_computer_of_deleted_chat(
+    session_id: str, user_id: str, api_key: str
+) -> None:
+    """The chat may have been deleted while its computer was still starting,
+    too late for the delete to find it."""
+    if await get_chat_session_metadata(session_id, user_id) is None:
+        await kill_sandbox(session_id, api_key, user_id=user_id)
 
 
 @router.delete(
@@ -1922,6 +1943,13 @@ async def delete_session(
             # the chat.
             if stop.reason == "cancel_published_not_confirmed":
                 raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
+        # Before the row goes: after that the id is free for another chat, whose
+        # messages and computer these could be.
+        await _clear_pending_best_effort(session_id)
+        e2b_cfg = ChatConfig()
+        sandbox_id = (
+            await cached_chat_sandbox_id(session_id) if e2b_cfg.e2b_active else None
+        )
         deleted = await delete_chat_session(
             session_id,
             user_id,
@@ -1963,13 +1991,19 @@ async def delete_session(
                 exc_info=True,
             )
 
-    # Best-effort cleanup of the E2B sandbox (if any), after the response.
-    # sandbox_id is in Redis; kill_sandbox() fetches it from there.
-    e2b_cfg = ChatConfig()
+    # The chat's E2B sandbox (if any) is forgotten before the response, so its
+    # id leads nowhere however long the kill takes, and killed after it.
     if e2b_cfg.e2b_active:
+        if sandbox_id:
+            await forget_chat_sandbox(session_id, sandbox_id)
         assert e2b_cfg.e2b_api_key  # guaranteed by e2b_active check
         spawn_background_task(
-            kill_sandbox(session_id, e2b_cfg.e2b_api_key),
+            kill_sandbox(
+                session_id,
+                e2b_cfg.e2b_api_key,
+                user_id=user_id,
+                sandbox_id=sandbox_id,
+            ),
             name=f"e2b-session-kill-{session_id[:12]}",
         )
 
