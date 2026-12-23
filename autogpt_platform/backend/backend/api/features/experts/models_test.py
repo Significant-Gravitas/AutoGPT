@@ -236,21 +236,81 @@ def test_soul_patch_leaves_omitted_fields_none():
 
 
 _UPLOADED = "/api/store/submissions/media/user-1/images/a1b2.png"
-# As a site with a folder in its PLATFORM_BASE_URL saves an upload.
-_FROM_THE_API = (
-    "https://api.example.com/platform/api/store/media/user-1/images/a1b2.png"
-)
+_ON_DISK = "/api/store/media/user-1/images/a1b2.png"
+
+
+def _site(mocker: MockerFixture, frontend: str, platform: str) -> None:
+    config = Settings().config.model_copy(
+        update={"frontend_base_url": frontend, "platform_base_url": platform}
+    )
+    mocker.patch.object(avatar_sources, "settings", mocker.Mock(config=config))
 
 
 @pytest.fixture
 def own_site(mocker: MockerFixture) -> None:
-    config = Settings().config.model_copy(
-        update={
-            "frontend_base_url": "https://app.example.com",
-            "platform_base_url": "https://api.example.com/platform",
-        }
-    )
-    mocker.patch.object(avatar_sources, "settings", mocker.Mock(config=config))
+    _site(mocker, "https://app.example.com", "https://api.example.com/platform")
+
+
+# The frontend draws the same list: `sources.test.ts`.
+@pytest.mark.parametrize(
+    ("frontend", "platform", "saved", "refused"),
+    [
+        pytest.param(
+            "https://app.example.com",
+            "https://api.example.com",
+            [
+                _UPLOADED,
+                f"/api/proxy{_UPLOADED}",
+                f"https://app.example.com{_UPLOADED}",
+                f"https://api.example.com{_UPLOADED}",
+            ],
+            [f"/_agpt{_UPLOADED}", f"https://api.example.com/api/proxy{_UPLOADED}"],
+            id="hosted",
+        ),
+        pytest.param(
+            "http://localhost:3000",
+            "http://localhost:8006",
+            [f"http://localhost:8006{_ON_DISK}", _ON_DISK, f"/api/proxy{_ON_DISK}"],
+            [f"http://localhost:8007{_ON_DISK}", "http://localhost:8006/a.png"],
+            id="compose",
+        ),
+        pytest.param(
+            "https://home.example.com",
+            "https://home.example.com/_agpt",
+            [f"https://home.example.com/_agpt{_ON_DISK}", f"/_agpt{_ON_DISK}"],
+            [
+                f"/other{_ON_DISK}",
+                f"/_agpt/api/store/skills/a/files{_ON_DISK}",
+                "/_agpt/experts/maria.svg",
+            ],
+            id="single container",
+        ),
+        pytest.param(
+            "https://app.example.com",
+            "https://api.example.com/platform",
+            [f"https://api.example.com/platform{_ON_DISK}", _ON_DISK],
+            [
+                f"https://api.example.com{_ON_DISK}",
+                f"/platform{_ON_DISK}",
+                "https://api.example.com/platform/experts/maria.svg",
+            ],
+            id="API in a folder",
+        ),
+    ],
+)
+def test_an_upload_is_saved_at_the_address_each_setup_gives_it(
+    frontend: str,
+    platform: str,
+    saved: list[str],
+    refused: list[str],
+    mocker: MockerFixture,
+):
+    _site(mocker, frontend, platform)
+
+    assert [validate_avatar_url(url) for url in saved] == saved
+    for url in refused:
+        with pytest.raises(ValueError):
+            validate_avatar_url(url)
 
 
 @pytest.mark.parametrize(
@@ -262,8 +322,10 @@ def own_site(mocker: MockerFixture) -> None:
         ("/experts/maria.svg", "/experts/maria.svg"),
         (DEFAULT_AVATAR_URL, DEFAULT_AVATAR_URL),
         (_UPLOADED, _UPLOADED),
-        (f"https://app.example.com{_UPLOADED}", f"https://app.example.com{_UPLOADED}"),
-        (_FROM_THE_API, _FROM_THE_API),
+        # Names a browser reads though IDNA doesn't allow them.
+        ("https://image_cdn.example/a.png", "https://image_cdn.example/a.png"),
+        ("https://b\u00fccher_1.example/a.png", "https://b\u00fccher_1.example/a.png"),
+        ("https://[2001:db8::1]/a.png", "https://[2001:db8::1]/a.png"),
     ],
 )
 def test_validate_avatar_url_accepts_https_and_relative_paths(
