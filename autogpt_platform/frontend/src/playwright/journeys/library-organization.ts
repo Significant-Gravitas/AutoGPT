@@ -270,9 +270,11 @@ export async function orderBy(
 
 export async function openLibrary(page: Page) {
   await page.goto("/library");
-  // The page writes its sort into the URL with a navigation as it loads;
-  // act once that has happened.
-  await expect(page).toHaveURL(/[?&]sort=/);
+  // The server doesn't know who is signed in, so the profile button is there
+  // only once the page has hydrated: act from then on.
+  await expect(
+    page.getByRole("button", { name: "Open profile menu" }),
+  ).toBeAttached();
   await expect(allTab(page)).toBeVisible();
 }
 
@@ -286,7 +288,7 @@ export async function openLibraryInApp(page: Page) {
   await page.keyboard.press("ControlOrMeta+Shift+K");
   await expect(search).toBeVisible();
   await search.getByRole("option", { name: /^Library\b/ }).click();
-  await expect(page).toHaveURL(/\/library\?(.*&)?sort=/);
+  await expect(page).toHaveURL(/\/library(\?|$)/);
   await expect(allTab(page)).toBeVisible();
 }
 
