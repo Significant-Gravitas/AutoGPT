@@ -60,8 +60,8 @@ export function DangerZoneSection({
           This is your home organization. It cannot be deleted or transferred.
         </Text>
       ) : transferableMembers.length > 0 ? (
-        <div className="flex items-center gap-3">
-          <div className="flex flex-1 flex-col">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 flex-1 basis-full flex-col sm:basis-0">
             <Text variant="body">Transfer ownership</Text>
             <Text variant="small" className="text-foreground-tertiary">
               Hand this organization to another member. You stay in it as an
@@ -73,7 +73,7 @@ export function DangerZoneSection({
             label="New owner"
             hideLabel
             size="small"
-            wrapperClassName="!mb-0 w-48"
+            wrapperClassName="!mb-0 min-w-0 flex-1 sm:w-48 sm:flex-none"
             placeholder="Select a member"
             value={transferTargetId ?? undefined}
             onValueChange={setTransferTargetId}
@@ -93,8 +93,8 @@ export function DangerZoneSection({
       ) : null}
 
       {showDelete ? (
-        <div className="flex items-center gap-3">
-          <div className="flex flex-1 flex-col">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 flex-1 basis-full flex-col sm:basis-0">
             <Text variant="body">Delete this organization</Text>
             <Text variant="small" className="text-foreground-tertiary">
               Members lose access; financial records are retained.

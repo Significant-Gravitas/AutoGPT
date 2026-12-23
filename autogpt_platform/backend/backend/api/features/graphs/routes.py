@@ -392,7 +392,7 @@ async def create_new_graph(
         # edits need to be persisted, so it must run before create_graph.
         graph = await before_graph_activate(graph, user_id=user_id)
 
-        await graph_db.create_graph(
+        saved = await graph_db.create_graph(
             graph,
             user_id=user_id,
             organization_id=ctx.org_id,
@@ -402,7 +402,7 @@ async def create_new_graph(
             graph, user_id, organization_id=ctx.org_id, team_id=team_id
         )
 
-    return graph
+    return graph.owned_as(saved)
 
 
 @router.delete(

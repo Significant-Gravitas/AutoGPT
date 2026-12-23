@@ -3189,6 +3189,175 @@
         }
       }
     },
+    "/api/admin/org-customer-setups": {
+      "get": {
+        "tags": ["admin", "admin"],
+        "summary": "List waiting customer setups",
+        "description": "The setups not applied yet, newest first, with what each waits for.\nNo search by email, which would put it in the URL and so in access logs.\nAdmin-only.",
+        "operationId": "getAdminList waiting customer setups",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 25,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingCustomerSetupPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["admin", "admin"],
+        "summary": "Set up a customer",
+        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. When the email belongs to an account\nthat has only a password, or the account created team organizations without a\nplan and the request doesn't say it is for one of them, nothing is saved and\nthe answer is what to confirm or choose. Admin-only.",
+        "operationId": "postAdminSet up a customer",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NewCustomerSetup" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerSetupResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/org-customer-setups/{setup_id}": {
+      "delete": {
+        "tags": ["admin", "admin"],
+        "summary": "Cancel a waiting customer setup",
+        "description": "Remove a setup that isn't applied yet, and the organization access it\ngave. Admin-only.",
+        "operationId": "deleteAdminCancel a waiting customer setup",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "setup_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Setup Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["admin", "admin"],
+        "summary": "Change a waiting customer setup",
+        "description": "Replace everything but the email of a setup that isn't applied yet.\nAdmin-only.",
+        "operationId": "putAdminChange a waiting customer setup",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "setup_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Setup Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ChangedCustomerSetup" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerSetupResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/org-plans/orgs": {
       "get": {
         "tags": ["admin", "admin"],
@@ -17670,6 +17839,44 @@
         }
       }
     },
+    "/api/orgs/{org_id}/plan": {
+      "get": {
+        "tags": ["v2", "orgs", "orgs"],
+        "summary": "Get organization plan",
+        "description": "The organization's plan, for its Billing page. Every member may read its\ntier and state; its seats and coming last day only those who can renew it.",
+        "operationId": "getV2Get organization plan",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgPlanResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/plan-status": {
       "get": {
         "tags": ["v2", "orgs", "orgs"],
@@ -22740,7 +22947,7 @@
       "get": {
         "tags": ["workspace"],
         "summary": "List workspace files",
-        "description": "List files in the user's workspace.\n\nWhen session_id is provided, only files for that session are returned.\nOtherwise, all files across sessions are listed. Results are paginated\nvia `limit`/`offset`; `has_more` indicates whether additional pages exist.\n\nThe Artifacts page uses ``q`` for name search and ``origin`` to filter\nbetween Uploaded (user-uploaded) and Generated (agent/block output) files.\n\n``session_id`` (a per-session view) and the folder filters (``folder_id`` /\n``root_only``) are distinct, mutually exclusive axes, and ``folder_id`` and\n``root_only`` likewise conflict; passing conflicting filters returns a 400\nrather than silently yielding an empty list.\n\n``expert_id`` narrows the listing to that hired expert's own\nconversations. It conflicts with ``session_id`` — both name which\nconversations to show — but composes with the folder filters, which select\nacross the whole workspace. An expert the caller does not own (or no\nlonger has) yields an empty list.\n\n``include_user_files`` widens an ``expert_id`` listing with the user's own\nfiles, which an expert may read but which are nobody's conversation. It is\nopt-in so that a view already filtered to one expert keeps showing that\nexpert's files and nothing else; the composer's picker sends it when its\n\"only this expert\" filter is switched off.\n\nThe listing is of the user's files: skill packages and Otto's working\nfiles (``isInternal``, decided when each file is written) are left out in\nthe query, so paging stays correct. ``include_internal`` lists them too,\nfor a view that shows them apart.",
+        "description": "List files in the user's workspace.\n\nWhen session_id is provided, only files for that session are returned.\nOtherwise, all files across sessions are listed. Results are paginated\nvia `limit`/`offset`; `has_more` indicates whether additional pages exist.\n\nThe Artifacts page uses ``q`` for name search and ``origin`` to filter\nbetween Uploaded (user-uploaded) and Generated (agent/block output) files.\n\n``session_id`` (a per-session view) and the folder filters (``folder_id`` /\n``root_only``) are distinct, mutually exclusive axes, and ``folder_id`` and\n``root_only`` likewise conflict; passing conflicting filters returns a 400\nrather than silently yielding an empty list.\n\n``expert_id`` narrows the listing to that hired expert's own\nconversations. It conflicts with ``session_id`` — both name which\nconversations to show — but composes with the folder filters, which select\nacross the whole workspace. An expert the caller does not own (or no\nlonger has) yields an empty list.\n\n``include_user_files`` widens an ``expert_id`` listing with the user's own\nfiles, which an expert may read but which are nobody's conversation. It is\nopt-in so that a view already filtered to one expert keeps showing that\nexpert's files and nothing else; the composer's picker sends it when its\n\"only this expert\" filter is switched off.\n\nThe listing is of the user's files: skill packages and Otto's working\nfiles (``isInternal``, decided when each file is written) are left out in\nthe query, so paging stays correct. ``include_internal`` lists them too,\nfor a view that shows them apart.\n\nA file is listed where it lives: a chat's files are in the chat's team.\n``include_team_files`` lists those beside the organization home's, as the\nchat list does, for a view of everything the caller has. It is opt-in\nbecause what a chat may attach is only what lives where the chat does.\nFiles are private, so these are the caller's own in every team.",
         "operationId": "listWorkspaceFiles",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -22864,6 +23071,18 @@
               "title": "Include Internal"
             },
             "description": "Also return the files the Files page leaves out: the skill packages hired experts read (under /skills/ and /experts/{id}/skills/) and Otto's own working files. Each such file is listed with is_internal set."
+          },
+          {
+            "name": "include_team_files",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "At an organization's home, also list your files in every team you're in. No effect with session_id, or in a team.",
+              "default": false,
+              "title": "Include Team Files"
+            },
+            "description": "At an organization's home, also list your files in every team you're in. No effect with session_id, or in a team."
           }
         ],
         "responses": {
@@ -23043,7 +23262,7 @@
       "get": {
         "tags": ["workspace"],
         "summary": "Download file by ID",
-        "description": "Download a file by its ID.\n\nReturns the file content directly or redirects to a signed URL for GCS.",
+        "description": "Download a file by its ID.\n\nReturns the file content directly or redirects to a signed URL for GCS.\nA file of the caller's that isn't in the request's workspace is served from\nthe one it's in, if they can use that one now: a workflow's output can link\na file from another, and the link carries only the file's ID.",
         "operationId": "getWorkspaceDownloadFileById",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -26156,6 +26375,85 @@
         "title": "ChangeSessionConnectionRequest",
         "description": "The connection the rest of this chat should run on."
       },
+      "ChangedCustomerSetup": {
+        "properties": {
+          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "seats": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Seats"
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At",
+            "description": "When the plan stops counting; none runs on."
+          },
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              { "type": "null" }
+            ],
+            "title": "Credits",
+            "description": "Credits to add (100 = $1)."
+          },
+          "credit_reference": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200 },
+              { "type": "null" }
+            ],
+            "title": "Credit Reference",
+            "description": "The payment the credits are for; one reference adds once."
+          },
+          "organization_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Name",
+            "description": "Create an organization of this name for them. The name of one they created that has no plan means that one."
+          },
+          "organization_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Id",
+            "description": "The organization of theirs it goes on. With neither this nor a name: their only one without a plan, or the one they create."
+          },
+          "create_another": {
+            "type": "boolean",
+            "title": "Create Another",
+            "description": "Create the named organization although the account already created another that has no plan: the admin was asked, and chose.",
+            "default": false
+          },
+          "confirmed_account_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Confirmed Account Id",
+            "description": "The account that already uses the email, when the admin was asked and confirmed that it is the customer's."
+          }
+        },
+        "type": "object",
+        "required": ["tier", "seats"],
+        "title": "ChangedCustomerSetup"
+      },
       "ChangelogEntry": {
         "properties": {
           "version": { "type": "string", "title": "Version" },
@@ -27819,6 +28117,12 @@
               { "type": "null" }
             ],
             "title": "Description"
+          },
+          "for_team_plan": {
+            "type": "boolean",
+            "title": "For Team Plan",
+            "description": "Create it only together with the team plan AutoGPT set up for the caller (`team_plan_waiting`); refused (409) when that can't start.",
+            "default": false
           }
         },
         "type": "object",
@@ -28620,6 +28924,42 @@
         ],
         "title": "CreditTransactionsExportResponse"
       },
+      "CustomerSetupResult": {
+        "properties": {
+          "organization": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrgPlanSummary" },
+              { "type": "null" }
+            ]
+          },
+          "organization_created": {
+            "type": "boolean",
+            "title": "Organization Created",
+            "default": false
+          },
+          "credits_skipped": {
+            "type": "boolean",
+            "title": "Credits Skipped",
+            "description": "The organization had this payment reference's credits already.",
+            "default": false
+          },
+          "pending": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/PendingCustomerSetup" },
+              { "type": "null" }
+            ]
+          },
+          "choice": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SetupChoice" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "CustomerSetupResult",
+        "description": "Exactly one of: where the setup went, the setup that waits, or the\nchoice to make first, with nothing saved."
+      },
       "DecisionRequest": {
         "properties": {
           "action": {
@@ -28714,6 +29054,17 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Covering Org Id",
             "description": "The team organization whose plan covers the caller, the one they joined most recently if several do, when their personal organization would ask them for a plan (none of their own, payments on). A device with no workspace saved opens it rather than that paywall. Null otherwise, and with organizations off."
+          },
+          "team_plan_waiting": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Team Plan Waiting",
+            "description": "AutoGPT set up a team plan for the caller, which starts when they create their team organization. The paywall offers that first. Null when that couldn't be read.",
+            "default": false
+          },
+          "team_plan_organization_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Team Plan Organization Name",
+            "description": "The name that organization has to have, when the plan was set up for one."
           }
         },
         "type": "object",
@@ -30627,6 +30978,36 @@
         "type": "object",
         "required": ["executors"],
         "title": "ExecutorsResponse"
+      },
+      "ExistingAccount": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "sign_in_methods": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Sign In Methods"
+          },
+          "last_signed_in_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Last Signed In At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "sign_in_methods",
+          "last_signed_in_at"
+        ],
+        "title": "ExistingAccount"
       },
       "Experiment": {
         "type": "string",
@@ -35168,6 +35549,11 @@
             "description": "Who owns the entry: its person, its team, or its organization",
             "default": "USER"
           },
+          "can_delete": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Can Delete",
+            "description": "Whether the reader may delete it; null where it wasn't checked"
+          },
           "is_hidden": {
             "type": "boolean",
             "title": "Is Hidden",
@@ -36993,6 +37379,91 @@
         "title": "NeedLoginResponse",
         "description": "Response when login is needed."
       },
+      "NewCustomerSetup": {
+        "properties": {
+          "tier": { "$ref": "#/components/schemas/SubscriptionTier" },
+          "seats": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Seats"
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At",
+            "description": "When the plan stops counting; none runs on."
+          },
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000000.0,
+                "exclusiveMinimum": 0.0
+              },
+              { "type": "null" }
+            ],
+            "title": "Credits",
+            "description": "Credits to add (100 = $1)."
+          },
+          "credit_reference": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200 },
+              { "type": "null" }
+            ],
+            "title": "Credit Reference",
+            "description": "The payment the credits are for; one reference adds once."
+          },
+          "organization_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Name",
+            "description": "Create an organization of this name for them. The name of one they created that has no plan means that one."
+          },
+          "organization_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Id",
+            "description": "The organization of theirs it goes on. With neither this nor a name: their only one without a plan, or the one they create."
+          },
+          "create_another": {
+            "type": "boolean",
+            "title": "Create Another",
+            "description": "Create the named organization although the account already created another that has no plan: the admin was asked, and chose.",
+            "default": false
+          },
+          "confirmed_account_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Confirmed Account Id",
+            "description": "The account that already uses the email, when the admin was asked and confirmed that it is the customer's."
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": ["tier", "seats", "email"],
+        "title": "NewCustomerSetup"
+      },
       "NightlyBatchResult": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
@@ -37881,6 +38352,12 @@
             "type": "array",
             "title": "Owned Organizations"
           },
+          "setup_keeps_waiting": {
+            "type": "boolean",
+            "title": "Setup Keeps Waiting",
+            "description": "A customer's setup waits for this account's address, which it hasn't verified. Turning organizations off doesn't stop that one: an admin can cancel it.",
+            "default": false
+          },
           "has_access": {
             "type": "boolean",
             "title": "Has Access",
@@ -37975,23 +38452,76 @@
             "title": "Ends At",
             "description": "When the plan stops counting; none runs on."
           },
-          "status": {
-            "type": "string",
-            "enum": ["active", "canceled"],
-            "title": "Status",
-            "default": "active"
-          },
           "note": {
             "anyOf": [
               { "type": "string", "maxLength": 500 },
               { "type": "null" }
             ],
             "title": "Note"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["active", "canceled"],
+            "title": "Status",
+            "default": "active"
           }
         },
         "type": "object",
         "required": ["tier", "seats"],
         "title": "OrgPlanInput"
+      },
+      "OrgPlanResponse": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "state": {
+            "type": "string",
+            "enum": [
+              "not_required",
+              "none",
+              "active",
+              "grace",
+              "ended",
+              "canceled"
+            ],
+            "title": "State"
+          },
+          "tier": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SubscriptionTier" },
+              { "type": "null" }
+            ]
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "full_access_until": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Full Access Until"
+          },
+          "seats": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Seats"
+          },
+          "owner_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Name"
+          },
+          "can_renew": { "type": "boolean", "title": "Can Renew" },
+          "seats_in_use": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Seats In Use"
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "state", "owner_name", "can_renew"],
+        "title": "OrgPlanResponse"
       },
       "OrgPlanStatus": {
         "properties": {
@@ -38221,6 +38751,15 @@
         "required": ["org_id", "org_name", "access", "enabled"],
         "title": "OrganizationAccessStatus"
       },
+      "OrganizationOption": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" }
+        },
+        "type": "object",
+        "required": ["id", "name"],
+        "title": "OrganizationOption"
+      },
       "OrphanedScheduleDetail": {
         "properties": {
           "schedule_id": { "type": "string", "title": "Schedule Id" },
@@ -38381,6 +38920,101 @@
         "required": ["messages", "count"],
         "title": "PeekPendingMessagesResponse",
         "description": "Response for the pending-message peek (GET) endpoint.\n\nReturns a read-only view of the pending buffer — messages are NOT\nconsumed.  The frontend uses this to restore the queued-message\nindicator after a page refresh and to decide when to clear it once\na turn has ended."
+      },
+      "PendingCustomerSetup": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "email": { "type": "string", "title": "Email" },
+          "state": {
+            "type": "string",
+            "enum": [
+              "no_account",
+              "email_not_verified",
+              "next_sign_in",
+              "organization",
+              "tier_unknown",
+              "access_revoked",
+              "account_unavailable",
+              "organization_unavailable",
+              "name_taken",
+              "choice_needed",
+              "ended"
+            ],
+            "title": "State"
+          },
+          "tier": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SubscriptionTier" },
+              { "type": "null" }
+            ]
+          },
+          "seats": { "type": "integer", "title": "Seats" },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "note": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Note"
+          },
+          "credits": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Credits"
+          },
+          "credit_reference": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Credit Reference"
+          },
+          "organization_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Id"
+          },
+          "organization_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Name"
+          },
+          "gave_access": { "type": "boolean", "title": "Gave Access" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "state",
+          "tier",
+          "seats",
+          "ends_at",
+          "note",
+          "credits",
+          "credit_reference",
+          "organization_id",
+          "organization_name",
+          "gave_access",
+          "created_at"
+        ],
+        "title": "PendingCustomerSetup"
+      },
+      "PendingCustomerSetupPage": {
+        "properties": {
+          "setups": {
+            "items": { "$ref": "#/components/schemas/PendingCustomerSetup" },
+            "type": "array",
+            "title": "Setups"
+          },
+          "total": { "type": "integer", "title": "Total" },
+          "page": { "type": "integer", "title": "Page" },
+          "page_size": { "type": "integer", "title": "Page Size" }
+        },
+        "type": "object",
+        "required": ["setups", "total", "page", "page_size"],
+        "title": "PendingCustomerSetupPage"
       },
       "PendingExpertOnboarding": {
         "properties": {
@@ -42124,6 +42758,29 @@
         "type": "object",
         "required": ["user_id", "tier"],
         "title": "SetUserTierRequest"
+      },
+      "SetupChoice": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExistingAccount" },
+              { "type": "null" }
+            ]
+          },
+          "without_plan": {
+            "items": { "$ref": "#/components/schemas/OrganizationOption" },
+            "type": "array",
+            "title": "Without Plan",
+            "default": []
+          },
+          "named": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Named"
+          }
+        },
+        "type": "object",
+        "title": "SetupChoice",
+        "description": "What the admin has to settle before the setup is saved, one thing at a\ntime. Either the email belongs to an account that has only a password\n(``account``), and they save it again with ``confirmed_account_id``. Or the\naccount created team organizations that have no plan, and the setup doesn't\nsay it is for one of them: they save it again with the id of one of them, or\nwith ``create_another``."
       },
       "SetupInfo": {
         "properties": {

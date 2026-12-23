@@ -198,6 +198,7 @@ describe("a refused attachment", () => {
             parts: [],
           },
           sendMessage,
+          scope: { organizationId: "org-1", teamId: null },
         }),
     });
     return (
