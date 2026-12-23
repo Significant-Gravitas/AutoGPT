@@ -2598,7 +2598,7 @@ async def reset_copilot_usage(
 # A delivered cancel has been measured missing this window while the executor
 # was still tearing the turn down, so timing out here is a normal outcome.
 _CANCEL_CONFIRM_TIMEOUT_SECONDS = 5.0
-_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.5
+_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.1
 _TASK_NOT_STOPPED = "This chat's task could not be stopped. Try again."
 
 
