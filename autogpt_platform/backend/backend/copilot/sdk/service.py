@@ -7292,6 +7292,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         logger.warning("%s GeneratorExit — releasing stream lock", log_prefix)
         await lock.release()
         await persist_unfolded_rows(session, unsaved_held, log_prefix=log_prefix)
+        # A Stop that lands between two of the turn's events closes the stream
+        # rather than cancelling it, and is saved the same way: the reloaded
+        # chat's "Task stopped" card comes from this marker. A turn closed on
+        # its own error already has one.
+        if not ended_with_stream_error and not _has_trailing_marker(session):
+            interrupted.finalize(session, state, "Operation cancelled", retryable=False)
         raise
     except BaseException as e:
         if warm_ctx_task is not None:
