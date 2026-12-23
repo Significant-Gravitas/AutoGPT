@@ -43,10 +43,13 @@ export function useShareChatDialog({
   // authoritative DELETE.
   const [confirmingStop, setConfirmingStop] = useState(false);
 
-  const { data: stateResponse, isLoading: isLoadingState } =
+  // What the owner is about to share is read as the dialog opens: the chat's
+  // own notice keeps an earlier answer in the same cache entry.
+  const { data: stateResponse, isFetchedAfterMount } =
     useGetV2GetChatShareState(sessionId, {
       query: {
         enabled: open,
+        staleTime: 0,
         queryKey: getTeamScopedQueryKey(
           getGetV2GetChatShareStateQueryKey(sessionId),
           organizationId,
@@ -56,6 +59,8 @@ export function useShareChatDialog({
       },
       request: getTenantRequestInit(organizationId, teamId),
     });
+
+  const isLoadingState = open && !isFetchedAfterMount;
 
   // Hydrate local state from the backend payload so the modal opens
   // in the right mode after a reload.

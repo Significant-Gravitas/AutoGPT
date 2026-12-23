@@ -4,8 +4,11 @@ import {
   getDeleteV2DisableChatSharingMockHandler204,
   getGetV2GetChatShareStateMockHandler200,
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getGetV2GetChatShareStateQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { ChatShareStateResponse } from "@/app/api/__generated__/models/chatShareStateResponse";
 import { server } from "@/mocks/mock-server";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import {
   cleanup,
@@ -124,6 +127,64 @@ describe("ShareChatDialog", () => {
     expect(teamId).toBe("team-a");
     expect(
       await screen.findByRole("button", { name: /stop sharing/i }),
+    ).toBeDefined();
+  });
+
+  test("waits for its own read, not an earlier answer the chat's notice left", async () => {
+    let answer = () => {};
+    const read = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { staleTime: 60_000 } },
+    });
+    client.setQueryData(
+      getTeamScopedQueryKey(
+        getGetV2GetChatShareStateQueryKey(SESSION_ID),
+        "org-a",
+        "team-a",
+      ),
+      {
+        status: 200,
+        data: { is_shared: false, share_token: null, message_count: 1 },
+      },
+    );
+    server.use(
+      http.get("*/api/chat/sessions/:sessionId/share/state", async () => {
+        await read;
+        return HttpResponse.json({
+          is_shared: true,
+          share_token: "11111111-2222-3333-4444-555555555555",
+          auto_share_executions: false,
+          message_count: 7,
+          linked_run_count: 0,
+          file_count: 0,
+        });
+      }),
+    );
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <ShareChatDialog
+            sessionId={SESSION_ID}
+            organizationId="org-a"
+            teamId="team-a"
+            open
+            onOpenChange={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(
+        await screen.findByRole("button", { name: "Enable sharing" }),
+      ).toHaveProperty("disabled", true);
+    } finally {
+      answer();
+    }
+
+    // Shared meanwhile, in another tab say.
+    expect(
+      await screen.findByRole("button", { name: "Stop sharing" }),
     ).toBeDefined();
   });
 
