@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from backend.blocks._base import BlockEffect
 from backend.blocks.famulor._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.famulor._testdata import (
     TEST_ASSISTANT_ID,
@@ -29,17 +30,15 @@ async def _run(block, **inputs) -> dict[str, list[Any]]:
     return collected
 
 
-def test_make_call_is_marked_irreversible_and_external():
+def test_make_call_is_marked_external():
     block = FamulorMakeCallBlock()
-    assert block.is_irreversible_action is True
     assert block.refuses_platform_credentials is True
-    assert block.effect.value == "external"
+    assert block.effect is BlockEffect.EXTERNAL
 
 
 def test_read_blocks_are_read_only():
     for block in (FamulorGetCallBlock(), FamulorListCallsBlock()):
-        assert block.effect.value == "read"
-        assert block.is_irreversible_action is False
+        assert block.effect is BlockEffect.READ
 
 
 async def test_make_call_reports_a_queued_call(monkeypatch: pytest.MonkeyPatch):

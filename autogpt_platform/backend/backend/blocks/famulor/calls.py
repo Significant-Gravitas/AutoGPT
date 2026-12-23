@@ -115,7 +115,6 @@ class FamulorMakeCallBlock(Block):
                 ("scheduled_callback_id", ""),
             ],
             test_mock={"create_call": lambda *args, **kwargs: TEST_CALL_STARTED},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

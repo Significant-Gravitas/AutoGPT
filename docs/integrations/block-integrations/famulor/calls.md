@@ -7,7 +7,7 @@ layout:
 
 # Famulor Calls
 <!-- MANUAL: file_description -->
-Blocks that start and read phone calls handled by [Famulor](https://www.famulor.io) AI voice assistants. Make Call dials a real number, so it is marked as an irreversible action; the other blocks only read.
+Blocks that start and read phone calls handled by [Famulor](https://www.famulor.io) AI voice assistants. Make Call dials a real number, so it is marked as an external action; the other blocks only read.
 <!-- END MANUAL -->
 
 ## Famulor Get Call
