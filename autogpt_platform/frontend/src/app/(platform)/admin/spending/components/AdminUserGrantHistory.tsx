@@ -12,7 +12,11 @@ import { getUsersTransactionHistory } from "@/app/(platform)/admin/spending/acti
 import { AdminAddMoneyButton } from "./AddMoneyButton";
 import { RateLimitModal } from "./RateLimitModal";
 import { CreditTransactionType } from "@/lib/autogpt-server-api";
-import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/atoms/Tooltip/BaseTooltip";
 
 export async function AdminUserGrantHistory({
   initialPage = 1,
@@ -95,13 +99,21 @@ export async function AdminUserGrantHistory({
               <TableHead>Reason</TableHead>
               <TableHead>Admin</TableHead>
               <TableHead>
-                <span className="inline-flex items-center gap-1">
-                  Starting Balance (computed)
-                  <InformationTooltip
-                    description="Worked out from Ending Balance by undoing this row's Amount: money added is taken off, money spent is added back. It is not stored in the ledger."
-                    iconSize={16}
-                  />
-                </span>
+                <Tooltip delayDuration={400}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      className="cursor-help rounded-sm underline decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-border-strong focus-visible:outline-none"
+                    >
+                      Starting Balance
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    Worked out from Ending Balance by undoing this row&apos;s
+                    Amount: money added is taken off, money spent is added back.
+                    It is not stored in the ledger.
+                  </TooltipContent>
+                </Tooltip>
               </TableHead>
               <TableHead>Amount</TableHead>
               <TableHead>Ending Balance</TableHead>

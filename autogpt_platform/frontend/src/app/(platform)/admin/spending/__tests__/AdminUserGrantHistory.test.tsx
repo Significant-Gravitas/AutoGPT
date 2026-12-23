@@ -74,19 +74,32 @@ function cellUnder(email: string, header: RegExp) {
 }
 
 describe("admin spending table", () => {
-  it("labels the starting balance as computed and explains how", async () => {
+  it("explains the computed starting balance when its header is hovered", async () => {
+    const user = userEvent.setup();
+    await openSpendingTable();
+
+    await user.hover(screen.getByRole("button", { name: "Starting Balance" }));
+
+    const explanations = await screen.findAllByText(EXPLANATION);
+    expect(explanations.length).toBeGreaterThan(0);
+  });
+
+  it("explains the computed starting balance to keyboard users", async () => {
     const user = userEvent.setup();
     await openSpendingTable();
 
     const header = screen.getByRole("columnheader", {
-      name: /Starting Balance \(computed\)/,
+      name: "Starting Balance",
     });
-    await user.hover(
-      within(header).getByRole("button", { name: "More information" }),
-    );
+    const trigger = within(header).getByRole("button", {
+      name: "Starting Balance",
+    });
+    for (let i = 0; i < 30 && document.activeElement !== trigger; i++) {
+      await user.tab();
+    }
+    expect(document.activeElement).toBe(trigger);
 
-    const explanations = await screen.findAllByText(EXPLANATION);
-    expect(explanations.length).toBeGreaterThan(0);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(EXPLANATION);
   });
 
   it("takes money added off the ending balance and adds money spent back", async () => {
