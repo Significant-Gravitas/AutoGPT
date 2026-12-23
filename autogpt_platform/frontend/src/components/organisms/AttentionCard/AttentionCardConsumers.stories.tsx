@@ -119,7 +119,11 @@ export const ChatNotices: Story = {
   },
   render: () => (
     <Frame>
-      <SharedChatNotice sessionId="session-1" />
+      <SharedChatNotice
+        sessionId="session-1"
+        organizationId={null}
+        teamId={null}
+      />
       <CredentialRejectionNotice
         rejection={{
           provider: "github",

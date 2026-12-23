@@ -137,6 +137,20 @@ describe("OAuth sign-up", () => {
     expect(db.UserAuthSession).toHaveLength(1);
   });
 
+  it("finishes a sign-in only when the provider's redirect opens as a page", async () => {
+    const { handler, db } = await createAuth();
+    answerAs("github", { email: "someone@example.com", verified: true });
+    const back = await startSignIn(handler, "github");
+
+    const refused = await handler(back("image"));
+    expect(refused.status).toBe(403);
+    expect(db.UserAuthSession).toEqual([]);
+
+    const followed = await handler(back("document"));
+    expect(landingOf(followed)).toBe("/auth/callback");
+    expect(db.UserAuthSession).toHaveLength(1);
+  });
+
   it("sends an address off the allowlist back to /login with its reason", async () => {
     vi.stubEnv("AUTH_SIGNUP_ALLOWLIST", "invited@example.com");
     const { handler, db } = await createAuth();
@@ -177,6 +191,12 @@ describe("OAuth sign-up", () => {
 // Starts a sign-in as /api/auth/login/with-provider does, then comes back to
 // the callback the way the provider redirects the browser.
 async function signInWith(handler: Handler, provider: Provider) {
+  const back = await startSignIn(handler, provider);
+  return handler(back());
+}
+
+// The provider's redirect back, to open as the destination a browser names.
+async function startSignIn(handler: Handler, provider: Provider) {
   const start = await handler(
     new Request(`${baseURL}/api/auth/sign-in/social`, {
       method: "POST",
@@ -195,12 +215,16 @@ async function signInWith(handler: Handler, provider: Provider) {
     .map((header) => header.split(";")[0])
     .join("; ");
 
-  return handler(
+  return (destination?: string) =>
     new Request(
       `${baseURL}/api/auth/callback/${provider}?code=provider-code&state=${state}`,
-      { headers: { cookie } },
-    ),
-  );
+      {
+        headers: {
+          cookie,
+          ...(destination && { "Sec-Fetch-Dest": destination }),
+        },
+      },
+    );
 }
 
 // Where the callback sends the browser.
