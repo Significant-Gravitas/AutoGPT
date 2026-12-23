@@ -290,7 +290,7 @@ class TestStartChatTurn:
         slot = MagicMock()
 
         @asynccontextmanager
-        async def granted(_user_id, _session_id, capacity=None):
+        async def granted(_user_id, _session_id, capacity=None, **_kwargs):
             yield slot
 
         acquire = MagicMock(side_effect=granted)

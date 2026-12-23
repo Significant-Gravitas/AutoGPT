@@ -177,6 +177,19 @@ ROUTES = {
         finds="expert",
         let_through=(404, "Routine not found"),
     ),
+    "expert idle instruction": Route(
+        method="PUT",
+        path="/api/experts/{id}/idle-instruction",
+        body={"workflow_id": "no-such-workflow"},
+        finds="expert",
+        let_through=(400, "That workflow is not installed on this expert."),
+    ),
+    "expert idle instruction resume": Route(
+        method="POST",
+        path="/api/experts/{id}/idle-instruction/resume",
+        finds="expert",
+        let_through=(404, "Idle instruction not found"),
+    ),
     "scheduled chat resume": Route(
         method="POST",
         path="/api/schedules/followups/{id}/resume",
@@ -302,6 +315,8 @@ ROWS = [
     *_found_where_open("expert schedules resume"),
     *_found_where_open("expert budget reset"),
     *_found_where_open("expert routine enable"),
+    *_found_where_open("expert idle instruction"),
+    *_found_where_open("expert idle instruction resume"),
     *_listed_where_open("scheduled chat resume"),
     *_listed_where_open("scheduled chat cadence"),
 ]

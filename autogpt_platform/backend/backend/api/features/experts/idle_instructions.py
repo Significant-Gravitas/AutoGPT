@@ -75,7 +75,9 @@ class IdleInstructionInput(BaseModel):
     )
     # None: run once per quiet spell. Set: keep running while the expert stays
     # idle, at most once per this many minutes.
-    cooldown_minutes: int | None = Field(default=None, ge=1, le=MAX_COOLDOWN_MINUTES)
+    cooldown_minutes: int | None = Field(
+        default=None, ge=MIN_IDLE_MINUTES, le=MAX_COOLDOWN_MINUTES
+    )
     paused: bool = False
     # Whether chats automation opened (routines, scheduled follow-ups) count as
     # the expert being active. The idle run's own chat never does.
@@ -169,6 +171,7 @@ class DueIdleInstruction(BaseModel):
     stale_in_flight_session_ids: list[str] = []
     # The expert's organization, so the sweep can check that org's plan.
     organization_id: str | None = None
+    team_id: str | None = None
 
 
 class DueIdlePage(BaseModel):
@@ -296,6 +299,24 @@ def idle_turn_message(
     return "\n\n".join(lines)
 
 
+# The same rule as `experts_db.LIVE_WORKFLOWS` (not imported: that module
+# imports this one). A library agent the owner deleted is a soft delete, so the
+# row stays; it must not be sent as a task.
+_LIVE_WORKFLOW_WHERE: dict[str, Any] = {
+    "OR": [{"libraryAgentId": None}, {"LibraryAgent": {"is": {"isDeleted": False}}}]
+}
+
+
+def _live_workflow(workflow: Any) -> Any:
+    """The workflow row when its library agent still exists, else None."""
+    if workflow is None:
+        return None
+    agent = getattr(workflow, "LibraryAgent", None)
+    if workflow.libraryAgentId is not None and (agent is None or agent.isDeleted):
+        return None
+    return workflow
+
+
 def _workflow_name(workflow: prisma.models.ExpertWorkflow) -> str | None:
     if workflow.StoreListingVersion is not None:
         return workflow.StoreListingVersion.name
@@ -358,7 +379,11 @@ async def set_idle_instruction(
     await _require_owned_expert(user_id, expert_id)
     if data.workflow_id is not None:
         workflow = await prisma.models.ExpertWorkflow.prisma().find_first(
-            where={"id": data.workflow_id, "expertId": expert_id}
+            where={
+                "id": data.workflow_id,
+                "expertId": expert_id,
+                **_LIVE_WORKFLOW_WHERE,
+            }
         )
         if workflow is None:
             raise IdleInstructionInvalidError(
@@ -377,18 +402,16 @@ async def set_idle_instruction(
         "activeTimezone": data.active_timezone,
     }
     table = prisma.models.ExpertIdleInstruction.prisma()
-    existing = await table.find_first(where={"expertId": expert_id, "userId": user_id})
-    if existing is None:
-        row = await table.create(
-            data={"expertId": expert_id, "userId": user_id, **fields},  # type: ignore[typeddict-item]
-            include=_INCLUDE,
-        )
-    else:
-        row = await table.update(
-            where={"id": existing.id},
-            data=fields,  # type: ignore[arg-type]
-            include=_INCLUDE,
-        )
+    # One statement on the unique expertId: two first saves at once cannot
+    # both create. The caller owns the expert (checked above).
+    row = await table.upsert(
+        where={"expertId": expert_id},
+        data={
+            "create": {"expertId": expert_id, "userId": user_id, **fields},  # type: ignore[typeddict-item]
+            "update": fields,  # type: ignore[typeddict-item]
+        },
+        include=_INCLUDE,
+    )
     assert row is not None
     return _to_model(row)
 
@@ -459,6 +482,8 @@ async def expert_activity(
             "userId": user_id,
             "expertId": expert_id,
             "archivedAt": None,
+            # A chat untouched since the hire cannot beat `floor`.
+            "updatedAt": {"gt": floor},
         }
         if cursor_updated is not None and cursor_id is not None:
             # Keyset, not offset: an archive or an update between pages must
@@ -550,7 +575,7 @@ async def list_due_idle_instructions(
     now: datetime | None = None,
     after_id: str | None = None,
     *,
-    deadline: float | None = None,
+    budget_seconds: float | None = None,
 ) -> DueIdlePage:
     """Idle instructions that should run now, across all owners.
 
@@ -565,6 +590,9 @@ async def list_due_idle_instructions(
     this read and the start.
     """
     now = now or datetime.now(timezone.utc)
+    # A length of time, not a clock reading: this runs in the database manager,
+    # whose monotonic clock is unrelated to the scheduler's.
+    deadline = None if budget_seconds is None else monotonic() + budget_seconds
     due: list[DueIdleInstruction] = []
     cursor = after_id
     next_after_id: str | None = None
@@ -613,6 +641,21 @@ async def _due_instruction(row, now: datetime) -> DueIdleInstruction | None:
     if expert is None or expert.ownerUserId != row.userId:
         # The row's owner is not the expert's owner: never run it.
         return None
+    # The cheap tests first: the chat scan below is the costly part.
+    if not in_active_hours(
+        now,
+        list(row.activeDays or []),
+        row.activeStartMinute,
+        row.activeEndMinute,
+        row.activeTimezone,
+    ):
+        return None
+    if (
+        row.cooldownMinutes is not None
+        and row.lastRunAt is not None
+        and now - row.lastRunAt < timedelta(minutes=row.cooldownMinutes)
+    ):
+        return None
     last_activity, busy = await expert_activity(
         row.userId,
         row.expertId,
@@ -635,7 +678,10 @@ async def _due_instruction(row, now: datetime) -> DueIdleInstruction | None:
         active_timezone=row.activeTimezone,
     ):
         return None
-    workflow = row.Workflow
+    workflow = _live_workflow(row.Workflow)
+    if not row.prompt and workflow is None:
+        # Nothing left to send: a workflow gone from the library, no prompt.
+        return None
     return DueIdleInstruction(
         id=row.id,
         user_id=row.userId,
@@ -651,6 +697,7 @@ async def _due_instruction(row, now: datetime) -> DueIdleInstruction | None:
             row.userId, row.expertId, now=now
         ),
         organization_id=expert.organizationId,
+        team_id=expert.teamId,
     )
 
 

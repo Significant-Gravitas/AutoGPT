@@ -27,6 +27,7 @@ from time import monotonic
 from typing import Literal
 
 from backend.api.features.experts import scheduling as experts_scheduling
+from backend.api.org_rollout import background_start_refusal
 from backend.api.features.experts.idle_admit_lock import (
     IdleDueSnapshot,
     reset_idle_due_snapshot,
@@ -135,9 +136,33 @@ async def start_idle_run(
         )
         # Archived and paused experts are filtered out before this point, so
         # what is left here is the budget, or an expert that just went away.
-        return await skip(SKIP_BUDGET if "budget" in str(e) else SKIP_UNAVAILABLE)
+        reason_text = str(e).lower()
+        return await skip(
+            SKIP_BUDGET
+            if "budget" in reason_text or "limit" in reason_text
+            else SKIP_UNAVAILABLE
+        )
 
-    llm_auth_provider, llm_credential_id = await resolve_default_chat_route(due.user_id)
+    if due.organization_id is not None:
+        # As a routine's turn does when it fires: organizations switched off
+        # for the owner, or their access gone, stop it starting there.
+        try:
+            scope_refusal = await background_start_refusal(
+                due.user_id, due.organization_id, due.team_id
+            )
+        except Exception:
+            logger.warning(
+                f"Idle run for expert {due.expert_id[:12]}: could not read the "
+                "organization's rollout, not starting",
+                exc_info=True,
+            )
+            return await skip(SKIP_UNAVAILABLE)
+        if scope_refusal is not None:
+            return await skip(SKIP_UNAVAILABLE)
+
+    llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
+        due.user_id, organization_id=due.organization_id
+    )
     check = await turn_refusal(due.user_id, llm_auth_provider, due.organization_id)
     refusal = check.refusal
     if refusal is not None:
@@ -352,7 +377,7 @@ async def run_idle_sweep(now: datetime | None = None) -> dict[str, int]:
     deadline = monotonic() + 50
     while True:
         page = await experts_db().list_due_idle_instructions(
-            now, _resume_after_id, deadline=deadline
+            now, _resume_after_id, budget_seconds=max(0.0, deadline - monotonic())
         )
         for due in page.due:
             try:

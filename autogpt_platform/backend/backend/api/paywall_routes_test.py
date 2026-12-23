@@ -44,6 +44,10 @@ CHECKED_AFTER_THE_LOOKUP = {
     "POST /api/chat/sessions/{session_id}/desktop",
     "POST /api/copilot/sessions/{session_id}/executor/recording/start",
     "POST /api/experts/{expert_id}/budget/reset",
+    # Setting or resuming an expert's idle instruction starts paid work in the
+    # plan of the organization the expert was hired into.
+    "PUT /api/experts/{expert_id}/idle-instruction",
+    "POST /api/experts/{expert_id}/idle-instruction/resume",
     "POST /api/experts/{expert_id}/computer/desktop",
     "POST /api/experts/{expert_id}/credentials",
     "POST /api/experts/{expert_id}/routines/{routine_id}/enable",
@@ -358,6 +362,11 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/experts/{expert_id}/reset",
     "DELETE /api/experts/{expert_id}/credentials/{credential_id}",
     "DELETE /api/experts/{expert_id}/workflows/{workflow_id}",
+    # Reading an expert's idle instruction runs nothing; pausing or removing
+    # one stops work, as switching a routine off does.
+    "GET /api/experts/{expert_id}/idle-instruction",
+    "POST /api/experts/{expert_id}/idle-instruction/pause",
+    "DELETE /api/experts/{expert_id}/idle-instruction",
     # Switching a routine off or removing it stops work; switching one on is
     # what checks the paywall.
     "POST /api/experts/{expert_id}/routines/{routine_id}/disable",

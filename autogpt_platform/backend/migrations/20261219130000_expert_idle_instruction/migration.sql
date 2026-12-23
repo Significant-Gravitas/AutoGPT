@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+
 -- CreateTable
 CREATE TABLE "ExpertIdleInstruction" (
     "id" TEXT NOT NULL,

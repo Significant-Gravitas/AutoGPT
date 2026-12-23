@@ -11,6 +11,7 @@ import { okData } from "@/app/api/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { FormEvent, useEffect, useState } from "react";
+import { getErrorMessage } from "@/lib/mcp-errors";
 
 export const MIN_IDLE_MINUTES = 5;
 export const MAX_IDLE_MINUTES = 10080;
@@ -172,10 +173,12 @@ export function useExpertIdleSection({ expert }: Args) {
     toast({ title: message });
   }
 
-  function fail(title: string) {
+  function fail(title: string, error?: unknown) {
     toast({
       title,
-      description: "Please try again.",
+      // The server says why a plan refusal or a missing workflow cannot work
+      // on a retry; "Please try again." is only the fallback.
+      description: getErrorMessage(error, "Please try again."),
       variant: "destructive",
     });
   }
@@ -183,25 +186,25 @@ export function useExpertIdleSection({ expert }: Args) {
   const save = useSetExpertIdleInstruction({
     mutation: {
       onSuccess: () => refresh("Idle instructions saved"),
-      onError: () => fail("Could not save the idle instructions"),
+      onError: (error) => fail("Could not save the idle instructions", error),
     },
   });
   const pause = usePauseExpertIdleInstruction({
     mutation: {
       onSuccess: () => refresh("Idle instructions paused"),
-      onError: () => fail("Could not pause the idle instructions"),
+      onError: (error) => fail("Could not pause the idle instructions", error),
     },
   });
   const resume = useResumeExpertIdleInstruction({
     mutation: {
       onSuccess: () => refresh("Idle instructions resumed"),
-      onError: () => fail("Could not resume the idle instructions"),
+      onError: (error) => fail("Could not resume the idle instructions", error),
     },
   });
   const remove = useDeleteExpertIdleInstruction({
     mutation: {
       onSuccess: () => refresh("Idle instructions removed"),
-      onError: () => fail("Could not remove the idle instructions"),
+      onError: (error) => fail("Could not remove the idle instructions", error),
     },
   });
 

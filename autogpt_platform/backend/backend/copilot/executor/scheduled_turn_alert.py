@@ -175,6 +175,11 @@ class ScheduledTurnWatch:
             return
         outcome = self.outcome(turn_error)
         await self._log_finished(turn_error, outcome)
+        if (self._origin.schedule_id or "").startswith("idle-"):
+            # An idle run has no scheduler job: a streak under its key could
+            # never pause anything and would only send a notice about a
+            # scheduled chat the owner cannot find.
+            return
         schedule_key = self._origin.routine_id or self._origin.schedule_id
         if outcome.neutral or schedule_key is None or self._entry.user_id is None:
             return

@@ -248,8 +248,6 @@ async def acquire_turn_slot(
                 await _refuse_busy_expert(
                     user_id, expert_id, session_id, lock_held=held
                 )
-            elif held:
-                await _refuse_busy_owner(user_id, expert_id, session_id)
             async with _acquire_turn_slot_body(user_id, session_id, capacity) as slot:
                 if held and not await admission_lock_still_held():
                     raise ExpertAdmitLockTimeout(
@@ -260,23 +258,6 @@ async def acquire_turn_slot(
 
     async with _acquire_turn_slot_body(user_id, session_id, capacity) as slot:
         yield slot
-
-
-async def _refuse_busy_owner(user_id: str, expert_id: str, session_id: str) -> None:
-    """An owner turn does not start beside another chat of the same expert."""
-    from datetime import datetime, timezone
-
-    from backend.data.db_accessors import experts_db
-
-    if await experts_db().expert_is_busy(
-        user_id,
-        expert_id,
-        now=datetime.now(timezone.utc),
-        exclude_session_id=session_id,
-    ):
-        raise ExpertAdmitLockTimeout(
-            "This expert is starting another turn. Try again in a moment."
-        )
 
 
 async def _refuse_busy_expert(

@@ -15,6 +15,7 @@ async def test_a_due_list_stops_at_the_deadline_after_the_last_judged_row():
         ownerUserId="user-1",
         createdAt=NOW - timedelta(days=5),
         organizationId="org-1",
+        teamId=None,
     )
     rows = _table(
         find_many=AsyncMock(
@@ -35,7 +36,7 @@ async def test_a_due_list_stops_at_the_deadline_after_the_last_judged_row():
         patch.object(idle, "expert_activity", activity),
         patch.object(idle, "monotonic", side_effect=lambda: clock["now"]),
     ):
-        page = await idle.list_due_idle_instructions(NOW, deadline=5.0)
+        page = await idle.list_due_idle_instructions(NOW, budget_seconds=5.0)
 
     assert page.due == []
     assert page.next_after_id == "idle-1"

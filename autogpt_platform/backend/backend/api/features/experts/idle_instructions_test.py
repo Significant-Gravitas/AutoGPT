@@ -346,6 +346,7 @@ async def test_a_workflow_from_another_expert_is_refused():
     assert workflows.find_first.await_args.kwargs["where"] == {
         "id": "foreign",
         "expertId": "expert-1",
+        **idle._LIVE_WORKFLOW_WHERE,
     }
     rows.create.assert_not_awaited()
 
@@ -584,6 +585,7 @@ async def test_the_sweep_lists_only_due_rows_for_the_experts_own_owner():
         ownerUserId="user-1",
         createdAt=NOW - timedelta(days=5),
         organizationId="org-1",
+        teamId=None,
     )
     due = _row(Expert=expert)
     wrong_owner = _row(id="idle-2", userId="intruder", Expert=expert)
@@ -620,6 +622,7 @@ async def test_a_busy_expert_is_left_out_of_the_sweep():
         ownerUserId="user-1",
         createdAt=NOW - timedelta(days=5),
         organizationId="org-1",
+        teamId=None,
     )
     rows = _table(find_many=AsyncMock(return_value=[_row(Expert=expert)]))
     with (
@@ -741,6 +744,7 @@ async def test_the_sweep_resumes_where_the_last_pass_stopped():
         ownerUserId="user-1",
         createdAt=NOW - timedelta(days=5),
         organizationId="org-1",
+        teamId=None,
     )
     full_page = [_row(id=f"idle-{n}", Expert=expert) for n in range(idle._SWEEP_PAGE)]
     rows = _table(find_many=AsyncMock(return_value=full_page))
