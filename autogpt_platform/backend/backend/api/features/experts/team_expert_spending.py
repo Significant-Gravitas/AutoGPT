@@ -8,20 +8,14 @@ team's experts, and each leaves an audit row.
 
 from backend.api.features.experts import scheduling
 from backend.api.features.experts.errors import BudgetResetFailedError
-from backend.api.features.experts.spend_approval import (
-    approval_threshold,
-    approval_window,
-)
+from backend.api.features.experts.spend_approval import approval_window
 from backend.api.features.experts.team_expert_writes import changing_team_experts
 from backend.data.expert_spend import (
     SpendWindow,
     approve_spend,
-    get_spend,
     reset_weekly_spend,
     reset_window_spend,
-    spend_approved,
 )
-from backend.util.settings import Settings
 
 
 async def restart_window(
@@ -82,14 +76,3 @@ async def approve_more(
         if not await approve_spend(expert_id, window):
             raise BudgetResetFailedError(expert_id)
         await change.record("TEAM_EXPERT_SPENDING_APPROVED", expert_id, window=window)
-
-
-async def waits_for_approval(expert_id: str) -> bool:
-    """Whether its members' paid work is refused until somebody approves more."""
-    threshold = approval_threshold()
-    if threshold is None or not Settings().config.enable_credit:
-        return False
-    window = approval_window()
-    return await get_spend(expert_id, window) >= threshold and not await spend_approved(
-        expert_id, window
-    )

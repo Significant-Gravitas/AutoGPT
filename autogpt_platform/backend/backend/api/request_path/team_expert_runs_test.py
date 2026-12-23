@@ -25,6 +25,7 @@ from backend.blocks.io import AgentInputBlock
 from backend.copilot import tools
 from backend.copilot.expert_context import build_expert_context
 from backend.copilot.model import ChatSession, create_chat_session
+from backend.copilot.tools import run_agent
 from backend.data import graph as graph_db
 from backend.data import workspace as workspace_db
 from backend.data.db import prisma as db
@@ -59,6 +60,7 @@ class Scene(BaseModel):
     other: Account
     publisher: Account
     org_id: str
+    general: str
     squad: str
     expert_id: str
     graph_id: str
@@ -85,8 +87,9 @@ def chats_on(
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "true")
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
-    # The balance isn't what this is about.
+    # The balance isn't what this is about, nor is a chat's public link.
     mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
+    mocker.patch.object(run_agent, "_safe_link_to_chat_share", AsyncMock())
 
 
 @pytest.fixture(autouse=True)
@@ -138,6 +141,7 @@ async def scene(accounts: Accounts, api: httpx.AsyncClient) -> AsyncIterator[Sce
         other=other,
         publisher=publisher,
         org_id=org_id,
+        general=general,
         squad=squad,
         expert_id=expert.id,
         graph_id=graph_id,
@@ -154,7 +158,7 @@ async def scene(accounts: Accounts, api: httpx.AsyncClient) -> AsyncIterator[Sce
         await db.agentgraphexecution.delete_many(where={"organizationId": org_id})
         await db.chatsession.delete_many(where={"organizationId": org_id})
         await db.expert.delete_many(where={"organizationId": org_id})
-        await db.libraryagent.delete_many(where={"agentGraphId": graph_id})
+        await db.libraryagent.delete_many(where={"organizationId": org_id})
         await db.storelisting.delete_many(where={"owningUserId": publisher.user_id})
 
 
@@ -217,10 +221,7 @@ async def test_the_teams_library_shows_the_workflow_to_its_members(
     assert run.status_code == 200, run.text
     assert (await _only_run(scene)).expertId is None
 
-    in_general = await db.teammember.find_first_or_raise(
-        where={"userId": scene.owner.user_id, "Team": {"is": {"isDefault": True}}},
-    )
-    outside = scene.owner.headers(scene.org_id, in_general.teamId)
+    outside = scene.owner.headers(scene.org_id, scene.general)
     assert (await api.get(opened, headers=outside)).status_code == 404
 
 
@@ -334,8 +335,7 @@ async def test_the_weekly_limit_is_shared_and_stops_everybody(
     audited = await db.auditlog.find_many(
         where={"entityId": scene.expert_id}, order={"createdAt": "asc"}
     )
-    assert [(row.action, row.actorUserId) for row in audited][-3:] == [
-        ("TEAM_EXPERT_PAUSED", None),
+    assert [(row.action, row.actorUserId) for row in audited][-2:] == [
         ("TEAM_EXPERT_BUDGET_RESET", scene.admin.user_id),
         ("TEAM_EXPERT_BUDGET_RESET", scene.admin.user_id),
     ]
@@ -483,8 +483,10 @@ async def test_a_workflow_inside_the_workflow_keeps_the_expert(
 
 
 async def test_a_run_opens_the_files_of_its_chat_and_no_others(
-    api: httpx.AsyncClient, scene: Scene, queue: Queue
+    api: httpx.AsyncClient, scene: Scene, queue: Queue, mocker: MockerFixture
 ) -> None:
+    for module in ("backend.util.file", "backend.util.workspace"):
+        mocker.patch(f"{module}.scan_content_safe", AsyncMock())
     chat = await _chat(api, scene, scene.member)
     another = await _chat(api, scene, scene.member)
     here = await _file(scene, chat.session_id, "here.txt")
@@ -526,18 +528,18 @@ async def test_a_run_opens_the_files_of_its_chat_and_no_others(
 
 
 async def test_entries_made_hidden_before_are_shown(scene: Scene) -> None:
-    theirs = {"agentGraphId": scene.graph_id, "teamId": scene.squad}
+    another, _ = await _published(scene.publisher)
+    theirs = {"teamId": scene.squad}
     await db.libraryagent.update_many(where=theirs, data={"isHidden": True})
     made_by_the_team = await db.libraryagent.create(
         data={
             "ownerType": OwnerType.TEAM,
             "isCreatedByUser": True,
             "isHidden": True,
-            "agentGraphId": scene.graph_id,
+            "agentGraphId": another,
             "agentGraphVersion": 1,
             "organizationId": scene.org_id,
             "teamId": scene.squad,
-            "scopeKey": "another",
         }
     )
     await db.execute_raw(MIGRATION.read_text(encoding="utf-8"))

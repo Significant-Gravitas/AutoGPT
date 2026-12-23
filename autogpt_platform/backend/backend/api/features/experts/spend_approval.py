@@ -109,15 +109,11 @@ async def spend_approval_required(
 
     Like the weekly gate, the spend read is a snapshot: concurrent starts can
     each pass before any of them meters, bounded by their own cost."""
-    if not settings.config.enable_credit:
+    past = await _past_the_threshold(expert_id)
+    if past is None:
         return None
-    threshold = approval_threshold()
-    if threshold is None:
-        return None
+    spent, threshold = past
     window = approval_window()
-    spent = await get_spend(expert_id, window)
-    if spent < threshold:
-        return None
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
@@ -141,6 +137,23 @@ async def spend_approval_required(
         team_id=expert.teamId if expert else None,
         by_managers=teams,
     )
+
+
+async def waits_for_managers(expert_id: str) -> bool:
+    """Whether paid work of an expert a team owns is refused until someone who
+    manages the team's experts approves more."""
+    return await _past_the_threshold(
+        expert_id
+    ) is not None and not await spend_approved(expert_id, approval_window())
+
+
+async def _past_the_threshold(expert_id: str) -> tuple[int, int] | None:
+    """Its spend in the window and the threshold, once it reached that."""
+    threshold = approval_threshold()
+    if threshold is None or not settings.config.enable_credit:
+        return None
+    spent = await get_spend(expert_id, approval_window())
+    return (spent, threshold) if spent >= threshold else None
 
 
 async def _approved_in_window(

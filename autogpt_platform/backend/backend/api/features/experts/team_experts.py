@@ -15,13 +15,13 @@ from prisma.types import ExpertUpdateManyMutationInput
 
 from backend.api.features.experts.experts_db import WORKFLOW_INCLUDE
 from backend.api.features.experts.models import ExpertBudgetUpdate, ExpertSoulUpdate
+from backend.api.features.experts.spend_approval import waits_for_managers
 from backend.api.features.experts.team_expert_models import (
     TeamExpert,
     TeamExpertDetail,
     TeamExpertList,
     TeamExpertPermissions,
 )
-from backend.api.features.experts.team_expert_spending import waits_for_approval
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
     TEAM_NOT_FOUND,
@@ -87,7 +87,7 @@ async def get_team_expert(
         permissions=await permissions_of(user_id, standing),
         # Said to those who see its limits.
         waits_for_spend_approval=(
-            expert.budgets is not None and await waits_for_approval(expert_id)
+            expert.budgets is not None and await waits_for_managers(expert_id)
         ),
     )
 

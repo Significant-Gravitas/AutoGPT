@@ -50,7 +50,6 @@ from backend.util.exceptions import (
     NotFoundError,
     ScheduleCreatorAccessRevoked,
 )
-from backend.util.json import SafeJson
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -726,8 +725,8 @@ _MANAGERS = "Someone who manages the team's experts"
 
 
 async def _pause_team_expert(expert: prisma.models.Expert, reason: str) -> None:
-    """Pause it, unless it already is, with the record of it. No person did, so
-    the audit row names none."""
+    """Pause it, unless it already is, with the record of why. No audit row: one
+    names who acted, and nobody did."""
     async with transaction() as tx:
         paused = await tx.expert.update_many(
             where={
@@ -741,17 +740,6 @@ async def _pause_team_expert(expert: prisma.models.Expert, reason: str) -> None:
         if paused == 0:
             return
         await tx.expertpauseevent.create(data={"expertId": expert.id, "reason": reason})
-        if expert.organizationId is not None:
-            await tx.auditlog.create(
-                data={
-                    "organizationId": expert.organizationId,
-                    "teamId": expert.teamId,
-                    "entityType": "Expert",
-                    "entityId": expert.id,
-                    "action": "TEAM_EXPERT_PAUSED",
-                    "afterJson": SafeJson({"reason": reason}),
-                }
-            )
 
 
 def _short_caps(expert: prisma.models.Expert) -> list[tuple[SpendWindow, int]]:
