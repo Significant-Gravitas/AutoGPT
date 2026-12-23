@@ -35,12 +35,18 @@ export function isOwnSite(url: URL): boolean {
     process.env.NEXT_PUBLIC_FRONTEND_BASE_URL,
     process.env.NEXT_PUBLIC_AGPT_SERVER_URL,
   ].some((own) => {
-    const parsed = own ? parseUrl(own) : null;
+    const parsed = own ? parseFullUrl(own) : null;
     return parsed !== null && hostOf(parsed) === hostOf(url);
   });
 }
 
-export function parseUrl(url: string, base?: string): URL | null {
+/** A web address with its slashes written out: "https:a.png" is a path of the
+ *  page it's on. */
+export function parseFullUrl(url: string): URL | null {
+  return /^https?:\/\//i.test(url) ? parseUrl(url) : null;
+}
+
+function parseUrl(url: string, base?: string): URL | null {
   try {
     return new URL(url, base);
   } catch {

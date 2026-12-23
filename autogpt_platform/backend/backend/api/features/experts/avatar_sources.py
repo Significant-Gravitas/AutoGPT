@@ -5,10 +5,13 @@ The frontend draws an expert's picture by the same rule
 """
 
 import re
-import unicodedata
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlsplit
+
+import idna
 
 from backend.util.settings import Settings
+
+settings = Settings()
 
 # The folders of the frontend's ``public`` that hold experts' pictures, past and
 # present, and the routes that serve what people upload.
@@ -27,13 +30,32 @@ def is_known_picture_path(path: str) -> bool:
 
 
 def is_own_host(host: str) -> bool:
-    """Whether a browser would take *host* to this site or its API."""
-    config = Settings().config
-    own = (config.frontend_base_url, config.platform_base_url)
-    return _as_a_browser_reads(host) in {
-        _as_a_browser_reads(urlparse(url).hostname or "") for url in own if url
+    """Whether a browser would take *host* to this site or its API. One that no
+    browser would read either is held to the same rule."""
+    name = _as_a_browser_reads(host)
+    return name is None or name in {
+        _as_a_browser_reads(urlsplit(url).hostname or "") for url in _own_urls()
     }
 
 
-def _as_a_browser_reads(host: str) -> str:
-    return unicodedata.normalize("NFKC", unquote(host)).lower().rstrip(".")
+def without_base_path(host: str, path: str) -> str:
+    """*path* on *host*, one of this site's, without the folder the API is served
+    from (``PLATFORM_BASE_URL``), which an upload's address starts with."""
+    api = urlsplit(settings.config.platform_base_url)
+    base = api.path.rstrip("/")
+    is_api = _as_a_browser_reads(host) == _as_a_browser_reads(api.hostname or "")
+    if is_api and base and path.startswith(f"{base}/"):
+        return path.removeprefix(base)
+    return path
+
+
+def _own_urls() -> list[str]:
+    config = settings.config
+    return [url for url in (config.frontend_base_url, config.platform_base_url) if url]
+
+
+def _as_a_browser_reads(host: str) -> str | None:
+    try:
+        return idna.encode(unquote(host), uts46=True).decode("ascii").rstrip(".")
+    except idna.IDNAError:
+        return None

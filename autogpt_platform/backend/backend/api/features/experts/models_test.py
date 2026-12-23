@@ -236,6 +236,10 @@ def test_soul_patch_leaves_omitted_fields_none():
 
 
 _UPLOADED = "/api/store/submissions/media/user-1/images/a1b2.png"
+# As a site with a folder in its PLATFORM_BASE_URL saves an upload.
+_FROM_THE_API = (
+    "https://api.example.com/platform/api/store/media/user-1/images/a1b2.png"
+)
 
 
 @pytest.fixture
@@ -243,10 +247,10 @@ def own_site(mocker: MockerFixture) -> None:
     config = Settings().config.model_copy(
         update={
             "frontend_base_url": "https://app.example.com",
-            "platform_base_url": "https://api.example.com",
+            "platform_base_url": "https://api.example.com/platform",
         }
     )
-    mocker.patch.object(avatar_sources, "Settings").return_value.config = config
+    mocker.patch.object(avatar_sources, "settings", mocker.Mock(config=config))
 
 
 @pytest.mark.parametrize(
@@ -259,6 +263,7 @@ def own_site(mocker: MockerFixture) -> None:
         (DEFAULT_AVATAR_URL, DEFAULT_AVATAR_URL),
         (_UPLOADED, _UPLOADED),
         (f"https://app.example.com{_UPLOADED}", f"https://app.example.com{_UPLOADED}"),
+        (_FROM_THE_API, _FROM_THE_API),
     ],
 )
 def test_validate_avatar_url_accepts_https_and_relative_paths(
@@ -297,8 +302,16 @@ def test_validate_avatar_url_accepts_https_and_relative_paths(
         "https://APP.example.com.:443/a.png",
         "https://app%2eexample.com/a.png",
         "https://\uff41pp.example.com/a.png",
+        "https://app\u3002example.com/a.png",
+        "https://ap\u00adp.example.com/a.png",
+        # No browser reads this host, so it isn't taken for another site's.
+        "https://xn--a.example.com/a.png",
         "https://api.example.com/docs",
+        "https://api.example.com/platform/docs",
+        "https://app.example.com/platform/experts/maria.svg",
         f"https://app.example.com{_UPLOADED}?size=2",
+        f"https://app.example.com{_UPLOADED};extra",
+        f"{_UPLOADED};extra",
     ],
 )
 def test_validate_avatar_url_rejects_unsafe_values(value: str, own_site: None):

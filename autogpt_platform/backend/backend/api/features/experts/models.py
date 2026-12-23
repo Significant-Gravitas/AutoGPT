@@ -1,7 +1,7 @@
 import json
 from datetime import date, datetime
 from typing import Annotated, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -17,6 +17,7 @@ from backend.api.features.experts.avatar_catalog import resolve_avatar_url
 from backend.api.features.experts.avatar_sources import (
     is_known_picture_path,
     is_own_host,
+    without_base_path,
 )
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.credential_selection import CredentialPins
@@ -78,13 +79,15 @@ def validate_avatar_url(value: str | None) -> str | None:
         if not is_known_picture_path(stripped):
             raise ValueError(_NOT_A_PICTURE)
         return stripped
-    parsed = urlparse(stripped)
+    parsed = urlsplit(stripped)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("Avatar URL must be an https URL or a relative path")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("Avatar URL must not contain a username or password")
     if is_own_host(parsed.hostname) and (
-        parsed.query or parsed.fragment or not is_known_picture_path(parsed.path)
+        parsed.query
+        or parsed.fragment
+        or not is_known_picture_path(without_base_path(parsed.hostname, parsed.path))
     ):
         raise ValueError(_NOT_A_PICTURE)
     return stripped
