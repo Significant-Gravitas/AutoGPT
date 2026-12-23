@@ -635,6 +635,10 @@ export function useChatSession({
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.organization_id ?? null)
       : null;
+  // Whose usage and plan the chat runs on. The server opens a chat only in
+  // the organization the request names, so until the chat loads, or if it
+  // can't, that is the one.
+  const usageOrganizationId = sessionOrganizationId ?? requestOrganizationId;
   const sessionTeamId =
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.team_id ?? null)
@@ -688,6 +692,7 @@ export function useChatSession({
     chatLlmAuthProvider,
     sessionExpertId,
     sessionOrganizationId,
+    usageOrganizationId,
     sessionTeamId,
     sessionTenantScope,
     isAdoptingExpertSession,

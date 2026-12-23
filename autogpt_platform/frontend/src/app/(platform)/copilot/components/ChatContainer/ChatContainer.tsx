@@ -1,5 +1,6 @@
 "use client";
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { CopilotTenantScopeProvider } from "../../CopilotTenantScopeContext";
 import { ChatComposerFrame } from "./components/ChatComposerFrame";
 import {
@@ -242,6 +243,11 @@ export const ChatContainer = ({
   // state from the backend).
   const isSessionUnavailable =
     !!isReconnecting || isLoadingSession || !!isSessionError;
+  const usageOrganizationId = useChatUsageOrganization();
+  // A chat opened by a link that names no organization: whose usage counts
+  // isn't known until it loads.
+  const isUsageOrganizationUnknown =
+    !!sessionId && isLoadingSession && usageOrganizationId === null;
   const isUsageExhausted = useIsUsageLimitReached(chatAuthProvider);
   // An organization whose plan has ended is read-only: the chat stays open to
   // read, and the composer says why it takes nothing new. The chat's own
@@ -256,7 +262,8 @@ export const ChatContainer = ({
   const isLimitReached =
     (isUsageExhausted || isUsageRefused) &&
     readOnlyReason === null &&
-    !isPlanStatusLoading;
+    !isPlanStatusLoading &&
+    !isUsageOrganizationUnknown;
   const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   const isInputDisabled =
     isSessionUnavailable ||
@@ -287,7 +294,7 @@ export const ChatContainer = ({
   const composer = useComposerBudget({
     sessionId,
     authProvider: chatAuthProvider,
-    budget: usage?.budget,
+    budget: isUsageOrganizationUnknown ? null : usage?.budget,
     isLimitReached,
     isOtherwiseLocked: isTurnLocked,
     onSend,
@@ -466,6 +473,7 @@ export const ChatContainer = ({
         title: "Could not start a new chat session",
         error,
         recovery: "voice mode did not start",
+        organizationId: usageOrganizationId,
       });
     }
   }
@@ -520,6 +528,7 @@ export const ChatContainer = ({
           title: "Couldn't retry message",
           error,
           recovery: "your previous message is still in the chat",
+          organizationId: usageOrganizationId,
         });
       })
       .finally(() => {

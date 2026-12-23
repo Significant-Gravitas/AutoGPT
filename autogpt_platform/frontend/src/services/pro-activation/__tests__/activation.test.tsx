@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { ProActivationProvider } from "../ProActivationProvider";
 import { useProActivation } from "../useProActivation";
 import { quote } from "./fixtures";
@@ -157,6 +159,49 @@ describe("Pro activation", () => {
       ).toBeDefined();
     },
   );
+
+  it("finishes a personal plan started while a team is open, on the personal usage", async () => {
+    useOrgTeamStore.setState({
+      activeOrgID: ACME.id,
+      personalOrgID: PERSONAL.id,
+      orgs: [PERSONAL, ACME],
+    });
+    onTestFinished(() =>
+      useOrgTeamStore.setState({
+        activeOrgID: null,
+        personalOrgID: null,
+        orgs: [],
+      }),
+    );
+    server.use(
+      http.get(`${base}/current`, () =>
+        HttpResponse.json({
+          ...quote,
+          status: "ready",
+          usage_reset: true,
+          activation_id: "generation-1",
+        }),
+      ),
+      http.get("*/api/proxy/api/credits/trial", () =>
+        HttpResponse.json({ active: false, converted: true }),
+      ),
+      http.get("*/api/proxy/api/credits/subscription", () =>
+        HttpResponse.json({ tier: "PRO" }),
+      ),
+      http.get("*/api/proxy/api/chat/usage", ({ request }) =>
+        HttpResponse.json({
+          tier:
+            request.headers.get("X-Org-Id") === PERSONAL.id
+              ? "PRO"
+              : "BUSINESS",
+        }),
+      ),
+    );
+    mount();
+    fireEvent.click(screen.getByText("Upgrade"));
+
+    expect(await screen.findByText("allowance ready")).toBeDefined();
+  });
 
   it("recovers a paid Max activation without relabeling it Pro or promising a reset", async () => {
     server.use(

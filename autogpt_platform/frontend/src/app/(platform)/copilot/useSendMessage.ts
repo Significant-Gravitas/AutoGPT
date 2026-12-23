@@ -103,9 +103,14 @@ export function useSendMessage({
         timing: send.timing,
       })
       .catch((error: unknown) => {
-        recoverFailedDeferredSend(send.text, parts, error);
+        recoverFailedDeferredSend(
+          send.text,
+          parts,
+          error,
+          sessionOrganizationId,
+        );
       });
-  }, [isSessionScopeReady, sessionId]);
+  }, [isSessionScopeReady, sessionId, sessionOrganizationId]);
 
   async function onSend(
     message: string,
@@ -222,6 +227,7 @@ export function recoverFailedDeferredSend(
   text: string,
   parts: StoredAttachmentPart[],
   error: unknown,
+  organizationId?: string | null,
 ) {
   if (text) useCopilotUIStore.getState().setInitialPrompt(text);
   if (parts.length > 0)
@@ -232,5 +238,6 @@ export function recoverFailedDeferredSend(
     recovery: text
       ? "your message is back in the composer"
       : "your files were not sent",
+    organizationId,
   });
 }

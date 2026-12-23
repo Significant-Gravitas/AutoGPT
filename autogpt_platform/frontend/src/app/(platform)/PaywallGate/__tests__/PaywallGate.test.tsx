@@ -3,8 +3,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 // Mock next/navigation — usePathname isn't available in jsdom.
 let mockPathname = "/build";
+let mockSearch = "";
 vi.mock("next/navigation", () => ({
   usePathname: () => mockPathname,
+  useSearchParams: () => new URLSearchParams(mockSearch),
   useRouter: () => ({ replace: vi.fn() }),
 }));
 
@@ -95,6 +97,7 @@ function workIn(org: typeof PERSONAL_ORG | null, isLoaded = true) {
 describe("PaywallGate", () => {
   beforeEach(() => {
     mockPathname = "/build";
+    mockSearch = "";
     mockIsLoggedIn = true;
     mockIsPaymentEnabled = false;
     mockSubscriptionResult = { data: null, isLoading: false };
@@ -103,6 +106,26 @@ describe("PaywallGate", () => {
     workIn(PERSONAL_ORG);
     mockIsOnboardingComplete = true;
   });
+
+  it.each([
+    ["a team's chat", "?sessionId=chat-1&organizationId=org-team", false],
+    ["a personal chat", "?sessionId=chat-1&organizationId=org-personal", true],
+    ["a new chat", "?organizationId=org-team", true],
+  ])(
+    "with no personal plan, over %s opened from the personal workspace",
+    (_chat, search, isGated) => {
+      mockIsPaymentEnabled = true;
+      mockSubscriptionResult = { data: { tier: "NO_TIER" }, isLoading: false };
+      mockPathname = "/copilot";
+      mockSearch = search;
+      render(
+        <PaywallGate>
+          <div>protected</div>
+        </PaywallGate>,
+      );
+      expect(screen.queryByTestId("paywall-modal") !== null).toBe(isGated);
+    },
+  );
 
   it("renders children without modal when payment is off", () => {
     mockIsPaymentEnabled = false;
