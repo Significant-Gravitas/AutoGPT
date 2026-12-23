@@ -70,6 +70,7 @@ from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
 )
+from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.expert_connections import turn_connections
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import ProviderName
@@ -461,7 +462,9 @@ async def execute_block(
         }
 
         # Inject credentials
-        creds_manager = turn_connections().scoped(organization_id)
+        creds_manager = turn_connections(IntegrationCredentialsManager()).scoped(
+            organization_id
+        )
         credential_leases: dict[str, CredentialLease] = {}
         credential_field_name = "credentials"
         try:

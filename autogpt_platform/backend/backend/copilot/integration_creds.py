@@ -230,10 +230,6 @@ def _scope() -> str | None:
     return f"team-expert:{actor.expert_id}" if actor else credential_organization_id()
 
 
-def _connections() -> IntegrationCredentialsManager:
-    return _manager if acting_team_expert() is None else turn_connections()
-
-
 async def expert_allowed_ids(
     user_id: str, expert_id: str | None
 ) -> frozenset[str] | None:
@@ -312,7 +308,7 @@ async def get_provider_token(
     if cached := _token_cache.get(cache_key):
         return cached
 
-    manager = _connections()
+    manager = turn_connections(_manager)
     try:
         creds_list = await manager.store.get_creds_by_provider(user_id, provider)
     except Exception as e:

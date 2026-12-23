@@ -190,7 +190,7 @@ async def auto_lookup_mcp_credential(
     refresh token is still perfectly good.
     """
     try:
-        mgr = turn_connections()
+        mgr = turn_connections(IntegrationCredentialsManager())
         mcp_creds = await mgr.store.get_creds_by_provider(
             user_id, ProviderName.MCP.value
         )

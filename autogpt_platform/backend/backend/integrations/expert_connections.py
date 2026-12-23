@@ -36,12 +36,14 @@ logger = logging.getLogger(__name__)
 _OWNER_TYPE_CACHE_SECONDS = 300
 
 
-def turn_connections() -> IntegrationCredentialsManager:
+def turn_connections(
+    own: IntegrationCredentialsManager | None = None,
+) -> IntegrationCredentialsManager:
     """The manager to read, lease and refresh this turn's or run's connections
-    through: the person's own, or a team's expert's."""
+    through: the person's (*own*, or a new one), or a team's expert's."""
     actor = acting_team_expert()
     if actor is None:
-        return IntegrationCredentialsManager()
+        return own or IntegrationCredentialsManager()
     return TeamExpertConnections(actor)
 
 
