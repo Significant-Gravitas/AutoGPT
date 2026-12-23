@@ -8,12 +8,19 @@
 -- names a migration it would stop (one in section D stops
 -- 20261222120300_tenancy_keys_validate). The other lines are information.
 --
--- It reads the organizations release's tables, so it runs on a database on
--- that release or later. An older one stops it at its first query (column
--- "scopeResolved" does not exist), and can't hold what it looks for. It finds
--- the platform's schema itself (DB_SCHEMA, "platform" by default): "relation
--- ... does not exist" instead means it found no platform tables, so it isn't
--- connected to the platform's database.
+-- It reads tables that autogpt-platform-beta-v0.12.7 added (migration
+-- 20261219120000_base_keys_and_views), so it can't check an older database:
+-- there it stops at its first query, with "relation ... does not exist" on
+-- one from before 20260404000000_add_org_team_tables and "column ... does
+-- not exist" on one after it. Upgrade such a database to v0.12.12 first (one
+-- from before the organization tables starts v0.12.4 once before that, so
+-- that every account has the personal organization the later migrations
+-- need), then run this check.
+--
+-- It reads the schema that holds _prisma_migrations ("platform" first, if
+-- more than one does), not DB_SCHEMA, and its first line names that schema:
+-- compare it with DB_SCHEMA. A database without that table prints no such
+-- line (0 rows) and isn't the platform's.
 --
 -- With psql and the database's URL (without Prisma's ?schema= parameter):
 --   psql "$URL" -v ON_ERROR_STOP=1 -f check_before_tenancy_keys.sql
@@ -36,11 +43,12 @@ BEGIN TRANSACTION READ ONLY;
 SET LOCAL statement_timeout = '10min';
 SET LOCAL lock_timeout = '5s';
 
--- The platform's tables are in the schema DB_SCHEMA names ("platform" unless
--- it is set), where Prisma keeps _prisma_migrations: the check reads that
--- schema ("platform" first, if more than one has the table), and prints it.
--- A database without one isn't the platform's: the check then stops at its
--- first table, "relation ... does not exist", which is no reason to skip it.
+-- The platform's tables are in the schema where Prisma keeps
+-- _prisma_migrations. The check reads that schema ("platform" first, if more
+-- than one has the table, then the first by name) and prints its name for the
+-- reader to compare with DB_SCHEMA, an app setting SQL can't read. A database
+-- without the table prints no line here (0 rows): it isn't the platform's,
+-- and the check stops at its first table, "relation ... does not exist".
 SELECT 'env' AS section,
        'tables read with search_path ' || set_config(
            'search_path', quote_ident(app.nspname) || ', public', true

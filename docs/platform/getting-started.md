@@ -606,19 +606,9 @@ The version that adds the database migration
 account erasure left behind, then makes the database refuse data that breaks
 the organization rules. A few rare leftovers can't be cleaned up on their own,
 and they stop that upgrade at `20261222120300_tenancy_keys_validate`. So before
-you upgrade an install that is on the organizations release or later and
-doesn't have that migration yet, run the read-only check that comes with the
-new version, `backend/scripts/check_before_tenancy_keys.sql`. It changes
-nothing.
-
-An install from before the organizations release can't hold what the check
-looks for, so skip the check there and upgrade. If you aren't sure which you
-have, run it: on an older install it stops at its first query with
-`ERROR: column ... does not exist`, which means the same. It finds the
-schema your `DB_SCHEMA` names by itself. `ERROR: relation ... does not exist`
-is different: it found no platform tables, so it isn't connected to the
-platform's database. Don't skip the check for that; run it against the
-platform's database.
+you upgrade an install that doesn't have that migration yet, run the read-only
+check that comes with the new version,
+`backend/scripts/check_before_tenancy_keys.sql`. It changes nothing.
 
 With Docker Compose, run it from `autogpt_platform/` after `git pull` and
 before you build and start the new version, with the rest of the stack
@@ -640,13 +630,43 @@ Get-Content backend/scripts/check_before_tenancy_keys.sql | docker compose exec 
 For the single container, see
 [Upgrade and rollback](single-container.md#upgrade-and-rollback).
 
+Its first line names the database schema it read: the one that holds Prisma's
+`_prisma_migrations` table, `platform` first if more than one does. The check
+doesn't read `DB_SCHEMA`, so make sure the name after
+`tables read with search_path` is your `DB_SCHEMA` (`platform` unless you set
+it). If it isn't, don't rely on the counts, and ask for help as below. If
+there is no such line (`(0 rows)`), the database has no platform tables: run
+the check against the platform's database.
+
+The check reads tables that `autogpt-platform-beta-v0.12.7` added, so on an
+older install it stops at its first query, with
+`ERROR: relation ... does not exist` or `ERROR: column ... does not exist`.
+The newest migration in the schema it named tells you which release the
+install is on (put your schema in place of `platform`):
+
+```bash
+docker compose exec -T db psql -U postgres -d postgres -c 'SELECT max(migration_name) FROM platform._prisma_migrations WHERE finished_at IS NOT NULL'
+```
+
+A name before `20261219120000_base_keys_and_views` means an install from
+before `autogpt-platform-beta-v0.12.7`, whose data the check can't read.
+Upgrade it to `autogpt-platform-beta-v0.12.12` first, then come back to this
+version and run the check. A name before `20260404000000_add_org_team_tables`
+means an install from before `autogpt-platform-beta-v0.6.67`, which has no
+organizations yet: before that upgrade, start `autogpt-platform-beta-v0.12.4`
+once, so that its startup gives every account the personal organization that
+later releases need. Without them, an upgrade to
+`autogpt-platform-beta-v0.12.6` or later stops at
+`20261211120100_org_tenancy_required`.
+
 Each line it prints is a section, a description and a count. Every line whose
 description starts with `must be 0:` has to be 0 before you upgrade. If one
 isn't, don't upgrade yet: keep running the version you have, which nothing
 has changed, and ask for help on [Discord](https://discord.gg/autogpt) or in a
 [GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues), with
-the check's output (it holds only counts). The other lines say what the upgrade
-will change, such as how many leftover rows the clean-up moves or deletes.
+the check's output (it holds only counts, the Postgres version and the
+schema's name). The other lines say what the upgrade will change, such as how
+many leftover rows the clean-up moves or deletes.
 
 Then build the new version and run its database migrations on their own,
 before the rest of the stack, so that a migration that stops says so on
