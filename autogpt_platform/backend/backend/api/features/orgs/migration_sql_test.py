@@ -94,11 +94,12 @@ def test_no_base_step_holds_up_the_apps_writes() -> None:
 
 def _landing_files() -> list[Path]:
     """Every file of the landing: the migrations from the base's scope-key fill
-    on, through 20261222120400_drop_rollout_triggers."""
+    on, through 20261222120400_drop_rollout_triggers. A later one, such as
+    20261223120000_org_customer_setup, isn't part of it."""
     return sorted(
         path / "migration.sql"
         for path in MIGRATIONS.iterdir()
-        if path.is_dir() and path.name >= "20261219115900_"
+        if path.is_dir() and "20261219115900_" <= path.name <= _DROP_ROLLOUT_TRIGGERS
     )
 
 
