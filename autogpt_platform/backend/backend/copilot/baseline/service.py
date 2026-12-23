@@ -1782,7 +1782,11 @@ async def _compress_session_messages(
     # Probe the backend for its real window and target compaction at it.
     target_tokens: int | None = None
     if endpoint is not None:
-        window = await probe_local_context_window(endpoint.base_url, model)
+        # With the key: a keyed server answers 401 to the unauthenticated
+        # probe and would fall back to the small default window.
+        window = await probe_local_context_window(
+            endpoint.base_url, model, api_key=endpoint.api_key.get_secret_value()
+        )
         target_tokens = compaction_target_for_window(window)
     elif config.effective_transport == "local" and config.base_url:
         window = await probe_local_context_window(config.base_url, model)
