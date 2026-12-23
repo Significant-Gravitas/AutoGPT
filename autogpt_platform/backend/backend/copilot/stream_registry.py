@@ -91,6 +91,10 @@ CANCELLED_MESSAGE = "Operation cancelled"
 # pending-message gate refuses its follow-ups, so a message sent after Stop
 # starts the next turn.
 STOP_HOLD_FIELD = "stop_held_until"
+# A turn that ends sooner than this after it started is never trimmed: a reader
+# that subscribes as the turn starts (the send's own response, a bot, a parent
+# waiting on a subtask) can get there after a quick turn has already ended.
+WHOLE_STREAM_SECONDS = 60
 config = ChatConfig()
 _notification_bus = AsyncRedisNotificationEventBus()
 
@@ -1341,7 +1345,9 @@ async def mark_session_completed(
             f"Failed to publish StreamFinish for session {session_id}: {e}. "
             "The _stream_listener will detect completion via status polling."
         )
-    await _trim_to_last_checkpoint(redis, turn_id)
+    await _trim_to_last_checkpoint(
+        redis, turn_id, _parse_session_meta(meta, session_id).created_at
+    )
 
     # Clean up local session reference if exists
     _local_sessions.pop(session_id, None)
@@ -1373,14 +1379,20 @@ async def mark_session_completed(
     return True
 
 
-async def _trim_to_last_checkpoint(redis: Any, turn_id: str) -> None:
+async def _trim_to_last_checkpoint(
+    redis: Any, turn_id: str, started_at: datetime
+) -> None:
     """Drop a finished turn's entries before its last checkpoint.
 
     The tail from a checkpoint is self-contained, so a late resume either
-    finds its cursor or gets that checkpoint to seed from.
+    finds its cursor or gets that checkpoint to seed from. A turn that just
+    started keeps them all (``WHOLE_STREAM_SECONDS``) until the stream expires.
     """
+    age = datetime.now(timezone.utc) - started_at
     try:
         await redis.expire(_get_turn_meta_key(turn_id), config.stream_ttl)
+        if age.total_seconds() < WHOLE_STREAM_SECONDS:
+            return
         checkpoint = await _read_checkpoint(redis, turn_id)
         if checkpoint is not None:
             await redis.xtrim(
