@@ -44,7 +44,7 @@ from backend.data.includes import (
 )
 from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.model import CredentialsMetaInput, GraphInput
-from backend.data.personal_scope import canonical_personal_scope
+from backend.data.personal_scope import canonical_personal_scope, personal_org_ids
 from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
@@ -860,8 +860,7 @@ async def get_library_agent_refs_by_graph_ids(
     if organization_id is None:
         where["userId"] = user_id
         if personal_only:
-            where["organizationId"] = None
-            where["teamId"] = None
+            where["organizationId"] = {"in": await personal_org_ids(user_id)}
     else:
         team_ids = await get_user_team_ids(user_id, organization_id)
         where["AND"] = [
