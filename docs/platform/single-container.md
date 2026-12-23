@@ -1148,7 +1148,9 @@ Before an upgrade:
    changes nothing. A volume from before the organizations release can't hold
    what the check looks for, so skip it there; if you aren't sure, run it: on
    such a volume it stops at its first query with
-   `ERROR: column ... does not exist`, which means the same. Replace
+   `ERROR: column ... does not exist`, which means the same.
+   `ERROR: relation ... does not exist` is different: the check found no
+   platform tables in that database, so don't skip it for that. Replace
    `NEW_IMAGE` with the new image reference:
 
    ```bash
