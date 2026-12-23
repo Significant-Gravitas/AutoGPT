@@ -34,7 +34,8 @@ async def test_the_block_runs_with_the_picked_login(chat, picked):
 
     assert isinstance(response, BlockOutputResponse), response
     assert chat.ran_with == [picked]
-    assert await chat.held_locks() == 0
+    assert chat.locked_while_running == [picked]
+    assert await chat.locked_logins() == []
 
 
 async def test_a_chained_file_runs_with_the_matched_login(chat):
@@ -42,7 +43,7 @@ async def test_a_chained_file_runs_with_the_matched_login(chat):
 
     assert isinstance(response, BlockOutputResponse), response
     assert chat.ran_with == ["matched"]
-    assert await chat.held_locks() == 0
+    assert await chat.locked_logins() == []
 
 
 async def test_a_file_without_a_login_asks_for_the_picker(chat):
@@ -50,7 +51,7 @@ async def test_a_file_without_a_login_asks_for_the_picker(chat):
 
     assert isinstance(response, SetupRequirementsResponse), response
     assert chat.ran_with == []
-    assert await chat.held_locks() == 0
+    assert await chat.locked_logins() == []
 
 
 @pytest.mark.parametrize("granted", [True, False])
@@ -69,7 +70,7 @@ async def test_an_expert_runs_only_with_a_login_it_was_granted(chat, mocker, gra
     if not granted:
         assert isinstance(response, ErrorResponse)
         assert "not been granted to this expert" in response.message
-    assert await chat.held_locks() == 0
+    assert await chat.locked_logins() == []
 
 
 @pytest.mark.parametrize("picked", ["matched", "other"])
@@ -127,6 +128,7 @@ class _PickerChat:
         self.redis = redis
         self.mutex = AsyncRedisKeyedMutex(redis)
         self.ran_with: list[str] = []
+        self.locked_while_running: list[str] = []
         self.manager = IntegrationCredentialsManager()
         logins = {name: _google_login(name) for name in ("matched", "other")}
         mocker.patch.object(self.manager, "scoped", return_value=self.manager)
@@ -180,16 +182,17 @@ class _PickerChat:
             timeout=_HANG_SECONDS,
         )
 
-    async def held_locks(self) -> int:
+    async def locked_logins(self) -> list[str]:
         keys = [
-            str(self.manager._credentials_lock_key(self.user, name, *queue))
+            (name, str(self.manager._credentials_lock_key(self.user, name, *queue)))
             for name in ("matched", "other")
             for queue in ((), ("!time_sensitive",))
         ]
-        return sum([await self.redis.exists(key) for key in keys])
+        return [name for name, key in keys if await self.redis.exists(key)]
 
     async def _run_block(self, input_data, *, credentials, **_kwargs):
         self.ran_with.append(credentials.id)
+        self.locked_while_running = await self.locked_logins()
         yield "result", {"updated": 1}
 
 

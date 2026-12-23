@@ -38,10 +38,16 @@ def picked_credential_ids(
     picked: dict[str, str] = {}
     for kwarg_name, info in input_model.get_auto_credentials_fields().items():
         file = input_data.get(info["field_name"])
-        cred_id = file.get("_credentials_id") if isinstance(file, dict) else None
-        if isinstance(cred_id, str) and cred_id.strip():
+        if isinstance(file, dict) and (cred_id := _usable_login(file)):
             picked[kwarg_name] = cred_id
     return picked
+
+
+def _usable_login(file: dict[str, Any]) -> str | None:
+    """The one check for a login that gets leased: if callers disagreed, a chat
+    would lease it twice and wait on its own lock."""
+    cred_id = file.get("_credentials_id")
+    return cred_id if isinstance(cred_id, str) and cred_id.strip() else None
 
 
 async def acquire_auto_credentials(
@@ -87,7 +93,7 @@ async def acquire_auto_credentials(
                         # Explicitly None means the value is being chained in
                         # at execution time from an upstream block — skip.
                         continue
-                    if not isinstance(cred_id, str) or not cred_id.strip():
+                    if not _usable_login(field_data):
                         file_name = field_data.get("name", "selected file")
                         raise ValueError(
                             f"{provider.capitalize()} credential id for "
