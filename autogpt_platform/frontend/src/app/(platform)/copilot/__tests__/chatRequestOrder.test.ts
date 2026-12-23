@@ -11,6 +11,8 @@ let chat = "";
 let received: string[] = [];
 let pageIsHidden = false;
 let replyStatus = 200;
+// The server answers a message once this resolves.
+let replyIsReady = Promise.resolve();
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -18,6 +20,7 @@ beforeEach(() => {
   received = [];
   pageIsHidden = false;
   replyStatus = 200;
+  replyIsReady = Promise.resolve();
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() =>
     pageIsHidden ? "hidden" : "visible",
   );
@@ -120,6 +123,56 @@ describe("a chat's requests", () => {
     },
   );
 
+  it("hold a follow-up while the message ahead of it is on its way", async () => {
+    const stop = pressStop();
+    let isTaken: boolean | undefined;
+    void heldMessageIsTaken(chat).then((taken) => (isTaken = taken));
+    await flush();
+    replyStatus = 429;
+    void sendMessage("correction");
+    await flush();
+    expect(isTaken).toBeUndefined();
+
+    stop.answer();
+    await flush();
+    expect(isTaken).toBe(false);
+  });
+
+  it("hold a follow-up no longer than the message ahead of it", async () => {
+    const stop = pressStop();
+    void sendMessage("correction");
+    await vi.advanceTimersByTimeAsync(6_000);
+    let isTaken: boolean | undefined;
+    void heldMessageIsTaken(chat).then((taken) => (isTaken = taken));
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(isTaken).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received).toEqual(["stop", "correction"]);
+    expect(isTaken).toBe(true);
+    stop.answer();
+  });
+
+  it("tell a follow-up of a refusal that comes while the Stop hangs", async () => {
+    const stop = pressStop();
+    let answer = () => {};
+    replyIsReady = new Promise((resolve) => (answer = resolve));
+    replyStatus = 429;
+    void sendMessage("correction");
+    pageIsHidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    pageIsHidden = false;
+    await flush();
+    expect(received).toEqual(["stop", "correction"]);
+
+    const isTaken = heldMessageIsTaken(chat);
+    answer();
+    await flush();
+    stop.answer();
+
+    expect(await isTaken).toBe(false);
+  });
+
   it("wait for a Stop that hangs only once", async () => {
     const stop = pressStop();
     void sendMessage("correction");
@@ -147,6 +200,7 @@ async function server(_input: RequestInfo | URL, init?: RequestInit) {
   received.push(
     typeof init?.body === "string" ? JSON.parse(init.body).message : "GET",
   );
+  await replyIsReady;
   return new Response("reply", { status: replyStatus });
 }
 
