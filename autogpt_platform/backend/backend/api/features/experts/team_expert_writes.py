@@ -16,9 +16,7 @@ import prisma.models
 from prisma import Prisma
 from prisma.types import ExpertUpdateManyMutationInput
 
-from backend.api.features.experts.experts_db import (
-    _WORKFLOW_INCLUDE as WORKFLOW_INCLUDE,
-)
+from backend.api.features.experts.experts_db import WORKFLOW_INCLUDE
 from backend.data.db import transaction
 from backend.data.expert_access import (
     ExpertAccess,

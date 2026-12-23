@@ -182,7 +182,9 @@ account is erased.
 An expert's team says nothing about its owner: a person's hire in a company
 sits in the General team and is still theirs alone. `ownerType` decides.
 
-- **Who may do what.** Everyone who may see the team reads its experts. One team
+- **Who may do what.** Everyone who may see the team reads its experts, prompts
+  included. The spending limits and who hired it are left out for someone who
+  only looks at the team, except the org's owner and admins. One team
   setting, `Team.expertManagers`, says who manages them, meaning hires, changes,
   pauses, resumes and archives them: the team's admins (the default) or every
   member. The team's settings are changed by its admins and by the org's owner
@@ -210,8 +212,8 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   team. The caps are a person's numbers, counted per team: 20 active, 100
   raised.
 - **Workflows.** Those of a team's expert are library entries the team owns. An
-  entry made for a marketplace workflow is hidden from the library, because
-  members can't open or run it yet.
+  entry made or brought back for a marketplace workflow is hidden from the
+  library, because members can't open or run it yet.
 - **What it can't do yet.** Chat, use a connection, remember, learn a skill, run
   a routine or run a workflow. Those work on a person's memory, skills,
   connections and schedules. Starting a chat with one answers 409 and says so.

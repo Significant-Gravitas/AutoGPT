@@ -224,7 +224,7 @@ async def keep_listing_for_team(
 ) -> LibraryAgent:
     """The team's own entry for a marketplace workflow one of its experts has,
     brought back or created: it names no person, so it stays when whoever
-    added it leaves. A new one is hidden from the library, as members can't
+    added it leaves. Either way it's hidden from the library, as members can't
     open or run it yet. The caller holds the team's expert lock, so two calls
     can't both create it."""
     scope_key = library_scope_key(organization_id, team_id)
@@ -236,12 +236,16 @@ async def keep_listing_for_team(
             "scopeKey": scope_key,
         }
     )
-    if existing is not None:
-        if existing.isDeleted:
-            await LibraryAgent.prisma(tx).update(
-                where={"id": existing.id}, data={"isDeleted": False}
-            )
+    if existing is not None and not existing.isDeleted:
         return existing
+    if existing is not None:
+        revived = await LibraryAgent.prisma(tx).update(
+            where={"id": existing.id},
+            data={"isDeleted": False, "isArchived": False, "isHidden": True},
+        )
+        if revived is None:
+            raise NotFoundError(f"Library agent #{existing.id} not found")
+        return revived
     metadata = marketplace_metadata(listing)
     return await LibraryAgent.prisma(tx).create(
         data={

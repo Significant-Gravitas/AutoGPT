@@ -3071,7 +3071,8 @@ _GRAPH_SHARED_QUERY = """
     SELECT
       EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
                WHERE la."agentGraphId" = $1
-                 AND la."userId" IS DISTINCT FROM $2)
+                 AND (la."userId" <> $2
+                      OR (la."userId" IS NULL AND la."ownerType" = 'TEAM')))
       OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
                   WHERE p."agentGraphId" = $1 AND p."userId" <> $2)
       OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e

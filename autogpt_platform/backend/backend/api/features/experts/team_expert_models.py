@@ -4,14 +4,22 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 import prisma.models
-from pydantic import AfterValidator, BaseModel, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
-from backend.api.features.experts.experts_db import _to_model as to_expert
+from backend.api.features.experts.experts_db import to_model
 from backend.api.features.experts.models import (
+    EXPERT_AVATAR_URL_MAX_LENGTH,
     ExpertSetupStatus,
     ExpertWorkflowRef,
     RaisedExpertProfile,
+    strip_expert_name,
 )
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
@@ -30,7 +38,7 @@ def _builtin(url: str | None) -> str | None:
 # An upload is private to whoever made it, so the rest of the team couldn't see
 # it, and a link would have each teammate's browser call wherever it points.
 BuiltinAvatarUrl = Annotated[
-    str | None,
+    Annotated[str, Field(max_length=EXPERT_AVATAR_URL_MAX_LENGTH)] | None,
     AfterValidator(_builtin),
     Field(description="One of the built-in pictures; null for the default one."),
 ]
@@ -63,6 +71,15 @@ class TeamExpertPermissions(BaseModel):
         )
 
 
+class TeamExpertBudgets(BaseModel):
+    """The spending limits in force, in credits; null means no limit. Setting a
+    weekly one to null puts back the platform's default, and to 0 removes it."""
+
+    weekly: int | None
+    daily: int | None
+    five_hour: int | None
+
+
 class TeamExpert(BaseModel):
     """An expert a team owns, as everyone who may see the team reads it."""
 
@@ -71,7 +88,8 @@ class TeamExpert(BaseModel):
     team_id: str
     created_at: datetime
     created_by_user_id: str | None = Field(
-        description="Who hired it; null once their account is erased."
+        description="Who hired it. Null once their account is erased, and for someone "
+        "who only looks at the team."
     )
     source_template_id: str | None
     name: str
@@ -86,9 +104,9 @@ class TeamExpert(BaseModel):
     voice_preferences: str
     boundaries: str
     workflows: list[ExpertWorkflowRef]
-    weekly_budget: int | None = Field(description="Credits; null means no limit.")
-    daily_budget: int | None
-    five_hour_budget: int | None
+    budgets: TeamExpertBudgets | None = Field(
+        description="Null for someone who only looks at the team."
+    )
     connected_providers: list[str] = Field(
         description="Services it may use now, for their logos; each once."
     )
@@ -99,17 +117,24 @@ class TeamExpert(BaseModel):
     )
 
     @staticmethod
-    def of(row: prisma.models.Expert, connected_providers: list[str]) -> "TeamExpert":
-        """*row*, a team's, with its workflows included."""
+    def of(
+        row: prisma.models.Expert,
+        standing: TeamExpertStanding,
+        connected_providers: list[str],
+    ) -> "TeamExpert":
+        """*row*, a team's, with its workflows included, as someone of *standing*
+        sees it. Its limits and who hired it are for the team, and for the
+        organization's owner and admins, who may stop it."""
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
-        expert = to_expert(row)
+        expert = to_model(row)
+        only_looks = standing.access is ExpertAccess.VIEW and not standing.may_stop
         return TeamExpert(
             id=row.id,
             organization_id=row.organizationId,
             team_id=row.teamId,
             created_at=row.createdAt,
-            created_by_user_id=row.createdByUserId,
+            created_by_user_id=None if only_looks else row.createdByUserId,
             source_template_id=row.sourceTemplateId,
             name=expert.name,
             avatar_url=expert.avatar_url,
@@ -123,9 +148,15 @@ class TeamExpert(BaseModel):
             voice_preferences=expert.voice_preferences,
             boundaries=expert.boundaries,
             workflows=expert.workflows,
-            weekly_budget=expert.weekly_budget,
-            daily_budget=expert.daily_budget,
-            five_hour_budget=expert.five_hour_budget,
+            budgets=(
+                None
+                if only_looks
+                else TeamExpertBudgets(
+                    weekly=expert.weekly_budget,
+                    daily=expert.daily_budget,
+                    five_hour=expert.five_hour_budget,
+                )
+            ),
             connected_providers=connected_providers,
             paused_at=expert.schedules_paused_at,
             setup_status=expert.setup_status,
@@ -184,7 +215,17 @@ class GiveTeamExpertConnectionRequest(BaseModel):
 
 class HireForTeamRequest(BaseModel):
     template_id: str = Field(max_length=128)
-    name: str | None = Field(default=None, min_length=1, max_length=100)
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="For a first hire. One the team already has keeps its name.",
+    )
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, value: object) -> object:
+        return strip_expert_name(value)
 
 
 class RaiseForTeamRequest(RaisedExpertProfile):

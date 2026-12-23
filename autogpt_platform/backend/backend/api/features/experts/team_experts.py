@@ -50,7 +50,9 @@ async def list_team_experts(
     )
     services = await _connected_services(standing, rows)
     return TeamExpertList(
-        experts=[TeamExpert.of(row, services.get(row.id, [])) for row in rows],
+        experts=[
+            TeamExpert.of(row, standing, services.get(row.id, [])) for row in rows
+        ],
         permissions=TeamExpertPermissions.of(standing),
     )
 
@@ -72,7 +74,7 @@ async def get_team_expert(
         raise ExpertNotFoundError(expert_id)
     services = await _connected_services(standing, [row])
     return TeamExpertDetail(
-        expert=TeamExpert.of(row, services.get(row.id, [])),
+        expert=TeamExpert.of(row, standing, services.get(row.id, [])),
         permissions=TeamExpertPermissions.of(standing),
     )
 

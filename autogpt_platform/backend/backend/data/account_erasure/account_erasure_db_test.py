@@ -1114,8 +1114,16 @@ async def test_a_sole_orgs_team_expert_goes_with_the_account(server: SpinTestSer
     org = await _org(user_id)
     team = await _team(org, user_id)
     graph = await _agent(user_id, org, team)
-    expert, _entry = await _team_expert(user_id, org, team, graph)
+    expert, entry = await _team_expert(user_id, org, team, graph)
+    await prisma.models.LibraryAgent.prisma().update(
+        where={"id": entry},
+        data={
+            "imageUrl": f"https://storage.googleapis.com/media/users/{user_id}/images/a.png"
+        },
+    )
     assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    # Its files go first, while the entry that shows one is still there.
+    assert await kept_media(await load_subject(user_id)) == set()
 
     await _erase_rows(user_id)
 
@@ -1159,6 +1167,39 @@ async def test_a_team_keeps_its_expert_when_whoever_hired_it_is_erased(
         where={"id": graph.id}
     )
     assert moved.userId == DELETED_USER_ID
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("others", [True, False], ids=["others there", "nobody else"])
+async def test_a_listing_a_teams_expert_has_is_kept_while_others_are_there(
+    server: SpinTestServer, others: bool
+):
+    """By the install alone, with no library entry left: the listed workflow
+    goes to the deleted user while somebody else is in the expert's
+    organization, and with the account when nobody is."""
+    user_id, other_id = await _account(), await _account()
+    org = await _org(user_id, *([(other_id, "ACTIVE")] if others else []))
+    team = await _team(org, *([user_id, other_id] if others else [user_id]))
+    home = await prisma.models.Organization.prisma().find_first_or_raise(
+        where={"bootstrapUserId": user_id, "isPersonal": True}
+    )
+    graph = await _agent(user_id, home.id)
+    version = await _listing(user_id, graph)
+    expert, entry = await _team_expert(user_id, org, team, graph)
+    await prisma.models.ExpertWorkflow.prisma().update_many(
+        where={"expertId": expert},
+        data={"storeListingVersionId": version, "libraryAgentId": None},
+    )
+    await prisma.models.LibraryAgent.prisma().delete(where={"id": entry})
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    await _erase_rows(user_id)
+
+    left = await prisma.models.AgentGraph.prisma().find_first(where={"id": graph.id})
+    assert (left and left.userId) == (DELETED_USER_ID if others else None)
+    assert await prisma.models.Expert.prisma().count(where={"id": expert}) == others
+    if others:
+        await _erase_rows(other_id)
 
 
 async def _team_expert(
