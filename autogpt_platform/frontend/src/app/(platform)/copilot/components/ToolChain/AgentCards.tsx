@@ -263,9 +263,11 @@ export function SubSessionCard({
           </span>
         )}
         {status && <StatusPill status={status} />}
+        {/* Not for "unknown": the cancel route stops the child's current turn,
+            which may belong to a later task in the same thread. */}
         {background &&
           subSessionId &&
-          ["running", "queued", "unknown"].includes(status ?? "") && (
+          ["running", "queued"].includes(status ?? "") && (
             <BackgroundSubtaskStop sessionId={subSessionId} />
           )}
         {link && <CardLink href={link} label="Open sub-session" />}

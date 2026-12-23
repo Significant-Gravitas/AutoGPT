@@ -101,6 +101,16 @@ async def create_background_task(
             raise ValueError("The launching turn is no longer running.")
         if child is None or child.chatStatus != "idle":
             raise ValueError("The subtask already has work in progress.")
+        # An idle child can still have a record waiting on work of its own, and
+        # the table allows one unfinished record per child.
+        unfinished = await db.query_raw_with_schema(
+            """SELECT id FROM {schema_prefix}"ChatBackgroundTask"
+            WHERE "childSessionId"=$1 AND outcome IS NULL LIMIT 1""",
+            task.child_session_id,
+            client=tx,
+        )
+        if unfinished:
+            raise ValueError("The subtask already has work in progress.")
         await db.execute_raw_with_schema(
             """INSERT INTO {schema_prefix}"ChatBackgroundTask"
             (id,"userId","parentSessionId","childSessionId","launchTurnId",

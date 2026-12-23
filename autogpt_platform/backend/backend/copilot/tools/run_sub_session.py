@@ -200,7 +200,9 @@ class RunSubSessionTool(BaseTool):
                     else (
                         "completed"
                         if task.outcome == "completed"
-                        else "cancelled" if task.outcome == "cancelled" else "error"
+                        else "cancelled"
+                        if task.outcome == "cancelled"
+                        else "error"
                     )
                 ),
                 sub_session_id=task.child_session_id,
@@ -356,7 +358,7 @@ class RunSubSessionTool(BaseTool):
             # write to it; depth bounds how far it may spawn onward.
             spawn=SpawnRequest(may_spawn=True, shares_memory=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session),
+            message_metadata=sent_from_metadata(session, spawn="sub"),
         )
         elapsed = time.monotonic() - started_at
         discarded = opened_here and await discard_unused_sub_session(

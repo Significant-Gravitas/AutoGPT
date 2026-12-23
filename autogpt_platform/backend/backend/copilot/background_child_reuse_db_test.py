@@ -163,10 +163,22 @@ async def test_a_plain_later_message_keeps_the_background_answer(world: World):
     )
     assert hidden is None
 
-    second = await world.launch(call_id="second")
-    await world.finish_child(second)
+
+async def test_a_foreground_subtask_message_hides_the_background_answer(
+    world: World,
+):
+    from backend.copilot.model import ChatMessage, append_and_save_message
+
+    task = await world.launch()
+    await world.finish_parent()
+    await world.finish_child(task)
+    kept = await background_task_db.background_child_result(
+        task.child_session_id, world.user_id
+    )
+    assert kept is not None and kept.outcome == "completed"
+
     await append_and_save_message(
-        second.child_session_id,
+        task.child_session_id,
         ChatMessage(
             role="user",
             content="Continue the subtask.",
@@ -175,7 +187,7 @@ async def test_a_plain_later_message_keeps_the_background_answer(world: World):
     )
     assert (
         await background_task_db.background_child_result(
-            second.child_session_id, world.user_id
+            task.child_session_id, world.user_id
         )
         is None
     )

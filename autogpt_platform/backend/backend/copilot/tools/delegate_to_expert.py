@@ -401,7 +401,9 @@ async def start_background_delegation(
                 else (
                     "completed"
                     if task.outcome == "completed"
-                    else "cancelled" if task.outcome == "cancelled" else "error"
+                    else "cancelled"
+                    if task.outcome == "cancelled"
+                    else "error"
                 )
             ),
             sub_session_id=task.child_session_id,
@@ -464,7 +466,7 @@ async def run_delegated_turn(
             # A teammate keeps their own teammates; depth still bounds the chain.
             spawn=SpawnRequest(may_spawn=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session, caller),
+            message_metadata=sent_from_metadata(session, caller, spawn="delegate"),
         )
     except TurnNotDispatched:
         # Nothing reached the queue, so a thread opened for this task is

@@ -263,7 +263,7 @@ class HandoffToExpertTool(BaseTool):
             tool_name="handoff_to_expert",
             spawn=SpawnRequest(may_spawn=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session, caller),
+            message_metadata=sent_from_metadata(session, caller, spawn="handoff"),
         )
 
     def _error(self, message: str, session: ChatSession) -> ErrorResponse:

@@ -741,6 +741,9 @@ class TestDelegation:
             "from_session_id": "s-parent",
             "from_expert_id": "expert-a",
             "from_expert_name": "Ari",
+            # A foreground spawn dispatched at once carries the marker a
+            # poll uses to tell it from a plain later message.
+            "tool_call_id": "delegate:s-parent",
         }
 
     @pytest.mark.asyncio

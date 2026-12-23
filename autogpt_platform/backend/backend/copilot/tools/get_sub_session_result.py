@@ -133,7 +133,10 @@ class GetSubSessionResultTool(BaseTool):
                     ),
                     "default": False,
                 },
-                "background_task_id": {"type": "string"},
+                "background_task_id": {
+                    "type": "string",
+                    "description": "Task id from the wake message.",
+                },
             },
             "required": ["sub_session_id"],
         }
@@ -254,6 +257,7 @@ class GetSubSessionResultTool(BaseTool):
         )
         if isinstance(recorded, ErrorResponse):
             return recorded
+        named_task = background_task_id.strip() or None
         outcome: SessionOutcome
         result: SessionResult
         if registry_session is None and _nothing_reached(sub):
@@ -266,7 +270,12 @@ class GetSubSessionResultTool(BaseTool):
         if (
             refusal is not None
             and not queued
-            and (recorded is None or recorded.outcome != "completed")
+            # A named task's own record says how it ended: a refusal left by
+            # a later task in the reused child is not its outcome.
+            and (
+                recorded is None
+                or (named_task is None and recorded.outcome != "completed")
+            )
         ):
             # A turn refused as it was promoted says why in its chat, a
             # background child's included; its record, which the sweep closes
@@ -348,6 +357,7 @@ class GetSubSessionResultTool(BaseTool):
                     sub_autopilot_session_link=link,
                     elapsed_seconds=round(elapsed, 2),
                     progress=progress,
+                    background_task_id=named_task,
                 ).from_outside(progress),
                 delegate,
             )
@@ -365,24 +375,26 @@ class GetSubSessionResultTool(BaseTool):
             if outcome == "completed"
             else None
         )
-        return apply_delegated_expert(
-            response_from_outcome(
-                outcome=outcome,
-                result=result,
-                inner_session_id=inner_session_id,
-                parent_session_id=session.session_id,
-                elapsed=elapsed,
-                workspace_files=workspace_files,
-                organization_id=sub.organization_id,
-                team_id=sub.team_id,
-                actor=actor,
-                wakes_chat=(
-                    recorded is not None
-                    and recorded.parent_session_id == session.session_id
-                ),
+        response = response_from_outcome(
+            outcome=outcome,
+            result=result,
+            inner_session_id=inner_session_id,
+            parent_session_id=session.session_id,
+            elapsed=elapsed,
+            workspace_files=workspace_files,
+            organization_id=sub.organization_id,
+            team_id=sub.team_id,
+            actor=actor,
+            wakes_chat=(
+                recorded is not None
+                and recorded.parent_session_id == session.session_id
             ),
-            delegate,
         )
+        # The card keeps asking for its own task's status only if the poll
+        # names it.
+        if named_task is not None:
+            response = response.model_copy(update={"background_task_id": named_task})
+        return apply_delegated_expert(response, delegate)
 
 
 async def _background_record(

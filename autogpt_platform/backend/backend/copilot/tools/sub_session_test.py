@@ -540,6 +540,7 @@ class TestRunSubSession:
         assert mock_waiter.await_args.kwargs["message_metadata"] == {
             "from_session_id": "s-parent",
             "from_expert_id": None,
+            "tool_call_id": "sub:s-parent",
         }
 
     @pytest.mark.asyncio
