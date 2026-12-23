@@ -49,7 +49,11 @@ export function useHomeTeamChip({
         composerID={composerID}
       />
     ) : places && isLoading ? (
-      <span role="status" aria-label="Loading teams" className={cn(CHIP_CLASS, "ml-0")}>
+      <span
+        role="status"
+        aria-label="Loading teams"
+        className={cn(CHIP_CLASS, "ml-0")}
+      >
         <Skeleton className="size-6 rounded-md" />
         <Skeleton className="h-3 w-16" />
       </span>
