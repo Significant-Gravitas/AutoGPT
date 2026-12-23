@@ -62,6 +62,7 @@ import type { PendingUploadSend } from "../../copilotStreamStore";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
 import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
 
@@ -82,6 +83,8 @@ interface Props {
    *  zero on every fresh mount. */
   activeStreamStartedAt?: string | null;
   sessionID?: string | null;
+  /** The chat's own organization and team, null for the person's own. Left
+   *  out, they are the surrounding `CopilotTenantScopeProvider`'s. */
   organizationId?: string | null;
   teamId?: string | null;
   /** Session-level lifecycle: ``"idle" | "queued" | "running"``.
@@ -291,8 +294,8 @@ export function ChatMessagesContainer({
   restoreStatusMessage,
   activeStreamStartedAt,
   sessionID,
-  organizationId,
-  teamId,
+  organizationId: ownOrganizationId,
+  teamId: ownTeamId,
   sessionChatStatus,
   hasMoreMessages,
   isLoadingMore,
@@ -314,6 +317,10 @@ export function ChatMessagesContainer({
   showThreadHeader = true,
   authors = null,
 }: Props) {
+  const scope = useCopilotTenantScope();
+  const organizationId =
+    ownOrganizationId === undefined ? scope.organizationId : ownOrganizationId;
+  const teamId = ownTeamId === undefined ? scope.teamId : ownTeamId;
   const isCompact = variant === "compact";
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
@@ -551,8 +558,8 @@ export function ChatMessagesContainer({
         compact={isCompact}
         filePattern={filePattern}
         fileUrlBuilder={fileUrlBuilder}
-        organizationId={organizationId ?? null}
-        teamId={teamId ?? null}
+        organizationId={organizationId}
+        teamId={teamId}
         onRetry={isLastAssistant ? onRetry : undefined}
         expert={isLastAssistant ? expertIdentity : undefined}
         authorLabel={
@@ -664,15 +671,15 @@ export function ChatMessagesContainer({
           {!readOnly && reviewTargets.runs.length > 0 && (
             <CopilotPendingReviews
               runs={reviewTargets.runs}
-              organizationId={organizationId ?? null}
-              teamId={teamId ?? null}
+              organizationId={organizationId}
+              teamId={teamId}
             />
           )}
           {!readOnly && sessionID && (
             <CopilotPendingReviews
               chatSessionId={sessionID}
-              organizationId={organizationId ?? null}
-              teamId={teamId ?? null}
+              organizationId={organizationId}
+              teamId={teamId}
               pollWhileEmpty={reviewTargets.chat || isTurnBusy}
               refetchKey={reviewRefetchKey(messages)}
               expertName={expertIdentity?.name ?? null}

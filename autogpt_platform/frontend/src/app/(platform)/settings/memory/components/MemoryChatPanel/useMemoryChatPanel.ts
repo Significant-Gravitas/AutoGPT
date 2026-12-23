@@ -206,6 +206,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     startError,
     isStarting: isOpen && !sessionId && !startError,
     sessionId,
+    organizationId: organizationID,
     messages,
     status,
     error,

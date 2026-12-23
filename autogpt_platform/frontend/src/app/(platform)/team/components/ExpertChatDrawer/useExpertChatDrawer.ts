@@ -23,11 +23,18 @@ import { latestExpertSessionParams } from "@/app/(platform)/copilot/expertSessio
 import { usePendingOnboardingSession } from "@/app/(platform)/copilot/components/ExpertOnboardingCard/usePendingOnboardingSession";
 import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
+import { useCopilotTenantScope } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import {
+  getGetV2GetSessionQueryKey,
+  getGetV2ListSessionsQueryKey,
   useGetV2GetSession,
   useGetV2ListSessions,
   usePostV2CreateSession,
 } from "@/app/api/__generated__/endpoints/chat/chat";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import * as Sentry from "@sentry/nextjs";
@@ -106,14 +113,41 @@ export function useExpertChatDrawer({
 
   const { mutateAsync: createSession } = usePostV2CreateSession();
 
+  // The server finds a chat only in its own organization, which is the
+  // expert's, whichever one is open. An Otto chat starts in the open one.
+  const openScope = useCopilotTenantScope();
+  const newChatScope = target?.organizationId
+    ? {
+        organizationId: target.organizationId,
+        teamId: target.teamId ?? null,
+      }
+    : openScope;
+  const chatScope =
+    (sessionId ? sessionScopes.current.get(sessionId) : undefined) ??
+    newChatScope;
+  const latestParams = latestExpertSessionParams(expertId);
+  const latestQueryKey = getTeamScopedQueryKey(
+    getGetV2ListSessionsQueryKey(latestParams),
+    newChatScope.organizationId,
+    newChatScope.teamId,
+  );
+  const latestRequest = getTenantRequestInit(
+    newChatScope.organizationId,
+    newChatScope.teamId,
+  );
+
   // Otto threads carry no expert id to look up by, so they always
   // start fresh; expert threads resume the latest one.
   const wantsLatest =
     isOpen && resumeLatest && !!expertId && !sessionId && !skipLatest;
-  const latestQuery = useGetV2ListSessions(
-    latestExpertSessionParams(expertId),
-    { query: { enabled: wantsLatest, refetchOnWindowFocus: false } },
-  );
+  const latestQuery = useGetV2ListSessions(latestParams, {
+    query: {
+      enabled: wantsLatest,
+      queryKey: latestQueryKey,
+      refetchOnWindowFocus: false,
+    },
+    request: latestRequest,
+  });
 
   useEffect(() => {
     if (!wantsLatest || latestQuery.data?.status !== 200) return;
@@ -132,10 +166,14 @@ export function useExpertChatDrawer({
     !isCreating &&
     kickoffCheckedFor !== expertId &&
     getKickoffStatus(userId, expertId) === "idle";
-  const kickoffCheckQuery = useGetV2ListSessions(
-    latestExpertSessionParams(expertId),
-    { query: { enabled: wantsKickoff, refetchOnWindowFocus: false } },
-  );
+  const kickoffCheckQuery = useGetV2ListSessions(latestParams, {
+    query: {
+      enabled: wantsKickoff,
+      queryKey: latestQueryKey,
+      refetchOnWindowFocus: false,
+    },
+    request: latestRequest,
+  });
 
   const startKickoffRef = useRef(startKickoff);
   startKickoffRef.current = startKickoff;
@@ -181,8 +219,14 @@ export function useExpertChatDrawer({
   ]);
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
+    request: getTenantRequestInit(chatScope.organizationId, chatScope.teamId),
     query: {
       enabled: !!sessionId,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetSessionQueryKey(sessionId ?? ""),
+        chatScope.organizationId,
+        chatScope.teamId,
+      ),
       // Another tab (or a turn that finished while this chat was closed) may
       // have saved messages this cache has never seen, so a cached thread is
       // never trusted: it shows at once, then catches up on open, on regaining
@@ -203,7 +247,11 @@ export function useExpertChatDrawer({
   // started. Without that, the two draw one bubble, and resuming the turn
   // removes the answer with it.
   const activeStreamStartedAt = activeStream?.started_at ?? null;
-  if (sessionQuery.data?.status === 200 && sessionId) {
+  if (
+    sessionQuery.data?.status === 200 &&
+    sessionId &&
+    !sessionScopes.current.has(sessionId)
+  ) {
     sessionScopes.current.set(sessionId, {
       organizationId: sessionQuery.data.data.organization_id ?? null,
       teamId: sessionQuery.data.data.team_id ?? null,
@@ -595,6 +643,7 @@ export function useExpertChatDrawer({
 
   return {
     sessionId,
+    chatScope,
     startNewThread,
     messages,
     turnStats: hydrated?.stats,

@@ -113,6 +113,7 @@ function MemorySettings() {
         isStarting={chatPanel.isStarting}
         startError={chatPanel.startError}
         sessionId={chatPanel.sessionId}
+        organizationId={chatPanel.organizationId}
         messages={chatPanel.messages}
         status={chatPanel.status}
         error={chatPanel.error}
