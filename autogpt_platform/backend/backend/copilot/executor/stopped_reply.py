@@ -16,7 +16,7 @@ from backend.copilot.response_model import (
     StreamFinish,
     StreamStart,
 )
-from backend.copilot.stream_registry import CANCELLED_MESSAGE
+from backend.copilot.stream_registry import CANCELLED_MESSAGE, get_session
 from backend.data.acting_for import acting_for
 
 logger = logging.getLogger(__name__)
@@ -25,8 +25,9 @@ logger = logging.getLogger(__name__)
 class StoppedReply:
     """Watches one reply's events, to tell a stopped one from a finished one."""
 
-    def __init__(self, session: ChatSession) -> None:
+    def __init__(self, session: ChatSession, turn_id: str) -> None:
         self._session = session
+        self._turn_id = turn_id
         # The reply's rows come after this one: a user row can't tell where it
         # starts, as a follow-up read mid-reply is saved in the middle of it.
         self._last_row_before = max(
@@ -58,8 +59,13 @@ class StoppedReply:
                 f"Failed to mark the reply in {chat.session_id} as stopped: {e}"
             )
 
-    def _add_what_is_missing(self, saved: ChatSession) -> None:
+    async def _add_what_is_missing(self, saved: ChatSession) -> None:
         if has_trailing_marker(saved):
+            return
+        # Past the worker's grace for a Stop the chat's next turn can start
+        # before this one is cleaned up, and the last rows are then its own.
+        turn = await get_session(saved.session_id)
+        if turn is not None and turn.turn_id != self._turn_id:
             return
         reply = [
             row

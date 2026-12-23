@@ -1273,7 +1273,7 @@ class CoPilotProcessor:
                 session=session,
             )
             if engine == "sdk":
-                stopped_reply = StoppedReply(session)
+                stopped_reply = StoppedReply(session, entry.turn_id)
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
             # silent gaps (deep thinking, slow tool execution, inter-tool

@@ -10,10 +10,10 @@ make the next model request invalid.
 import asyncio
 import contextlib
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
@@ -64,8 +64,11 @@ def _a_turn_without_its_services(mocker, monkeypatch, tmp_path) -> None:
     mocker.patch.object(processor, "refusal_for", AsyncMock(return_value=None))
     mocker.patch.object(stream_registry, "publish_chunk", AsyncMock())
     mocker.patch.object(stream_registry, "mark_session_completed", AsyncMock())
-    mocker.patch(
-        "backend.copilot.model.get_chat_session",
+    # Not through mocker: _ChatStore sets it again with monkeypatch, and two
+    # tools undone out of order would leave this one in place for later tests.
+    monkeypatch.setattr(
+        model,
+        "get_chat_session",
         AsyncMock(return_value=ChatSession.new("user-1", dry_run=False)),
     )
     mocker.patch(
@@ -167,7 +170,7 @@ async def test_a_call_left_open_before_a_follow_up_gets_its_result(monkeypatch):
     into the reply. A call an earlier reply left open is not this one's."""
     chat = ChatSession.new("user-1", dry_run=False)
     chat.messages = _rows(_calling("earlier"), _user("both, please"))
-    reply = stopped_reply.StoppedReply(chat)
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
     saved = chat.model_copy(deep=True)
     saved.messages = _rows(
         *chat.messages,
@@ -175,26 +178,37 @@ async def test_a_call_left_open_before_a_follow_up_gets_its_result(monkeypatch):
         ChatMessage(role="tool", content="done", tool_call_id="call-1"),
         _user("and Friday"),
     )
-    monkeypatch.setattr(
-        stopped_reply,
-        "extend_saved_session",
-        AsyncMock(side_effect=lambda _session_id, extend: extend(saved)),
-    )
+    store = _ChatStore(saved, monkeypatch)
+    store.may_save.set()
 
     await reply.save_marker()
 
-    [result, marker] = saved.messages[5:]
+    [result, marker] = store.rows[5:]
     assert (result.role, result.tool_call_id, result.name) == ("tool", "call-2", "Read")
     assert _is_stopped_marker(marker)
 
 
-async def test_a_final_save_still_running_is_waited_for(monkeypatch):
-    """The engine's final save outlives a second cancel. The marker step sees
-    what it saved, so it adds no second marker and drops nothing."""
+async def test_a_reply_the_next_turn_followed_is_left_alone(monkeypatch):
+    """Clean-up can outlast the worker's grace, and the next turn then start."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    chat.messages = _rows(_user("hello"), _user("never mind"), _calling("next"))
+    store = _ChatStore(chat, monkeypatch, running_turn="turn-2")
+    store.may_save.set()
+
+    await reply.save_marker()
+
+    assert store.rows == chat.messages
+
+
+@pytest.mark.parametrize("lock_times_out", [False, True])
+async def test_a_final_save_still_running_loses_no_row(lock_times_out, monkeypatch):
+    """The engine's final save outlives a second cancel. Behind the lock the
+    marker step sees what it saved. Without it, a reload still reads all."""
     chat = ChatSession.new("user-1", dry_run=False)
     chat.messages = _rows(_user("hello"))
-    store = _ChatStore(chat, monkeypatch)
-    reply = stopped_reply.StoppedReply(chat)
+    store = _ChatStore(chat, monkeypatch, lock_times_out=lock_times_out)
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
     final = chat.model_copy(deep=True)
     final.messages.append(ChatMessage(role="assistant", content="partial"))
     append_error_marker(final, stream_registry.CANCELLED_MESSAGE, retryable=False)
@@ -210,9 +224,14 @@ async def test_a_final_save_still_running_is_waited_for(monkeypatch):
     finally:
         await cancel_left_running(final_save, marking)
 
-    for rows in (store.rows, store.cached.messages):
-        assert [row.role for row in rows] == ["user", "assistant", "assistant"]
-        assert _is_stopped_marker(rows[-1])
+    reloaded = await model.get_chat_session(chat.session_id)
+    assert reloaded is not None
+    contents = [row.content for row in reloaded.messages]
+    assert contents[:2] == ["hello", "partial"]
+    assert contents == [row.content for row in store.rows]
+    assert _is_stopped_marker(reloaded.messages[-1])
+    if not lock_times_out:
+        assert len(contents) == 3
 
 
 async def _rows_of_a_turn_stopped_at(
@@ -237,18 +256,19 @@ async def _rows_of_a_turn_stopped_at(
         return session
 
     async def extend_saved(
-        _session_id: str, extend: Callable[[ChatSession], None]
+        _session_id: str, extend: Callable[[ChatSession], Awaitable[None]]
     ) -> None:
         chat = saved[-1].model_copy(deep=True)
-        extend(chat)
+        await extend(chat)
         await save(chat)
 
     monkeypatch.setattr(stopped_reply, "extend_saved_session", extend_saved)
-    with _patched_turn(_MODEL, _a_reply_of(messages, waits)) as (_, run_turn):
-        monkeypatch.setattr(sdk_service, "upsert_chat_session", save)
-        monkeypatch.setattr(
-            sdk_service, "stream_chat_completion_sdk", lambda **_: run_turn()
-        )
+    monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
+    with (
+        _patched_turn(_MODEL, _a_reply_of(messages, waits)) as (_, run_turn),
+        patch.object(sdk_service, "upsert_chat_session", save),
+        patch.object(sdk_service, "stream_chat_completion_sdk", lambda **_: run_turn()),
+    ):
         cancel = threading.Event()
         turn = asyncio.create_task(
             processor.CoPilotProcessor()._execute_async(
@@ -335,12 +355,22 @@ def _is_stopped_marker(row: ChatMessage) -> bool:
 
 
 class _ChatStore:
-    """The chat's rows and its cached copy, with the real lock's exclusion. The
-    first save waits, holding the lock, until *may_save* is set."""
+    """The chat's rows and its cached copy, with the real lock's exclusion, or
+    its answer to a second writer that waited too long. A save waits until
+    *may_save* is set."""
 
-    def __init__(self, chat: ChatSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(
+        self,
+        chat: ChatSession,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        lock_times_out: bool = False,
+        running_turn: str = "turn-1",
+    ) -> None:
         self.rows = [row.model_copy() for row in chat.messages]
-        self.cached = chat.model_copy(deep=True)
+        self.cached: ChatSession | None = chat.model_copy(deep=True)
+        self._chat = chat
+        self._lock_times_out = lock_times_out
         self.saving = asyncio.Event()
         self.may_save = asyncio.Event()
         self._lock = asyncio.Lock()
@@ -350,10 +380,20 @@ class _ChatStore:
         monkeypatch.setattr(model, "_get_session_lock", self._locked)
         monkeypatch.setattr(model, "_save_session_to_db", self._save)
         monkeypatch.setattr(model, "_get_session_from_cache", self._read_cache)
+        monkeypatch.setattr(model, "_get_session_from_db", self._read_rows)
         monkeypatch.setattr(model, "cache_chat_session", self._cache)
+        monkeypatch.setattr(model, "invalidate_session_cache", self._evict)
+        monkeypatch.setattr(
+            stopped_reply,
+            "get_session",
+            AsyncMock(return_value=MagicMock(turn_id=running_turn)),
+        )
 
     @asynccontextmanager
     async def _locked(self, _session_id: str) -> AsyncIterator[bool]:
+        if self._lock_times_out and self._lock.locked():
+            yield False
+            return
         async with self._lock:
             yield True
 
@@ -368,8 +408,15 @@ class _ChatStore:
                 row.sequence = len(self.rows)
                 self.rows.append(row)
 
-    async def _read_cache(self, _session_id: str) -> ChatSession:
-        return self.cached.model_copy(deep=True)
+    async def _read_cache(self, _session_id: str) -> ChatSession | None:
+        return self.cached and self.cached.model_copy(deep=True)
+
+    async def _read_rows(self, _session_id: str) -> ChatSession:
+        rows = [row.model_copy() for row in self.rows]
+        return self._chat.model_copy(update={"messages": rows})
+
+    async def _evict(self, _session_id: str) -> None:
+        self.cached = None
 
     async def _cache(self, chat: ChatSession) -> None:
         self.cached = chat.model_copy(deep=True)

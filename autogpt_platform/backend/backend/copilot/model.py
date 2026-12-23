@@ -3,7 +3,16 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Any, AsyncIterator, Callable, Literal, Self, cast
+from typing import (
+    Annotated,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Literal,
+    Self,
+    cast,
+)
 
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
@@ -1742,7 +1751,7 @@ async def append_and_save_message(
 
 
 async def extend_saved_session(
-    session_id: str, extend: Callable[[ChatSession], None]
+    session_id: str, extend: Callable[[ChatSession], Awaitable[None]]
 ) -> None:
     """Save the messages *extend* appends to a chat, which it gets as saved.
 
@@ -1760,7 +1769,7 @@ async def extend_saved_session(
         if session is None:
             return
         saved = len(session.messages)
-        extend(session)
+        await extend(session)
         if len(session.messages) == saved:
             return
         await _save_session_to_db(
@@ -1768,6 +1777,10 @@ async def extend_saved_session(
             await chat_db().get_next_sequence(session_id),
             skip_existence_check=True,
         )
+        if not lock_acquired:
+            # A save still running may hold rows this copy lacks.
+            await invalidate_session_cache(session_id)
+            return
         try:
             await cache_chat_session(session)
         except Exception as e:
