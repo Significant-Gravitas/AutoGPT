@@ -227,6 +227,15 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Stripe Link Retrieve Card](block-integrations/stripe_link/spend_request.md#stripe-link-retrieve-card) | Get the one-time virtual card number and CVC for an approved spend request, to type into a normal checkout form |
 | [Stripe Subscription Trigger](block-integrations/stripe/triggers.md#stripe-subscription-trigger) | Triggers on Stripe subscription events (new, upgrade, cancel) |
 | [Treg Extract Structured Data](block-integrations/treg/pages.md#treg-extract-structured-data) | Pull typed data out of a web page, described by a JSON schema or a plain-English instruction, through Treg |
+| [Xero Create Invoice](block-integrations/xero/invoices.md#xero-create-invoice) | Create a Xero sales invoice for a customer, in the customer's currency, as a draft or approved |
+| [Xero Find Accounts](block-integrations/xero/lookups.md#xero-find-accounts) | Find accounts in a Xero organisation's chart of accounts, with the code an invoice line is booked to and its default tax rate |
+| [Xero Find Bills](block-integrations/xero/bills.md#xero-find-bills) | Find Xero bills from suppliers that are unpaid, overdue, paid or still drafts, for one supplier, by number or by due date |
+| [Xero Find Invoices](block-integrations/xero/invoices.md#xero-find-invoices) | Find Xero sales invoices that are unpaid, overdue, paid or still drafts, for one customer, by number or by due date |
+| [Xero Find Items](block-integrations/xero/lookups.md#xero-find-items) | Find Xero products and services by name or code, with the code, price and account an invoice line needs |
+| [Xero Find Payments](block-integrations/xero/payments.md#xero-find-payments) | Find payments a Xero organisation received from customers against invoices or paid to suppliers against bills, by contact or date, with the invoice or bill each one paid |
+| [Xero Find Tax Rates](block-integrations/xero/lookups.md#xero-find-tax-rates) | Find a Xero organisation's tax rates, with the tax type an invoice line names and the rate in percent |
+| [Xero Get Bill](block-integrations/xero/bills.md#xero-get-bill) | Get one Xero bill, with its lines, expense accounts and what is still owed |
+| [Xero Get Invoice](block-integrations/xero/invoices.md#xero-get-invoice) | Get one Xero sales invoice, with its lines, tax and what is still owed |
 
 ## Text Processing
 
@@ -585,6 +594,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
 | [Quick Books Send Invoice](block-integrations/quickbooks/invoices.md#quick-books-send-invoice) | Email a QuickBooks Online invoice to the customer, with QuickBooks' link to view and pay it |
 | [Send Email To Me](block-integrations/communication.md#send-email-to-me) | Email yourself: sends a message to your own inbox, at your account's email address, from the platform, with no email account to sign in to |
+| [Xero Send Invoice](block-integrations/xero/invoices.md#xero-send-invoice) | Email a Xero sales invoice to the customer's email address and to the contact people set to receive invoices, using the organisation's invoice email template |
 | [Zendesk Add Internal Note](block-integrations/zendesk/comments.md#zendesk-add-internal-note) | Add an internal note to a Zendesk ticket: Zendesk agents see it, the requester does not |
 | [Zendesk Create Ticket](block-integrations/zendesk/tickets.md#zendesk-create-ticket) | Create a Zendesk ticket with a subject and first message, for a requester by email, whom the account's triggers may email |
 | [Zendesk Get Ticket](block-integrations/zendesk/tickets.md#zendesk-get-ticket) | Get a Zendesk ticket with its replies and internal notes, and the requester's ID |
@@ -823,6 +833,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Treg Search Companies](block-integrations/treg/companies.md#treg-search-companies) | Find companies by description, name, industry or the technology they use |
 | [Treg Search People](block-integrations/treg/people.md#treg-search-people) | Find people by description, company, job title or name |
 | [Treg Verify Email](block-integrations/treg/emails.md#treg-verify-email) | Check whether an email address accepts mail before you send to it, through Treg's cheapest available verifier |
+| [Xero Find Contacts](block-integrations/xero/lookups.md#xero-find-contacts) | Find Xero contacts (customers and suppliers) by name or email, with the id the invoice, bill and payment blocks need and what each one owes or is owed |
 | [Zendesk Get User](block-integrations/zendesk/users.md#zendesk-get-user) | Get a Zendesk user by id, such as the customer who asked for a ticket: name, email, role, organization and time zone |
 
 ## AI Safety

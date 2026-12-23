@@ -27,4 +27,5 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `rmfg.png`        | [RMFG app icon](https://rmfg.com/apple-icon.png)                                                                                                                                 |
 | `stripe_link.png` | [Link app icon](https://images.stripeassets.com/fzn2n1nzq965/35yClx6UuTze6h851WsJqW/18da88ac03bd96140d16bdac62b94578/app-icon.png), linked from [link.com](https://www.link.com) |
 | `typesafe.png`    | [TypeSafe app icon](https://framerusercontent.com/images/kcuF2BEp5XaVfkmFB634IPRKQH0.png), linked from [typesafe.ai](https://typesafe.ai)                                        |
+| `xero.png` | [Xero app icon](https://www.xero.com/content/dam/xero/pilot-images/admin/icons/favicon/apple-touch-icon.png), linked from [xero.com](https://www.xero.com/us/); resized to 128x128 to match the other logos |
 | `zendesk.png`     | [Zendesk app icon](https://d1eipm3vz40hy0.cloudfront.net/images/logos/favicons/zendesk-icon-152.png), linked from [zendesk.com](https://www.zendesk.com)                         |
