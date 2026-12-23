@@ -3079,6 +3079,7 @@ async def stream_chat_post(
                 ),
             )
         except SomeoneElsesTurnError:
+            # Also a 409, but the message mustn't start a turn as those below do.
             raise
         except HTTPException as exc:
             if exc.status_code != 409:
