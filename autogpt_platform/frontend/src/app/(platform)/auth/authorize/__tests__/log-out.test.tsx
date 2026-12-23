@@ -76,7 +76,7 @@ afterEach(() => {
 });
 
 describe("Logging out on an app's approval page", () => {
-  test("neither approves nor refuses while the sign-out is on its way", async () => {
+  test("takes no approval, refusal or second log-out while the sign-out is on its way", async () => {
     let finishSignOut = () => {};
     mockLogOut.mockReturnValue(
       new Promise<void>((resolve) => {
@@ -98,6 +98,11 @@ describe("Logging out on an app's approval page", () => {
     );
     expect(
       screen.getByRole("button", { name: "Deny" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      screen
+        .getByRole("button", { name: "Not you? Log out" })
+        .hasAttribute("disabled"),
     ).toBe(true);
     finishSignOut();
     await waitFor(() =>

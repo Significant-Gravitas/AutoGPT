@@ -42,7 +42,7 @@ export function SignedInAccount({
           size="inline"
           tone="secondary"
           loading={isLoggingOut}
-          disabled={disabled}
+          disabled={disabled || isLoggingOut}
           onClick={onLogOut}
           className="self-start"
         >
