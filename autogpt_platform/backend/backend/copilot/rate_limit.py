@@ -1492,7 +1492,7 @@ async def _warn_if_stripe_subscription_drifts(
         sub = await _get_active_subscription(user.stripe_customer_id)
         if sub is None:
             return
-        items = sub["items"].data
+        items = sub.items.data
         if not items:
             return
         price = items[0].price
@@ -1600,7 +1600,7 @@ async def get_stripe_sweep_revert_warning(
 
 
 def _subscription_price_id(sub: "stripe.Subscription") -> str:
-    items = sub["items"].data
+    items = sub.items.data
     if not items:
         return ""
     price = items[0].price

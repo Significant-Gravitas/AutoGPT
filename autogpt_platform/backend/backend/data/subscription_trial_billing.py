@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from backend.data.credit import sync_subscription_from_stripe
 from backend.data.db import query_raw_with_schema
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +120,7 @@ async def _refresh_trial(target: TrialBillingTarget) -> None:
     subscription = await stripe_call(
         stripe.Subscription.retrieve_async, target.subscription_id
     )
-    owner = SubscriptionOwner.model_validate(subscription)
+    owner = SubscriptionOwner.model_validate(stripe_dict(subscription))
     if (
         owner.id != target.subscription_id
         or owner.customer != target.customer_id
@@ -128,4 +128,4 @@ async def _refresh_trial(target: TrialBillingTarget) -> None:
         or owner.metadata.get("user_id") != target.user_id
     ):
         raise ValueError("Stripe billing change does not match trial ownership")
-    await sync_subscription_from_stripe(dict(subscription))
+    await sync_subscription_from_stripe(stripe_dict(subscription))
