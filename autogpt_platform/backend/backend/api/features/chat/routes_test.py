@@ -409,6 +409,7 @@ def _mock_stream_internals(
         archived_at=None,
         is_multiplayer=False,
     )
+    mock_session.metadata.team_expert = False
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
         "cred-codex" if llm_auth_provider == "codex" else None
@@ -851,7 +852,6 @@ def test_stream_chat_allows_an_active_expert_session(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "expert-active"
-    mocks.session.metadata.team_expert = False
     active_check = mocks.owns_active_expert
 
     response = client.post(
@@ -870,7 +870,6 @@ def test_stream_chat_rejects_an_archived_expert_session(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "expert-archived"
-    mocks.session.metadata.team_expert = False
     active_check = mocks.owns_active_expert
     active_check.return_value = False
 
@@ -1033,7 +1032,6 @@ def test_stream_chat_canonicalizes_expert_kickoff(
     expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = expert_id
-    mocks.session.metadata.team_expert = False
 
     response = client.post(
         "/sessions/sess-1/stream",
@@ -1063,7 +1061,6 @@ def test_stream_chat_short_circuits_completed_expert_kickoff(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
-    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -1084,7 +1081,6 @@ def test_stream_chat_redispatches_orphaned_expert_kickoff(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
-    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -1106,7 +1102,6 @@ def test_stream_chat_returns_retryable_limit_for_orphaned_expert_kickoff(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
-    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -1131,7 +1126,6 @@ def test_stream_chat_does_not_redispatch_running_persisted_kickoff(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
-    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -1157,7 +1151,6 @@ def test_stream_chat_does_not_queue_kickoff_behind_an_unrelated_turn(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
-    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.is_turn_in_flight",
         new_callable=AsyncMock,
@@ -1242,7 +1235,6 @@ def test_stream_chat_rejects_invalid_kickoff_message_shape(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
-    mocks.session.metadata.team_expert = False
 
     response = client.post("/sessions/sess-1/stream", json=payload)
 
@@ -1698,7 +1690,6 @@ def test_expert_session_rejects_files_outside_its_scope(
 ):
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "expert-a"
-    mocks.session.metadata.team_expert = False
     _mock_attached_files(mocker, "/sessions/other-expert/secret.txt")
 
     response = client.post(
@@ -1716,7 +1707,6 @@ def test_expert_session_accepts_files_from_its_own_conversations(
 ):
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "expert-a"
-    mocks.session.metadata.team_expert = False
     scope_mock = _mock_attached_files(mocker, "/sessions/sess-1/notes.txt")
 
     response = client.post(
@@ -2048,7 +2038,6 @@ def test_expert_kickoff_history_outage_returns_retryable_refusal(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
-    mocks.session.metadata.team_expert = False
     lookup = mocker.patch.object(
         chat_routes,
         "chat_message_has_assistant_reply",
@@ -3889,7 +3878,7 @@ def _mock_get_expert(
     from backend.api.features.experts.team_experts import TeamExpertChatRefused
 
     mocker.patch(
-        "backend.api.features.chat.routes.team_experts.expert_for_new_chat",
+        "backend.api.features.chat.routes.team_experts.team_expert_for_chat",
         new_callable=AsyncMock,
         return_value=None,
         side_effect=TeamExpertChatRefused(refusal) if refusal else None,
@@ -4240,6 +4229,7 @@ def _mock_stream_queue_internals(
     )
     if session_exists:
         mock_session = mocker.MagicMock()
+        mock_session.metadata.team_expert = False
         mock_session.id = "sess-1"
         mock_session.expert_id = None
         # A chat in the user's personal organization.
@@ -6182,6 +6172,7 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
     mock_session = MagicMock(
         organization_id="test-org", team_id="test-team", is_multiplayer=False
     )
+    mock_session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.get_chat_session_metadata",
         new_callable=AsyncMock,

@@ -159,6 +159,17 @@ class TestOwnedByUser:
         stamped = SandboxMetadata.for_block(_context(), "code", _BLOCK).as_e2b()
         assert not owned_by_user(stamped, "user-9999")
 
+    def test_a_teams_expert_goes_back_to_its_own_boxes_only(self):
+        """Never to one of the user's own, made without it."""
+        theirs = SandboxMetadata.for_block(_context(), "code", _BLOCK).as_e2b()
+        made_for_it = SandboxMetadata.for_block(
+            _context().model_copy(update={"expert_id": "ada"}), "code", _BLOCK
+        ).as_e2b()
+        assert owned_by_user(made_for_it, _USER, teams_expert="ada")
+        assert not owned_by_user(made_for_it, _USER, teams_expert="another")
+        assert not owned_by_user(theirs, _USER, teams_expert="ada")
+        assert not owned_by_user(made_for_it, "user-9999", teams_expert="ada")
+
     def test_a_box_stamped_without_a_user_belongs_to_nobody(self):
         stamped = SandboxMetadata.for_block(None, "code", _BLOCK).as_e2b()
         assert not owned_by_user(stamped, _USER)

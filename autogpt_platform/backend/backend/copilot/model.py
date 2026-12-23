@@ -48,7 +48,7 @@ from backend.util.exceptions import (
 )
 from backend.util.feature_flag import Flag, is_feature_enabled
 
-from .autopilot_mode import AutopilotMode
+from .autopilot_mode import DEFAULT_MODE, AutopilotMode, strictest_mode
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
@@ -1943,6 +1943,15 @@ async def _resolve_new_session_autopilot_mode(
     scheduled follow-up or a block-opened session is not gated, so it is
     not looked up for one.
     """
+    if team_expert and expert_id is not None:
+        if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
+            return None
+        # The managers' mode, or a stricter one that was asked for.
+        allowed = await team_expert_chats_db().team_expert_autopilot_mode(
+            user_id, expert_id
+        )
+        asked: list[AutopilotMode] = [m for m in (inherited, requested) if m]
+        return strictest_mode(allowed or DEFAULT_MODE, *asked) if asked else allowed
     if inherited is not None:
         return inherited
     if requested is None and (expert_id is None or origin != "interactive"):
@@ -1951,10 +1960,6 @@ async def _resolve_new_session_autopilot_mode(
         return None
     if requested is not None or expert_id is None:
         return requested
-    if team_expert:
-        return await team_expert_chats_db().team_expert_autopilot_mode(
-            user_id, expert_id
-        )
     return await experts_db().get_autopilot_mode(user_id, expert_id)
 
 

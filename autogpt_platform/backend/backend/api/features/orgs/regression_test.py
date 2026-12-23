@@ -1785,6 +1785,7 @@ class TestPR10WebhookTenancy:
         mock_session.organization_id = "org-session"
         mock_session.team_id = "team-session"
         mock_session.expert_id = None
+        mock_session.metadata.team_expert = False
 
         mock_lib_agent = MagicMock()
         mock_lib_agent.id = "lib-1"

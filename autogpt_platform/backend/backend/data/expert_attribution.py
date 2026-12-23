@@ -49,12 +49,13 @@ async def resolve_attributable_team_expert(
     client: Prisma, user_id: str, expert_id: str
 ) -> str | None:
     """The same for an expert a team owns: one *user_id* may work with now. Its
-    row is locked, for a write that attributes itself to it."""
+    row is locked against being archived meanwhile, for a write that attributes
+    itself to it; other members' writes don't wait."""
     schema = get_database_schema()
     schema_prefix = f'"{schema}".' if schema != "public" else ""
     query = cast(
         LiteralString,
-        f"""SELECT "id" FROM {schema_prefix}"Expert" WHERE "id" = $1 FOR UPDATE""",
+        f"""SELECT "id" FROM {schema_prefix}"Expert" WHERE "id" = $1 FOR SHARE""",
     )
     await client.query_raw(query, expert_id)
     row = await client.expert.find_first(

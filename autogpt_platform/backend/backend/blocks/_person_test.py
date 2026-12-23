@@ -1,0 +1,63 @@
+"""An expert a team owns runs no step that works with one person's own things,
+and none that doesn't say whether it does."""
+
+import pytest
+
+from backend.blocks._base import AnyBlockSchema
+from backend.blocks._person import PersonUse, refusal_for_a_teams_expert
+from backend.blocks.basic import StoreValueBlock
+from backend.blocks.llm import AITextGeneratorBlock
+from backend.blocks.system.library_operations import ListLibraryAgentsBlock
+from backend.data.execution import ExecutionContext
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
+from backend.util.exceptions import BlockExecutionError
+
+ACTOR = TeamExpertActor(
+    expert_id="expert", organization_id="org", team_id="team", user_id="member"
+)
+
+
+@pytest.mark.parametrize(
+    ("block", "says", "refused"),
+    [
+        (ListLibraryAgentsBlock, PersonUse.THEIR_ACCOUNT, True),
+        (AITextGeneratorBlock, PersonUse.NOTHING_OF_THEIRS, False),
+        # It can tell whose run it is and doesn't say what it does with that.
+        (AITextGeneratorBlock, None, True),
+        # It can't tell, so it has nothing to say.
+        (StoreValueBlock, None, False),
+    ],
+)
+def test_who_says_what(
+    block: type[AnyBlockSchema],
+    says: PersonUse | None,
+    refused: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(block, "person_use", says)
+    assert (refusal_for_a_teams_expert(block()) is not None) is refused
+
+
+@pytest.mark.asyncio
+async def test_it_is_refused_wherever_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`execute` is where a chat, a workflow and a step inside a step meet."""
+    reached = []
+
+    async def listed(*_: object, **__: object) -> dict[str, object]:
+        reached.append(1)
+        return {"agents": [], "total": 0, "page": 1, "total_pages": 0}
+
+    block = ListLibraryAgentsBlock()
+    monkeypatch.setattr(block, "_list_library_agents", listed)
+
+    async def run() -> list[str]:
+        ran = block.execute(
+            {}, user_id="member", execution_context=ExecutionContext(user_id="member")
+        )
+        return [name async for name, _ in ran]
+
+    with acting_as(ACTOR), pytest.raises(BlockExecutionError, match="team owns"):
+        await run()
+    assert not reached
+    await run()
+    assert reached

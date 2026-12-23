@@ -1494,10 +1494,12 @@ class TestPostHogToolSpans:
     ):
         store = MagicMock()
         store.get_store_agents = AsyncMock(side_effect=DatabaseError("invoice_2026"))
+        chat = MagicMock(session_id="s1", expert_id=None)
+        chat.metadata.team_expert = False
 
         with patch("backend.copilot.tools.agent_search.store_db", return_value=store):
             result = await TOOL_REGISTRY["find_agent"].execute(
-                "u1", MagicMock(session_id="s1", expert_id=None), "call-1", query="q"
+                "u1", chat, "call-1", query="q"
             )
 
         assert "invoice_2026" in result.output

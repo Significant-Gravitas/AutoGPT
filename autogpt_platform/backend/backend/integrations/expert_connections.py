@@ -15,9 +15,14 @@ ordinary one does, so callers read, lease and refresh the same way for both.
 import logging
 from typing import NoReturn
 
-from backend.data.db_accessors import experts_db, team_expert_connections_db
+from backend.data.db_accessors import (
+    chat_db,
+    experts_db,
+    team_expert_connections_db,
+)
 from backend.data.model import Credentials, OAuth2Credentials
 from backend.data.shared_credentials import SharedCredential
+from backend.data.team_expert_connections import ChatTeamExpert
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.credential_scope import (
     PersonalConnectionsClosedError,
@@ -91,17 +96,21 @@ async def chat_actor(user_id: str, session_id: str) -> TeamExpertActor | None:
         ExpertNotFoundError: as `team_expert_actor`.
     """
     try:
-        expert_id = await _team_expert_of_chat(session_id)
+        chat = await _team_expert_of_chat(session_id)
+        expert_id = chat.expert_id if chat else None
     except MissingRouteError:
-        # An older database manager runs before any chat with a team's expert
-        # can be made (`Flag.TEAM_EXPERT_CHATS`).
-        return None
+        # An older database manager can say which expert the chat has, and
+        # `team_expert_actor` refuses one that isn't known to be the person's.
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        expert_id = stored.expert_id if stored else None
+        if stored and stored.metadata.team_expert and expert_id is None:
+            raise ExpertNotFoundError(session_id)
     return await team_expert_actor(user_id, expert_id)
 
 
-@cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS)
+@cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
 @create_retry_decorator(max_attempts=5, max_wait=5, retry_if=_worth_another_try)
-async def _team_expert_of_chat(session_id: str) -> str | None:
+async def _team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
     return await team_expert_connections_db(should_retry=False).team_expert_of_chat(
         session_id
     )

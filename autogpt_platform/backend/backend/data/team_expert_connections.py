@@ -16,7 +16,7 @@ from collections.abc import Iterable
 
 from prisma import Prisma
 from prisma.enums import CredentialOwnerType, OwnerType
-from prisma.models import Expert, IntegrationCredential
+from prisma.models import ChatSession, Expert, IntegrationCredential
 from prisma.types import IntegrationCredentialWhereInput
 from pydantic import BaseModel
 
@@ -41,14 +41,33 @@ async def is_team_expert(expert_id: str) -> bool | None:
     return None if row is None else row.ownerType == OwnerType.TEAM
 
 
-async def team_expert_of_chat(session_id: str) -> str | None:
-    """The team's expert the chat is with; None for any other chat. Says nothing
-    about who may work with it. A chat's expert never changes."""
+class ChatTeamExpert(BaseModel):
+    """The team's expert a chat is with, or that it's with none."""
+
+    expert_id: str | None
+
+
+async def team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
+    """Which team's expert the chat is with; None when there is no such chat.
+    Says nothing about who may work with it. A chat's expert never changes.
+
+    Raises:
+        ExpertNotFoundError: the chat was with one, which is gone.
+    """
     chat = await prisma.chatsession.find_unique(
         where={"id": session_id}, include={"Expert": True}
     )
-    expert = chat.Expert if chat else None
-    return expert.id if expert and expert.ownerType == OwnerType.TEAM else None
+    if chat is None:
+        return None
+    if chat.expertId is None and _was_with_a_teams_expert(chat):
+        raise ExpertNotFoundError(session_id)
+    expert = chat.Expert
+    teams = expert is not None and expert.ownerType == OwnerType.TEAM
+    return ChatTeamExpert(expert_id=chat.expertId if teams else None)
+
+
+def _was_with_a_teams_expert(chat: ChatSession) -> bool:
+    return isinstance(chat.metadata, dict) and chat.metadata.get("team_expert") is True
 
 
 async def team_expert_actor(user_id: str, expert_id: str) -> TeamExpertActor:

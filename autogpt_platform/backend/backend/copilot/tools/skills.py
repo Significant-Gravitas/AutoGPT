@@ -3589,14 +3589,13 @@ async def build_skills_update_notice(
     Never raises: a registry lookup failure degrades to ``""`` so a skills
     hiccup can't block the turn.
     """
-    if user_id:
-        organization_id = (
-            await skill_learning_db().resolve_skill_registry_scope(
-                user_id, expert_id, organization_id
-            )
-        ).organization_id
-    if not user_id:
+    if not user_id or acting_team_expert() is not None:
         return ""
+    organization_id = (
+        await skill_learning_db().resolve_skill_registry_scope(
+            user_id, expert_id, organization_id
+        )
+    ).organization_id
     try:
         current = await list_all_skills(
             user_id, expert_id, require_complete=True, organization_id=organization_id

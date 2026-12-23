@@ -2,13 +2,16 @@
 start one, what the chat is, and what ends it."""
 
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
@@ -16,8 +19,20 @@ from backend.api.features.chat import routes as chat_routes
 from backend.api.features.chat import share as chat_share
 from backend.api.features.experts import team_expert_chats
 from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks import persistence
+from backend.blocks._base import Block
+from backend.blocks.email_me import SendEmailToMeBlock
+from backend.blocks.mem0 import AddMemoryBlock, SearchMemoryBlock
+from backend.blocks.persistence import (
+    PersistInformationBlock,
+    RetrieveInformationBlock,
+)
+from backend.blocks.system.library_operations import (
+    AddToLibraryFromStoreBlock,
+    ListLibraryAgentsBlock,
+)
 from backend.copilot import db as chat_db
-from backend.copilot import tools
+from backend.copilot import skill_invocation, tools
 from backend.copilot.executor import processor
 from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
 from backend.copilot.expert_context import (
@@ -25,22 +40,42 @@ from backend.copilot.expert_context import (
     build_expert_context,
     build_expert_identity_suffix,
 )
-from backend.copilot.model import ChatSession, create_chat_session, get_chat_session
+from backend.copilot.model import (
+    ChatMessage,
+    ChatSession,
+    create_chat_session,
+    get_chat_session,
+    invalidate_session_cache,
+)
 from backend.copilot.sdk import service as sdk_service
+from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
+from backend.copilot.service import fetch_business_understanding, inject_user_context
 from backend.copilot.session_permissions import (
     TEAM_EXPERT_ALLOWED_TOOLS,
     resolve_session_permissions,
 )
+from backend.copilot.tools import find_capability
 from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.chat_platform_hint import ChatPlatformLinks
 from backend.copilot.tools.models import ErrorResponse, ResponseType
+from backend.copilot.tools.run_block import RunBlockTool
 from backend.copilot.tools.skills import (
+    build_skills_update_notice,
     get_default_skills_for_index,
     skills_context_block,
 )
+from backend.data import execution as execution_db
+from backend.data import team_expert_connections
 from backend.data.db import prisma
+from backend.data.understanding import (
+    BusinessUnderstandingInput,
+    upsert_business_understanding,
+)
+from backend.integrations import expert_connections
 from backend.integrations.credential_scope import acting_as
-from backend.integrations.expert_connections import team_expert_actor
+from backend.integrations.expert_connections import chat_actor, team_expert_actor
 from backend.util.exceptions import ExpertNotFoundError
+from backend.util.service import MissingRouteError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -158,12 +193,89 @@ async def test_whoever_manages_the_experts_sets_the_mode_of_new_chats(
         data={"isAdmin": True},
     )
     changed = await api.patch(path, json=wanted, headers=headers)
-    assert changed.json()["expert"]["autopilot_mode"] == "auto", changed.text
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["expert"]["autopilot_mode"] == "auto"
     assert changed.json()["permissions"]["can_chat"] is True
 
     assert (await _chat(api, scene)).metadata.autopilot_mode == "auto"
     kept = await get_chat_session(before.session_id)
     assert kept and kept.metadata.autopilot_mode == "ask_first"
+
+
+async def test_a_member_chooses_a_stricter_mode_and_never_a_looser_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    async def allow(mode: str) -> None:
+        await prisma.expert.update(
+            where={"id": scene.expert_id}, data={"autopilotMode": mode}
+        )
+
+    async def turn(chat: ChatSession) -> str | None:
+        stored = await get_chat_session(chat.session_id)
+        assert stored is not None
+        ready = await processor._normalize_private_expert_session_tenancy(stored)
+        return ready.metadata.autopilot_mode
+
+    person = scene.member.user_id
+    looser = await _start(api, scene, scene.member, autopilot_mode="auto")
+    assert looser.status_code == 409
+    assert "not a looser one" in looser.json()["detail"]
+    # Below the route too.
+    made = await create_chat_session(
+        person, dry_run=False, expert_id=scene.expert_id, autopilot_mode="auto"
+    )
+    assert made.metadata.autopilot_mode == "ask_first"
+
+    await allow("auto")
+    stricter = await _start(api, scene, scene.member, autopilot_mode="ask_first")
+    assert stricter.status_code == 200, stricter.text
+    chat = await _chat(api, scene)
+    assert await turn(chat) == "auto"
+    with pytest.raises(HTTPException) as refused:
+        await chat_routes._apply_autopilot_mode(chat, person, "unsupervised")
+    assert refused.value.status_code == 409
+    await chat_routes._apply_autopilot_mode(chat, person, "ask_first")
+    assert await turn(chat) == "ask_first"
+
+    # The managers' word holds in a chat that is open already.
+    another = await _chat(api, scene)
+    await allow("ask_first")
+    assert await turn(another) == "ask_first"
+    kept = await get_chat_session(another.session_id)
+    assert kept and kept.metadata.autopilot_mode == "ask_first"
+
+
+async def test_the_persons_otto_neither_finds_nor_writes_into_it(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Approvals would hold the message before it is looked at.
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    chat = await _chat(api, scene)
+    otto = await create_chat_session(
+        scene.member.user_id,
+        dry_run=False,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+    )
+    sent = await _tool(
+        otto, "message_session", {"session_id": chat.session_id, "message": "Post it."}
+    )
+    assert "takes only the user's own messages" in sent["message"]
+    assert not await prisma.chatmessage.count(where={"sessionId": chat.session_id})
+    found = await _tool(otto, "find_session", {})
+    assert chat.session_id not in json.dumps(found)
+
+
+async def test_no_account_of_the_persons_own_is_picked_for_it(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    chat = await _chat(api, scene)
+    picked = await api.put(
+        f"{SESSIONS}/{chat.session_id}/credential-selection",
+        json={"selections": {"github": "theirs"}},
+        headers=scene.member.headers(scene.org_id, scene.squad),
+    )
+    assert picked.status_code == 409, picked.text
 
 
 async def test_who_only_sees_the_team_is_told_to_join_and_nobody_else_finds_it(
@@ -182,12 +294,16 @@ async def test_nobody_starts_one_or_goes_on_with_one_while_it_is_off(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     chat = await _chat(api, scene)
+    assert await processor._read_expert_check(chat, scene.expert_id)
     monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "false")
 
     refused = await _start(api, scene, scene.member)
     assert refused.status_code == 409
     assert "can't chat with a team's experts yet" in refused.json()["detail"]
     assert (await _go_on(api, scene, chat)).status_code == 409
+    # A message sent before, still waiting for its turn, doesn't get one.
+    with pytest.raises(ExpertSessionUnavailableError):
+        await processor._read_expert_check(chat, scene.expert_id)
 
 
 @pytest.mark.parametrize(
@@ -260,10 +376,19 @@ async def test_nobody_else_gets_into_it(
     assert others.status_code in (403, 404)
 
 
-@pytest.mark.parametrize("how", ["left the team", "archived", "team deleted"])
+@pytest.mark.parametrize(
+    ("how", "status"),
+    [("left the team", 403), ("archived", 404), ("team deleted", 403)],
+)
 async def test_it_ends_at_the_next_message(
-    api: httpx.AsyncClient, scene: Scene, how: str
+    api: httpx.AsyncClient,
+    scene: Scene,
+    how: str,
+    status: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("CHAT_E2B_API_KEY", "")
+    monkeypatch.setenv("E2B_API_KEY", "")
     chat = await _chat(api, scene)
     check = await processor._read_expert_check(chat, scene.expert_id)
     assert (check.organization_id, check.team_id) == (scene.org_id, scene.squad)
@@ -284,11 +409,64 @@ async def test_it_ends_at_the_next_message(
             where={"id": scene.squad}, data={"archivedAt": datetime.now(UTC)}
         )
 
-    assert (await _go_on(api, scene, chat)).status_code in (403, 404, 409)
+    assert (await _go_on(api, scene, chat)).status_code == status
     with pytest.raises(ExpertSessionUnavailableError):
         await processor._read_expert_check(chat, scene.expert_id)
     with pytest.raises(ExpertNotFoundError):
         await team_expert_chats.check_team_expert(scene.member.user_id, scene.expert_id)
+
+
+async def test_a_chat_asked_about_before_it_was_made_isnt_taken_for_a_plain_one(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """The page chooses the chat's id."""
+    wanted = str(uuid.uuid4())
+    assert await chat_actor(scene.member.user_id, wanted) is None
+    started = await _start(api, scene, scene.member, session_id=wanted)
+    assert started.json()["id"] == wanted, started.text
+
+    actor = await chat_actor(scene.member.user_id, wanted)
+    assert actor is not None and actor.expert_id == scene.expert_id
+
+
+async def test_a_chat_whose_expert_is_gone_isnt_the_persons_own_instead(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    chat = await _chat(api, scene)
+    await prisma.chatsession.update(
+        where={"id": chat.session_id}, data={"expertId": None}
+    )
+    await invalidate_session_cache(chat.session_id)
+    left = await get_chat_session(chat.session_id)
+    assert left is not None and left.metadata.team_expert and left.expert_id is None
+
+    assert (await _go_on(api, scene, left)).status_code == 404
+    with pytest.raises(ExpertSessionUnavailableError):
+        await processor._normalize_private_expert_session_tenancy(left)
+    with pytest.raises(ExpertNotFoundError):
+        await chat_actor(scene.member.user_id, chat.session_id)
+    probe = _Probe("web_search")
+    answered = await probe.execute(scene.member.user_id, left, "call")
+    assert not answered.success and not probe.ran
+
+
+async def test_an_older_database_manager_never_makes_it_the_persons_chat(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the chat's computer may use follows from whose expert this says."""
+    chat = await _chat(api, scene)
+    plain = await create_chat_session(scene.member.user_id, dry_run=False)
+    older = MagicMock(wraps=team_expert_connections)
+    older.team_expert_of_chat = AsyncMock(
+        side_effect=MissingRouteError("team_expert_of_chat", "older")
+    )
+    monkeypatch.setattr(
+        expert_connections, "team_expert_connections_db", lambda **_: older
+    )
+
+    actor = await chat_actor(scene.member.user_id, chat.session_id)
+    assert actor is not None and actor.expert_id == scene.expert_id
+    assert await chat_actor(scene.member.user_id, plain.session_id) is None
 
 
 async def test_a_chat_that_says_wrongly_whose_expert_it_has_runs_nothing(
@@ -309,6 +487,33 @@ async def _go_on(
         f"{SESSIONS}/{chat.session_id}/desktop",
         headers=scene.member.headers(scene.org_id, scene.squad),
     )
+
+
+async def _tool(
+    session: ChatSession, name: str, call: dict[str, Any]
+) -> dict[str, Any]:
+    """What *name* answers in the chat, called as either engine calls it."""
+    if name not in ("find_capability", "run_capability"):
+        name, call = "run_capability", {"id": f"tool:{name}", "input": call}
+    answered = await tools.execute_tool(
+        name,
+        call,
+        session.user_id,
+        session,
+        "call",
+        disabled_groups=(),
+        disabled_tools=(),
+    )
+    return json.loads(str(answered.output))
+
+
+async def _block(
+    session: ChatSession, block: Block, given: dict[str, Any]
+) -> dict[str, Any]:
+    answered = await RunBlockTool().execute(
+        session.user_id, session, "call", block_id=block.id, input_data=given
+    )
+    return json.loads(str(answered.output))
 
 
 async def _allowed(_user_id: str) -> None:
@@ -382,16 +587,8 @@ async def test_a_skill_is_not_read_through_run_capability_either(
     skill = get_default_skills_for_index()[0].name
 
     async def read(session: ChatSession) -> str:
-        answered = await tools.execute_tool(
-            "run_capability",
-            {"id": f"skill:{skill}", "input": given},
-            scene.member.user_id,
-            session,
-            "call",
-            disabled_groups=(),
-            disabled_tools=(),
-        )
-        return json.loads(str(answered.output))["type"]
+        call = {"id": f"skill:{skill}", "input": given}
+        return (await _tool(session, "run_capability", call))["type"]
 
     assert await read(await _chat(api, scene)) == ResponseType.ERROR
     plain = await create_chat_session(scene.member.user_id, dry_run=False)
@@ -438,6 +635,150 @@ async def test_the_model_is_told_only_what_is_true_in_this_chat(
     told = who + context[0].head
     for promise in ("list_routines", "delegate_to_expert", "stays", "shared folder"):
         assert promise not in told
+
+
+async def test_it_runs_no_step_that_works_with_the_persons_own_things(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Called as a block, and by its id as the model finds it."""
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    person = scene.member.user_id
+    chat = await _chat(api, scene)
+    plain = await create_chat_session(person, dry_run=False)
+    asked: list[str] = []
+
+    async def listed(*_: Any, **__: Any) -> list[Any]:
+        asked.append("library")
+        return []
+
+    monkeypatch.setattr(ListLibraryAgentsBlock, "_list_library_agents", listed)
+
+    async def run(session: ChatSession, block: Block, by_id: bool) -> dict[str, Any]:
+        if by_id:
+            called = {"id": f"block:{block.id}", "input": {}}
+            return await _tool(session, "run_capability", called)
+        return await _block(session, block, {})
+
+    own = [
+        ListLibraryAgentsBlock(),
+        AddToLibraryFromStoreBlock(),
+        SendEmailToMeBlock(),
+        SearchMemoryBlock(),
+        AddMemoryBlock(),
+    ]
+    for block in own:
+        for by_id in (False, True):
+            refused = await run(chat, block, by_id)
+            assert refused.get("error") == "not_for_team_experts", (block.name, refused)
+    assert not asked
+    await run(plain, own[0], False)
+    assert asked
+
+
+async def test_what_a_step_saves_for_later_is_kept_apart_from_the_persons(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    monkeypatch.setattr(
+        persistence, "get_database_manager_async_client", lambda: execution_db
+    )
+    person = scene.member.user_id
+    await execution_db.set_execution_kv_data(person, "a-step", "global#goal", "theirs")
+    chat = await _chat(api, scene)
+    plain = await create_chat_session(person, dry_run=False)
+
+    async def run(session: ChatSession, block: Block, **given: str) -> str:
+        given["scope"] = "across_agents"
+        return json.dumps(await _block(session, block, given))
+
+    assert "theirs" in await run(plain, RetrieveInformationBlock(), key="goal")
+    assert "theirs" not in await run(chat, RetrieveInformationBlock(), key="goal")
+    await run(chat, PersistInformationBlock(), key="goal", value="the-experts")
+    assert "the-experts" in await run(chat, RetrieveInformationBlock(), key="goal")
+    assert (await execution_db.get_execution_kv_data(person, "global#goal")) == "theirs"
+
+
+async def test_a_search_names_nothing_of_the_persons_own(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = scene.member.user_id
+    zelda = await prisma.expert.create(
+        data={
+            "name": "Zelda",
+            "role": "Private bookkeeper",
+            "identity": "private",
+            "ownerType": OwnerType.USER,
+            "ownerUserId": person,
+            "visibility": ResourceVisibility.PRIVATE,
+            "organizationId": scene.org_id,
+        }
+    )
+    links = AsyncMock(return_value=ChatPlatformLinks())
+    monkeypatch.setattr(find_capability, "chat_platform_links", links)
+    # A tool that is here: posting needs a chat platform's own settings.
+    monkeypatch.setattr(find_capability, "POST_TOOL", "search_docs")
+    chat = await _chat(api, scene)
+    plain = await create_chat_session(
+        person, dry_run=False, organization_id=scene.org_id, team_id=scene.squad
+    )
+
+    async def found(session: ChatSession) -> str:
+        answers = [
+            await _tool(session, "find_capability", {"query": query})
+            for query in ("Zelda bookkeeper", "search_docs")
+        ]
+        return json.dumps(answers)
+
+    assert zelda.id in await found(plain) and links.await_count
+    links.reset_mock()
+    assert zelda.id not in await found(chat)
+    links.assert_not_awaited()
+
+
+async def test_nothing_the_person_told_otto_or_taught_it_is_put_in_a_turn(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the engines add by themselves, past any tool: both write the first
+    message with `inject_user_context`, and the SDK one builds its blocks again
+    for a conversation it has compacted."""
+    chat = await _chat(api, scene)
+    person = scene.member.user_id
+    actor = await team_expert_actor(person, scene.expert_id)
+    plain = await create_chat_session(person, dry_run=False)
+    await upsert_business_understanding(
+        person, BusinessUnderstandingInput(business_name="Their own shop")
+    )
+    looked_up = AsyncMock(return_value=None)
+    monkeypatch.setattr(skill_invocation, "resolve_invocable_skill", looked_up)
+
+    async def added(session: ChatSession) -> tuple[list[bool], str, int]:
+        looked_up.reset_mock()
+        written = await inject_user_context(
+            await fetch_business_understanding(person),
+            "Hello",
+            session.session_id,
+            [ChatMessage(role="user", content="Hello")],
+            user_id=person,
+            expert_id=session.expert_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+        )
+        again = await rebuild_first_turn_context(session, person, env_ctx="")
+        notice = await build_skills_update_notice(person, session.expert_id)
+        await skill_invocation.inject_skill_invocation(
+            "/their-skill please",
+            session.session_id,
+            [],
+            user_id=person,
+            expert_id=session.expert_id,
+        )
+        told = [written or "", "".join(block.text for block in again)]
+        return ["Their own shop" in t for t in told], notice, looked_up.await_count
+
+    with acting_as(actor):
+        assert await added(chat) == ([False, False], "", 0)
+    told, notice, lookups = await added(plain)
+    assert told == [True, True] and notice and lookups == 1
 
 
 async def test_it_neither_reads_nor_feeds_anybodys_memory(

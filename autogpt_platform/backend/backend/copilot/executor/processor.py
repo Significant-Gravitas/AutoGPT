@@ -23,6 +23,7 @@ from autogpt_libs.auth.dependencies import ACCOUNT_BANNED_DETAIL
 from backend.api.features.experts.models import CheckedExpert
 from backend.copilot import after_turn, stream_registry
 from backend.copilot.ai_spans import set_turn_span, trace_id_for
+from backend.copilot.autopilot_mode import DEFAULT_MODE, strictest_mode
 from backend.copilot.background_execution import (
     background_timeout,
     claim_background_execution,
@@ -117,6 +118,7 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
 )
+from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.logging import TruncatedLogger, configure_logging
 from backend.util.process import set_service_name
 from backend.util.retry import func_retry
@@ -350,12 +352,17 @@ async def _normalize_private_expert_session_tenancy(
     session: "ChatSession",
 ) -> "ChatSession":
     if session.expert_id is None:
+        if session.metadata.team_expert:
+            # Its expert is gone. It isn't the person's own chat instead.
+            raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE)
         return session
 
     from backend.copilot.model import upsert_chat_session
 
     check = await _read_expert_check(session, session.expert_id)
     remember_expert_check(session.user_id, session.expert_id, check)
+    if session.metadata.team_expert:
+        await _keep_to_the_teams_mode(session, check)
     organization_id, team_id = check.organization_id, check.team_id
     if (session.organization_id, session.team_id) == (organization_id, team_id):
         return session
@@ -411,11 +418,30 @@ async def _reauthorize_private_expert_after_setup_wait(
     remember_expert_check(session.user_id, expert_id, check)
 
 
+async def _keep_to_the_teams_mode(session: "ChatSession", check: CheckedExpert) -> None:
+    """The turn runs on the chat's approval mode, or the one the team's managers
+    set by now if that is stricter, which the chat then keeps."""
+    from backend.copilot.model import update_session_autopilot_mode
+
+    chosen = session.metadata.autopilot_mode or DEFAULT_MODE
+    mode = strictest_mode(chosen, check.expert.autopilot_mode or DEFAULT_MODE)
+    if mode != chosen:
+        await update_session_autopilot_mode(session.session_id, session.user_id, mode)
+        session.metadata.autopilot_mode = mode
+
+
 async def _read_expert_check(session: "ChatSession", expert_id: str) -> CheckedExpert:
     """By whose expert the chat says it is. A chat that says it wrongly finds no
-    expert, since each read asks for its own kind only."""
+    expert, since each read asks for its own kind only.
+
+    With chats with a team's expert switched off, none of their turns runs, one
+    that was waiting included."""
     if not session.metadata.team_expert:
         return await _read_private_expert_check(session.user_id, expert_id)
+    if not await is_feature_enabled(
+        Flag.TEAM_EXPERT_CHATS, session.user_id, default=False
+    ):
+        raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE)
     from backend.data.db_accessors import team_expert_chats_db
 
     try:
