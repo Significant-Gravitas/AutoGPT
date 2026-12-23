@@ -45,11 +45,23 @@ describe("the policy a page is sent", () => {
       expect(await configuredPolicy(path)).toBeNull();
 
       const policy = await sentPolicy(path);
-      expect(policy).toContain("frame-ancestors 'self'; img-src ");
+      // What every other page is sent, and the pictures.
+      const usual = await configuredPolicy("/");
+      expect(policy?.startsWith(`${usual}; img-src `)).toBe(true);
       expect(policy).toContain(" app.example.com/api/proxy/api/public/shared/");
       expect(policy).not.toMatch(/(script|style|connect|default)-src/);
     },
   );
+
+  // The config leaves its policy out for that path too: it ignores case.
+  it("sends it whatever the case of the path", async () => {
+    expect(await sentPolicy("/Share/token")).toContain("img-src ");
+  });
+
+  it("leaves the page an HTML preview loads in to send its own", async () => {
+    expect(await configuredPolicy("/api/shared-preview")).toBeNull();
+    expect(await sentPolicy("/api/shared-preview")).toBeNull();
+  });
 
   it.each(["/", "/copilot", "/sharepoint", "/library/share/a"])(
     "stays as it was on %s",

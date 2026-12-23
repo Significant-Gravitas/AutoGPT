@@ -5,6 +5,9 @@ import { LeaveByPageLoad } from "./components/LeaveByPageLoad";
 // itself, in its tab and link preview, from a layout beside its page.
 export const metadata: Metadata = {
   robots: "noindex, nofollow",
+  // The address holds the share token, and what a page loads can read where it
+  // was loaded from, an HTML preview's own scripts included.
+  referrer: "strict-origin",
 };
 
 // Nothing visible.  Brand chrome lives in ``./components/ShareHeader``

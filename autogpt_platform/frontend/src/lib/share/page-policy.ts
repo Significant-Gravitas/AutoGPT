@@ -1,6 +1,9 @@
-const SHARED_PAGE = /^\/share\//;
+const SHARED_PAGE = /^\/share\//i;
 
 // Pictures and icons that ship with the app, and what next/image makes of them.
+// `/_next/image` also answers for the other sites `next.config.mjs` lists under
+// `images`, and a policy can't tell those apart: it doesn't read the query. So
+// nothing people write or share may be drawn with next/image on a shared page.
 const BUNDLED_PATHS = [
   "/_next/image",
   "/_next/static/media/",
@@ -19,12 +22,16 @@ const BUNDLED_PATHS = [
 const UPLOAD_PATHS = ["/store/media/", "/store/submissions/media/"];
 const SHARED_FILE_PATH = "/api/proxy/api/public/shared/";
 
+// A large upload redirects to storage, a host everyone's buckets share. After a
+// redirect only the host counts; asked for directly, the path has to match too.
+// A bucket's name has three characters or more and starts with a letter or a
+// digit, so nobody can ever have this one and nothing is there to ask for.
+const STORAGE_AFTER_A_REDIRECT = "https://storage.googleapis.com/_";
+
 const OTHER_SOURCES = [
   "data:",
   "blob:",
-  // A large upload redirects to storage. A redirect is matched by its host
-  // alone, so this path, which nothing has, lets no other picture there load.
-  "https://storage.googleapis.com/only-after-a-redirect",
+  STORAGE_AFTER_A_REDIRECT,
   // How the cookie banner counts that it was shown.
   "https://imgsct.cookiebot.com/1.gif",
 ];
@@ -37,9 +44,12 @@ export function isSharedPage(pathname: string): boolean {
  *  every place a picture may come from, by its path on this site. The rest is
  *  what `next.config.mjs` sends for every other page. */
 export function sharedPagePolicy(requestHost: string | null): string {
+  const hosts = ownHosts(requestHost);
   const sources = [
-    ...ownHosts(requestHost).flatMap(ownSources),
-    ...apiSources(),
+    ...hosts.filter(canBeNamed).flatMap(ownSources),
+    // This site by the one name that always works, which allows all of it.
+    ...(hosts.every(canBeNamed) ? [] : ["'self'"]),
+    ...apiSources(requestHost),
     ...OTHER_SOURCES,
   ];
   return `frame-ancestors 'self'; img-src ${[...new Set(sources)].join(" ")}`;
@@ -57,17 +67,19 @@ function ownSources(host: string): string[] {
 // 'self' can't carry a path, so the site is named: as the visitor reached it,
 // and as it's set up, in case a proxy in between changed the Host header.
 function ownHosts(requestHost: string | null): string[] {
-  const hosts = [
-    requestHost,
+  const configured = [
     hostOf(process.env.BETTER_AUTH_URL),
     hostOf(process.env.NEXT_PUBLIC_FRONTEND_BASE_URL),
-  ];
-  return hosts.filter(isHost);
+  ].filter((host) => host !== null);
+  return [requestHost ?? "", ...configured];
 }
 
-function apiSources(): string[] {
+function apiSources(requestHost: string | null): string[] {
   const api = parseURL(process.env.NEXT_PUBLIC_AGPT_SERVER_URL);
-  if (!api) return [];
+  // On this site's own host, `'self'` is there already.
+  if (!api || (api.host === requestHost && !canBeNamed(api.host))) return [];
+  // Nothing narrower matches it, and without it no upload would show.
+  if (!canBeNamed(api.host)) return [api.protocol];
   return UPLOAD_PATHS.map((path) => `${api.origin}${folderOf(api)}${path}`);
 }
 
@@ -89,7 +101,8 @@ function parseURL(url: string | undefined): URL | null {
   return url && URL.canParse(url) ? new URL(url) : null;
 }
 
-// Only what a host can hold, so a header never adds a rule of its own.
-function isHost(host: string | null): host is string {
-  return host !== null && /^[a-z0-9_.-]+(?::\d+)?$/i.test(host);
+// A policy has no way to write an IPv6 address or a name with "_". Anything else
+// that isn't a host never gets in either, so a header can't add a rule.
+function canBeNamed(host: string): boolean {
+  return /^[a-z0-9.-]+(?::\d+)?$/i.test(host);
 }

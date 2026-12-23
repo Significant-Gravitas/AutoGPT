@@ -9,6 +9,7 @@ const SHARED_FILE =
 beforeEach(() => {
   vi.stubEnv("BETTER_AUTH_URL", "");
   vi.stubEnv("NEXT_PUBLIC_FRONTEND_BASE_URL", "");
+  vi.stubEnv("NEXT_PUBLIC_AGPT_SERVER_URL", "");
 });
 
 afterEach(() => {
@@ -76,6 +77,20 @@ describe("sharedPagePolicy", () => {
     }
   });
 
+  it("names no bucket anyone could have on the storage host", () => {
+    const storage = "https://storage.googleapis.com";
+    const paths = sharedPagePolicy("app.example.com")
+      .split(" ")
+      .filter((source) => source.startsWith(storage))
+      .map((source) => new URL(source).pathname);
+
+    expect(paths).toHaveLength(1);
+    // One exact address: a slash at the end would allow all that's under it.
+    expect(paths[0]).toMatch(/^\/[^/]+$/);
+    // https://cloud.google.com/storage/docs/buckets#naming
+    expect(paths[0].slice(1)).not.toMatch(/^[a-z0-9][a-z0-9._-]+[a-z0-9]$/);
+  });
+
   it("names the site as it's set up too, for a proxy that changes the host", () => {
     vi.stubEnv("BETTER_AUTH_URL", "https://app.example.com");
     const policy = sharedPagePolicy("127.0.0.1:3001");
@@ -84,13 +99,44 @@ describe("sharedPagePolicy", () => {
     expect(allows(policy, site, `${site}${SHARED_FILE}`)).toBe(true);
   });
 
+  it.each([
+    { site: "http://[::1]:3000", api: "/_agpt/api", uploads: "/_agpt/api" },
+    { site: "https://[2001:db8::1]", api: "/_agpt/api", uploads: "/_agpt/api" },
+    { site: "http://my_box:3000", api: "/_agpt/api", uploads: "/_agpt/api" },
+    {
+      site: "http://[::1]:3000",
+      api: "http://[::1]:8006/api",
+      uploads: "http://[::1]:8006/api",
+    },
+  ])(
+    "still shows its own pictures at an address a policy can't name: $site, $api",
+    ({ site, api, uploads }) => {
+      vi.stubEnv("BETTER_AUTH_URL", site);
+      vi.stubEnv("NEXT_PUBLIC_AGPT_SERVER_URL", api);
+      const policy = sharedPagePolicy(new URL(site).host);
+
+      for (const path of [
+        SHARED_FILE,
+        `${uploads}${ON_DISK}`,
+        "/autogpt-logo-light-bg.png",
+      ]) {
+        const url = new URL(path, site).href;
+        expect(allows(policy, site, url), url).toBe(true);
+      }
+      expect(allows(policy, site, "https://pictures.example/a.png")).toBe(
+        false,
+      );
+    },
+  );
+
   it.each(["a.example; script-src *", "a.example b.example", "*", "", null])(
-    "adds nothing for a host that isn't one: %s",
+    "never writes a host that isn't one: %s",
     (host) => {
       const directives = sharedPagePolicy(host).split("; ");
 
       expect(directives).toHaveLength(2);
-      expect(directives[1]).not.toMatch(/ \*|b\.example/);
+      expect(directives[1]).toContain(" 'self' ");
+      expect(directives[1]).not.toMatch(/ \*|a\.example|b\.example/);
     },
   );
 });
@@ -102,10 +148,13 @@ function allows(policy: string, site: string, url: string): boolean {
   const images = policy.split("; ").find((rule) => rule.startsWith("img-src "));
   return (images?.split(" ").slice(1) ?? []).some((source) => {
     if (source.endsWith(":")) return url.startsWith(source);
+    if (source === "'self'") return new URL(url).origin === site;
     const full = source.includes("://")
       ? source
       : `${new URL(site).protocol}//${source}`;
     const [allowed, asked] = [new URL(full), new URL(url)];
+    // No browser reads a source with such a host.
+    if (/[[_]/.test(allowed.hostname)) return false;
     return (
       allowed.origin === asked.origin &&
       (allowed.pathname.endsWith("/")

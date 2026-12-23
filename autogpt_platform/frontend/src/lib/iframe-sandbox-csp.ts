@@ -26,9 +26,9 @@
  *    own <meta http-equiv="Content-Security-Policy"> before ours, the browser
  *    honors the first one and ignores ours.
  *
- * A blob: document does take the policy of the page that made it. Only shared
- * pages have one that matters here (`lib/share/page-policy.ts`): it is about
- * images, so a preview there shows its own pictures and none from other sites.
+ * A blob: document does take the policy of the page that made it, and a shared
+ * page has one about images (`lib/share/page-policy.ts`). So a shared page loads
+ * its previews from a page of their own (`lib/share/preview-page.ts`).
  *
  * DO NOT re-add CSP without addressing all four points above.
  * ================================================================

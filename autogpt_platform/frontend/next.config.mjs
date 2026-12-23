@@ -205,9 +205,10 @@ const nextConfig = {
       },
       // Modern equivalent of X-Frame-Options; browsers that support CSP use
       // this and ignore the legacy header, so send both. A shared page's policy
-      // says more and depends on the host, so src/middleware.ts sends it.
+      // says more and depends on the host, so src/middleware.ts sends it, and the
+      // page its HTML previews load in sends its own.
       {
-        source: "/((?!share/).*)",
+        source: "/((?!share/|api/shared-preview$).*)",
         headers: [
           { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
         ],

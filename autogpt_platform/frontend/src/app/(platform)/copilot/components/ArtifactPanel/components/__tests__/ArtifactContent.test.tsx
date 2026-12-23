@@ -911,8 +911,7 @@ describe("ArtifactContent", () => {
     expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
-  it("loads HTML artifacts from a blob URL that carries no share token", async () => {
-    const frames = captureFrameDocuments();
+  it("loads a shared chat's HTML artifacts from a page whose address carries no share token", async () => {
     const initialPath = window.location.pathname;
     window.history.pushState({}, "", "/share/chat/share-token-abc123");
     vi.stubGlobal(
@@ -941,14 +940,11 @@ describe("ArtifactContent", () => {
 
       const iframe = await screen.findByTitle("page.html");
       expect(iframe.hasAttribute("srcdoc")).toBe(false);
-      expect(iframe.getAttribute("src")).toMatch(/^blob:/);
+      await waitFor(() =>
+        expect(iframe.getAttribute("src")).toBe("/api/shared-preview"),
+      );
       expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
       expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
-      const document = await frames.readFrame(iframe);
-      expect(document).toContain(
-        '<meta name="referrer" content="no-referrer">',
-      );
-      expect(document).not.toContain("share-token-abc123");
     } finally {
       window.history.pushState({}, "", initialPath);
     }

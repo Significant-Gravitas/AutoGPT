@@ -27,8 +27,17 @@ function renderLink(props: React.ComponentProps<"a">) {
 }
 
 describe("LeaveByPageLoad", () => {
-  it("opens another of the app's pages with a page load", () => {
-    fireEvent.click(renderLink({ href: "/signup" }));
+  it("opens another of the app's pages with a page load, before the link's own handler", () => {
+    const onClick = vi.fn((event: React.MouseEvent) => event.defaultPrevented);
+    fireEvent.click(renderLink({ href: "/signup", onClick }));
+
+    // `Link` leaves a click alone that is already prevented.
+    expect(onClick).toHaveReturnedWith(true);
+    expect(assign).toHaveBeenCalledWith(`${window.location.origin}/signup`);
+  });
+
+  it("does so for a link that names its own tab", () => {
+    fireEvent.click(renderLink({ href: "/signup", target: "_self" }));
 
     expect(assign).toHaveBeenCalledWith(`${window.location.origin}/signup`);
   });

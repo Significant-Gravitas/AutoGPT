@@ -4,7 +4,8 @@ import { useMountEffect } from "@/hooks/useMountEffect";
 
 /** Opens the app's own pages from a shared one with a full page load. The
  *  shared page's policy on pictures lasts as long as its document, and the
- *  other pages show pictures it doesn't allow. */
+ *  other pages show pictures it doesn't allow. It sees only links: anything here
+ *  that leaves another way uses `window.location`, never `router.push`. */
 export function LeaveByPageLoad() {
   useMountEffect(() => {
     document.addEventListener("click", leave, true);
