@@ -665,8 +665,8 @@ isn't, don't upgrade yet: keep running the version you have, which nothing
 has changed, and ask for help on [Discord](https://discord.gg/autogpt) or in a
 [GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues), with
 the check's output (it holds only counts, the Postgres version and the
-schema's name). The other lines say what the upgrade will change, such as how
-many leftover rows the clean-up moves or deletes.
+schema's name, which you can blank out). The other lines say what the upgrade
+will change, such as how many leftover rows the clean-up moves or deletes.
 
 Then build the new version and run its database migrations on their own,
 before the rest of the stack, so that a migration that stops says so on
