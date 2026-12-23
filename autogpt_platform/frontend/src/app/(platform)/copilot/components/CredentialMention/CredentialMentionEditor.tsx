@@ -25,6 +25,8 @@ import { useCredentialMentionEditor } from "./useCredentialMentionEditor";
 
 interface Props {
   id?: string;
+  /** Id of text read out with the field when it takes focus. */
+  describedBy?: string;
   value: string;
   onChange: (value: string, input: MentionInput) => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
@@ -54,6 +56,7 @@ function restoreSelection(input: HTMLElement, selection: PendingSelection) {
 
 export function CredentialMentionEditor({
   id,
+  describedBy,
   value,
   onChange,
   onKeyDown,
@@ -155,6 +158,7 @@ export function CredentialMentionEditor({
       <PromptInputTextarea
         id={inputId}
         aria-label="Chat message input"
+        aria-describedby={describedBy}
         value={value}
         onChange={handleTextareaChange}
         onKeyDown={onKeyDown}
@@ -182,6 +186,7 @@ export function CredentialMentionEditor({
         id={inputId}
         role="textbox"
         aria-label="Chat message input"
+        aria-describedby={describedBy}
         aria-multiline="true"
         aria-disabled={disabled}
         data-slot="input-group-control"
