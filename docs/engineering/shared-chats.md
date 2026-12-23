@@ -89,7 +89,9 @@ remains. A chat holds at most 20 people.
   turn into the chat's slot (`slot_user_id` = creator) and dispatches it with
   `user_id` = sender. The executor loads the chat with `participants=True`
   and checks the sender's leases, so billing, rate limits, credentials,
-  workspace files and approvals are all the sender's.
+  workspace files and approvals are all the sender's. That includes the rules
+  an approval card sets ("allow in this chat") and the asking after a decline:
+  each counts only for the person who gave it.
 - At the start of each turn the executor reads `isMultiplayer` from the
   database (`refresh_multiplayer`), because a cached copy of the chat can
   predate people being added and the flag decides memory and the prompt.
