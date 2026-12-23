@@ -25,7 +25,17 @@ const USER_PAYLOAD_KEYS = new Set([
 ]);
 
 // Text a person typed, which may happen to look like a time.
-const TEXT_KEYS = new Set(["name", "description"]);
+const TEXT_KEYS = new Set([
+  "name",
+  "description",
+  "note",
+  "reference",
+  "credit_reference",
+  "organization_name",
+  "org_name",
+  "named",
+  "team_plan_organization_name",
+]);
 
 /**
  * Validates if a string is a valid ISO date and can be parsed
