@@ -88,6 +88,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     error,
     isReconnecting,
     isFinishProbing,
+    followBackendTurn,
   } = useCopilotStream({
     sessionId,
     sessionTenantScope: { organizationId: organizationID, teamId: null },
@@ -212,6 +213,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     error,
     stop,
     onSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
   };

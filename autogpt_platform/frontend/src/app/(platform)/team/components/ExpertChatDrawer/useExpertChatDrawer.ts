@@ -282,6 +282,7 @@ export function useExpertChatDrawer({
     error,
     isReconnecting,
     isFinishProbing,
+    followBackendTurn,
   } = useCopilotStream({
     sessionTenantScope: sessionId
       ? sessionScopes.current.get(sessionId)
@@ -652,6 +653,7 @@ export function useExpertChatDrawer({
     stop,
     onSend,
     onActionSend,
+    followBackendTurn,
     queuedMessages,
     isResolvingSession,
     isCreating,

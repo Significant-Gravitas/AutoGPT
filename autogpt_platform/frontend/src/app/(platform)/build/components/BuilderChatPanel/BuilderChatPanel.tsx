@@ -28,6 +28,7 @@ export function BuilderChatPanel({ className }: Props) {
     error,
     stop,
     onSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling,
     isBootstrapping,
@@ -66,7 +67,11 @@ export function BuilderChatPanel({ className }: Props) {
       )}
     >
       {isOpen && (
-        <CopilotChatActionsProvider onSend={onSend} chatSurface="builder">
+        <CopilotChatActionsProvider
+          onSend={onSend}
+          onBackendTurn={followBackendTurn}
+          chatSurface="builder"
+        >
           <div
             ref={panelRef}
             role="complementary"

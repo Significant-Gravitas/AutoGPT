@@ -1,11 +1,13 @@
 import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
+import {
+  ASKED,
+  CONTINUED,
+  serveChatAwaitingApproval,
+} from "@/app/(platform)/copilot/__tests__/continued-turn-helpers";
 import { folder } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
 import { useHeldAnswersStore } from "@/app/(platform)/copilot/components/ApprovalQueue/heldAnswersStore";
 import { resetCopilotChatRegistry } from "@/app/(platform)/copilot/copilotChatRegistry";
-import {
-  getGetV2GetSessionResponseMock200,
-  getPostV2CreateSessionResponseMock200,
-} from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getPostV2CreateSessionResponseMock200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import {
   getGetExpertActivityMockHandler,
   getGetExpertMockHandler,
@@ -21,10 +23,6 @@ import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__g
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import {
-  assistantTextChunks,
-  streamSseResponse,
-} from "@/tests/integrations/copilot-sse";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import {
   render,
@@ -98,6 +96,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
     ]),
   );
   const seen = {
+    whenSettled: () => chat.whenSettled(),
     /** Requests about the chat that named another organization, or none. */
     lost: [] as string[],
     answers: [] as { id: string; approved: boolean }[],
@@ -117,6 +116,12 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
     );
   }
 
+  const chat = serveChatAwaitingApproval({
+    id: CHAT,
+    organizationId: ACME.id,
+    isNew: true,
+    answer: inAcme,
+  });
   server.use(
     http.get("*/api/chat/sessions", () =>
       HttpResponse.json({ sessions: [], total: 0 }),
@@ -130,27 +135,6 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
         }),
       ),
     ),
-    http.get(`*/api/chat/sessions/${CHAT}`, ({ request }) =>
-      inAcme(request, () =>
-        HttpResponse.json(
-          getGetV2GetSessionResponseMock200({
-            id: CHAT,
-            organization_id: ACME.id,
-            team_id: null,
-            expert_id: MARIA.id,
-            messages: [],
-            active_stream: null,
-          }),
-        ),
-      ),
-    ),
-    http.post(
-      `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${CHAT}/stream`,
-      ({ request }) =>
-        streamSseResponse(assistantTextChunks("I need your approval."), {
-          abortSignal: request.signal,
-        }),
-    ),
     http.get(`*/api/review/session/${CHAT}`, ({ request }) =>
       inAcme(request, () => HttpResponse.json([...waiting.values()])),
     ),
@@ -160,6 +144,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
     http.post(`*/api/review/session/${CHAT}/continue`, ({ request }) =>
       inAcme(request, () => {
         seen.continues += 1;
+        chat.startTurn();
         return new HttpResponse(null, { status: 204 });
       }),
     ),
@@ -172,6 +157,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
           waiting.delete(id);
           seen.answers.push({ id, approved });
         }
+        if (waiting.size === 0) chat.startTurn();
         return HttpResponse.json({
           approved_count: reviews.filter((r) => r.approved).length,
           rejected_count: reviews.filter((r) => !r.approved).length,
@@ -205,7 +191,7 @@ async function askMaria() {
     within(panel).getByPlaceholderText("Message Maria…"),
     "File the Q3 reports{enter}",
   );
-  await within(panel).findByText("I need your approval.");
+  await within(panel).findByText(ASKED);
   return { user, panel };
 }
 
@@ -247,11 +233,13 @@ test.each([
     await within(panel).findByRole("heading", {
       name: "Create library folder Q3 reports",
     });
+    await seen.whenSettled();
     await user.click(within(panel).getByRole("button", { name: button }));
 
     await waitFor(() =>
       expect(seen.answers).toEqual([{ id: card.node_exec_id, approved }]),
     );
+    expect(await within(panel).findByText(CONTINUED)).toBeDefined();
     expect(seen.lost).toEqual([]);
   },
 );
@@ -264,6 +252,7 @@ test("the expert's chat continues with one of two cards answered", async () => {
   await within(panel).findByRole("heading", {
     name: "Create library folder Alpha",
   });
+  await seen.whenSettled();
   await user.click(
     within(panel).getAllByRole("button", { name: "Approve" })[0],
   );
@@ -272,5 +261,6 @@ test("the expert's chat continues with one of two cards answered", async () => {
   );
 
   await waitFor(() => expect(seen.continues).toBe(1));
+  expect(await within(panel).findByText(CONTINUED)).toBeDefined();
   expect(seen.lost).toEqual([]);
 });

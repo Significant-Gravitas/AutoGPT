@@ -23,6 +23,7 @@ interface Props {
   >["queuedMessages"];
   isTurnSettling: boolean;
   onSend: (message: string) => Promise<void>;
+  onBackendTurn: () => void;
   onStop: () => void;
   onRetry: () => void;
   onClose: () => void;
@@ -41,6 +42,7 @@ export function MemoryChatPanel({
   queuedMessages,
   isTurnSettling,
   onSend,
+  onBackendTurn,
   onStop,
   onRetry,
   onClose,
@@ -51,7 +53,7 @@ export function MemoryChatPanel({
 
   return (
     <div className="pointer-events-none fixed right-4 bottom-4 z-overlay flex flex-col items-end">
-      <CopilotChatActionsProvider onSend={onSend}>
+      <CopilotChatActionsProvider onSend={onSend} onBackendTurn={onBackendTurn}>
         <div
           role="complementary"
           aria-label="Memory chat panel"

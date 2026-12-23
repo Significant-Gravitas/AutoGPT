@@ -227,6 +227,7 @@ export function useBuilderChatPanel({
     error,
     isReconnecting,
     isFinishProbing,
+    followBackendTurn,
   } = useCopilotStream({
     sessionId,
     hydratedMessages,
@@ -629,6 +630,7 @@ export function useBuilderChatPanel({
     error,
     stop,
     onSend,
+    followBackendTurn,
     queuedMessages,
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
     isBootstrapping,
