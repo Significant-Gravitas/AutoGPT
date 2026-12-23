@@ -26,7 +26,9 @@ from backend.copilot import stream_registry
 from backend.copilot.background_delivery import cancel_background_subtasks
 from backend.copilot.background_task import BackgroundChildResult
 from backend.copilot.executor.utils import enqueue_cancel_task
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
+from backend.copilot.markers import is_error_marker
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_QUEUED,
@@ -62,6 +64,7 @@ from .run_sub_session import (
     response_from_outcome,
     running_wake_guidance,
 )
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -278,7 +281,12 @@ class GetSubSessionResultTool(BaseTool):
                 session_id=inner_session_id, user_id=user_id, timeout=effective_wait
             )
         elif terminal_result is not None:
-            outcome, result = "completed", terminal_result
+            # A turn that was stopped or failed has no answer to give back.
+            outcome, result = (
+                ("failed", SessionResult())
+                if is_error_marker(sub.messages[-1])
+                else ("completed", terminal_result)
+            )
         elif effective_wait > 0:
             outcome, result = await wait_for_session_result(
                 session_id=inner_session_id,
@@ -289,6 +297,25 @@ class GetSubSessionResultTool(BaseTool):
             outcome, result = "running", SessionResult()
 
         elapsed = time.monotonic() - started_at
+
+        # A background child's record says how it ended: one that ran out of time
+        # can leave the same marker as a stopped one.
+        stopped = (
+            await stopped_while_waiting(outcome, inner_session_id)
+            if recorded is None
+            else None
+        )
+        if stopped is not None:
+            return apply_delegated_expert(
+                stopped_response(
+                    stopped,
+                    parent_session_id=session.session_id,
+                    actor=actor,
+                    borrowed=borrowed,
+                    elapsed=elapsed,
+                ),
+                delegate,
+            )
 
         if outcome == "running" and include_progress and not borrowed:
             # Running + caller wants progress — hand-assemble the response
@@ -563,7 +590,7 @@ async def _build_progress_snapshot(
         )
         return None
 
-    tail = messages[-_PROGRESS_MESSAGE_LIMIT:]
+    tail = visible_to_model(messages)[-_PROGRESS_MESSAGE_LIMIT:]
     previews: list[dict[str, Any]] = []
     for msg in tail:
         content = getattr(msg, "content", "") or ""
