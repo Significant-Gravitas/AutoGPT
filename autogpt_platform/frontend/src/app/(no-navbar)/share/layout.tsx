@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   robots: "noindex, nofollow",
 };
 
-// Passthrough, but for experts' pictures.  Brand chrome lives in ``./components/ShareHeader``
+// Passthrough, but for where pictures come from.  Brand chrome lives in ``./components/ShareHeader``
 // which both share pages import — consistency comes from the shared
 // component, not from this file.  Pages own their own viewport/scroll
 // behaviour so the chat viewer can be full-bleed while the execution

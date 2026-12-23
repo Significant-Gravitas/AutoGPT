@@ -1,4 +1,5 @@
 import React from "react";
+import { OutputMedia } from "../components/OutputMedia";
 import { YouTubeEmbed } from "@/components/molecules/YouTubeEmbed/YouTubeEmbed";
 import {
   getYouTubeVideoId,
@@ -147,16 +148,18 @@ function renderVideo(
   }
 
   return (
-    <div className="group relative">
-      <video
-        controls
-        className="h-auto max-w-full rounded-md border border-border-base"
-        preload="metadata"
-      >
-        <source src={videoUrl} type={metadata?.mimeType || "video/mp4"} />
-        Your browser does not support the video tag.
-      </video>
-    </div>
+    <OutputMedia src={videoUrl} label={metadata?.filename}>
+      <div className="group relative">
+        <video
+          controls
+          className="h-auto max-w-full rounded-md border border-border-base"
+          preload="metadata"
+        >
+          <source src={videoUrl} type={metadata?.mimeType || "video/mp4"} />
+          Your browser does not support the video tag.
+        </video>
+      </div>
+    </OutputMedia>
   );
 }
 

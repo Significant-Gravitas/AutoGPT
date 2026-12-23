@@ -1,3 +1,4 @@
+import { isOwnSite, parseUrl } from "@/lib/media-sources";
 import { isLocalStoreMediaUrl } from "@/lib/store-media";
 
 // The folders in `public` that hold experts' pictures, past and present.
@@ -18,29 +19,6 @@ export function isOutsidePicture(url: string): boolean {
     parsed.protocol === "https:" &&
     !parsed.username &&
     !parsed.password &&
-    !ownHosts().includes(hostOf(parsed))
+    !isOwnSite(parsed)
   );
-}
-
-function ownHosts(): string[] {
-  return [
-    typeof window === "undefined" ? null : window.location.origin,
-    process.env.NEXT_PUBLIC_FRONTEND_BASE_URL,
-    process.env.NEXT_PUBLIC_AGPT_SERVER_URL,
-  ].flatMap((url) => {
-    const parsed = url ? parseUrl(url) : null;
-    return parsed ? [hostOf(parsed)] : [];
-  });
-}
-
-function hostOf(url: URL): string {
-  return url.hostname.replace(/\.$/, "");
-}
-
-function parseUrl(url: string): URL | null {
-  try {
-    return new URL(url);
-  } catch {
-    return null;
-  }
 }
