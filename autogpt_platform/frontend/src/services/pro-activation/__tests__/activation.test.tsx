@@ -9,8 +9,9 @@ import { ProActivationProvider } from "../ProActivationProvider";
 import { useProActivation } from "../useProActivation";
 import { quote } from "./fixtures";
 
+const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useRouter: () => router,
   useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 vi.mock("@/lib/auth/hooks/useAuthStore", () => ({
@@ -285,6 +286,45 @@ describe("Pro activation", () => {
     ).toBeNull();
     expect(preview).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("opens personal billing from a team whose app hasn't named the personal organization yet", async () => {
+    useOrgTeamStore.setState({
+      activeOrgID: ACME.id,
+      personalOrgID: null,
+      orgs: [ACME],
+      isLoaded: true,
+    });
+    router.push.mockReset();
+    router.replace.mockImplementation(() =>
+      useOrgTeamStore.setState({ isLoaded: true }),
+    );
+    onTestFinished(() => {
+      router.replace.mockReset();
+      useOrgTeamStore.setState({
+        activeOrgID: null,
+        personalOrgID: null,
+        orgs: [],
+        isLoaded: false,
+      });
+    });
+    server.use(
+      http.get(`${base}/current`, () =>
+        HttpResponse.json({ ...quote, status: "not_applicable" }),
+      ),
+      http.get("*/api/orgs/default", () =>
+        HttpResponse.json({ id: PERSONAL.id, name: PERSONAL.name }),
+      ),
+    );
+    mount();
+    fireEvent.click(screen.getByText("Upgrade"));
+
+    fireEvent.click(await screen.findByText("View my plan"));
+
+    await waitFor(() =>
+      expect(router.push).toHaveBeenCalledWith("/settings/billing"),
+    );
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
   });
 
   it("requires a fresh quote when the displayed price has expired", async () => {

@@ -107,25 +107,20 @@ describe("PaywallGate", () => {
     mockIsOnboardingComplete = true;
   });
 
-  it.each([
-    ["a team's chat", "?sessionId=chat-1&organizationId=org-team", false],
-    ["a personal chat", "?sessionId=chat-1&organizationId=org-personal", true],
-    ["a new chat", "?organizationId=org-team", true],
-  ])(
-    "with no personal plan, over %s opened from the personal workspace",
-    (_chat, search, isGated) => {
-      mockIsPaymentEnabled = true;
-      mockSubscriptionResult = { data: { tier: "NO_TIER" }, isLoading: false };
-      mockPathname = "/copilot";
-      mockSearch = search;
-      render(
-        <PaywallGate>
-          <div>protected</div>
-        </PaywallGate>,
-      );
-      expect(screen.queryByTestId("paywall-modal") !== null).toBe(isGated);
-    },
-  );
+  it("shows neither the picker nor the notice while a team's chat is on its way", () => {
+    mockIsPaymentEnabled = true;
+    mockSubscriptionResult = { data: { tier: "NO_TIER" }, isLoading: false };
+    mockPathname = "/home";
+    mockSearch = "?sessionId=chat-1&organizationId=org-team";
+    // The plan is known already, and the chat page isn't there yet.
+    render(
+      <PaywallGate>
+        <div>protected</div>
+      </PaywallGate>,
+    );
+    expect(screen.queryByTestId("paywall-modal")).toBeNull();
+    expect(screen.queryByTestId("migration-notice")).toBeNull();
+  });
 
   it("renders children without modal when payment is off", () => {
     mockIsPaymentEnabled = false;

@@ -77,6 +77,8 @@ export interface ChatContainerProps {
   /** The account's AutoPilot budget: drives Send at reset and the
    *  running-low hint. */
   usage?: UsageSnapshot | null;
+  /** The chat hasn't said whose usage counts, so none is shown yet. */
+  isUsageOrganizationPending?: boolean;
   /** The connection the chat runs on, or for a new chat the one it will
    *  start on. Only a platform chat waits for the AutoPilot budget. */
   chatAuthProvider?: string | null;
@@ -209,6 +211,7 @@ export const ChatContainer = ({
   onDismissUsage,
   usageRefresh,
   usage = null,
+  isUsageOrganizationPending = false,
   chatAuthProvider = null,
   isResolvingExpertIdentity,
   isAdoptingExpertSession,
@@ -244,10 +247,6 @@ export const ChatContainer = ({
   const isSessionUnavailable =
     !!isReconnecting || isLoadingSession || !!isSessionError;
   const usageOrganizationId = useChatUsageOrganization();
-  // A chat opened by a link that names no organization: whose usage counts
-  // isn't known until it loads.
-  const isUsageOrganizationUnknown =
-    !!sessionId && isLoadingSession && usageOrganizationId === null;
   const isUsageExhausted = useIsUsageLimitReached(chatAuthProvider);
   // An organization whose plan has ended is read-only: the chat stays open to
   // read, and the composer says why it takes nothing new. The chat's own
@@ -263,7 +262,7 @@ export const ChatContainer = ({
     (isUsageExhausted || isUsageRefused) &&
     readOnlyReason === null &&
     !isPlanStatusLoading &&
-    !isUsageOrganizationUnknown;
+    !isUsageOrganizationPending;
   const [isUsageTooltipOpen, setIsUsageTooltipOpen] = useState(false);
   const isInputDisabled =
     isSessionUnavailable ||
@@ -294,7 +293,7 @@ export const ChatContainer = ({
   const composer = useComposerBudget({
     sessionId,
     authProvider: chatAuthProvider,
-    budget: isUsageOrganizationUnknown ? null : usage?.budget,
+    budget: isUsageOrganizationPending ? null : usage?.budget,
     isLimitReached,
     isOtherwiseLocked: isTurnLocked,
     onSend,

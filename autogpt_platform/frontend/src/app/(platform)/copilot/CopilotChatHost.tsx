@@ -11,6 +11,7 @@ import { useCopilotPage, useCopilotRuntimePage } from "./useCopilotPage";
 import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { ConversationOrganization } from "./components/ConversationOrganization/ConversationOrganization";
 import { ChatUsageOrganizationContext } from "./ChatUsageOrganizationContext";
+import { useShareShownChat } from "./shownChatStore";
 import { CopilotTenantScopeProvider } from "./CopilotTenantScopeContext";
 import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -88,6 +89,7 @@ function ChatHostView({
     sessionId,
     sessionOrganizationId,
     usageOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId,
     messages,
     status,
@@ -138,6 +140,12 @@ function ChatHostView({
     canSelectCreateTeam,
     followBackendTurn,
   } = page;
+  useShareShownChat({
+    sessionId,
+    organizationId: sessionId ? sessionOrganizationId : null,
+    isUnavailable:
+      isSessionNotFound || (isSessionError && sessionOrganizationId === null),
+  });
   const isLocalSession =
     !!sessionId && sessionExecutionTarget?.kind === "local";
   function dismissAfterProviderChange() {
@@ -194,6 +202,7 @@ function ChatHostView({
               onDismissUsage={dismissAfterProviderChange}
               usageRefresh={usageRefresh}
               usage={usage}
+              isUsageOrganizationPending={isUsageOrganizationPending}
               chatAuthProvider={chatLlmAuthProvider}
               messages={messages}
               status={status}

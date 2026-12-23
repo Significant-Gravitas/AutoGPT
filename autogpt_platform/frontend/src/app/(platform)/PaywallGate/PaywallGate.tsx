@@ -1,14 +1,14 @@
 "use client";
 
 import { ReactNode } from "react";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useGetSubscriptionStatus } from "@/app/api/__generated__/endpoints/credits/credits";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { environment } from "@/services/environment";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { decodeBuilderTenantScope } from "@/services/org-team/builder";
 import { planScopeOf } from "./helpers";
+import { useTeamChatPlan } from "./useTeamChatPlan";
 import { useOnboarding } from "@/providers/onboarding/onboarding-provider";
 import { PaywallModal } from "./PaywallModal";
 import { WorkflowsMovedNotice } from "../components/WorkflowsMovedNotice/WorkflowsMovedNotice";
@@ -32,7 +32,6 @@ const PAYWALL_EXEMPT_PREFIXES = [
 
 export function PaywallGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const searchParams = useSearchParams();
   const { isLoggedIn } = useAuth();
   const { isPaymentEnabled } = usePlatformPayment();
   const { isOnboardingComplete } = useOnboarding();
@@ -50,17 +49,9 @@ export function PaywallGate({ children }: { children: ReactNode }) {
   const planScope = useOrgTeamStore(planScopeOf);
   const planScopePending = isLoggedIn && planScope === "unknown";
 
-  // A chat runs on its own organization's plan: a team's, opened by its link
-  // from a personal workspace, needs no personal one.
-  const chatOrganizationId = searchParams.get("sessionId")
-    ? decodeBuilderTenantScope(
-        searchParams.get("organizationId"),
-        searchParams.get("teamId"),
-      )?.organizationId
-    : null;
-  const isTeamChat = useOrgTeamStore((state) =>
-    state.orgs.some((org) => org.id === chatOrganizationId && !org.isPersonal),
-  );
+  // A team's chat needs no personal plan. While one is opening, the picker
+  // waits rather than flash.
+  const teamChatPlan = useTeamChatPlan();
 
   const isExempt = PAYWALL_EXEMPT_PREFIXES.some((p) => pathname.startsWith(p));
 
@@ -80,7 +71,7 @@ export function PaywallGate({ children }: { children: ReactNode }) {
     isOnboardingComplete === true &&
     !isLoading &&
     planScope === "personal" &&
-    !isTeamChat &&
+    teamChatPlan === "none" &&
     !isExempt &&
     // Never gate local dev — running the stack locally shouldn't require a
     // Stripe subscription to reach Otto.
@@ -91,7 +82,10 @@ export function PaywallGate({ children }: { children: ReactNode }) {
   // be replaced by the paywall.
   const isGateDecided =
     !isPaymentEnabled ||
-    (!isLoading && !planScopePending && isOnboardingComplete !== null);
+    (!isLoading &&
+      !planScopePending &&
+      teamChatPlan !== "pending" &&
+      isOnboardingComplete !== null);
 
   return (
     <>

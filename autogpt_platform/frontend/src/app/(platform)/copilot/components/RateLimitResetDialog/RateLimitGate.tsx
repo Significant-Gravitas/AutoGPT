@@ -67,6 +67,7 @@ export function RateLimitGate({
       checking={refresh.checking || state.isLoading}
       failureWindow={failureWindow}
       unavailable={state.isError || refresh.failed || !state.experience.blocked}
+      lostOrganizationMessage={state.lostOrganizationMessage}
       onRetry={() => void refresh.refresh()}
       isBillingEnabled={state.isBillingEnabled}
       alternative={alternative}

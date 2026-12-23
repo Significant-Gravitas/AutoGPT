@@ -1,11 +1,10 @@
 import { Text } from "@/components/atoms/Text/Text";
+import { LOST_ORGANIZATION_NOTE } from "@/services/usageExperience/presentation";
 
 interface Props {
   message: string;
 }
 
-/** In a chat of an organization the person can't work in any more, where no
- *  plan, payment or retry of theirs would help. */
 export function LostOrganizationNotice({ message }: Props) {
   return (
     <section
@@ -17,7 +16,7 @@ export function LostOrganizationNotice({ message }: Props) {
         {message}
       </Text>
       <Text tone="muted" variant="small" leading="5" className="mt-2">
-        This chat belongs to it, so nothing new can be sent here.
+        {LOST_ORGANIZATION_NOTE}
       </Text>
     </section>
   );

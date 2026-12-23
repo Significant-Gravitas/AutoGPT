@@ -18,6 +18,9 @@ export function useBillingOrg(organizationId?: string | null) {
   return {
     org,
     isTeamOrg: org !== undefined && !org.isPersonal,
-    isOpen: id === null || id === activeOrgID,
+    // With no organization open, requests are answered for the personal one.
+    isOpen: id === activeOrgID,
+    // The personal one is wanted, and the server hasn't named it yet.
+    isPersonalUnnamed: organizationId === null && personalOrgID === null,
   };
 }

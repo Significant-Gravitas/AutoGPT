@@ -639,6 +639,10 @@ export function useChatSession({
   // the organization the request names, so until the chat loads, or if it
   // can't, that is the one.
   const usageOrganizationId = sessionOrganizationId ?? requestOrganizationId;
+  // A link that names no organization asks for the chat in the open
+  // workspace, which may not be the chat's.
+  const isUsageOrganizationPending =
+    !!sessionId && explicitScope === null && sessionQuery.data?.status !== 200;
   const sessionTeamId =
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.team_id ?? null)
@@ -693,6 +697,7 @@ export function useChatSession({
     sessionExpertId,
     sessionOrganizationId,
     usageOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId,
     sessionTenantScope,
     isAdoptingExpertSession,
