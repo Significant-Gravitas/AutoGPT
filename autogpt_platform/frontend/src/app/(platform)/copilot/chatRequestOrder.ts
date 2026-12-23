@@ -55,7 +55,8 @@ export async function heldMessageIsTaken(sessionId: string) {
   // The message gets its token before it reaches `holdBehindStops`, so while a
   // Stop is unanswered it may not be known here yet.
   const unanswered = stops.get(sessionId);
-  if (unanswered?.size) await answeredOrGivenUp(unanswered);
+  if (unanswered?.size && !held.has(sessionId))
+    await answeredOrGivenUp(unanswered);
   return (await held.get(sessionId)) ?? true;
 }
 
