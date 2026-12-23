@@ -1663,7 +1663,13 @@ class TestWorkspaceDbDelete:
         tx.__aexit__ = AsyncMock(return_value=False)
         self.prisma.tx.return_value = tx
         self.prisma.execute_raw = AsyncMock(return_value=1)
-        for name in ("teammember", "teaminvite", "apikey", "integrationcredential"):
+        for name in (
+            "teammember",
+            "teaminvite",
+            "apikey",
+            "integrationcredential",
+            "expertcredential",
+        ):
             getattr(self.prisma, name).delete_many = AsyncMock(return_value=0)
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         self.prisma.teammember.find_many = AsyncMock(return_value=[])
