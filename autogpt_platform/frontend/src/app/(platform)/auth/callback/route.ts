@@ -14,7 +14,7 @@ import {
   type EmailVerificationNotice,
   hasMarketingOptOutParam,
 } from "@/lib/auth/email-verification";
-import { isPageLoad } from "@/lib/auth/page-loads";
+import { isPageLoad, NOT_A_PAGE_LOAD_HEADERS } from "@/lib/auth/page-loads";
 import { getServerSession } from "@/lib/auth/server/getServerSession";
 import { recordSignupConsent } from "@/lib/auth/server/recordSignupConsent";
 import { rollbackSession } from "@/lib/auth/server/rollbackSession";
@@ -80,7 +80,7 @@ export async function GET(request: Request) {
   if (!isPageLoad(request.headers)) {
     return NextResponse.json(
       { error: "Open this link in your browser." },
-      { status: 403 },
+      { status: 403, headers: NOT_A_PAGE_LOAD_HEADERS },
     );
   }
 

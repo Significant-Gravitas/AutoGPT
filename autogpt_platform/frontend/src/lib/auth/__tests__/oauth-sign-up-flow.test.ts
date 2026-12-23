@@ -142,8 +142,12 @@ describe("OAuth sign-up", () => {
     answerAs("github", { email: "someone@example.com", verified: true });
     const back = await startSignIn(handler, "github");
 
-    const refused = await handler(back("image"));
-    expect(refused.status).toBe(403);
+    const ahead = back("document");
+    ahead.headers.set("Sec-Purpose", "prefetch;prerender");
+    for (const request of [back("image"), ahead]) {
+      const refused = await handler(request);
+      expect(refused.status).toBe(403);
+    }
     expect(db.UserAuthSession).toEqual([]);
 
     const followed = await handler(back("document"));
