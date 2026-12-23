@@ -16,6 +16,7 @@ import {
   type WorkspaceAttachment,
 } from "./helpers/workspaceAttachments";
 import { useCopilotUIStore } from "./store";
+import { useSettleGate } from "./useSettleGate";
 import type { SendInput } from "./stream/turnRuntime";
 
 type SendMessageFn = (
@@ -26,6 +27,8 @@ type SendMessageFn = (
 interface Args {
   sessionId: string | null;
   isSessionScopeReady: boolean;
+  /** Whether the tier a send carries is settled: a send waits until it is. */
+  isTierKnown: boolean;
   sessionOrganizationId?: string | null;
   sessionTeamId?: string | null;
   sendMessage: SendMessageFn;
@@ -49,6 +52,7 @@ interface Args {
 export function useSendMessage({
   sessionId,
   isSessionScopeReady,
+  isTierKnown,
   sessionOrganizationId,
   sessionTeamId,
   sendMessage,
@@ -84,8 +88,10 @@ export function useSendMessage({
     dispatchRef.current = dispatchToSession;
   });
 
+  const { waitUntilSettled: waitUntilTierKnown } = useSettleGate(isTierKnown);
+
   useEffect(() => {
-    if (!sessionId || !isSessionScopeReady) return;
+    if (!sessionId || !isSessionScopeReady || !isTierKnown) return;
     const { send, parts } = useCopilotStreamStore
       .getState()
       .takePendingFirstSend(sessionId);
@@ -105,7 +111,7 @@ export function useSendMessage({
       .catch((error: unknown) => {
         recoverFailedDeferredSend(send.text, parts, error);
       });
-  }, [isSessionScopeReady, sessionId]);
+  }, [isSessionScopeReady, isTierKnown, sessionId]);
 
   async function onSend(
     message: string,
@@ -130,10 +136,13 @@ export function useSendMessage({
     isUserStoppingRef.current = false;
 
     if (sessionId) {
+      if (!isTierKnown && !(await waitUntilTierKnown()))
+        throw new Error("The chat was closed before the message was sent");
       const { pendingFileParts, setPendingFileParts } =
         useCopilotStreamStore.getState();
       setPendingFileParts([]);
-      await dispatchToSession(sessionId, {
+      // The latest one, whose tier a wait above may have settled.
+      await dispatchRef.current(sessionId, {
         ...outgoing,
         parts: [...pendingFileParts, ...workspaceParts],
       });

@@ -60,7 +60,9 @@ const SESSION_SCOPE = vi.hoisted(() => ({
 
 vi.mock(
   "../components/ChatInput/components/ConnectionPicker/useChatConnections",
-  () => ({ useChatConnections: () => ({ tier: "standard" }) }),
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
 );
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({

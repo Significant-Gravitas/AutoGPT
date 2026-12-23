@@ -71,6 +71,9 @@ export function useChatConnections(
     choosable,
     active,
     tier,
+    // A saved Advanced may be locked here, which only the offers say. When they
+    // can't be read, the server decides.
+    isTierKnown: chosenTier !== "advanced" || (scope.ready && !query.isPending),
     request: scope.request,
     refetch: query.refetch,
     isLoaded,

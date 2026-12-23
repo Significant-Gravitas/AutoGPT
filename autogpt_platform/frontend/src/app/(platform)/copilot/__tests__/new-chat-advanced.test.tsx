@@ -201,3 +201,98 @@ describe("an open chat that names no organization", () => {
     expect(new Set(asked)).toEqual(new Set([ACME.id]));
   });
 });
+
+// Someone saved Advanced, opens the page and sends before it knows what their
+// plan there allows. The server refuses a locked Advanced outright.
+describe("a send before the offers have loaded", { timeout: 15_000 }, () => {
+  function serveOffersLate(respond: () => Response) {
+    const { sent } = serve({ acme: null, own: null });
+    const offers = Promise.withResolvers<void>();
+    const asked = vi.fn();
+    server.use(
+      http.get("*/api/chat/connections", async () => {
+        asked();
+        await offers.promise;
+        return respond();
+      }),
+    );
+    useCopilotUIStore.getState().setCopilotLlmModel("advanced");
+    return { sent, asked, answer: offers.resolve };
+  }
+
+  const inAcme = { ...sessionDetail(), organization_id: ACME.id };
+  const openChat = () =>
+    renderHost({
+      sessionResponse: http.get("*/api/chat/sessions/:id", () =>
+        HttpResponse.json(inAcme),
+      ),
+    });
+
+  it.each([
+    ["Balanced where the plan locks Advanced", TEAM_LOCK, "standard"],
+    ["Advanced where the plan has it", null, "advanced"],
+  ])(
+    "waits for them in an open chat, then goes out on %s",
+    async (_tier, lock, model) => {
+      const { sent, asked, answer } = serveOffersLate(() =>
+        HttpResponse.json({ offers: [offer(lock)] }),
+      );
+      openChat();
+      await typeAndSend("plan the launch");
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(sent).toEqual([]);
+
+      answer();
+
+      await waitFor(() => expect(sent.map((s) => s.model)).toEqual([model]));
+      expect(await screen.findByText("On it.")).toBeDefined();
+      expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
+    },
+  );
+
+  it("waits for them in a new chat too", async () => {
+    const { sent, asked, answer } = serveOffersLate(() =>
+      HttpResponse.json({ offers: [offer(TEAM_LOCK)] }),
+    );
+    const opened = vi.fn();
+    renderHost({
+      newChat: true,
+      sessionResponse: http.get("*/api/chat/sessions/:id", () => {
+        opened();
+        return HttpResponse.json(inAcme);
+      }),
+    });
+    await typeAndSend("plan the launch");
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await waitFor(() => expect(opened).toHaveBeenCalled());
+    expect(sent).toEqual([]);
+
+    answer();
+
+    await waitFor(() => expect(sent.map((s) => s.model)).toEqual(["standard"]));
+  });
+
+  it("goes out on the saved choice when they can't be read", async () => {
+    const { sent, answer } = serveOffersLate(() =>
+      HttpResponse.json({ detail: "no" }, { status: 500 }),
+    );
+    openChat();
+    await typeAndSend("plan the launch");
+
+    answer();
+
+    await waitFor(() => expect(sent.map((s) => s.model)).toEqual(["advanced"]));
+  });
+
+  it("doesn't wait for someone on Balanced", async () => {
+    const { sent, answer } = serveOffersLate(() =>
+      HttpResponse.json({ offers: [offer(null)] }),
+    );
+    useCopilotUIStore.getState().setCopilotLlmModel("standard");
+    openChat();
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(sent.map((s) => s.model)).toEqual(["standard"]));
+    answer();
+  });
+});

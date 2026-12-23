@@ -23,6 +23,7 @@ function useHarness(props: HarnessProps) {
   return useSendMessage({
     sessionId: props.sessionId,
     isSessionScopeReady: props.isSessionScopeReady,
+    isTierKnown: true,
     sessionOrganizationId: props.organizationId,
     sessionTeamId: props.teamId,
     sendMessage: props.sendMessage,

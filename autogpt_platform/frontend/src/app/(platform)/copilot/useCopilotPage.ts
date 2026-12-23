@@ -206,7 +206,11 @@ function useCopilotPageSession() {
     return await createSession(...args).finally(() => setStartingChat(null));
   }
 
-  const { tier: chatTier, refetch: refetchConnections } = useChatConnections(
+  const {
+    tier: chatTier,
+    isTierKnown,
+    refetch: refetchConnections,
+  } = useChatConnections(
     chatOrganizationId,
     sessionLlmAuthProvider,
     sessionLlmCredentialId,
@@ -343,6 +347,7 @@ function useCopilotPageSession() {
     streamArgs,
     expertId,
     chatOrganizationId,
+    isTierKnown,
     sessionLlmCredentialId,
     sessionTeamId,
     sessionTenantScope,
@@ -403,6 +408,7 @@ function useCopilotPageChat(
     isExpertSendLocked,
     expertId,
     chatOrganizationId,
+    isTierKnown,
     sessionLlmCredentialId,
     sessionTeamId,
     sessionTenantScope,
@@ -610,6 +616,7 @@ function useCopilotPageChat(
   } = useSendMessage({
     sessionId,
     isSessionScopeReady: sessionTenantScope !== undefined,
+    isTierKnown,
     sessionOrganizationId: chatOrganizationId,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
     sendMessage: sendTimedMessage,
