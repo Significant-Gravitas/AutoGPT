@@ -1,3 +1,4 @@
+import { getGetSubscriptionStatusQueryKey } from "@/app/api/__generated__/endpoints/credits/credits";
 import { PaywallGate } from "@/app/(platform)/PaywallGate/PaywallGate";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { useOrgTeamStore } from "@/services/org-team/store";
@@ -5,14 +6,24 @@ import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { setTrialUser } from "@/tests/integrations/trial-fixtures";
 import { act, screen, waitFor } from "@testing-library/react";
 import { HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { resetCopilotChatRegistry } from "../copilotChatRegistry";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import {
+  OLD_CHAT,
   openChat,
   PERSONAL_CHAT,
   serve,
   TEAM_CHAT,
+  whenAnswered,
   workIn,
 } from "./chat-organization-helpers";
 import { waitForInputReady } from "./sse-helpers";
@@ -74,7 +85,7 @@ function openOver(chat: string, organizationId: string, path = "/home") {
   const link = { sessionId: chat, organizationId, teamId: "__org_home__" };
   page.path = path;
   page.search = new URLSearchParams(link).toString();
-  openChat(chat, { link, around: PaywallGate });
+  return openChat(chat, { link, around: PaywallGate });
 }
 
 beforeEach(() => {
@@ -104,10 +115,9 @@ describe("the plan picker, with no personal plan", () => {
       answerChat = () => resolve(null);
     });
     serve({ tier: "NO_TIER", openChatRead: () => chatRead });
-    openOver(TEAM_CHAT, ACME.id);
+    const client = openOver(TEAM_CHAT, ACME.id);
     try {
-      // Long enough for the plan to be in, and the picker with it.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
+      await whenAnswered(client, getGetSubscriptionStatusQueryKey());
     } finally {
       await act(async () => answerChat());
     }
@@ -116,7 +126,7 @@ describe("the plan picker, with no personal plan", () => {
     expect(pickerShown).toBe(0);
   });
 
-  it.each([404, 403, 500])(
+  it.each([404, 403])(
     "shows when the chat the link names can't be opened (%i)",
     async (status) => {
       serve({
@@ -126,11 +136,42 @@ describe("the plan picker, with no personal plan", () => {
       });
       openOver(TEAM_CHAT, ACME.id);
 
-      expect(
-        await screen.findByText("Plan picker", undefined, { timeout: 12_000 }),
-      ).toBeDefined();
+      expect(await screen.findByText("Plan picker")).toBeDefined();
     },
   );
+
+  it("shows once the retries for a chat that won't load are spent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    let reads = 0;
+    serve({
+      tier: "NO_TIER",
+      openChatRead: async () => {
+        reads += 1;
+        return HttpResponse.json({ detail: "Down" }, { status: 500 });
+      },
+    });
+    openOver(TEAM_CHAT, ACME.id);
+
+    // Each retry waits twice as long as the one before.
+    for (const [index, wait] of [1_000, 2_000, 4_000].entries()) {
+      await waitFor(() => expect(reads).toBe(index + 1));
+      expect(pickerShown).toBe(0);
+      await act(() => vi.advanceTimersByTimeAsync(wait));
+    }
+
+    expect(await screen.findByText("Plan picker")).toBeDefined();
+    expect(reads).toBe(4);
+  });
+
+  it("shows over an old chat with no organization, whose link claims a team", async () => {
+    serve({ tier: "NO_TIER" });
+    openOver(OLD_CHAT, ACME.id);
+
+    expect(await screen.findByText("Plan picker")).toBeDefined();
+  });
 
   it("shows over a personal chat whose link claims a team", async () => {
     serve({ tier: "NO_TIER" });

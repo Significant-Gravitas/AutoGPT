@@ -11,12 +11,17 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { ProActivationProvider } from "@/services/pro-activation/ProActivationProvider";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { trialResponse } from "@/tests/integrations/trial-fixtures";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { act, render, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { parseAsString, useQueryStates } from "nuqs";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ComponentType, ReactNode } from "react";
+import { expect } from "vitest";
 import { CopilotChatHost } from "../CopilotChatHost";
 import { budgetHandlers } from "./budget-helpers";
 import { sessionDetail } from "./sse-helpers";
@@ -26,6 +31,8 @@ import { sessionDetail } from "./sse-helpers";
 
 export const PERSONAL_CHAT = "chat-personal";
 export const TEAM_CHAT = "chat-team";
+/** From before chats had an organization. */
+export const OLD_CHAT = "chat-old";
 const CHAT_ORGANIZATION: Record<string, string> = {
   [PERSONAL_CHAT]: PERSONAL.id,
   [TEAM_CHAT]: ACME.id,
@@ -82,7 +89,7 @@ export function serve({
         HttpResponse.json({
           ...sessionDetail(),
           id,
-          organization_id: CHAT_ORGANIZATION[id],
+          organization_id: CHAT_ORGANIZATION[id] ?? null,
         })
       );
     }),
@@ -186,4 +193,20 @@ export function openChat(
       </NuqsTestingAdapter>
     </QueryClientProvider>,
   );
+  return client;
+}
+
+/** Waits until the page has had what these queries answered, so that what it
+ *  doesn't show, it chose not to. */
+export async function whenAnswered(client: QueryClient, queryKey: QueryKey) {
+  await waitFor(() => {
+    const [query] = client.getQueryCache().findAll({ queryKey });
+    expect(query?.state.status).toBe("success");
+  });
+  await settle();
+}
+
+/** Lets what is already on its way reach the page. */
+export async function settle() {
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 }

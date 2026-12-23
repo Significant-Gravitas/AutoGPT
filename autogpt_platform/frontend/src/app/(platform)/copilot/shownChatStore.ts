@@ -3,8 +3,9 @@ import { create } from "zustand";
 
 interface ShownChat {
   sessionId: string;
-  /** The chat's own organization, once the server has opened the chat. */
-  organizationId: string | null;
+  /** The chat's own organization, null when it has none (an old chat).
+   *  Undefined until the server has opened the chat. */
+  organizationId: string | null | undefined;
   /** The server wouldn't open it, or couldn't be asked. */
   isUnavailable: boolean;
 }

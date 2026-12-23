@@ -26,7 +26,7 @@ export function useTeamChatPlan() {
   if (!isTeam(orgs, link?.organizationId)) return "none";
   if (chat?.sessionId !== sessionId) return "pending";
   if (chat.isUnavailable) return "none";
-  if (chat.organizationId === null) return "pending";
+  if (chat.organizationId === undefined) return "pending";
   return isTeam(orgs, chat.organizationId) ? "team" : "none";
 }
 

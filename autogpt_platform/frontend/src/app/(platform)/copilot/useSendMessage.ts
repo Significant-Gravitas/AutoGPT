@@ -78,10 +78,10 @@ export function useSendMessage({
     });
   }
 
-  // Hold dispatchToSession in a ref so the queued-send effect can fire
-  // exclusively on sessionId change (the real trigger) while still calling
-  // the latest closure — which captures the refreshed `sendMessage` after
-  // the session has updated.
+  // Hold dispatchToSession in a ref so the queued-send effect, whose real
+  // trigger is a new sessionId, calls the latest closure — which captures the
+  // refreshed `sendMessage` after the session has updated. Running it again
+  // for another dependency is harmless: it takes the queued send only once.
   const dispatchRef = useRef(dispatchToSession);
   useInsertionEffect(() => {
     dispatchRef.current = dispatchToSession;

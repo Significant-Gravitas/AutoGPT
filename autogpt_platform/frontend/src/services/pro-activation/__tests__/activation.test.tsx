@@ -1,14 +1,25 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
+import { getV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { ProActivationProvider } from "../ProActivationProvider";
 import { useProActivation } from "../useProActivation";
 import { quote } from "./fixtures";
 
+// Watched, not replaced.
+vi.mock("@/app/api/__generated__/endpoints/orgs/orgs", { spy: true });
 const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
@@ -326,6 +337,77 @@ describe("Pro activation", () => {
     );
     expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL.id);
   });
+
+  it.each([
+    [
+      "go to another page",
+      () => window.history.pushState(null, "", "/library"),
+    ],
+    [
+      "open another chat",
+      () => window.history.pushState(null, "", "/?sessionId=another-chat"),
+    ],
+    [
+      "open another organization",
+      ({ openOrganization }: ReturnType<typeof useOrganizationNavigation>) =>
+        void openOrganization("org-other"),
+    ],
+  ])(
+    "switches nothing when they %s before the personal organization is named",
+    async (_what, goElsewhere) => {
+      let answer = () => {};
+      const named = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      const asked = vi.fn();
+      const start = window.location.href;
+      useOrgTeamStore.setState({
+        activeOrgID: ACME.id,
+        personalOrgID: null,
+        orgs: [ACME],
+        isLoaded: true,
+      });
+      router.push.mockReset();
+      onTestFinished(() => {
+        window.history.replaceState(null, "", start);
+        useOrgTeamStore.setState({
+          activeOrgID: null,
+          personalOrgID: null,
+          orgs: [],
+          isLoaded: false,
+        });
+      });
+      server.use(
+        http.get(`${base}/current`, () =>
+          HttpResponse.json({ ...quote, status: "not_applicable" }),
+        ),
+        http.get("*/api/orgs/default", async () => {
+          asked();
+          await named;
+          return HttpResponse.json({ id: PERSONAL.id, name: PERSONAL.name });
+        }),
+      );
+      const { result: navigation } = renderHook(useOrganizationNavigation);
+      mount();
+      fireEvent.click(screen.getByText("Upgrade"));
+      fireEvent.click(await screen.findByText("View my plan"));
+      try {
+        await waitFor(() => expect(asked).toHaveBeenCalled());
+        act(() => goElsewhere(navigation.current));
+      } finally {
+        answer();
+      }
+      // Until the answer is in, and then for what follows from it.
+      await act(async () => {
+        await vi.mocked(getV2GetPersonalOrganizationContext).mock.results.at(-1)
+          ?.value;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(useOrgTeamStore.getState().activeOrgID).not.toBe(PERSONAL.id);
+      expect(router.push).not.toHaveBeenCalled();
+    },
+  );
 
   it("requires a fresh quote when the displayed price has expired", async () => {
     server.use(

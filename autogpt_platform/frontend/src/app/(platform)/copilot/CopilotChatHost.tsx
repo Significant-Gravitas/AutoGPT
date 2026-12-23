@@ -108,6 +108,7 @@ function ChatHostView({
     onEnqueue,
     queuedMessages,
     isLoadingSession,
+    isSessionLoaded,
     isSessionError,
     isSessionNotFound,
     removedChat,
@@ -142,9 +143,8 @@ function ChatHostView({
   } = page;
   useShareShownChat({
     sessionId,
-    organizationId: sessionId ? sessionOrganizationId : null,
-    isUnavailable:
-      isSessionNotFound || (isSessionError && sessionOrganizationId === null),
+    organizationId: isSessionLoaded ? sessionOrganizationId : undefined,
+    isUnavailable: isSessionNotFound || (isSessionError && !isSessionLoaded),
   });
   const isLocalSession =
     !!sessionId && sessionExecutionTarget?.kind === "local";

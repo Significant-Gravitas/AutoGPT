@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { getV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { startPendingOpen } from "@/services/org-team/pending-open";
+import { type Org, useOrgTeamStore } from "@/services/org-team/store";
 import {
   HOME_PATH,
   useOrganizationNavigation,
@@ -26,25 +28,45 @@ export function useOpenBilling(organizationId?: string | null) {
       router.push(href);
       return;
     }
-    const startPath = window.location.pathname;
-    const target = isPersonalUnnamed ? await namePersonalOrg() : org;
-    if (!target) return;
-    const isElsewhere = target.id !== useOrgTeamStore.getState().activeOrgID;
-    if (isElsewhere && !(await openOrganization(target.id))) return;
-    // Opening it leads to Home. Anyone who chose another organization or went
-    // to another page meanwhile stays there.
-    const { pathname } = window.location;
-    if (
-      useOrgTeamStore.getState().activeOrgID !== target.id ||
-      (pathname !== startPath && pathname !== HOME_PATH)
-    )
+    const isUserHere = watchUser();
+    const start = getPlace();
+    if (isPersonalUnnamed) {
+      const isWanted = startPendingOpen();
+      const personal = await namePersonalOrg();
+      // They moved on while the server was asked: nothing switches.
+      if (!isWanted() || !isUserHere() || getPlace() !== start) return;
+      if (!personal) {
+        toast({
+          title: "Couldn't open Billing",
+          description: "Try again in a moment.",
+          variant: "destructive",
+        });
+        return;
+      }
+      useOrgTeamStore.getState().setPersonalOrgID(personal.id);
+      await openBillingIn(personal);
       return;
-    router.push(href);
-    if (!isElsewhere) return;
-    toast({
-      title: `You're now in ${target.name}`,
-      description: "Billing shows its plan.",
-    });
+    }
+    if (org) await openBillingIn(org);
+
+    async function openBillingIn(target: Pick<Org, "id" | "name">) {
+      const isElsewhere = target.id !== useOrgTeamStore.getState().activeOrgID;
+      if (isElsewhere && !(await openOrganization(target.id))) return;
+      // Opening it leads to Home, with no chat open. Anyone who chose another
+      // organization, page or chat meanwhile stays there.
+      if (
+        !isUserHere() ||
+        useOrgTeamStore.getState().activeOrgID !== target.id ||
+        ![start, HOME_PATH].includes(getPlace())
+      )
+        return;
+      router.push(href);
+      if (!isElsewhere) return;
+      toast({
+        title: `You're now in ${target.name}`,
+        description: "Billing shows its plan.",
+      });
+    }
   }
 
   return {
@@ -56,21 +78,25 @@ export function useOpenBilling(organizationId?: string | null) {
   };
 }
 
+// The page, and the chat open on it.
+function getPlace() {
+  const { pathname, search } = window.location;
+  const sessionId = new URLSearchParams(search).get("sessionId");
+  return sessionId ? `${pathname}?sessionId=${sessionId}` : pathname;
+}
+
+function watchUser() {
+  const userID = useAuthStore.getState().user?.id;
+  return () => useAuthStore.getState().user?.id === userID;
+}
+
 // The server names the person's own: the list can hold someone else's
 // personal organization too.
 async function namePersonalOrg() {
   try {
     const response = await getV2GetPersonalOrganizationContext();
-    if (response.status !== 200) throw new Error("No personal organization");
-    const { id, name } = response.data;
-    useOrgTeamStore.getState().setPersonalOrgID(id);
-    return { id, name };
+    return response.status === 200 ? response.data : null;
   } catch {
-    toast({
-      title: "Couldn't open Billing",
-      description: "Try again in a moment.",
-      variant: "destructive",
-    });
-    return undefined;
+    return null;
   }
 }

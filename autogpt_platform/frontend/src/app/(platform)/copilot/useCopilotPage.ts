@@ -789,6 +789,7 @@ function useCopilotPageChat(
     activeStreamStartedAt,
     isUserStopping,
     isLoadingSession,
+    isSessionLoaded: sessionTenantScope !== undefined,
     isSessionError,
     isSessionNotFound,
     removedChat,

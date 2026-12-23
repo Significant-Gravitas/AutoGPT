@@ -26,6 +26,7 @@ import {
 } from "vitest";
 import { resetCopilotChatRegistry } from "../copilotChatRegistry";
 import { useCopilotStreamStore } from "../copilotStreamStore";
+import { getOrganizationUsageQueryKey } from "../components/UsageLimits/useCopilotUsage";
 import { useCopilotUIStore } from "../store";
 import {
   openChat,
@@ -33,9 +34,11 @@ import {
   PAYMENT_FAILED,
   PERSONAL_CHAT,
   serve,
+  settle,
   TEAM_CHAT,
   TEAM_NOTE,
   usage,
+  whenAnswered,
   workIn,
 } from "./chat-organization-helpers";
 import {
@@ -188,6 +191,13 @@ describe("a personal chat while a team is open", () => {
         useOrgTeamStore.setState({ isLoaded: true });
       },
     ],
+    [
+      "opened another chat",
+      () => {
+        window.history.pushState(null, "", "/home?sessionId=another-chat");
+        useOrgTeamStore.setState({ isLoaded: true });
+      },
+    ],
   ])(
     "leaves the person where they are when they %s while billing was opening",
     async (_what, goElsewhere) => {
@@ -209,8 +219,8 @@ describe("a personal chat while a team is open", () => {
       await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
 
       act(goElsewhere);
-      // Long enough for the switch to have settled, either way.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      // The switch ends on that, either way.
+      await settle();
 
       expect(router.push).not.toHaveBeenCalled();
       expect(screen.queryByText("You're now in Personal")).toBeNull();
@@ -381,12 +391,13 @@ describe("a chat whose link names no organization, in an open workspace", () => 
       openChatRead: () => chatRead,
     });
     workIn(PERSONAL);
-    openChat(PERSONAL_CHAT, { link: { sessionId: PERSONAL_CHAT } });
+    const client = openChat(PERSONAL_CHAT, {
+      link: { sessionId: PERSONAL_CHAT },
+    });
     try {
       await waitFor(() => expect(asked).toContain(PERSONAL.id));
       await screen.findByLabelText(/chat message input/i);
-      // Long enough for the answer to be on screen, if it were shown.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      await whenAnswered(client, getOrganizationUsageQueryKey(PERSONAL.id));
       expect(queryNotice()).toBeNull();
     } finally {
       await act(async () => answerChat());
@@ -403,10 +414,9 @@ describe("a new chat, before the workspace opens", () => {
       team: usage("PRO", 100),
     });
     useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
-    openChat(TEAM_CHAT, { link: {} });
+    const client = openChat(TEAM_CHAT, { link: {} });
     await waitFor(() => expect(asked).toContain(PERSONAL.id));
-    // Long enough for the answer to be on screen, if it were shown.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    await whenAnswered(client, getOrganizationUsageQueryKey(null));
     const shownBefore = queryNotice();
 
     act(() => workIn(ACME));
@@ -484,11 +494,12 @@ describe("a new chat, by what the greeting picks", () => {
       }),
     );
     workIn(ACME);
-    openChat(TEAM_CHAT, { link: { expertId: EXPERT_ID, new: "1" } });
+    const client = openChat(TEAM_CHAT, {
+      link: { expertId: EXPERT_ID, new: "1" },
+    });
     try {
       await screen.findByLabelText(/chat message input/i);
-      // Long enough for the team's answer to be on screen, if it were shown.
-      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      await whenAnswered(client, getOrganizationUsageQueryKey(ACME.id));
       expect(queryNotice()).toBeNull();
     } finally {
       await act(async () => answerExpert());
