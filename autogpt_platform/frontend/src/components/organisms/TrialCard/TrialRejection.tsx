@@ -28,10 +28,14 @@ const REJECTION_COPY: Record<
   },
 };
 
+const UNKNOWN_REASON_COPY = {
+  title: "This trial was ended",
+  detail: "We couldn’t keep this trial active.",
+};
+
 export function TrialRejection({ reason }: Props) {
   // A backend deployed ahead of this page can send a reason it doesn't know.
-  const { title, detail } =
-    REJECTION_COPY[reason] ?? REJECTION_COPY.card_verification_failed;
+  const { title, detail } = REJECTION_COPY[reason] ?? UNKNOWN_REASON_COPY;
   return (
     <div
       role="status"

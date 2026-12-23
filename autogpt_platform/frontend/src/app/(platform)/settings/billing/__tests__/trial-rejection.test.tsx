@@ -122,7 +122,8 @@ it("still explains a rejection whose reason this page does not know", async () =
     http.get("*/api/credits/trial", () => HttpResponse.json(response)),
   );
   render(<TrialCard />);
-  await screen.findByText("We couldn’t verify your card for this trial");
+  await screen.findByText("This trial was ended");
+  expect(screen.queryByText(/verif/)).toBeNull();
   expect(screen.getByRole("link", { name: "Contact support" })).toBeDefined();
 });
 
