@@ -55,6 +55,7 @@ import prisma.enums
 import prisma.models
 import prisma.types
 import pytest
+from e2b import SandboxState
 
 from backend.api.external.fastapi_app import external_api
 from backend.api.features.search.embeddings import (
@@ -62,6 +63,7 @@ from backend.api.features.search.embeddings import (
     store_content_embedding,
 )
 from backend.blocks.agent import AgentExecutorBlock
+from backend.copilot.tools.e2b_sandbox import SandboxOwner
 from backend.data.account_deletion import ReopenOutcome, close_account, reopen_account
 from backend.data.account_erasure import (
     ban_record,
@@ -86,13 +88,16 @@ from backend.data.account_erasure.sole_orgs import (
     check_sole_orgs,
 )
 from backend.data.account_erasure.storage import kept_media
-from backend.data.account_erasure.testing import erase_account_rows
+from backend.data.account_erasure.testing import FakeE2B, erase_account_rows
 from backend.data.auth.oauth import create_access_token
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.execution import ExecutionContext
 from backend.data.graph import get_graph, move_graph_to_organization
+from backend.data.redis_client import get_redis_async
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import find_orphaned_auth_identities, get_or_create_user
 from backend.util.json import SafeJson
+from backend.util.sandbox_metadata import SandboxMetadata
 from backend.util.test import SpinTestServer
 
 # Every account `_account` made in the running test, in order.
@@ -434,8 +439,9 @@ async def _past_the_14_days(user_id: str) -> None:
 @pytest.fixture
 def outside_services(monkeypatch):
     """The erasure's steps that reach other services, stubbed: the work stop
-    (scheduler, queues), files, memory, PostHog and MailerLite. The
-    confirmation email is captured."""
+    (scheduler, queues), files, memory, PostHog and MailerLite. E2B has no
+    computers (`FakeE2B`). The confirmation email is captured."""
+    FakeE2B.install(monkeypatch)
     for name in (
         "stop_work",
         "delete_files",
@@ -452,6 +458,88 @@ def outside_services(monkeypatch):
     sent = AsyncMock()
     monkeypatch.setattr(request, "send_account_deleted_email", sent)
     return sent
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_accounts_cloud_computers_end_with_it(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Running and paused. With E2B down the account stays, and its request open,
+    for a later run to finish."""
+    user_id, other_id = await _account(), await _account()
+    e2b = FakeE2B.install(monkeypatch)
+
+    def made_for(person: str, owner: str) -> dict[str, str]:
+        return SandboxMetadata.for_copilot(owner, "shell", user_id=person).as_e2b()
+
+    theirs = made_for(user_id, "session:one")
+    e2b.boxes = {
+        "running": (SandboxState.RUNNING, theirs),
+        "paused": (SandboxState.PAUSED, made_for(user_id, "expert:two")),
+        "a step's": (
+            SandboxState.PAUSED,
+            SandboxMetadata.for_block(
+                ExecutionContext(user_id=user_id, graph_exec_id="run"), "code", "block"
+            ).as_e2b(),
+        ),
+        "another account's": (
+            SandboxState.PAUSED,
+            made_for(other_id, "session:three"),
+        ),
+        "another deployment's": (
+            SandboxState.PAUSED,
+            {**theirs, "autogpt_env": "another"},
+        ),
+    }
+    everything = dict(e2b.boxes)
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.SETTINGS)
+    await _past_the_14_days(user_id)
+
+    dry = await routine.erase_account(user_id)
+    counted = next(step for step in dry.steps if step.name == "computers")
+    assert counted.counts == {"computers": 3} and e2b.boxes == everything
+
+    e2b.down = True
+    stopped = await routine.erase_account(user_id, dry_run=False)
+    assert stopped.failed and stopped.steps[-1].name == "computers"
+    assert (await _left_of(user_id))["user"] == 1
+    assert user_id in await request.pending_user_ids()
+
+    e2b.down = False
+    finished = await routine.erase_account(user_id, dry_run=False)
+    assert finished.complete, finished
+    assert set(e2b.boxes) == {"another account's", "another deployment's"}
+    assert (await _left_of(user_id))["user"] == 0
+    assert user_id not in await request.pending_user_ids()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A stack without E2B sets nothing for this."""
+    without, with_one = await _account(), await _account()
+    FakeE2B.install(monkeypatch, key="")
+    await _chat(without)
+    record = SandboxOwner(kind="session", id=await _chat(with_one)).key()
+    redis = await get_redis_async()
+    await redis.set(record, "a-box", ex=600)
+    for user_id in (without, with_one):
+        assert await close_account(user_id, prisma.enums.AccountDeletionSource.SETTINGS)
+        await _past_the_14_days(user_id)
+
+    assert (await routine.erase_account(without, dry_run=False)).complete
+
+    stopped = await routine.erase_account(with_one, dry_run=False)
+    assert stopped.failed and stopped.steps[-1].name == "computers"
+    assert "E2B_API_KEY" in stopped.steps[-1].note
+    assert with_one in await request.pending_user_ids()
+    await redis.delete(record)
+    assert (await routine.erase_account(with_one, dry_run=False)).complete
 
 
 async def _left_of(user_id: str) -> dict[str, int]:

@@ -1,16 +1,73 @@
 """Account erasure for tests: they clean up the accounts they make with it,
 and read back what it leaves."""
 
+from types import SimpleNamespace
+
+import pytest
+from e2b import SandboxQuery, SandboxState
+
+from backend.data.account_erasure import computers
 from backend.data.account_erasure.models import Subject
 from backend.data.account_erasure.preflight import load_subject
 from backend.data.account_erasure.routine import erasure_steps
 from backend.data.account_erasure.shared_agents import plan_transfer
 
 # The erasure's steps that change only this database's rows. The others reach
-# another service (the scheduler, email, Stripe, the buckets, FalkorDB,
+# another service (the scheduler, email, Stripe, the buckets, E2B, FalkorDB,
 # MailerLite, PostHog), keep a ban record or record the request;
 # `routine_test` names each of them, so a new step is one or the other.
 ROW_STEPS = frozenset({"other_members", "shared_agents", "marketplace", "database"})
+
+
+class FakeE2B:
+    """E2B's list of sandboxes, two to a page, and its kill, for the erasure."""
+
+    def __init__(self) -> None:
+        self.boxes: dict[str, tuple[SandboxState, dict[str, str]]] = {}
+        self.down = False
+
+    @classmethod
+    def install(cls, monkeypatch: pytest.MonkeyPatch, *, key: str = "key") -> "FakeE2B":
+        fake = cls()
+        monkeypatch.setattr(computers, "AsyncSandbox", fake)
+        monkeypatch.setattr(
+            computers, "ChatConfig", lambda: SimpleNamespace(e2b_api_key=key)
+        )
+        monkeypatch.setattr(
+            computers,
+            "Settings",
+            lambda: SimpleNamespace(secrets=SimpleNamespace(e2b_api_key=key)),
+        )
+        return fake
+
+    def list(self, *, query: SandboxQuery, api_key: str) -> "FakeE2BPages":
+        return FakeE2BPages(self, query)
+
+    async def kill(self, sandbox_id: str, *, api_key: str) -> bool:
+        self.refuse_when_down()
+        return self.boxes.pop(sandbox_id, None) is not None
+
+    def refuse_when_down(self) -> None:
+        if self.down:
+            raise ConnectionError("E2B is down")
+
+
+class FakeE2BPages:
+    def __init__(self, e2b: FakeE2B, query: SandboxQuery) -> None:
+        wanted = (query.metadata or {}).items()
+        self.has_next = True
+        self._e2b = e2b
+        self._left = [
+            box
+            for box, (state, metadata) in e2b.boxes.items()
+            if state in (query.state or []) and wanted <= metadata.items()
+        ]
+
+    async def next_items(self) -> list[SimpleNamespace]:
+        self._e2b.refuse_when_down()
+        page, self._left = self._left[:2], self._left[2:]
+        self.has_next = bool(self._left)
+        return [SimpleNamespace(sandbox_id=box) for box in page]
 
 
 async def erase_account_rows(user_id: str) -> Subject:
