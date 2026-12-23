@@ -42,6 +42,7 @@ import { isAwaitingEmailVerification } from "./email-verification";
 import { emailRepeatSignUp } from "./existing-user-sign-up";
 import { capAuthEmailsPerIP, IP_CAPPED_PATHS } from "./ip-email-cap";
 import { recordAuthIP } from "./ip-log";
+import { assertFollowedAsPage } from "./page-loads";
 import {
   AUTH_PASSWORD_BCRYPT_COST,
   AUTH_PASSWORD_MIN_LENGTH,
@@ -190,7 +191,8 @@ export const auth = betterAuth({
   disabledPaths: DISABLED_AUTH_PATHS,
   hooks: {
     before: createAuthMiddleware(async (ctx) => {
-      // First, so a sign-up is answered alike with or without an account.
+      assertFollowedAsPage(ctx.path, ctx.headers ?? ctx.request?.headers);
+      // Before the lookups, so a sign-up is answered alike with or without an account.
       assertProfileFieldsFit(ctx.body);
       assertAppleSignInRequest(ctx.path, ctx.body);
       await assertSignInScopes(ctx.path, ctx.body);

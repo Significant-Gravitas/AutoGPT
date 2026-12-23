@@ -1,3 +1,4 @@
+import { KnownPicturesOnly } from "@/components/molecules/ExpertAvatar/KnownPicturesOnly";
 import type { Metadata } from "next";
 import { LeaveByPageLoad } from "./components/LeaveByPageLoad";
 
@@ -10,7 +11,7 @@ export const metadata: Metadata = {
   referrer: "strict-origin",
 };
 
-// Nothing visible.  Brand chrome lives in ``./components/ShareHeader``
+// Limits experts' pictures to ones kept here.  Brand chrome lives in ``./components/ShareHeader``
 // which both share pages import — consistency comes from the shared
 // component, not from this file.  Pages own their own viewport/scroll
 // behaviour so the chat viewer can be full-bleed while the execution
@@ -21,9 +22,9 @@ export default function ShareLayout({
   children: React.ReactNode;
 }) {
   return (
-    <>
+    <KnownPicturesOnly>
       <LeaveByPageLoad />
       {children}
-    </>
+    </KnownPicturesOnly>
   );
 }
