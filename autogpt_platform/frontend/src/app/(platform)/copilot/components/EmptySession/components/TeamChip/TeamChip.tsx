@@ -89,7 +89,7 @@ export function TeamChip({
         onEscapeKeyDown={handleEscapeKeyDown}
         onCloseAutoFocus={handleCloseAutoFocus}
         variant="menu"
-        className="max-h-(--radix-popover-content-available-height) w-80 overflow-y-auto"
+        className="w-84 max-h-(--radix-popover-content-available-height) overflow-y-auto"
       >
         <div className="p-2">{list}</div>
       </PopoverContent>

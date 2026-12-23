@@ -54,10 +54,12 @@ export function PlaceRow({
             as="span"
             variant="small"
             tone="secondary"
-            className="flex min-w-0 items-center gap-1"
+            className="flex min-w-0 items-start gap-1"
           >
-            {place.kind === "private" && <Icon icon={LockIcon} size={12} />}
-            <span className="truncate">{detail}</span>
+            {place.kind === "private" && (
+              <Icon icon={LockIcon} size={12} className="mt-0.5 shrink-0" />
+            )}
+            <span className="min-w-0 break-words">{detail}</span>
           </Text>
         )}
       </span>
