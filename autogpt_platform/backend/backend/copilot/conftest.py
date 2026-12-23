@@ -78,7 +78,7 @@ def live_workspace_access(mocker) -> MagicMock:
     return store
 
 
-async def _unguarded_stream(stream, *_scope):
+async def _unguarded_stream(stream, *_scope, **_):
     try:
         async for event in stream:
             yield event

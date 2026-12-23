@@ -1,0 +1,275 @@
+"""A reply the user stops is saved the same way wherever the Stop lands.
+
+Runs the executor's turn with the real SDK engine behind it. A Stop during one
+of the engine's waits cancels it there. One between two events finds the engine
+paused on the event it just gave: the reloaded chat still draws its "Task
+stopped" card from the marker, and a tool call saved without a result would
+make the next model request invalid.
+"""
+
+import asyncio
+import contextlib
+import threading
+from collections.abc import AsyncIterator, Callable
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+
+from backend.copilot import stream_registry
+from backend.copilot.executor import processor, stopped_reply
+from backend.copilot.markers import is_error_marker
+from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.response_model import (
+    StreamBaseResponse,
+    StreamError,
+    StreamFinish,
+    StreamTextDelta,
+    StreamToolInputAvailable,
+    StreamToolInputStart,
+)
+from backend.copilot.sdk import service as sdk_service
+from backend.copilot.sdk.turn_cost_incomplete_test import (
+    _patched_turn,
+    _resumed_cli_session,
+)
+from backend.data.acting_for import acting_for_headers
+from backend.data.db_accessors import LiveResourceAccessGuard, LiveResourceAccessRevoked
+from backend.util.testing import cancel_left_running
+
+from .processor_test import _make_entry, _make_log
+
+_MODEL = "claude-sonnet-4-6"
+_PARTIAL = AssistantMessage(content=[TextBlock(text="partial")], model=_MODEL)
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _a_turn_without_its_services(mocker, monkeypatch, tmp_path) -> None:
+    _resumed_cli_session(tmp_path, monkeypatch)
+    mocker.patch.object(
+        processor,
+        "credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
+    config = MagicMock(test_mode=False, thinking_available=False)
+    mocker.patch.object(processor, "ChatConfig", return_value=config)
+    mocker.patch.object(processor, "load_test_engine", AsyncMock(return_value=None))
+    mocker.patch.object(processor, "resolve_use_sdk", return_value=True)
+    mocker.patch.object(processor, "refusal_for", AsyncMock(return_value=None))
+    mocker.patch.object(stream_registry, "publish_chunk", AsyncMock())
+    mocker.patch.object(stream_registry, "mark_session_completed", AsyncMock())
+    mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        AsyncMock(return_value=ChatSession.new("user-1", dry_run=False)),
+    )
+    mocker.patch(
+        "backend.copilot.background_execution.background_task_db",
+        return_value=MagicMock(cancel_background_tasks=AsyncMock(return_value=[])),
+    )
+    activation = SimpleNamespace(
+        user_id="user-1", generation=None, trial_id=None, ready=True
+    )
+    mocker.patch(
+        "backend.copilot.usage_activation.pro_activation_db",
+        return_value=MagicMock(
+            get_usage_activation_state=AsyncMock(return_value=activation)
+        ),
+    )
+
+
+@pytest.mark.parametrize("between_events", [False, True])
+async def test_a_stopped_reply_is_saved_with_its_marker(between_events, monkeypatch):
+    rows = await _rows_of_a_turn_stopped_at(
+        StreamTextDelta, monkeypatch, _PARTIAL, between_events=between_events
+    )
+
+    assert rows[-2].content == "partial"
+    assert _is_stopped_marker(rows[-1])
+    assert len([row for row in rows if is_error_marker(row)]) == 1
+
+
+@pytest.mark.parametrize(
+    "event_type, between_events",
+    [
+        (StreamToolInputStart, False),
+        (StreamToolInputStart, True),
+        (StreamToolInputAvailable, True),
+    ],
+)
+async def test_every_tool_call_of_a_stopped_reply_has_its_result(
+    event_type, between_events, monkeypatch
+):
+    """The first of two calls is announced before it has its row, and again
+    once it has."""
+    calls = [
+        ToolUseBlock(id=call_id, name="Read", input={"file_path": call_id})
+        for call_id in ("call-1", "call-2")
+    ]
+    rows = await _rows_of_a_turn_stopped_at(
+        event_type,
+        monkeypatch,
+        AssistantMessage(content=calls, model=_MODEL),
+        between_events=between_events,
+    )
+
+    called = [call["id"] for row in rows for call in row.tool_calls or []]
+    answered = [row.tool_call_id for row in rows if row.role == "tool"]
+    assert called == answered
+    assert _is_stopped_marker(rows[-1])
+
+
+async def test_a_finished_reply_is_saved_whole_and_not_as_stopped(monkeypatch):
+    """The Stop lands after the reply's last event, before its final save."""
+    rows = await _rows_of_a_turn_stopped_at(
+        StreamFinish, monkeypatch, _PARTIAL, _result(), between_events=True
+    )
+
+    assert rows[-1].content == "partial"
+
+
+async def test_a_reply_that_ends_on_its_own_error_keeps_only_that_marker(monkeypatch):
+    monkeypatch.setattr(sdk_service, "_HEARTBEAT_INTERVAL", 0.01)
+    monkeypatch.setattr(sdk_service, "_idle_timeout_threshold", lambda _adapter: 0)
+    rows = await _rows_of_a_turn_stopped_at(
+        StreamError, monkeypatch, _PARTIAL, between_events=True
+    )
+
+    markers = [row for row in rows if is_error_marker(row)]
+    assert len(markers) == 1
+    assert not _is_stopped_marker(markers[0])
+
+
+async def test_a_reply_whose_user_lost_access_is_not_marked(monkeypatch):
+    """The Stop and the loss of access arrive together: nothing more is run or
+    saved for the user, and the turn still ends."""
+    rows = await _rows_of_a_turn_stopped_at(
+        StreamTextDelta,
+        monkeypatch,
+        _PARTIAL,
+        between_events=True,
+        loses_access=True,
+    )
+
+    assert not any(is_error_marker(row) for row in rows)
+    completed = stream_registry.mark_session_completed
+    assert isinstance(completed, AsyncMock)
+    completed.assert_awaited_once()
+
+
+async def _rows_of_a_turn_stopped_at(
+    event_type: type[StreamBaseResponse],
+    monkeypatch: pytest.MonkeyPatch,
+    *messages: AssistantMessage | ResultMessage,
+    between_events: bool,
+    loses_access: bool = False,
+) -> list[ChatMessage]:
+    """The chat's saved rows once a Stop ended the turn after an *event_type*:
+    before the guard asks for the next event, or while the engine waits."""
+    reached = asyncio.Event()
+    waits = asyncio.Event()
+    steps = _watch_the_guard(event_type, monkeypatch, reached, holds=between_events)
+    saved = [ChatSession.new("user-1", dry_run=False)]
+
+    async def save(session: ChatSession, **_: object) -> ChatSession:
+        # The database manager refuses a write by its scope, for a lost access.
+        if loses_access and reached.is_set() and acting_for_headers():
+            raise LiveResourceAccessRevoked("access is gone")
+        saved.append(session.model_copy(deep=True))
+        return session
+
+    async def load(_session_id: str) -> ChatSession:
+        return saved[-1].model_copy(deep=True)
+
+    monkeypatch.setattr(stopped_reply, "get_chat_session", load)
+    monkeypatch.setattr(stopped_reply, "upsert_chat_session", save)
+    with _patched_turn(_MODEL, _a_reply_of(messages, waits)) as (_, run_turn):
+        monkeypatch.setattr(sdk_service, "upsert_chat_session", save)
+        monkeypatch.setattr(
+            sdk_service, "stream_chat_completion_sdk", lambda **_: run_turn()
+        )
+        cancel = threading.Event()
+        turn = asyncio.create_task(
+            processor.CoPilotProcessor()._execute_async(
+                _make_entry(), cancel, MagicMock(), _make_log()
+            )
+        )
+        try:
+            await asyncio.wait_for(reached.wait(), timeout=10)
+            if not between_events:
+                await asyncio.wait_for(waits.wait(), timeout=10)
+            steps_before_the_stop = len(steps)
+            cancel.set()
+            turn.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait_for(turn, timeout=10)
+        finally:
+            await cancel_left_running(turn)
+    assert len(steps) == steps_before_the_stop
+    return saved[-1].messages
+
+
+def _watch_the_guard(
+    event_type: type[StreamBaseResponse],
+    monkeypatch: pytest.MonkeyPatch,
+    reached: asyncio.Event,
+    *,
+    holds: bool,
+) -> list[object]:
+    """Lists the engine's steps, and sets *reached* once one gave an
+    *event_type*. With *holds* the guard then stays where a busy runner can
+    leave it: past that event, with the step for the next not started."""
+    run_step = LiveResourceAccessGuard.run_step
+    steps: list[object] = []
+
+    async def watched_step(self, action, *, context=None):
+        if steps and isinstance(steps[-1], event_type):
+            reached.set()
+            if holds:
+                await asyncio.Event().wait()
+        event = await run_step(self, action, context=context)
+        steps.append(event)
+        return event
+
+    monkeypatch.setattr(LiveResourceAccessGuard, "run_step", watched_step)
+    return steps
+
+
+def _a_reply_of(
+    messages: tuple[AssistantMessage | ResultMessage, ...], waits: asyncio.Event
+) -> Callable[..., AsyncMock]:
+    """A model connection that gives *messages*, then nothing more: it sets
+    *waits* when the engine waits for the next one."""
+
+    async def receive() -> AsyncIterator[AssistantMessage | ResultMessage]:
+        for message in messages:
+            yield message
+        waits.set()
+        await asyncio.Event().wait()
+
+    client = MagicMock()
+    client.query = AsyncMock()
+    client.receive_response = receive
+    context = AsyncMock()
+    context.__aenter__.return_value = client
+    context.__aexit__.return_value = None
+    return lambda *_, **__: context
+
+
+def _result() -> ResultMessage:
+    return ResultMessage(
+        subtype="success",
+        duration_ms=1,
+        duration_api_ms=1,
+        is_error=False,
+        num_turns=1,
+        session_id="cli-session",
+    )
+
+
+def _is_stopped_marker(row: ChatMessage) -> bool:
+    return is_error_marker(row) and stream_registry.CANCELLED_MESSAGE in (
+        row.content or ""
+    )

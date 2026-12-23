@@ -15,7 +15,6 @@ import time
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
-from contextvars import Context
 from typing import TYPE_CHECKING, Callable, cast
 
 from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
@@ -124,6 +123,7 @@ from backend.util.service import UNANSWERED_CALL_ERRORS
 from backend.util.workspace_storage import shutdown_workspace_storage
 
 from .scheduled_turn_alert import ScheduledTurnWatch
+from .stopped_reply import StoppedReply
 from .utils import CoPilotExecutionEntry, CoPilotLogMetadata
 
 if TYPE_CHECKING:
@@ -173,6 +173,7 @@ async def _guard_stream_with_live_access(
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
+    on_event: Callable[[StreamBaseResponse], None] | None = None,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """*stream*'s events while the user may still run things in the session's
     workspace: checked before the first, then once a second, and stopped at
@@ -198,10 +199,9 @@ async def _guard_stream_with_live_access(
                 event = await guard.run_step(anext(stream), context=provider_context)
             except StopAsyncIteration:
                 break
+            if on_event is not None:
+                on_event(event)
             yield event
-    except asyncio.CancelledError:
-        await _cancel_at_its_next_wait(stream, provider_context)
-        raise
     finally:
         await guard.stop_heartbeat()
         with (
@@ -209,32 +209,6 @@ async def _guard_stream_with_live_access(
             acting_for(user_id, organization_id, team_id, "execute"),
         ):
             await stream.aclose()
-
-
-async def _cancel_at_its_next_wait(
-    stream: AsyncGenerator[StreamBaseResponse, None], context: Context
-) -> None:
-    """Pass a Stop on to an engine that is paused on the event it just gave.
-
-    Its cleanup for a Stop (the "stopped" marker, results for open tool calls)
-    hangs on the ``CancelledError`` a wait raises, and it hands events over with
-    its rows half written. Closed there it would get a ``GeneratorExit``, so it
-    first runs on to its next wait, or to its end. Its events have no reader
-    left. One a step was already cancelled in has ended, and isn't run again.
-    """
-
-    async def next_event() -> StreamBaseResponse | None:
-        return await anext(stream, None)
-
-    while True:
-        step = asyncio.create_task(next_event(), context=context)
-        try:
-            await asyncio.sleep(0)  # Runs the step up to its first wait.
-        finally:
-            step.cancel()
-        [result] = await asyncio.gather(step, return_exceptions=True)
-        if not isinstance(result, StreamBaseResponse):
-            return
 
 
 # Module-level symbol preserved for backward-compat with callers that import
@@ -908,6 +882,7 @@ class CoPilotProcessor:
         cost_context_stack = AsyncExitStack()
         scheduled_watch = ScheduledTurnWatch.for_entry(entry)
         credit_turn: CreditBilledTurn | None = None
+        stopped_reply: StoppedReply | None = None
 
         try:
             from backend.copilot.model import get_chat_session
@@ -1297,6 +1272,8 @@ class CoPilotProcessor:
                 credential_lease=credential_lease,
                 session=session,
             )
+            if engine == "sdk":
+                stopped_reply = StoppedReply(session)
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
             # silent gaps (deep thinking, slow tool execution, inter-tool
@@ -1306,6 +1283,7 @@ class CoPilotProcessor:
                 session.user_id,
                 session.organization_id,
                 session.team_id,
+                on_event=stopped_reply.observe if stopped_reply else None,
             )
             heartbeat_stream = wrap_stream_with_heartbeat(
                 _closing_at_model_output(guarded_stream, trial_reads)
@@ -1384,6 +1362,8 @@ class CoPilotProcessor:
             # passed on after the last one.
             deferred = DeferredCancel()
             try:
+                if stopped_reply is not None and cancel.is_set():
+                    await deferred.finish(stopped_reply.save_marker())
                 if credential_lease is not None:
                     try:
                         await deferred.finish(credential_lease.release())
