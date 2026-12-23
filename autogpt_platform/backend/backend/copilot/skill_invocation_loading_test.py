@@ -222,3 +222,29 @@ async def test_command_is_not_expanded_when_its_package_cannot_go_with_it(
     loads.assert_not_awaited()
     skills.save_to_workdir.assert_not_awaited()
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+async def test_command_tells_the_model_when_a_shared_file_is_missing(
+    command_load, mocker
+):
+    """A skill whose shared file is gone is not run without it; the model is
+    told why, so it can tell the user, rather than seeing the bare command."""
+    _, _, loads, _ = command_load
+    mocker.patch.object(
+        skills,
+        "materialise_skill_package",
+        AsyncMock(
+            side_effect=skills.SkillPackageLoadError(
+                "skill_shared_missing",
+                "This skill uses shared file(s) that do not exist: gone.md.",
+            )
+        ),
+    )
+    message = await si.inject_skill_invocation(
+        "/report weekly", "session", [], user_id="user", expert_id=None
+    )
+
+    assert message is not None
+    assert "gone.md" in message and "was not loaded" in message
+    assert message.endswith("/report weekly")
+    loads.assert_not_awaited()

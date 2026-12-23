@@ -39,6 +39,7 @@ from backend.copilot.tools.skills import (
     BuiltInSkillError,
     ParsedSkill,
     SharedFileInUseError,
+    SharedUsageUnavailableError,
     SkillFile,
     SkillLimitError,
     SkillNotFoundError,
@@ -359,6 +360,7 @@ async def put_copilot_shared_file(
     responses={
         404: {"description": "Shared file not found"},
         409: {"description": "Skills still use it, or the delete was not ordered"},
+        503: {"description": "Which skills use it could not be checked"},
     },
 )
 async def delete_copilot_shared_file(
@@ -379,6 +381,8 @@ async def delete_copilot_shared_file(
         raise HTTPException(status_code=HTTP_404_NOT_FOUND, detail=str(exc))
     except (SharedFileInUseError, SkillWriteLockError) as exc:
         raise HTTPException(status_code=HTTP_409_CONFLICT, detail=str(exc))
+    except SharedUsageUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     return {"path": deleted}
 
 

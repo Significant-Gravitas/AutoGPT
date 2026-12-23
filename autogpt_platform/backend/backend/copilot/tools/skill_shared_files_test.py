@@ -325,7 +325,9 @@ async def test_delete_sees_shared_refs_when_root_metadata_is_missing(
     manager, _ = world
     await skills.store_shared_file(USER, "style.md", b"v1")
     await _skill("alpha", ["style.md"])
+    # A renamed root carries neither the registry's kind nor its cache.
     manager.metadata["/skills/alpha/SKILL.md"].pop("shared", None)
+    manager.metadata["/skills/alpha/SKILL.md"].pop("kind", None)
 
     with pytest.raises(skills.SharedFileInUseError) as blocked:
         await skills.delete_shared_file(USER, "style.md")
@@ -377,3 +379,120 @@ def test_the_shared_list_survives_a_render_and_parse_round_trip():
     )
     again = skills.parse_skill_markdown(skills.render_skill_markdown(parsed))
     assert again is not None and again.extra["shared"] == ["x/y.md"]
+
+
+@pytest.mark.asyncio
+async def test_registry_written_roots_are_not_read_to_find_their_references(
+    world, fake_learning_store
+):
+    manager, _ = world
+    await skills.store_shared_file(USER, "style.md", b"v1")
+    await _skill("alpha", ["style.md"])
+    await _skill("plain")
+    reads: list[str] = []
+    original = manager.read_file
+
+    async def counting(path: str) -> bytes:
+        reads.append(path)
+        return await original(path)
+
+    manager.read_file = counting
+    [listed] = await skills.list_shared_files(USER)
+
+    assert listed.used_by == ["alpha"]
+    assert not [path for path in reads if path.endswith("SKILL.md")]
+
+
+@pytest.mark.asyncio
+async def test_a_root_that_cannot_be_read_blocks_the_delete(world, fake_learning_store):
+    manager, _ = world
+    await skills.store_shared_file(USER, "style.md", b"v1")
+    await _skill("alpha", ["style.md"])
+    manager.metadata["/skills/alpha/SKILL.md"] = {}  # as after a rename
+    original = manager.read_file
+
+    async def unreadable(path: str) -> bytes:
+        if path.endswith("/alpha/SKILL.md"):
+            raise OSError("blob gone")
+        return await original(path)
+
+    manager.read_file = unreadable
+    with pytest.raises(skills.SharedUsageUnavailableError):
+        await skills.delete_shared_file(USER, "style.md")
+    assert "/skills/_shared/style.md" in manager.files
+    # Showing usage does not need the answer to be complete.
+    [listed] = await skills.list_shared_files(USER)
+    assert listed.used_by == []
+
+
+@pytest.mark.asyncio
+async def test_a_shared_file_whose_old_blob_is_gone_can_be_replaced(
+    world, fake_learning_store
+):
+    manager, _ = world
+    await skills.store_shared_file(USER, "style.md", b"v1")
+    original = manager.read_file
+
+    async def unreadable(path: str) -> bytes:
+        if path.endswith("/_shared/style.md"):
+            raise OSError("blob gone")
+        return await original(path)
+
+    manager.read_file = unreadable
+    stored = await skills.store_shared_file(USER, "style.md", b"v2")
+
+    assert stored.path == "style.md"
+    assert manager.files["/skills/_shared/style.md"] == b"v2"
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_leaves_a_file_a_later_upload_replaced(world, monkeypatch):
+    manager, _ = world
+    monkeypatch.setattr(skills, "MAX_SHARED_FILES", 1)
+    manager.files["/skills/_shared/a.md"] = b"1"
+    manager.metadata["/skills/_shared/a.md"] = {}
+    manager.files["/skills/_shared/b.md"] = b"newer upload"
+    manager.metadata["/skills/_shared/b.md"] = {}
+
+    with pytest.raises(skills.SkillPackageError):
+        await skills._rollback_shared_overflow(
+            manager,
+            None,
+            full="/skills/_shared/b.md",
+            previous=None,
+            previous_meta=None,
+            written_checksum="checksum of the write being rolled back",
+        )
+    assert manager.files["/skills/_shared/b.md"] == b"newer upload"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_shared_load_does_not_leave_a_stale_manifest(
+    world, fake_learning_store
+):
+    manager, patched = world
+    await skills.store_shared_file(USER, "a.md", b"a1")
+    await skills.store_shared_file(USER, "b.md", b"b1")
+    await _skill("alpha", ["a.md", "b.md"])
+    assert isinstance(await _load("alpha"), skills.ReadSkillResponse)
+
+    await skills.store_shared_file(USER, "a.md", b"a2")
+    await skills.store_shared_file(USER, "b.md", b"b2")
+    original = manager.read_file
+
+    async def broken_b(path: str) -> bytes:
+        if path.endswith("/_shared/b.md"):
+            raise OSError("blob gone")
+        return await original(path)
+
+    manager.read_file = broken_b
+    failed = await _load("alpha")
+    assert isinstance(failed, ErrorResponse)
+    assert failed.error == "skill_shared_unavailable"
+
+    # a.md went back to what the manifest last recorded for it, while the
+    # working directory holds the v2 the failed load wrote.
+    manager.read_file = original
+    await skills.store_shared_file(USER, "a.md", b"a1")
+    assert isinstance(await _load("alpha"), skills.ReadSkillResponse)
+    assert _read(_on_disk(patched, "alpha", "_shared", "a.md")) == "a1"

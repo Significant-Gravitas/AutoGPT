@@ -270,10 +270,16 @@ async def resolve_invocable_skill(
                 version_files=loaded.files,
                 shared=skill_registry.shared_refs(parsed.extra),
             )
+        except skill_registry.SkillPackageLoadError as exc:
+            # A shared file the skill needs is missing or unreadable: the
+            # caller tells the model why. Other package failures (changed
+            # while loading, listing down) pass the command through as typed.
+            if exc.error.startswith("skill_shared"):
+                raise
+            return None
         except (
             skill_registry.SkillUsePausedError,
             skill_registry.SkillWriteLockError,
-            skill_registry.SkillPackageLoadError,
         ):
             return None
         await skill_registry.record_skill_loaded(
@@ -347,6 +353,8 @@ async def inject_skill_invocation(
     # A message rebuilt from history already carries its expansion.
     if invocation is None or f"<{SKILL_INVOCATION_TAG}>" in prefix:
         return None
+    found: InvocableSkill | None = None
+    rendered: str | None = None
     try:
         found = await resolve_invocable_skill(
             user_id,
@@ -355,29 +363,22 @@ async def inject_skill_invocation(
             session_id,
             organization_id=organization_id,
         )
+    except skill_registry.SkillPackageLoadError as exc:
+        logger.warning(f"[skills] /{invocation.name} not expanded: {exc.error}")
+        rendered = (
+            f"The user ran /{invocation.name}, but the skill was not loaded. "
+            f"{exc.message} Tell the user."
+        )
     except Exception:
         logger.exception("[skills] could not resolve /%s", invocation.name)
         return None
-    if found is None:
-        return None
-    try:
-        rendered = render_invocation(found, invocation)
-    except SkillRenderTooLargeError as exc:
-        # ERROR so Sentry raises an event for it; not logger.exception, whose
-        # frame locals would carry the user's arguments to Sentry.
-        logger.error(
-            f"[skills] /{invocation.name} not expanded: rendering skill "
-            f"'{found.skill.name}' claimed {exc.chars:,} characters against a "
-            f"cap of {MAX_RENDERED_BODY_CHARS:,} "
-            f"(user_id={user_id} session_id={session_id})"
-        )
-        rendered = (
-            f"The user ran /{invocation.name}, but the '{found.skill.name}' skill "
-            f"with these arguments filled in would be longer than "
-            f"{MAX_RENDERED_BODY_CHARS:,} characters, so it was not loaded. Tell "
-            "the user, and ask them to shorten the arguments; the skill can "
-            "fill them in more than once, so a small cut may be enough."
-        )
+    if rendered is None:
+        if found is None:
+            return None
+        try:
+            rendered = render_invocation(found, invocation)
+        except SkillRenderTooLargeError as exc:
+            rendered = _too_large_note(found, invocation, exc, user_id, session_id)
     block = f"<{SKILL_INVOCATION_TAG}>\n{rendered}\n</{SKILL_INVOCATION_TAG}>\n\n"
     return await persist_current_user_message(
         session_id,
@@ -385,4 +386,29 @@ async def inject_skill_invocation(
         prefix + block + text,
         "inject_skill_invocation",
         require_persistence=True,
+    )
+
+
+def _too_large_note(
+    found: InvocableSkill,
+    invocation: SkillInvocation,
+    exc: SkillRenderTooLargeError,
+    user_id: str,
+    session_id: str,
+) -> str:
+    """The note that stands in for a skill too long once its arguments are in."""
+    # ERROR so Sentry raises an event for it; not logger.exception, whose
+    # frame locals would carry the user's arguments to Sentry.
+    logger.error(
+        f"[skills] /{invocation.name} not expanded: rendering skill "
+        f"'{found.skill.name}' claimed {exc.chars:,} characters against a "
+        f"cap of {MAX_RENDERED_BODY_CHARS:,} "
+        f"(user_id={user_id} session_id={session_id})"
+    )
+    return (
+        f"The user ran /{invocation.name}, but the '{found.skill.name}' skill "
+        f"with these arguments filled in would be longer than "
+        f"{MAX_RENDERED_BODY_CHARS:,} characters, so it was not loaded. Tell "
+        "the user, and ask them to shorten the arguments; the skill can "
+        "fill them in more than once, so a small cut may be enough."
     )

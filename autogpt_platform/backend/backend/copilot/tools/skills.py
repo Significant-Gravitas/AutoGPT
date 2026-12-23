@@ -4165,7 +4165,9 @@ async def materialise_skill_package(
         package_files = package_files[:MAX_PACKAGE_FILES]
         notes.append(f"Only the first {MAX_PACKAGE_FILES} package files are listed.")
     package_bytes = sum(f.size_bytes for f in package_files) + shared_bytes
-    if package_bytes > MAX_PACKAGE_BYTES:
+    # A skill that lists no shared files is held to what it was stored under,
+    # not to this combined cap (its own folder may predate the save-time cap).
+    if shared_files and package_bytes > MAX_PACKAGE_BYTES:
         raise SkillPackageLoadError(
             "skill_package_too_large",
             f"This skill and the shared files it uses are {package_bytes} bytes; "
@@ -4701,8 +4703,7 @@ def _matches_version_files(
 ) -> bool:
     actual = {f.path: (f.checksum, f.is_executable) for f in files}
     expected = {
-        prefix
-        + f.relative_path: (
+        prefix + f.relative_path: (
             hashlib.sha256(f.content).hexdigest(),
             f.is_executable,
         )
@@ -4824,6 +4825,19 @@ async def _sync_skill_package(
         if from_shared and result is None
     ]
     if shared_failed:
+        # Files this pass already rewrote no longer match their manifest
+        # entry; leaving it would let a later load skip a file that is stale.
+        rewritten = {
+            relative
+            for (_, relative, _), result in zip(entries, results)
+            if result is not None and result.target
+        }
+        if rewritten & manifest.keys():
+            await _write_package_manifest(
+                manifest_path,
+                {k: v for k, v in manifest.items() if k not in rewritten},
+                session_id,
+            )
         raise SkillPackageLoadError(
             "skill_shared_unavailable",
             "This skill uses shared file(s) that could not be loaded: "
@@ -5031,22 +5045,47 @@ async def _resolve_shared_refs(
     return [by_path[ref] for ref in wanted]
 
 
+class SharedUsageUnavailableError(Exception):
+    """Which skills use the shared files could not be worked out, so a delete
+    cannot tell an unused file from one a skill still needs."""
+
+
 async def _refs_for_skill_root(
-    manager: WorkspaceManager, row: Any, meta: Mapping[str, Any]
+    manager: WorkspaceManager,
+    row: Any,
+    meta: Mapping[str, Any],
+    slug: str,
+    *,
+    strict: bool = True,
 ) -> Sequence[str]:
     """Cached ``shared`` metadata, or the SKILL.md frontmatter when it is missing.
 
     A workspace rename can turn a package sibling into SKILL.md without
-    writing ``_META_SHARED``. Loading reads the file, so delete must too.
+    writing ``_META_SHARED``. Loading reads the file, so delete must too. A
+    root the registry wrote records ``shared`` whenever it has any, so only
+    the others are read (one blob each, under the write lock).
+
+    When the read fails, a strict caller gets
+    :class:`SharedUsageUnavailableError`: treating the root as unused would let
+    a delete remove a file it needs. A root whose text is not a skill lists
+    nothing, as loading would fail on it anyway.
     """
     refs = meta.get(_META_SHARED)
     if isinstance(refs, list):
         return [ref for ref in refs if isinstance(ref, str)]
+    if meta.get(_META_KIND) == _META_KIND_VALUE:
+        return ()
     try:
         raw = await manager.read_file(row.path)
-        parsed = parse_skill_markdown(raw.decode("utf-8"), fallback_name="")
-    except Exception:
-        logger.warning("[skills] failed to read shared refs from %s", row.path)
+        parsed = parse_skill_markdown(raw.decode("utf-8"), fallback_name=slug)
+    except Exception as exc:
+        logger.warning(
+            "[skills] failed to read shared refs from %s", row.path, exc_info=True
+        )
+        if strict:
+            raise SharedUsageUnavailableError(
+                f"Could not check whether skill '{slug}' uses shared files; try again"
+            ) from exc
         return ()
     if parsed is None:
         return ()
@@ -5054,15 +5093,27 @@ async def _refs_for_skill_root(
 
 
 async def _shared_usage(
-    manager: WorkspaceManager, expert_id: str | None
+    manager: WorkspaceManager, expert_id: str | None, *, strict: bool = True
 ) -> dict[str, list[str]]:
-    """Shared path to the slugs of the owner's skills that list it."""
+    """Shared path to the slugs of the owner's skills that list it.
+
+    *strict* raises :class:`SharedUsageUnavailableError` when a skill's
+    references cannot be read; without it that skill counts as using nothing,
+    which is fine for showing usage but not for deciding a delete.
+    """
     usage: dict[str, list[str]] = {}
     for row, slug in await _list_skill_roots(manager, skill_folder(expert_id)):
         meta = row.metadata if isinstance(row.metadata, dict) else {}
-        for ref in await _refs_for_skill_root(manager, row, meta):
+        for ref in await _refs_for_skill_root(manager, row, meta, slug, strict=strict):
             usage.setdefault(ref, []).append(slug)
     return {ref: sorted(set(slugs)) for ref, slugs in usage.items()}
+
+
+async def _shared_lock_organization(user_id: str, expert_id: str | None) -> str | None:
+    """The organization skill saves take the write lock under for this owner."""
+    return (
+        await skill_learning_db().resolve_skill_registry_scope(user_id, expert_id, None)
+    ).organization_id
 
 
 async def list_shared_files(
@@ -5077,7 +5128,7 @@ async def list_shared_files(
     listed = await _list_package_files(
         manager, skill_folder(expert_id), SHARED_DIR, cap=MAX_SHARED_FILES
     )
-    usage = await _shared_usage(manager, expert_id)
+    usage = await _shared_usage(manager, expert_id, strict=False)
     files = [
         SharedFile(
             path=f.path[len(prefix) :],
@@ -5128,7 +5179,11 @@ async def store_shared_file(
             raise ValueError(failure.describe())
 
     manager = await _get_user_skill_manager(user_id, scope)
-    lock = await _acquire_skill_write_lock(user_id, expert_id)
+    lock = await _acquire_skill_write_lock(
+        user_id,
+        expert_id,
+        organization_id=await _shared_lock_organization(user_id, expert_id),
+    )
     if lock is None:
         raise SkillWriteLockError(
             "could not order the write with other changes to these skills; try again"
@@ -5146,7 +5201,19 @@ async def store_shared_file(
                 "one first",
                 over_limit=True,
             )
-        previous = await manager.read_file(full) if replacing is not None else None
+        previous: bytes | None = None
+        if replacing is not None:
+            # The copy is only for rolling an overflow back. A blob that cannot
+            # be read must not stop the owner replacing it, which is how a
+            # broken shared file gets fixed.
+            try:
+                previous = await manager.read_file(full)
+            except Exception:
+                logger.warning(
+                    "[skills] could not back up %s before replacing it",
+                    full,
+                    exc_info=True,
+                )
         total = (
             sum(f.size_bytes for f in existing)
             - (replacing.size_bytes if replacing is not None else 0)
@@ -5176,6 +5243,7 @@ async def store_shared_file(
                 if replacing and replacing.is_executable
                 else None
             ),
+            written_checksum=getattr(row, "checksum", None),
         )
     finally:
         await _release_skill_write_lock(lock, user_id)
@@ -5183,7 +5251,7 @@ async def store_shared_file(
         path=path,
         size_bytes=getattr(row, "size_bytes", None) or len(content),
         is_executable=is_executable,
-        used_by=(await _shared_usage(manager, expert_id)).get(path, []),
+        used_by=(await _shared_usage(manager, expert_id, strict=False)).get(path, []),
     )
 
 
@@ -5194,12 +5262,17 @@ async def _rollback_shared_overflow(
     full: str,
     previous: bytes | None,
     previous_meta: dict[str, Any] | None,
+    written_checksum: str | None = None,
 ) -> None:
     """Undo a write that left the shared folder over its count or size cap.
 
     The lock can expire during the virus scan inside ``write_file``, so a
     second upload can pass the same pre-write count. Recounting after the
     write and rolling this file back keeps the folder within the limits.
+
+    When *written_checksum* is given and the file no longer has it, a later
+    upload has replaced this write: that upload checks the limits itself, so
+    nothing is deleted or restored here.
     """
     listed = await _list_package_files(
         manager, skill_folder(expert_id), SHARED_DIR, cap=None
@@ -5207,8 +5280,16 @@ async def _rollback_shared_overflow(
     total = sum(f.size_bytes for f in listed)
     if len(listed) <= MAX_SHARED_FILES and total <= MAX_PACKAGE_BYTES:
         return
-    if previous is None:
-        info = await manager.get_file_info_by_path(full)
+    info = await manager.get_file_info_by_path(full)
+    replaced = (
+        isinstance(written_checksum, str)
+        and info is not None
+        and isinstance(getattr(info, "checksum", None), str)
+        and info.checksum != written_checksum
+    )
+    if replaced:
+        pass
+    elif previous is None:
         if info is not None:
             await manager.delete_file(info.id)
     else:
@@ -5240,13 +5321,18 @@ async def delete_shared_file(
     skills, :class:`SkillNotFoundError` for a file that is not there, and
     :class:`SkillWriteLockError` when the delete could not be ordered with
     skill writes (which is what keeps a skill from being saved against the
-    file while it goes).
+    file while it goes), and :class:`SharedUsageUnavailableError` when a
+    skill's references could not be read, so use cannot be ruled out.
     """
     error = _package_path_error(path)
     if error:
         raise SkillPackageError(error)
     manager = await _get_user_skill_manager(user_id, scope)
-    lock = await _acquire_skill_write_lock(user_id, expert_id)
+    lock = await _acquire_skill_write_lock(
+        user_id,
+        expert_id,
+        organization_id=await _shared_lock_organization(user_id, expert_id),
+    )
     if lock is None:
         raise SkillWriteLockError(
             "could not order the delete with other changes to these skills; try again"

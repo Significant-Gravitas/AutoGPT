@@ -707,8 +707,9 @@ async def test_a_deleted_skill_file_leaves_the_index_when_cleanup_fails(error):
         patch(f"{_ROUTES}.WorkspaceManager", return_value=files),
     ):
         assert [s.name for s in await list_user_skills("u-1", "expert-1")] == ["brief"]
-        with patch.object(files, "delete_file", delete_then_fail), pytest.raises(
-            type(error)
+        with (
+            patch.object(files, "delete_file", delete_then_fail),
+            pytest.raises(type(error)),
         ):
             await delete_workspace_file(
                 ctx=_personal_ctx(), file_id=f"id-{_EXPERT_SKILL}"
@@ -1447,9 +1448,10 @@ class TestCreateFileDownloadResponse:
         )
 
         file = _make_file(storage_path="gcs://bucket/file.txt")
-        with caplog.at_level("WARNING"), pytest.raises(
-            fastapi.HTTPException
-        ) as exc_info:
+        with (
+            caplog.at_level("WARNING"),
+            pytest.raises(fastapi.HTTPException) as exc_info,
+        ):
             await create_file_download_response(file)
         assert exc_info.value.status_code == 502
         assert mock_storage.retrieve_stream.call_count == 2
@@ -1843,10 +1845,7 @@ def test_rename_file_success(
 def test_rename_file_refuses_a_shared_skill_file(
     mock_get_workspace, mock_rename, mocker, path
 ):
-    mocker.patch(
-        f"{_ROUTES}.get_workspace_file",
-        new=AsyncMock(return_value=_make_file(path=path)),
-    )
+    _reads_file(mocker, _make_file(path=path))
     mock_get_workspace.return_value = _make_workspace()
 
     response = client.patch("/files/f1", json={"name": "other.md"})
