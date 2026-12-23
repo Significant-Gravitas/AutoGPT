@@ -137,6 +137,31 @@ async def test_a_member_starts_a_chat_of_their_own_with_the_teams_expert(
     assert chat.metadata.autopilot_mode == "ask_first"
 
 
+async def test_whoever_manages_the_experts_sets_the_mode_of_new_chats(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    path = (
+        f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}"
+        f"/experts/{scene.expert_id}/mode"
+    )
+    before = await _chat(api, scene)
+    headers, wanted = scene.headers(scene.member), {"autopilot_mode": "auto"}
+
+    refused = await api.patch(path, json=wanted, headers=headers)
+    assert refused.status_code == 403, refused.text
+    await prisma.teammember.update_many(
+        where={"teamId": scene.squad, "userId": scene.member.user_id},
+        data={"isAdmin": True},
+    )
+    changed = await api.patch(path, json=wanted, headers=headers)
+    assert changed.json()["expert"]["autopilot_mode"] == "auto", changed.text
+    assert changed.json()["permissions"]["can_chat"] is True
+
+    assert (await _chat(api, scene)).metadata.autopilot_mode == "auto"
+    kept = await get_chat_session(before.session_id)
+    assert kept and kept.metadata.autopilot_mode == "ask_first"
+
+
 async def test_who_only_sees_the_team_is_told_to_join_and_nobody_else_finds_it(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:

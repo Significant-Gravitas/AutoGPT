@@ -27,6 +27,7 @@ from backend.api.features.experts.team_expert_writes import (
     changing_team_experts,
 )
 from backend.api.features.orgs.rollout import org_collaboration_enabled
+from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import (
     TeamExpertStanding,
     expert_access,
@@ -143,6 +144,22 @@ async def update_budget(
             return
         await change.update(expert_id, data)
         await change.record("TEAM_EXPERT_CHANGED", expert_id, changed=sorted(named))
+
+
+async def update_mode(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    mode: AutopilotMode | None,
+) -> None:
+    """Set the approval mode the members' new chats with it start on; None puts
+    back the platform's default. Chats already open keep theirs."""
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        await change.update(expert_id, {"autopilotMode": mode})
+        await change.record(
+            "TEAM_EXPERT_CHANGED", expert_id, changed=["autopilot_mode"]
+        )
 
 
 async def pause(

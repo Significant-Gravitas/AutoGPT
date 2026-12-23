@@ -21,6 +21,7 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
     strip_expert_name,
 )
+from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
 from backend.integrations.service_identity import (
@@ -118,6 +119,11 @@ class TeamExpert(BaseModel):
     connected_providers: list[str] = Field(
         description="Services it may use now, for their logos; each once."
     )
+    autopilot_mode: AutopilotMode | None = Field(
+        default=None,
+        description="The approval mode new chats with it start on; null is the "
+        "platform's default.",
+    )
     paused_at: datetime | None
     setup_status: ExpertSetupStatus
     setup_failures: list[str] = Field(
@@ -166,6 +172,7 @@ class TeamExpert(BaseModel):
                 )
             ),
             connected_providers=connected_providers,
+            autopilot_mode=expert.autopilot_mode,
             paused_at=expert.schedules_paused_at,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,
