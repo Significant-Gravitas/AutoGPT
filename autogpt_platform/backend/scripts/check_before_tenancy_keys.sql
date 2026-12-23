@@ -14,9 +14,10 @@
 -- one without 20260404000000_add_org_team_tables and "column ... does not
 -- exist" on one with it. Which of the two it has, not its newest migration,
 -- tells which (migrations don't arrive in name order). Upgrade such a
--- database to v0.12.12 first, then run this check; for one without the
--- organization tables, ask for help first (docs/platform/getting-started.md,
--- "Upgrading from a release before v0.12.7").
+-- database to v0.12.12 first, then run this check; for one from before
+-- v0.7.1, still on the Supabase stack, ask for help first
+-- (docs/platform/getting-started.md, "Upgrading from a release before
+-- v0.12.7").
 --
 -- It reads the schema that holds _prisma_migrations ("platform" first, if
 -- more than one does), not DB_SCHEMA, and its first env line names it:

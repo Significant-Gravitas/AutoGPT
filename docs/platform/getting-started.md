@@ -267,16 +267,16 @@ By default the application for different services run on the following ports:
 
 `git describe --tags` names the release you run.
 
-An install from before `autogpt-platform-beta-v0.6.67` can't take the steps
-below. It has no organizations yet, so it must start
-`autogpt-platform-beta-v0.12.4` once, before any newer version or its
-migrations, besides leaving the Supabase stack, which every release before
-`autogpt-platform-beta-v0.7.1` ran on. Keep your stack as it is and ask for
-help on [Discord](https://discord.gg/autogpt) or in a
-[GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues). Ask
-too if an upgrade already stopped at `20261211120100_org_tenancy_required`
-with "Rows without an organization remain", and keep the stack stopped
-meanwhile.
+An install from before `autogpt-platform-beta-v0.7.1` can't take the steps
+below. It still runs on the Supabase stack, so moving its data off it and
+changing its keys have to happen in a particular order. Keep your stack as it
+is and ask for help on [Discord](https://discord.gg/autogpt) or in a
+[GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues). (One
+from before `autogpt-platform-beta-v0.6.67` also has no organizations yet,
+and must start `autogpt-platform-beta-v0.12.4` once before any newer
+migration.) Ask too if an upgrade already stopped at
+`20261211120100_org_tenancy_required` with "Rows without an organization
+remain", and keep the stack stopped meanwhile.
 
 Any other install older than `autogpt-platform-beta-v0.12.7` upgrades in two
 steps, first to `autogpt-platform-beta-v0.12.12`, then to the release you
@@ -291,19 +291,30 @@ starting with the version you have now still running:
    before `autogpt-platform-beta-v0.12.3` gets a new one on this upgrade.
 2. Back up the database with the first command block of
    [Upgrading: check your data before the tenancy keys](#upgrading-check-your-data-before-the-tenancy-keys),
-   or the PowerShell block after it, then give the backup a name of its own,
-   so that the backup before your second upgrade doesn't replace it (the
-   same command works in PowerShell):
+   or the PowerShell block after it. Then give the backup a name of its own,
+   so that the backup before your second upgrade doesn't replace it, and copy
+   your `.env` files next to it: the first upgrade can generate a new
+   `ENCRYPTION_KEY`, and the connected services in this backup open only
+   with the old one. Leave out any of the three files you don't have:
 
    ```bash
+   umask 077
    mv ~/autogpt-before-upgrade.dump ~/autogpt-before-v0.12.12.dump
+   cp .env ~/autogpt-before-v0.12.12.env
+   cp backend/.env ~/autogpt-before-v0.12.12.backend.env
+   cp frontend/.env ~/autogpt-before-v0.12.12.frontend.env
    ```
 
+   In PowerShell, run the same commands without `umask 077`: your home
+   folder is private to you already.
+
    The upgrade to v0.12.12 already runs migrations that change your data, and
-   once they have run, your old release can't run on the database: this
-   backup is your only way back to it. Keep it until the second upgrade works.
-   To restore it, give it back its old name and use that section's restore
-   commands.
+   once they have run, your old release can't run on the database: these
+   files are your only way back to it. Keep them until the second upgrade
+   works. Going back means restoring both: copy the `.env` files back where
+   they were, give the dump its old name and use that section's restore
+   commands. An install with no `backend/.env` ran on
+   `backend/.env.default`, which checking out your old release brings back.
 3. Note the branch you're on, which the first command prints (nothing if
    you're on a release's tag), then check out v0.12.12. A release's tag has
    no branch, so `git pull` would fail on it:
@@ -721,9 +732,10 @@ Without `20261219120000_base_keys_and_views`, the install is from before
 `autogpt-platform-beta-v0.12.7`, whose data the check can't read: upgrade it
 in steps, as
 [Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
-says, then come back to this version and run the check. Without
-`20260404000000_add_org_team_tables` too, it is from before
-`autogpt-platform-beta-v0.6.67`: ask for help first, as that section says.
+says, then come back to this version and run the check. That section sends
+an install from before `autogpt-platform-beta-v0.7.1`, still on the Supabase
+stack, to ask for help first; without `20260404000000_add_org_team_tables`
+too, the install is that old.
 
 Each line it prints is a section, a description and a count. Every line whose
 description starts with `must be 0:` has to be 0 before you upgrade. If one
@@ -805,6 +817,11 @@ docker compose up -d --build
 ```
 
 ### Upgrading an existing (Supabase-based) installation
+
+To upgrade an install that still runs on Supabase (any release before
+`autogpt-platform-beta-v0.7.1`) to this release, ask for help first, as
+[Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
+says: the steps below alone don't cover it.
 
 Older versions of the platform ran authentication on a bundled Supabase
 stack. If you self-hosted before the switch to the built-in auth service,
