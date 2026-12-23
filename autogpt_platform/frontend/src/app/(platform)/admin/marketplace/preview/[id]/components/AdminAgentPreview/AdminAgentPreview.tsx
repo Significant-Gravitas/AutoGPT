@@ -125,7 +125,8 @@ export function AdminAgentPreview() {
             lastUpdated={String(data.last_updated)}
             version={data.versions[0] || "1"}
             storeListingVersionId={data.store_listing_version_id}
-            isAgentAddedToLibrary={false}
+            libraryAgent={undefined}
+            agentGraphID={data.graph_id}
           />
         </div>
         <div className="lg:col-span-3">

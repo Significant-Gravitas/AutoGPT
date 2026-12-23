@@ -82,7 +82,7 @@ from backend.copilot.transcript import (
 from backend.copilot.turn_budget import TurnBudget
 from backend.data.db_errors import DatabaseConnectionError
 from backend.util import json
-from backend.util.exceptions import DatabaseError
+from backend.util.exceptions import DatabaseError, ScopeLocksBusyError
 from backend.util.service import HTTPServerError
 
 from .conftest import build_test_transcript as _build_transcript
@@ -1344,7 +1344,15 @@ class TestFollowUpWarmContextCallSite:
         calls: list[dict] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             calls.append(
                 {
                     "user_id": user_id,
@@ -1388,7 +1396,15 @@ class TestFollowUpWarmContextCallSite:
             await asyncio.wait_for(refresh_started.wait(), timeout=5)
             return await _build_query_message(*args, **kwargs)
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             refresh_started.set()
             return _ALICE_BLOCK
 
@@ -1510,7 +1526,15 @@ class TestFollowUpWarmContextCallSite:
             }
             return json.dumps(entry).encode() + b"\n"
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             return _ALICE_BLOCK
 
         await self._run(
@@ -1540,7 +1564,15 @@ class TestFollowUpWarmContextCallSite:
         forces: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             forces.append(force)
             return _ALICE_BLOCK
 
@@ -1565,7 +1597,15 @@ class TestFollowUpWarmContextCallSite:
         forces: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             forces.append(force)
             return next(blocks)
 
@@ -1656,7 +1696,15 @@ class TestFollowUpWarmContextCallSite:
         forgotten: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             facts = ["Hector supervises the Nova recovery"]
             if not forgotten:
                 facts.insert(0, "the Nova recovery password is violet-913")
@@ -1684,7 +1732,15 @@ class TestFollowUpWarmContextCallSite:
         experts: list[str | None] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             experts.append(expert_id)
             return _ALICE_BLOCK
 
@@ -1880,7 +1936,15 @@ class TestFirstTurnWarmContextIsEphemeral:
         return db
 
     @staticmethod
-    async def _no_refresh(user_id, message, *, expert_id=None, force=False):
+    async def _no_refresh(
+        user_id,
+        message,
+        *,
+        expert_id=None,
+        organization_id=None,
+        team_id=None,
+        force=False,
+    ):
         return None
 
     @staticmethod
@@ -1946,7 +2010,15 @@ class TestFirstTurnWarmContextIsEphemeral:
         through turn 2's own refresh."""
         forgotten: list[bool] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             return _nova_block(forgotten=bool(forgotten))
 
         turn_one = self._first_turn("retrieve the Nova recovery details")
@@ -2229,7 +2301,15 @@ class TestFirstTurnWarmContextIsEphemeral:
         forces: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             forces.append(force)
             return _nova_block(forgotten=bool(forgotten))
 
@@ -2257,7 +2337,15 @@ class TestFirstTurnWarmContextIsEphemeral:
         forces: list[bool] = []
         queries: list[str] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             forces.append(force)
             return _BOB_BLOCK
 
@@ -2737,6 +2825,7 @@ class TestStreamChatCompletionRetryIntegration:
                 ),
                 id="lost-connection",
             ),
+            pytest.param(ScopeLocksBusyError("locks held"), id="busy-locks"),
             pytest.param(
                 DatabaseError("canceling statement due to statement timeout"),
                 id="query-failed",
@@ -2752,8 +2841,9 @@ class TestStreamChatCompletionRetryIntegration:
         query itself: it ends the turn with a stream error and starts no other
         attempt, which would send the turn to the model again. The database
         manager's client sends a call again only for a lost answer or an "ask
-        again" (`backend.util.service`); any other database failure reaches
-        the attempt."""
+        again" (`backend.util.service`), such as busy locks, until its
+        deadline or busy limit; past those, and for any other database
+        failure, the failure reaches the attempt."""
         session = self._make_session()
         attempts = 0
 

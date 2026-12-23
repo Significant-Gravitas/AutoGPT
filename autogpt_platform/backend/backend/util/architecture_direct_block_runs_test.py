@@ -45,6 +45,8 @@ def test_direct_block_runs_in_request_code_are_listed():
 
 _AGENT_IMAGE_PROVIDER_OWNERS = {
     "api/features/store/image_gen.py",
+    # Stubs both generations to test the cap and the dispatch around them.
+    "api/features/store/image_gen_test.py",
     "util/architecture_direct_block_runs_test.py",
 }
 

@@ -77,6 +77,12 @@ const MAIN: Surface = {
   mount: (messages) =>
     render(
       <ChatContainer
+        {...{
+          createTeamId: null,
+          onCreateTeamChange: () => {},
+          isTeamContextReady: true,
+          canSelectCreateTeam: false,
+        }}
         messages={messages}
         status="ready"
         error={undefined}
@@ -138,6 +144,7 @@ const OTHER_SURFACES: Surface[] = [
         bootstrapError: null,
         retryBind: vi.fn(),
         retryBootstrap: vi.fn(),
+        tenantScope: { organizationId: null, teamId: null, isReady: true },
       } as unknown as ReturnType<typeof useBuilderChatPanel>);
       render(<BuilderChatPanel />);
     },
@@ -191,6 +198,7 @@ const OTHER_SURFACES: Surface[] = [
     mount: (messages) =>
       render(
         <InterviewChat
+          draftKey="test-interview-draft"
           sessionId={SESSION_ID}
           messages={messages}
           status="ready"

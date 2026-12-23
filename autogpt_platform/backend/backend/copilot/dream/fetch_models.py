@@ -13,6 +13,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from backend.copilot.graphiti.memory_model import RecallStamp
+from backend.copilot.graphiti.scope import MemoryScope
 
 
 class EpisodeRow(BaseModel):
@@ -49,6 +50,7 @@ class DreamInput(BaseModel):
 
     user_id: str
     expert_id: str | None = None
+    organization_id: str | None = None
     group_id: str
     window_start: datetime
     window_end: datetime
@@ -59,3 +61,10 @@ class DreamInput(BaseModel):
     # is "aware of" so it can reject demotions for unknown edges.
     known_fact_uuids: set[str] = Field(default_factory=set)
     known_episode_uuids: set[str] = Field(default_factory=set)
+
+    @property
+    def memory_scope(self) -> MemoryScope:
+        scope = MemoryScope.build(self.user_id, self.expert_id, self.organization_id)
+        if scope.group_id != self.group_id:
+            raise ValueError("Dream input memory scope mismatch")
+        return scope

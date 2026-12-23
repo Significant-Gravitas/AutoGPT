@@ -65,6 +65,13 @@ export function hasAnswered(messages: UIMessage[]) {
 }
 
 export function isInterviewClosedError(error: Error | undefined) {
+  if (error instanceof ApiError) {
+    const detail: unknown = error.response?.detail;
+    return (
+      error.status === 409 &&
+      (detail === INTERVIEW_CLOSED || codeOf(detail) === INTERVIEW_CLOSED)
+    );
+  }
   return !!error?.message?.includes(INTERVIEW_CLOSED);
 }
 
@@ -183,6 +190,7 @@ export function resendWaitMs(failure: unknown) {
 // transport reports a refused turn as an error carrying the response body.
 // A close that names no call is the typed interview's own.
 export function turnRefusalOf(error: Error | undefined): HeldBy | null {
+  if (error instanceof ApiError) return refusalOf(error).heldBy;
   if (!error?.message) return null;
   let body: unknown;
   try {

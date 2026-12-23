@@ -104,6 +104,12 @@ describe("redactURLSecrets", () => {
       `/login?next=${encodeURIComponent(`/link/${REDACTED}?id=7&auth_date=${REDACTED}&hash=${REDACTED}`)}`,
     ],
     ["/login?next=%2Fshare%2Fs-1", `/login?next=%2Fshare%2F${ENCODED}`],
+    // An organization invitation's page sends a signed-out visitor through
+    // sign-up and back (org/invite/[token]/helpers.ts).
+    [
+      "/signup?next=%2Forg%2Finvite%2Fi-1",
+      `/signup?next=%2Forg%2Finvite%2F${ENCODED}`,
+    ],
     [
       "/signup?next=https%3A%2F%2Fplatform.agpt.co%2Fshare%2Fchat%2Fs-1",
       `/signup?next=https%3A%2F%2Fplatform.agpt.co%2Fshare%2Fchat%2F${ENCODED}`,
@@ -163,6 +169,11 @@ describe("redactURLSecrets", () => {
       `a:attr__href="/share/chat/${REDACTED}"nth-child="2"`,
     ],
     ["https://h/share/chat/s-1", `https://h/share/chat/${REDACTED}`],
+    ["https://h/org/invite/i-1", `https://h/org/invite/${REDACTED}`],
+    [
+      'a:attr__href="/org/invite/i-1"nth-child="1"',
+      `a:attr__href="/org/invite/${REDACTED}"nth-child="1"`,
+    ],
     [
       "https://h/api/auth/reset-password/r3s3t?callbackURL=https%3A%2F%2Fh%2Freset-password",
       `https://h/api/auth/reset-password/${REDACTED}?callbackURL=https%3A%2F%2Fh%2Freset-password`,
@@ -213,6 +224,7 @@ describe("redactURLSecrets", () => {
     'a:attr__href="/link/slack"nth-child="1"',
     'a:attr__href="/share/chat/[token]"nth-child="1"',
     "see (/link/[token])",
+    "/org/invite/[token]",
     // A `t` anywhere but the footer's link: a YouTube link's is a time.
     "https://www.youtube.com/watch?v=abc&t=42s",
   ])("keeps %s", (text) => {

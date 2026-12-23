@@ -65,6 +65,9 @@ const SAME_NAME_FILES = [
     path: "/sessions/s-otto/report.md",
     session_id: "s-otto",
     session_title: "Q3 revenue plan",
+    // Listed where it was written: the chat opens there too.
+    organization_id: "org-1",
+    team_id: "team-1",
   }),
   makeFile({
     id: "f-expert",
@@ -136,7 +139,9 @@ describe("ArtifactsPage - file source", () => {
     expect(otto.getByTestId("artifacts-source-label").textContent).toBe("Otto");
     const ottoChat = otto.getByTestId("artifacts-source-chat");
     expect(ottoChat.textContent).toBe("Q3 revenue plan");
-    expect(ottoChat.getAttribute("href")).toBe("/copilot?sessionId=s-otto");
+    expect(ottoChat.getAttribute("href")).toBe(
+      "/copilot?sessionId=s-otto&organizationId=org-1&teamId=team-1",
+    );
 
     // The expert badge already names the expert, so only the chat is added.
     const expert = within(rows[1]);

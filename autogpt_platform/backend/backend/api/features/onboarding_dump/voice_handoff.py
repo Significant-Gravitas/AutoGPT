@@ -84,6 +84,7 @@ from backend.copilot.onboarding_interview import InterviewEndReason
 from backend.data.onboarding import record_onboarding_voice_interview_call
 from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.util.background import spawn_background_task
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.settings import Settings
 from backend.voice_relay import locks
 from backend.voice_relay.locks import CallRecord, CallStatus
@@ -315,7 +316,10 @@ class HandOffClaim:
             await asyncio.gather(renewal, return_exceptions=True)
 
     async def _renew(self) -> None:
+        """Ends when the claim is lost, or when it is cancelled, even by a
+        cancel a renewal dropped: :meth:`renewed` waits for it to end."""
         while True:
+            raise_a_dropped_cancel()
             await asyncio.sleep(HANDOFF_RENEW_S)
             try:
                 await self.check()
