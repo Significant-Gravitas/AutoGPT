@@ -6,6 +6,7 @@ import { act, render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { ChatUsageOrganizationContext } from "../../../../ChatUsageOrganizationContext";
 import { ChatConnectionProvider } from "../../../../ChatConnectionContext";
 import { useCopilotUIStore } from "../../../../store";
 import { ConnectionPicker } from "../ConnectionPicker/ConnectionPicker";
@@ -170,4 +171,17 @@ it("shows the ChatGPT account the open chat runs on when there are several", asy
   expect(
     await screen.findByRole("button", { name: /^Runs on Home account/ }),
   ).toBeDefined();
+});
+
+it("goes by the organization the chat runs in, as for an expert hired in another one than is open", async () => {
+  open(PERSONAL);
+  render(
+    <ChatUsageOrganizationContext value={ACME.id}>
+      <ConnectionPicker />
+    </ChatUsageOrganizationContext>,
+  );
+  await openPicker();
+
+  expect(await screen.findByText(TEAM_LOCK)).toBeDefined();
+  expect(screen.queryByRole("link", { name: "Upgrade to Max" })).toBeNull();
 });

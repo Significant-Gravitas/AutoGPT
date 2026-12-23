@@ -167,6 +167,7 @@ function useCopilotPageSession() {
     chatLlmAuthProvider,
     sessionExpertId,
     chatOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId,
     sessionTenantScope,
     isAdoptingExpertSession,
@@ -206,6 +207,11 @@ function useCopilotPageSession() {
     return await createSession(...args).finally(() => setStartingChat(null));
   }
 
+  // Where the page reads and creates. It is the chat's own organization, except
+  // for a new chat with an expert hired in another one, which will run there.
+  const pageOrganizationId = sessionId
+    ? chatOrganizationId
+    : createOrganizationId;
   const {
     tier: chatTier,
     isTierKnown,
@@ -233,7 +239,7 @@ function useCopilotPageSession() {
     hasExpertsSettled,
     hasExpertsErrored,
   } = useExpertMap({
-    organizationId: chatOrganizationId,
+    organizationId: pageOrganizationId,
     teamId: sessionId ? sessionTeamId : createTeamId,
     isReady: sessionId ? sessionTenantScope !== undefined : isTeamContextReady,
   });
@@ -347,6 +353,8 @@ function useCopilotPageSession() {
     streamArgs,
     expertId,
     chatOrganizationId,
+    pageOrganizationId,
+    isUsageOrganizationPending,
     isTierKnown,
     sessionLlmCredentialId,
     sessionTeamId,
@@ -408,6 +416,8 @@ function useCopilotPageChat(
     isExpertSendLocked,
     expertId,
     chatOrganizationId,
+    pageOrganizationId,
+    isUsageOrganizationPending,
     isTierKnown,
     sessionLlmCredentialId,
     sessionTeamId,
@@ -617,8 +627,9 @@ function useCopilotPageChat(
     sessionId,
     isSessionScopeReady: sessionTenantScope !== undefined,
     isTierKnown,
-    sessionOrganizationId: chatOrganizationId,
+    sessionOrganizationId: pageOrganizationId,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
+    chatOrganizationId,
     sendMessage: sendTimedMessage,
     createSession,
     isUserStoppingRef,
@@ -720,7 +731,9 @@ function useCopilotPageChat(
         workspaceFiles,
         metadata,
         timing,
-      ).catch((err: unknown) => recoverFailedDeferredSend(trimmed, [], err));
+      ).catch((err: unknown) =>
+        recoverFailedDeferredSend(trimmed, [], err, chatOrganizationId),
+      );
       return;
     }
     return await sendNewMessage(
@@ -765,7 +778,7 @@ function useCopilotPageChat(
   });
 
   const { isKickoffStarting } = useExpertKickoff({
-    organizationId: chatOrganizationId,
+    organizationId: pageOrganizationId,
     userId: user?.id ?? null,
     expertId: kickoffExpertId,
     kickoff: kickoffParam === "1",
@@ -797,7 +810,9 @@ function useCopilotPageChat(
 
   return {
     sessionId,
-    sessionOrganizationId: chatOrganizationId,
+    sessionOrganizationId: pageOrganizationId,
+    chatOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
     messages: displayMessages,
     status,
@@ -810,6 +825,7 @@ function useCopilotPageChat(
     activeStreamStartedAt,
     isUserStopping,
     isLoadingSession,
+    isSessionLoaded: sessionTenantScope !== undefined,
     isSessionError,
     isSessionNotFound,
     removedChat,

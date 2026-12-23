@@ -1,6 +1,7 @@
 "use client";
 
 import { useOpenChatConnection } from "../../../../ChatConnectionContext";
+import { useChatUsageOrganization } from "../../../../ChatUsageOrganizationContext";
 import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
 import { usePlanScope } from "@/services/org-team/usePlanScope";
 
@@ -13,10 +14,15 @@ import { useChatConnections } from "./useChatConnections";
 
 export function useConnectionPicker() {
   const tenantScope = useCopilotTenantScope();
-  const planScope = usePlanScope(tenantScope.organizationId);
+  const chatOrganization = useChatUsageOrganization();
+  const organizationId =
+    chatOrganization === undefined
+      ? tenantScope.organizationId
+      : chatOrganization;
+  const planScope = usePlanScope(organizationId);
   const openChat = useOpenChatConnection();
   const connections = useChatConnections(
-    tenantScope.organizationId,
+    organizationId,
     openChat.authProvider,
     openChat.credentialId,
   );
