@@ -14,15 +14,20 @@
 -- could first: once enforce_workspace_artifact_scope stands, a row's scope
 -- can't change, so nothing could place one afterwards.
 --
--- The file is one transaction, so each table it adds a trigger to stays
--- closed to writes (not reads: CREATE OR REPLACE TRIGGER takes a SHARE ROW
--- EXCLUSIVE lock) until the end. A short lock timeout bounds the wait for any
--- one table: a table busy past it fails the migration, which rolls all of it
--- back and can run again. The least written tables come first and the
--- busiest last, so those are closed the shortest time.
+-- The file is one transaction, so each table it adds a trigger to stays closed
+-- to writes (not reads: CREATE OR REPLACE TRIGGER takes a SHARE ROW EXCLUSIVE
+-- lock) until the end. The least written tables come first and the busiest
+-- last, so those are closed the shortest time.
 
--- Fail rather than queue every write to the tables already locked.
-SET LOCAL lock_timeout = '2s';
+-- Each try waits at most half a second for a lock, well under Postgres's 1 s
+-- deadlock check, so that when the file and a write of the app's wait on each
+-- other, the file gives way and the write goes on. A lock not granted in time
+-- rolls the try back, which frees what it locked, and the file tries again half
+-- a second later. After 40 tries, about 40 s, it stops with nothing changed:
+-- end the transaction that holds the table, mark this migration rolled back
+-- (prisma migrate resolve --rolled-back) and deploy again.
+DO $retry$ BEGIN FOR attempt IN 1..40 LOOP BEGIN
+SET LOCAL lock_timeout = '500ms';
 
 -- From 20260826120000_org_single_owner, lines 197-265 and 290-394.
 -- enforce_store_listing_version_tenancy (lines 267-288) is defined below in
@@ -741,3 +746,10 @@ ON "APIKey" FOR EACH ROW EXECUTE FUNCTION enforce_live_tenant_resource_owner();
 CREATE OR REPLACE TRIGGER enforce_workspace_artifact_scope
 BEFORE INSERT OR UPDATE OF "workspaceId", "organizationId", "teamId", "sessionId", "executionId", "scopeKey", "scopeResolved", "isUserGlobalConfig", "folderId"
 ON "UserWorkspaceFile" FOR EACH ROW EXECUTE FUNCTION enforce_workspace_artifact_scope();
+
+RETURN;
+EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+  IF attempt = 40 THEN RAISE; END IF;
+END;
+PERFORM pg_sleep(0.5);
+END LOOP; END $retry$;

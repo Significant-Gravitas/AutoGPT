@@ -111,10 +111,11 @@ def test_every_landing_file_bounds_its_lock_waits() -> None:
     """A key built or dropped CONCURRENTLY takes no lock that holds up a read
     or a write, and is its file's only statement (Prisma would otherwise put
     it in a transaction, where it can't run). Every other file sets a lock
-    timeout: a file that is one transaction with SET LOCAL, and a file that
-    commits between batches, one DO block, again after each COMMIT (a setting
-    made inside the block ends there). Such a block sets no statement timeout,
-    which it could not arm."""
+    timeout: a file that is one transaction with SET LOCAL (inside its retry,
+    for one that closes a table to writes: see migration_lock_retry_test), and
+    a file that commits between batches, one DO block, again after each
+    COMMIT (a setting made inside the block ends there). Such a block sets no
+    statement timeout, which it could not arm."""
     files = _landing_files()
     assert len(files) >= 45
     for path in files:
