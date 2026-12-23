@@ -4,6 +4,7 @@ import {
   SUBMISSION_MEDIA_MAX_SIZE_MB,
   uploadSubmissionMediaDirect,
 } from "@/lib/direct-upload";
+import { getActiveTenantScope } from "@/services/org-team/active-scope";
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { resolveExpertAvatarUrl } from "../ExpertAvatar/helpers";
@@ -33,7 +34,11 @@ export function useExpertAvatarPicker({
   const generation = useAvatarGeneration();
   const upload = useMutation({
     mutationFn: (file: File) =>
-      uploadSubmissionMediaDirect(file, undefined, "expert-avatar"),
+      uploadSubmissionMediaDirect(
+        file,
+        getActiveTenantScope(),
+        "expert-avatar",
+      ),
   });
 
   const generatedUrl =

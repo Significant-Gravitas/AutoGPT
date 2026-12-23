@@ -49,9 +49,12 @@ PERSONAL_ORG_INVITE_REFUSED = (
     "A personal organization has a single member. Create a team "
     "organization to invite people."
 )
+# An install that doesn't verify addresses has accounts that never can, so the
+# refusal also says the way round.
 ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL = (
     "Verify your email address to accept an invitation that makes you an admin "
-    "or billing manager."
+    "or billing manager, or ask whoever invited you to invite you as a member "
+    "and then give you the role."
 )
 PERSONAL_ORG_JOIN_REFUSED = (
     "This invitation is to a personal organization, which has a single "
@@ -202,7 +205,7 @@ async def _create_invitation_locked(
                 if membership is not None and membership.status == "ACTIVE":
                     raise HTTPException(409, detail="This user is already a member")
 
-            pending = await tx.orginvitation.find_first(
+            pending = await tx.orginvitation.find_many(
                 where={
                     "orgId": org_id,
                     "email": {"equals": email, "mode": "insensitive"},
@@ -210,8 +213,8 @@ async def _create_invitation_locked(
                     "revokedAt": None,
                 }
             )
-            if pending is not None:
-                raise HTTPException(409, detail="A pending invitation already exists")
+            if pending:
+                await _replace_role_invitation(tx, actor, pending, request, email)
             await assert_free_seat(tx, org_id, user_id, accepting=False)
 
             if team_ids:
@@ -253,6 +256,42 @@ async def _create_invitation_locked(
         # about to get.
         await forget_org_access_best_effort(target_user.id)
     return await _email_invitation(invitation)
+
+
+async def _replace_role_invitation(
+    client: Prisma,
+    actor: RequestContext,
+    pending: list[OrgInvitation],
+    request: CreateInvitationRequest,
+    email: str,
+) -> None:
+    """Revoke the one of *pending* to *email* so that *request*, a plain
+    member's invitation, takes its place: the way round for someone who can't
+    prove the address, which an admin's or billing manager's invitation needs
+    (`ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL`). Revoking one is the owner's.
+
+    Any other invitation to *email* still pending refuses the new one, and so
+    do ones only to other addresses, which the query's case-insensitive match
+    lets through when *email* has a pattern's `_` in it."""
+    replaced = next((row for row in pending if row.email.lower() == email), None)
+    if (
+        replaced is None
+        or request.is_admin
+        or request.is_billing_manager
+        or not (replaced.isAdmin or replaced.isBillingManager)
+    ):
+        raise HTTPException(409, detail="A pending invitation already exists")
+    require_owner_for_role_holder(
+        actor,
+        is_admin=replaced.isAdmin,
+        is_billing_manager=replaced.isBillingManager,
+    )
+    revoked = await client.orginvitation.update_many(
+        where={"id": replaced.id, "acceptedAt": None, "revokedAt": None},
+        data={"revokedAt": datetime.now(timezone.utc)},
+    )
+    if revoked != 1:
+        raise HTTPException(409, detail="Invitation changed concurrently; retry")
 
 
 async def _email_invitation(invitation: OrgInvitation) -> InvitationCreateResponse:

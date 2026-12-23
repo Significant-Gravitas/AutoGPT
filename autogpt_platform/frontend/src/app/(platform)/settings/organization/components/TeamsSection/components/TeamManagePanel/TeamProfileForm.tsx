@@ -44,6 +44,7 @@ export function TeamProfileForm({ orgId, team, onSaved }: Props) {
                 {...field}
                 id={`team-name-${team.id}`}
                 label="Name"
+                textSize="body-lg"
                 wrapperClassName="!mb-0"
               />
             </FormControl>
@@ -61,6 +62,7 @@ export function TeamProfileForm({ orgId, team, onSaved }: Props) {
                 {...field}
                 id={`team-description-${team.id}`}
                 label="Description"
+                textSize="body-lg"
                 wrapperClassName="!mb-0"
               />
             </FormControl>

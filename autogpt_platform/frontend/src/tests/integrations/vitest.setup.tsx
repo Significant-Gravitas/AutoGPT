@@ -88,6 +88,7 @@ beforeEach(async () => {
     lastSentTeamUse: null,
     isLoaded: true,
     switchCount: 0,
+    lookupRetries: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
   });

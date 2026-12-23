@@ -13122,7 +13122,7 @@
       "get": {
         "tags": ["v2", "invitations"],
         "summary": "Get invitation details",
-        "description": "What an invitation's link shows the signed-in account. An account it\nwasn't sent to sees where it went only partly, so it knows which account\nto sign in with.",
+        "description": "What an invitation's link shows the signed-in account. An account it\nwasn't sent to sees only which organization it is for and, partly, the\naddress it went to, so it knows which account to sign in with; and, as\na member of that organization already, how to open it.",
         "operationId": "getV2Get invitation details",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -17629,6 +17629,44 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/OrgMemberResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/plan": {
+      "get": {
+        "tags": ["v2", "orgs", "orgs"],
+        "summary": "Get organization plan",
+        "description": "The organization's plan, for its Billing page. Every member may read its\ntier and state; its seats and coming last day only those who can renew it.",
+        "operationId": "getV2Get organization plan",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgPlanResponse" }
               }
             }
           },
@@ -22716,7 +22754,7 @@
       "get": {
         "tags": ["workspace"],
         "summary": "List workspace files",
-        "description": "List files in the user's workspace.\n\nWhen session_id is provided, only files for that session are returned.\nOtherwise, all files across sessions are listed. Results are paginated\nvia `limit`/`offset`; `has_more` indicates whether additional pages exist.\n\nThe Artifacts page uses ``q`` for name search and ``origin`` to filter\nbetween Uploaded (user-uploaded) and Generated (agent/block output) files.\n\n``session_id`` (a per-session view) and the folder filters (``folder_id`` /\n``root_only``) are distinct, mutually exclusive axes, and ``folder_id`` and\n``root_only`` likewise conflict; passing conflicting filters returns a 400\nrather than silently yielding an empty list.\n\n``expert_id`` narrows the listing to that hired expert's own\nconversations. It conflicts with ``session_id`` — both name which\nconversations to show — but composes with the folder filters, which select\nacross the whole workspace. An expert the caller does not own (or no\nlonger has) yields an empty list.\n\n``include_user_files`` widens an ``expert_id`` listing with the user's own\nfiles, which an expert may read but which are nobody's conversation. It is\nopt-in so that a view already filtered to one expert keeps showing that\nexpert's files and nothing else; the composer's picker sends it when its\n\"only this expert\" filter is switched off.\n\nThe listing is of the user's files: skill packages and Otto's working\nfiles (``isInternal``, decided when each file is written) are left out in\nthe query, so paging stays correct. ``include_internal`` lists them too,\nfor a view that shows them apart.",
+        "description": "List files in the user's workspace.\n\nWhen session_id is provided, only files for that session are returned.\nOtherwise, all files across sessions are listed. Results are paginated\nvia `limit`/`offset`; `has_more` indicates whether additional pages exist.\n\nThe Artifacts page uses ``q`` for name search and ``origin`` to filter\nbetween Uploaded (user-uploaded) and Generated (agent/block output) files.\n\n``session_id`` (a per-session view) and the folder filters (``folder_id`` /\n``root_only``) are distinct, mutually exclusive axes, and ``folder_id`` and\n``root_only`` likewise conflict; passing conflicting filters returns a 400\nrather than silently yielding an empty list.\n\n``expert_id`` narrows the listing to that hired expert's own\nconversations. It conflicts with ``session_id`` — both name which\nconversations to show — but composes with the folder filters, which select\nacross the whole workspace. An expert the caller does not own (or no\nlonger has) yields an empty list.\n\n``include_user_files`` widens an ``expert_id`` listing with the user's own\nfiles, which an expert may read but which are nobody's conversation. It is\nopt-in so that a view already filtered to one expert keeps showing that\nexpert's files and nothing else; the composer's picker sends it when its\n\"only this expert\" filter is switched off.\n\nThe listing is of the user's files: skill packages and Otto's working\nfiles (``isInternal``, decided when each file is written) are left out in\nthe query, so paging stays correct. ``include_internal`` lists them too,\nfor a view that shows them apart.\n\nA file is listed where it lives: a chat's files are in the chat's team.\n``include_team_files`` lists those beside the organization home's, as the\nchat list does, for a view of everything the caller has. It is opt-in\nbecause what a chat may attach is only what lives where the chat does.\nFiles are private, so these are the caller's own in every team.",
         "operationId": "listWorkspaceFiles",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -22840,6 +22878,18 @@
               "title": "Include Internal"
             },
             "description": "Also return the files the Files page leaves out: the skill packages hired experts read (under /skills/ and /experts/{id}/skills/) and Otto's own working files. Each such file is listed with is_internal set."
+          },
+          {
+            "name": "include_team_files",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "At an organization's home, also list your files in every team you're in. No effect with session_id, or in a team.",
+              "default": false,
+              "title": "Include Team Files"
+            },
+            "description": "At an organization's home, also list your files in every team you're in. No effect with session_id, or in a team."
           }
         ],
         "responses": {
@@ -23019,7 +23069,7 @@
       "get": {
         "tags": ["workspace"],
         "summary": "Download file by ID",
-        "description": "Download a file by its ID.\n\nReturns the file content directly or redirects to a signed URL for GCS.",
+        "description": "Download a file by its ID.\n\nReturns the file content directly or redirects to a signed URL for GCS.\nA file of the caller's that isn't in the request's workspace is served from\nthe one it's in, if they can use that one now: a workflow's output can link\na file from another, and the link carries only the file's ID.",
         "operationId": "getWorkspaceDownloadFileById",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -34646,12 +34696,16 @@
       },
       "InvitationDetailsResponse": {
         "properties": {
-          "org_id": { "type": "string", "title": "Org Id" },
+          "org_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Org Id",
+            "description": "None for an account the invitation wasn't sent to, unless it is already a member of the org."
+          },
           "org_name": { "type": "string", "title": "Org Name" },
           "invited_by": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Invited By",
-            "description": "Who sent it, as the members list shows them: name, else email. None once their account is gone."
+            "description": "Who sent it, as the members list shows them: name, else email. None once their account is gone, and for an account it wasn't sent to."
           },
           "email": {
             "type": "string",
@@ -34660,24 +34714,38 @@
           },
           "email_matches": { "type": "boolean", "title": "Email Matches" },
           "status": {
-            "type": "string",
-            "enum": ["pending", "accepted", "revoked", "expired"],
-            "title": "Status"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["pending", "accepted", "revoked", "expired"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Status",
+            "description": "None for an account the invitation wasn't sent to."
           },
           "is_member": {
             "type": "boolean",
             "title": "Is Member",
             "description": "Whether the signed-in account is already a member of the org."
           },
-          "is_admin": { "type": "boolean", "title": "Is Admin" },
+          "is_admin": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Is Admin",
+            "description": "None for an account the invitation wasn't sent to."
+          },
           "is_billing_manager": {
-            "type": "boolean",
-            "title": "Is Billing Manager"
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Is Billing Manager",
+            "description": "None for an account the invitation wasn't sent to."
           },
           "expires_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Expires At"
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Expires At",
+            "description": "None for an account the invitation wasn't sent to."
           }
         },
         "type": "object",
@@ -34694,7 +34762,7 @@
           "expires_at"
         ],
         "title": "InvitationDetailsResponse",
-        "description": "An invitation as its link shows it to a signed-in account."
+        "description": "An invitation as its link shows it to a signed-in account. An account\nit wasn't sent to gets only the organization's name and, partly hidden,\nthe address it went to; the rest is None for it."
       },
       "InvitationResponse": {
         "properties": {
@@ -35125,6 +35193,11 @@
             "$ref": "#/components/schemas/OwnerType",
             "description": "Who owns the entry: its person, its team, or its organization",
             "default": "USER"
+          },
+          "can_delete": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Can Delete",
+            "description": "Whether the reader may delete it; null where it wasn't checked"
           },
           "is_hidden": {
             "type": "boolean",
@@ -37938,6 +38011,59 @@
         "type": "object",
         "required": ["tier", "seats"],
         "title": "OrgPlanInput"
+      },
+      "OrgPlanResponse": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "state": {
+            "type": "string",
+            "enum": [
+              "not_required",
+              "none",
+              "active",
+              "grace",
+              "ended",
+              "canceled"
+            ],
+            "title": "State"
+          },
+          "tier": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SubscriptionTier" },
+              { "type": "null" }
+            ]
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "full_access_until": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Full Access Until"
+          },
+          "seats": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Seats"
+          },
+          "owner_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Name"
+          },
+          "can_renew": { "type": "boolean", "title": "Can Renew" },
+          "seats_in_use": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Seats In Use"
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "state", "owner_name", "can_renew"],
+        "title": "OrgPlanResponse"
       },
       "OrgPlanStatus": {
         "properties": {

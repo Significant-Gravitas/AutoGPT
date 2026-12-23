@@ -50,7 +50,7 @@ import {
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import { latestExpertSessionParams } from "./expertSessionQuery";
 import { decodeBuilderTenantScope } from "@/services/org-team/builder";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -168,7 +168,7 @@ export function useChatSession({
   const explicitScope = decodeBuilderTenantScope(organizationId, teamId);
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isOrgTeamLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const isOrgTeamLoaded = useOrgTeamStore(isWorkspaceOpen);
   const requestOrganizationId = explicitScope
     ? explicitScope.organizationId
     : activeOrgID;
