@@ -568,19 +568,26 @@ Stop the stack and back up the database before you upgrade. This upgrade's
 clean-up deletes leftover rows for good, and once a newer version's
 migrations have run, an older version can't run against the database: the
 backup is the only way back. With Docker Compose, from `autogpt_platform/`,
-this writes it to your home folder, outside the checkout, and deletes the
-copy it made in the database container:
+this writes it to your home folder, outside the checkout, readable by you
+alone, and deletes the copy it made in the database container:
 
 ```bash
 docker compose stop
 docker compose up -d --wait db
-docker compose exec -T db pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump
+docker compose exec -T db sh -c 'umask 077 && pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump'
 docker compose cp db:/tmp/autogpt-before-upgrade.dump ~/autogpt-before-upgrade.dump
 docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
 ```
 
-The backup holds everything in the database, so keep it private, and delete
-`~/autogpt-before-upgrade.dump` once the upgraded stack works.
+`umask 077` makes the dump readable by its owner only, and
+`docker compose cp` keeps that as it copies the file out. In PowerShell,
+write `$HOME` wherever these steps say `~`; on Windows your home folder is
+private to you already.
+
+The backup holds everything in the database, passwords and tokens included,
+so keep it private, and delete `~/autogpt-before-upgrade.dump` once the
+upgraded stack works. Before `git pull`, note the release you run now
+(`git describe --tags` prints it), in case you have to go back to it.
 
 The version that adds the database migration
 `20261222120300_tenancy_keys_validate` first cleans up rows that an earlier
@@ -605,6 +612,13 @@ connections (the database's service starts RabbitMQ first if it's stopped):
 ```bash
 docker compose up -d --wait db
 docker compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1 < backend/scripts/check_before_tenancy_keys.sql
+```
+
+PowerShell has no `<`, so pipe the file in there:
+
+```powershell
+docker compose up -d --wait db
+Get-Content backend/scripts/check_before_tenancy_keys.sql | docker compose exec -T db psql -U postgres -d postgres -v ON_ERROR_STOP=1
 ```
 
 For the single container, see
@@ -652,9 +666,10 @@ docker compose up -d --build
 ```
 
 If it stopped at `20261222120300_tenancy_keys_validate` with any other error,
-restore the backup you took before the upgrade, run the version you had, and
-ask for help the same way. With Docker Compose, restore it into a new, empty
-database:
+go back to the version you had, and ask for help the same way. With Docker
+Compose, first restore the backup you took before the upgrade into a new,
+empty database. These commands replace the whole database: everything
+written to it since the backup, the upgrade's own changes included, is gone.
 
 ```bash
 docker compose up -d --wait db
@@ -662,6 +677,16 @@ docker compose cp ~/autogpt-before-upgrade.dump db:/tmp/autogpt-before-upgrade.d
 docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0'
 docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump
 docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
+```
+
+Then check out the release you noted before `git pull` (what
+`git describe --tags` printed), and start it with a build, so that only its
+code runs on the restored database. Put your release's tag in place of
+`autogpt-platform-beta-v0.12.11`:
+
+```bash
+git checkout autogpt-platform-beta-v0.12.11
+docker compose up -d --build
 ```
 
 ### Upgrading an existing (Supabase-based) installation

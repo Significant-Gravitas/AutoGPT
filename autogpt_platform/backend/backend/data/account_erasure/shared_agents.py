@@ -519,15 +519,15 @@ async def hand_over_from_leaving_org(
     Not to someone in the organization, as a removal hands it over
     (`hand_over_in_org`): the one active there is the account it goes with.
     The clean-up migration 20261222120000_fill_rows_the_rollout_left moves
-    what an earlier erasure left to the same place, by a broader rule: any
-    store listing version or grant still on a workflow keeps it. A workflow
-    another member's runs as a sub-workflow counts as used outside once that
-    one has left, so the caller hands over everyone's until nothing more goes
-    (`other_members._hand_over_all`). Returns what went over; the caller
-    clears the store caches once it has handed over everyone's
-    (`clear_store_caches_quietly`). *hold* runs first in the move's
-    transaction: erasure's check that the organization still goes with the
-    account."""
+    what an erasure without the other-members step left to the same place, by
+    a broader rule: any store listing version or grant still on a workflow
+    keeps it. A workflow another member's runs as a sub-workflow counts as
+    used outside once that one has left, so the caller hands over everyone's
+    until nothing more goes (`other_members._hand_over_all`). Returns what
+    went over; the caller clears the store caches once it has handed over
+    everyone's (`clear_store_caches_quietly`). *hold* runs first in the
+    move's transaction: erasure's check that the organization still goes
+    with the account."""
     rows = await query_raw_with_schema(
         _LEAVING_MEMBER_GRAPHS_OTHERS_USE,
         user_id,

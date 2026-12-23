@@ -8,7 +8,9 @@ and default team, its store listing's versions with it; so does an OAuth app
 someone holds a live token for, out of any team, its owner's own tokens and
 codes for it revoked and deleted; the rest goes; nothing names
 the organization after, and what the owner and the outsider have elsewhere
-stays. On the test database, in a transaction rolled back."""
+stays. A workflow or app in use that the clean-up has no person to give to
+(a team's workflow, or an owner without a personal organization) stays as it
+is. On the test database, in a transaction rolled back."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -138,6 +140,150 @@ async def test_the_clean_up_clears_what_names_an_organization_that_is_gone(
     finally:
         await prisma.user.delete_many(where={"id": {"in": [member, outsider]}})
         await prisma.organization.delete_many(where={"id": {"in": [home, elsewhere]}})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_clean_up_leaves_what_it_cannot_rehome_as_it_is(
+    server: SpinTestServer,
+):
+    """What someone outside uses but the clean-up has no person to give to
+    stays as it is, still naming the organization that is gone: a team's
+    workflow, which names no person; a workflow and an OAuth app whose owner
+    has no personal organization; and an app with no owner. An outsider has
+    each workflow in their library and holds a live token for each app. The
+    read-only check counts such workflows in section D before a deploy."""
+    homeless, outsider = str(uuid4()), str(uuid4())
+    for user_id in (homeless, outsider):
+        await prisma.user.create(
+            data={"id": user_id, "email": f"{user_id}@example.invalid", "name": "L"}
+        )
+    elsewhere, elsewhere_team = await personal_org_tenancy(outsider)
+    try:
+        with pytest.raises(_Rollback):
+            async with prisma.tx(timeout=timedelta(seconds=120)) as tx:
+                gone = await tx.organization.create(
+                    data={"name": "Gone", "slug": f"gone-{uuid4()}"}
+                )
+                await tx.orgmember.create(
+                    data={"orgId": gone.id, "userId": homeless, "status": "ACTIVE"}
+                )
+                theirs = await tx.agentgraph.create(
+                    data={
+                        "name": "Theirs",
+                        "userId": homeless,
+                        "organizationId": gone.id,
+                    }
+                )
+                await tx.organization.delete(where={"id": gone.id})
+                graphs = [theirs.id, await _team_workflow_left(tx, gone.id)]
+                for graph_id in graphs:
+                    await tx.libraryagent.create(
+                        data={
+                            "userId": outsider,
+                            "agentGraphId": graph_id,
+                            "agentGraphVersion": 1,
+                            "organizationId": elsewhere,
+                            "teamId": elsewhere_team,
+                        }
+                    )
+                apps = [
+                    await _app_left(tx, owner, gone.id, outsider)
+                    for owner in (homeless, None)
+                ]
+                before = await _as_they_stand(tx, graphs, apps)
+                assert [len(rows) for rows in before.values()] == [2, 2, 2, 2]
+                assert {
+                    row["organizationId"] for row in before["graphs"] + before["apps"]
+                } == {gone.id}
+
+                await tx.execute_raw(_GUARDS.format("DISABLE"))
+                for statement in sql_statements(migration_sql(CLEAN_UP)):
+                    await tx.execute_raw(statement)
+                await tx.execute_raw(_GUARDS.format("ENABLE"))
+
+                assert await _as_they_stand(tx, graphs, apps) == before
+                raise _Rollback
+    finally:
+        await prisma.user.delete_many(where={"id": {"in": [homeless, outsider]}})
+        await prisma.organization.delete_many(where={"id": elsewhere})
+
+
+async def _team_workflow_left(tx: Prisma, gone_id: str) -> str:
+    """A workflow a team owned in the organization that is gone, its team NULL
+    as the old team key's delete left it, so it names no person. The check
+    that refuses such a row now goes for the transaction, and the guards for
+    the insert. Returns its ID."""
+    graph_id = str(uuid4())
+    await tx.execute_raw(
+        'ALTER TABLE "AgentGraph" DROP CONSTRAINT "AgentGraph_owner_matches_placement"'
+    )
+    await tx.execute_raw('ALTER TABLE "AgentGraph" DISABLE TRIGGER USER')
+    await tx.execute_raw(
+        'INSERT INTO "AgentGraph" ("id", "version", "name", "ownerType", "userId", '
+        '"organizationId", "teamId") '
+        "VALUES ($1, 1, 'Left by a team', 'TEAM', NULL, $2, NULL)",
+        graph_id,
+        gone_id,
+    )
+    await tx.execute_raw('ALTER TABLE "AgentGraph" ENABLE TRIGGER USER')
+    return graph_id
+
+
+async def _app_left(tx: Prisma, owner: str | None, gone_id: str, outsider: str) -> str:
+    """An OAuth app of *owner* (None: no owner) in the organization that is
+    gone, which *outsider* holds a live access token for. Returns its ID."""
+    app = await tx.oauthapplication.create(
+        data={
+            "name": f"App {uuid4()}",
+            "clientId": f"client-{uuid4()}",
+            "redirectUris": [],
+            "scopes": [],
+            "organizationId": gone_id,
+            **({"ownerId": owner} if owner else {}),
+        }
+    )
+    await tx.oauthaccesstoken.create(
+        data={
+            "token": f"token-{uuid4()}",
+            "expiresAt": datetime.now(UTC) + timedelta(hours=1),
+            "applicationId": app.id,
+            "userId": outsider,
+            "scopes": [],
+        }
+    )
+    return app.id
+
+
+async def _as_they_stand(
+    tx: Prisma, graph_ids: list[str], app_ids: list[str]
+) -> dict[str, list[dict]]:
+    """The workflows' and apps' owners and places, the outsider's library
+    entries of the workflows and their tokens for the apps."""
+    return {
+        "graphs": await tx.query_raw(
+            'SELECT "id", "version", "ownerType"::text AS "ownerType", "userId", '
+            '"organizationId", "teamId" FROM "AgentGraph" '
+            'WHERE "id" = ANY($1::text[]) ORDER BY "id", "version"',
+            graph_ids,
+        ),
+        "entries": await tx.query_raw(
+            'SELECT "id", "agentGraphId", "organizationId", "isDeleted" '
+            'FROM "LibraryAgent" WHERE "agentGraphId" = ANY($1::text[]) '
+            'ORDER BY "id"',
+            graph_ids,
+        ),
+        "apps": await tx.query_raw(
+            'SELECT "id", "ownerId", "organizationId", "teamIdRestriction", '
+            '"isActive" FROM "OAuthApplication" WHERE "id" = ANY($1::text[]) '
+            'ORDER BY "id"',
+            app_ids,
+        ),
+        "tokens": await tx.query_raw(
+            'SELECT "id", "userId", "revokedAt" FROM "OAuthAccessToken" '
+            'WHERE "applicationId" = ANY($1::text[]) ORDER BY "id"',
+            app_ids,
+        ),
+    }
 
 
 async def _member_work(

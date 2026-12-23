@@ -1,10 +1,12 @@
-"""Release D's migrations that close a table to writes until they commit (a
-key or check added or dropped, a column made required, a trigger made or
-dropped) each run their statements in a retry. A try waits at most half a
-second for each lock, under Postgres's 1 s deadlock check; a lock not granted
-in time rolls the try back, which frees what it locked, and the file tries
-again half a second later. After 40 tries it stops with the last try's error,
-so the deploy's transaction, and with it the whole file, rolls back.
+"""The migrations from 20261222120200 to 20261222120400 that close a table to
+writes until they commit (a key or check added or dropped, a column made
+required, a trigger made or dropped) each run their statements in a retry,
+as the structure test here requires of every 20261222 migration that does
+one of those. A try waits at most half a second for each lock, under
+Postgres's 1 s deadlock check; a lock not granted in time rolls the try back,
+which frees what it locked, and the file tries again half a second later.
+After 40 tries it stops with the last try's error, so the deploy's
+transaction, and with it the whole file, rolls back.
 
 Here another connection holds a lock the file needs, as an app's open
 transaction would. The file sleeps between tries holding none of the app's

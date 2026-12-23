@@ -23,9 +23,10 @@ more goes over (`_hand_over_all`). A removal gives these to someone in the
 organization (`hand_over_in_org`, and the owner for an app), but here the one
 active there is the account itself; the "deleted user" account takes only the
 erased account's own. The clean-up migration
-20261222120000_fill_rows_the_rollout_left moves what an earlier erasure left
-to the same places by a broader rule: any store listing version or grant left
-on a workflow keeps it, and so does any live token on an app, its owner's too.
+20261222120000_fill_rows_the_rollout_left moves what an erasure without this
+step left to the same places by a broader rule: any store listing version or
+grant left on a workflow keeps it, and so does any live token on an app, its
+owner's too.
 
 Once their work there has stopped, and before any of their parts goes,
 whatever inside those organizations holds a workflow there is deleted,
@@ -270,9 +271,9 @@ async def _keep_apps_others_use(
     """Move the member's OAuth apps in the organization that another account
     holds a live grant to into the member's own personal org, so they stay
     the member's, and revoke the member's own tokens for them
-    (`_APPS_TO_PERSONAL_ORG` says why). `delete_org_segment` would give them to the organization's
-    owner, here the account being erased, whose delete takes them. Returns
-    how many moved; the rest go with the member's part."""
+    (`_APPS_TO_PERSONAL_ORG` says why). `delete_org_segment` would give them
+    to the organization's owner, here the account being erased, whose delete
+    takes them. Returns how many moved; the rest go with the member's part."""
     rows = await query_raw_with_schema(_APPS_OTHERS_USE, user_id, organization_id)
     if not rows:
         return 0
