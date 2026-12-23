@@ -217,6 +217,11 @@ function fromIP(ip: string) {
   return new Headers({ "x-forwarded-for": ip });
 }
 
+// What a browser says a request is for.
+function openedAs(url: string, destination: string) {
+  return new Request(url, { headers: { "Sec-Fetch-Dest": destination } });
+}
+
 function lastResetToken(to: string, type = "set_password") {
   const email = sentEmails.filter(
     (sent) => sent.to === to && sent.type === type,
@@ -323,6 +328,28 @@ describe("with AUTH_REQUIRE_EMAIL_VERIFICATION=true", () => {
     // ...and a normal sign-in works from then on.
     expect((await signIn(handler, "new@example.com")).status).toBe(200);
   });
+
+  it.each(["image", "empty", "iframe"])(
+    "follows the verify link only as a page, not as %s, and leaves it working",
+    async (destination) => {
+      const { handler, db } = await createAuthHandler(true);
+      await signUp(handler, "new@example.com");
+      await emailsSent();
+      const link = lastVerifyLink("new@example.com") ?? "";
+      const before = structuredClone(db);
+
+      const refused = await handler(openedAs(link, destination));
+
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("location")).toBeNull();
+      expect(db).toEqual(before);
+
+      const followed = await handler(openedAs(link, "document"));
+      expect(followed.status).toBe(302);
+      expect(db.UserAuthSession).toHaveLength(1);
+      expect(db.UserAuthIdentity[0].emailVerified).toBe(true);
+    },
+  );
 
   it("creates no platform User row until the link is opened", async () => {
     const { handler } = await createAuthHandler(true);
@@ -1498,6 +1525,32 @@ describe("change-email verification emails", () => {
     expect(db.UserAuthIdentity).toEqual([
       expect.objectContaining({ email: "new@example.com" }),
     ]);
+  });
+
+  it("change the address only from links opened as pages", async () => {
+    const { api: signUpAPI, db } = await createAuthHandler(false);
+    const session = await signUpSignedIn(signUpAPI, "old@example.com");
+    db.UserAuthIdentity[0].emailVerified = true;
+    const { handler, api } = await createAuthHandler(false, db);
+    await api.changeEmail({
+      body: { newEmail: "new@example.com", callbackURL: "/" },
+      headers: session,
+    });
+    await emailsSent();
+    const approve = sentEmails.find((sent) => sent.type === "change_email");
+
+    const refused = await handler(openedAs(approve?.url ?? "", "image"));
+    await emailsSent();
+    expect(refused.status).toBe(403);
+    expect(lastNewAddressLink("new@example.com")).toBeUndefined();
+
+    await handler(openedAs(approve?.url ?? "", "document"));
+    await emailsSent();
+    const confirm = lastNewAddressLink("new@example.com") ?? "";
+    await handler(openedAs(confirm, "image"));
+    expect(db.UserAuthIdentity[0].email).toBe("old@example.com");
+    await handler(openedAs(confirm, "document"));
+    expect(db.UserAuthIdentity[0].email).toBe("new@example.com");
   });
 
   it("still caps sign-in's own sends", async () => {
