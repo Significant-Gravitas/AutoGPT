@@ -144,6 +144,26 @@ The organization never disappears, and nothing in it is removed
   every seat gets that tier's whole allowance, nothing is pooled. Each person's
   usage counters are their own in every organization.
 
+### What Billing shows
+
+In a team organization, **Settings → Billing** shows the organization's plan
+(`GET /api/orgs/{org_id}/plan`), never the person's own, and offers no personal
+plan or upgrade. `backend/data/org_plan_details.py` decides who sees what:
+
+- **Everyone:** the tier, whether the plan is in effect, has ended, was
+  canceled or was never set up, their own usage, and who to ask for a change.
+  With payments off, that no plan is needed.
+- **Owners, admins and billing managers:** also the seats, how many are taken,
+  and the last day, with a link that emails sales. Members are told a date only
+  once it has passed, as in the banner. The roles are those the live check
+  reads, so someone demoted while their request waits gets a member's answer.
+
+The page says only what the server refuses: without a plan, running workflows
+and chatting on AutoGPT's models, but not a chat on the person's own AI
+connection; once the plan has ended, everything.
+
+The plan's note is staff's, so nobody in the organization sees it.
+
 ### Where the plan lives
 
 `OrganizationSubscription`: `planTier`, `status`, and the `seats`, `endsAt` and

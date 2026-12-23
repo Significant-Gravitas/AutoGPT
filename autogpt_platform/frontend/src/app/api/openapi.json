@@ -17646,6 +17646,44 @@
         }
       }
     },
+    "/api/orgs/{org_id}/plan": {
+      "get": {
+        "tags": ["v2", "orgs", "orgs"],
+        "summary": "Get organization plan",
+        "description": "The organization's plan, for its Billing page. Every member may read its\ntier and state; its seats and coming last day only those who can renew it.",
+        "operationId": "getV2Get organization plan",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OrgPlanResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/plan-status": {
       "get": {
         "tags": ["v2", "orgs", "orgs"],
@@ -35156,6 +35194,11 @@
             "description": "Who owns the entry: its person, its team, or its organization",
             "default": "USER"
           },
+          "can_delete": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Can Delete",
+            "description": "Whether the reader may delete it; null where it wasn't checked"
+          },
           "is_hidden": {
             "type": "boolean",
             "title": "Is Hidden",
@@ -37968,6 +38011,59 @@
         "type": "object",
         "required": ["tier", "seats"],
         "title": "OrgPlanInput"
+      },
+      "OrgPlanResponse": {
+        "properties": {
+          "org_id": { "type": "string", "title": "Org Id" },
+          "state": {
+            "type": "string",
+            "enum": [
+              "not_required",
+              "none",
+              "active",
+              "grace",
+              "ended",
+              "canceled"
+            ],
+            "title": "State"
+          },
+          "tier": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SubscriptionTier" },
+              { "type": "null" }
+            ]
+          },
+          "ends_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Ends At"
+          },
+          "full_access_until": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Full Access Until"
+          },
+          "seats": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Seats"
+          },
+          "owner_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Name"
+          },
+          "can_renew": { "type": "boolean", "title": "Can Renew" },
+          "seats_in_use": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Seats In Use"
+          }
+        },
+        "type": "object",
+        "required": ["org_id", "state", "owner_name", "can_renew"],
+        "title": "OrgPlanResponse"
       },
       "OrgPlanStatus": {
         "properties": {

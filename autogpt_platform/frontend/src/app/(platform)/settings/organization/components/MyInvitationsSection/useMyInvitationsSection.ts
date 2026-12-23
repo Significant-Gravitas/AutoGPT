@@ -9,10 +9,12 @@ import {
 } from "@/app/api/__generated__/endpoints/invitations/invitations";
 import type { UserInvitationResponse } from "@/app/api/__generated__/models/userInvitationResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { invitationRefusal } from "@/services/org-team/invitation-refusal";
 import { useEnterJoinedOrganization } from "@/services/org-team/useEnterJoinedOrganization";
 
 export function useMyInvitationsSection() {
+  const { user } = useAuth();
   const invitationsQuery = useGetV2ListPendingInvitationsForCurrentUser({
     query: {
       select: (res) => res.data as UserInvitationResponse[],
@@ -64,6 +66,7 @@ export function useMyInvitationsSection() {
 
   return {
     invitations: invitationsQuery.data ?? [],
+    userEmail: user?.email ?? null,
     answeringId: answeringId ?? enteringId,
     refusals,
     handleAccept,
