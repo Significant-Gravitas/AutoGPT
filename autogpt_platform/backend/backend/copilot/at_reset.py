@@ -31,12 +31,14 @@ from backend.copilot.rate_limit import (
     RateLimitExceeded,
     RateLimitUnavailable,
     SubscriptionTier,
+)
+from backend.data.db_accessors import chat_db, credit_db
+from backend.data.entitlement_limits import (
     check_rate_limit,
     get_global_rate_limits,
     get_usage_status,
     no_allowance_reading,
 )
-from backend.data.db_accessors import chat_db, credit_db
 from backend.util.background import spawn_background_task
 from backend.util.clients import get_scheduler_client
 
@@ -97,7 +99,7 @@ def at_reset_schedule_id(kind: AtResetKind, session_id: str) -> str:
 
 
 async def next_reset_run_at(
-    user_id: str, session_id: str, kind: AtResetKind
+    user_id: str, session_id: str, kind: AtResetKind, org_id: str | None = None
 ) -> datetime:
     """When this chat's at-reset turn should fire.
 
@@ -110,7 +112,7 @@ async def next_reset_run_at(
     offset = timedelta(seconds=reset_jitter_seconds(session_id))
     if kind == "resume":
         offset += _RESUME_AFTER_SEND
-    return await _blocking_reset(user_id) + _AFTER_RESET + offset
+    return await _blocking_reset(user_id, org_id) + _AFTER_RESET + offset
 
 
 def reset_jitter_seconds(session_id: str) -> int:
@@ -160,7 +162,9 @@ async def fire_verdict(
     if session.metadata.llm_auth_provider != "platform":
         # Only the platform route spends this budget.
         return FireVerdict(action="fire")
-    return await _budget_verdict(session.user_id, session.session_id, kind)
+    return await _budget_verdict(
+        session.user_id, session.session_id, kind, session.organization_id
+    )
 
 
 def cancel_resume_at_reset_in_background(session_id: str, user_id: str) -> asyncio.Task:
@@ -188,11 +192,12 @@ async def _cancel_resume(session_id: str, user_id: str) -> None:
         )
 
 
-async def _blocking_reset(user_id: str) -> datetime:
+async def _blocking_reset(user_id: str, org_id: str | None) -> datetime:
     daily_limit, weekly_limit, tier = await get_global_rate_limits(
         user_id,
         config.daily_cost_limit_microdollars,
         config.weekly_cost_limit_microdollars,
+        org_id,
     )
     # A window that allows nothing (a lapsed trial or plan) never refills, and
     # nor does a trial's lifetime allowance. A trial's own daily or weekly
@@ -203,7 +208,7 @@ async def _blocking_reset(user_id: str) -> datetime:
         raise NoResetAhead("no_reset")
     # No usage, read off a Redis failure, would say the budget is already back.
     status = await get_usage_status(
-        user_id, daily_limit, weekly_limit, tier=tier, fail_closed=True
+        user_id, daily_limit, weekly_limit, tier=tier, fail_closed=True, org_id=org_id
     )
     # As in ``check_rate_limit``: a negative limit means no cap at all.
     exhausted = [w for w in (status.daily, status.weekly) if 0 <= w.limit <= w.used]
@@ -224,19 +229,20 @@ async def _trial_allowance_spent(user_id: str) -> bool:
 
 
 async def _budget_verdict(
-    user_id: str, session_id: str, kind: AtResetKind
+    user_id: str, session_id: str, kind: AtResetKind, org_id: str | None
 ) -> FireVerdict:
     try:
         daily_limit, weekly_limit, tier = await get_global_rate_limits(
             user_id,
             config.daily_cost_limit_microdollars,
             config.weekly_cost_limit_microdollars,
+            org_id,
         )
         if daily_limit == 0 and weekly_limit == 0:
             # No plan, or the trial is over. Settled here: an ended
             # trial's usage state still reads TRIAL, which the tier guard
             # below reports as unavailable, so it would only be retried.
-            window, reading = await _no_allowance(user_id, tier)
+            window, reading = await _no_allowance(user_id, tier, org_id)
             return FireVerdict(
                 action="drop",
                 why="its allowance never refills",
@@ -248,11 +254,12 @@ async def _budget_verdict(
             daily_cost_limit=daily_limit,
             weekly_cost_limit=weekly_limit,
             expected_tier=tier,
+            org_id=org_id,
         )
     except RateLimitUnavailable:
         return FireVerdict(action="retry", why="the budget could not be read")
     except RateLimitExceeded as exc:
-        verdict = await _next_reset_verdict(user_id, session_id, kind)
+        verdict = await _next_reset_verdict(user_id, session_id, kind, org_id)
         if verdict.action in ("wait", "drop"):
             verdict = verdict.model_copy(
                 update={
@@ -266,22 +273,23 @@ async def _budget_verdict(
 
 
 async def _no_allowance(
-    user_id: str, tier: SubscriptionTier
+    user_id: str, tier: SubscriptionTier, org_id: str | None
 ) -> tuple[Literal["trial", "weekly"], LimitReading]:
-    """The limit an account with nothing allowed reads as; analytics only, so
-    an unreadable usage state falls back to the weekly window."""
+    """The limit an account with nothing allowed in *org_id* reads as;
+    analytics only, so an unreadable usage state falls back to the weekly
+    window."""
     try:
-        return await no_allowance_reading(user_id, tier)
+        return await no_allowance_reading(user_id, tier, org_id)
     except Exception:
         logger.warning("Could not read the usage state for chat_blocked", exc_info=True)
         return "weekly", LimitReading(tier=tier.value, cap=0.0)
 
 
 async def _next_reset_verdict(
-    user_id: str, session_id: str, kind: AtResetKind
+    user_id: str, session_id: str, kind: AtResetKind, org_id: str | None
 ) -> FireVerdict:
     try:
-        run_at = await next_reset_run_at(user_id, session_id, kind)
+        run_at = await next_reset_run_at(user_id, session_id, kind, org_id)
     except NoResetAhead as e:
         if e.reason == "no_reset":
             return FireVerdict(action="drop", why="its allowance never refills")

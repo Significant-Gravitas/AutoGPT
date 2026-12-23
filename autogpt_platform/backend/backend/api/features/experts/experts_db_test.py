@@ -46,6 +46,7 @@ from backend.api.features.graph_executions.review.model import ReviewItem
 from backend.api.features.graph_executions.review.service import process_reviews
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
+from backend.api.features.orgs import db as orgs_db
 from backend.api.features.store.categories import StoreCategory
 from backend.api.features.store.skill_catalog_checkout import (
     catalog_checkout,
@@ -67,11 +68,13 @@ from backend.copilot.tools.skills import (
     store_user_skill,
 )
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
+from backend.data.checked_writes_test_support import row_held
 from backend.data.db import prisma as db_client
 from backend.data.graph import Graph, GraphSettings, Node
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.data.onboarding import get_user_onboarding
 from backend.data.onboarding_steps import OnboardingStep
+from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
 from backend.executor import utils as execution_utils
 from backend.util.background import _background_tasks
@@ -145,6 +148,9 @@ def mock_embedding_functions():
 _seeded_template_ids: list[str] = []
 _seeded_user_ids: list[str] = []
 _seeded_skill_listing_ids: list[str] = []
+# Seed graphs a test moved to the official creator: no seed user's deletion
+# takes them along any more, so they are deleted by id.
+_transferred_graph_ids: list[str] = []
 
 # The hire as production calls it: returns before its setup job has run.
 _hire_without_waiting = experts_db.hire_expert
@@ -190,6 +196,8 @@ async def delete_rows_this_test_seeded():
     await _delete_seeded_rows(template_ids, user_ids)
     _seeded_template_ids.clear()
     _seeded_user_ids.clear()
+    await _delete_transferred_graphs(list(_transferred_graph_ids))
+    _transferred_graph_ids.clear()
     # Roster seeds need a Skills Hub listing for every bundled slug, so
     # _ensure_skill_listings creates the ones missing; skill_db_test.py's
     # fixture requires that table empty, so undo exactly those here.
@@ -244,6 +252,26 @@ async def _delete_seeded_rows(template_ids: list[str], user_ids: list[str]) -> N
         where={"userId": {"in": user_ids}}
     )
     await prisma.models.User.prisma().delete_many(where={"id": {"in": user_ids}})
+
+
+async def _delete_transferred_graphs(graph_ids: list[str]) -> None:
+    """Delete the seed graphs a test moved to the official creator, after
+    what still points at them: their listings, and the presets and library
+    entries that would block the delete."""
+    if not graph_ids:
+        return
+    of_the_graphs = {"agentGraphId": {"in": graph_ids}}
+    await prisma.models.StoreListing.prisma().delete_many(where=of_the_graphs)
+    presets = await prisma.models.AgentPreset.prisma().find_many(where=of_the_graphs)
+    preset_ids = [preset.id for preset in presets]
+    await prisma.models.AgentNodeExecutionInputOutput.prisma().delete_many(
+        where={"agentPresetId": {"in": preset_ids}}
+    )
+    await prisma.models.AgentPreset.prisma().delete_many(
+        where={"id": {"in": preset_ids}}
+    )
+    await prisma.models.LibraryAgent.prisma().delete_many(where=of_the_graphs)
+    await prisma.models.AgentGraph.prisma().delete_many(where={"id": {"in": graph_ids}})
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -585,6 +613,9 @@ async def _load_roster_store_assets() -> dict[str, str]:
     instead of being silently substituted by a synthetic listing.
     """
     await store_assets.create_user_and_profile(db_client)
+    organization_id, team_id = await tenancy_for_new_row(
+        store_assets.AUTOGPT_USER_ID, None
+    )
     metadata = await store_assets.load_csv_metadata()
     by_slug = {m["slug"]: m for m in metadata.values() if m["is_available"]}
     expected: dict[str, str] = {}
@@ -596,10 +627,10 @@ async def _load_roster_store_assets() -> dict[str, str]:
             store_assets.AGENTS_DIR / f"agent_{version_id}.json"
         )
         graph_id, graph_version = await store_assets.create_agent_graph(
-            db_client, agent_json, set()
+            db_client, agent_json, set(), organization_id, team_id
         )
         await store_assets.create_store_listing(
-            db_client, graph_id, graph_version, meta
+            db_client, graph_id, graph_version, meta, organization_id
         )
         expected[slug] = version_id
     return expected
@@ -652,10 +683,31 @@ async def _transfer_listing_to_official_creator(slv_id: str) -> None:
         where={"activeVersionId": slv_id}
     )
     assert listing is not None
-    await prisma.models.StoreListing.prisma().update(
-        where={"id": listing.id},
-        data={"owningUserId": store_assets.AUTOGPT_USER_ID},
+    _transferred_graph_ids.append(listing.agentGraphId)
+    organization_id, _ = await orgs_db.get_user_default_team(
+        store_assets.AUTOGPT_USER_ID
     )
+    assert organization_id is not None
+    async with db_client.tx() as tx:
+        await prisma.models.AgentGraph.prisma(tx).update_many(
+            where={"id": listing.agentGraphId},
+            data={
+                "userId": store_assets.AUTOGPT_USER_ID,
+                "organizationId": organization_id,
+                "teamId": None,
+            },
+        )
+        await prisma.models.StoreListing.prisma(tx).update(
+            where={"id": listing.id},
+            data={
+                "owningUserId": store_assets.AUTOGPT_USER_ID,
+                "owningOrgId": organization_id,
+            },
+        )
+        await prisma.models.StoreListingVersion.prisma(tx).update_many(
+            where={"storeListingId": listing.id},
+            data={"organizationId": organization_id, "teamId": None},
+        )
 
 
 async def _seed_template(
@@ -1235,12 +1287,16 @@ async def test_first_job_install_rolls_back_library_agent_on_link_race(
     workflow is attached."""
     owner = await _create_seed_user()
     slv_id = await _seed_store_listing(server)
+    # Raised in its owner's personal workspace, where its workflows install.
+    organization_id, team_id = await orgs_db.get_user_default_team(owner.id)
     expert = await prisma.models.Expert.prisma().create(
         data={
             "ownerUserId": owner.id,
             "name": "Nova",
             "role": "",
             "identity": experts_db._raised_identity("Nova"),
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     await prisma.models.ExpertWorkflow.prisma().create(
@@ -1420,6 +1476,8 @@ async def test_raise_expert_rejects_pending_version_of_approved_graph(
             "categories": approved.categories,
             "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
             "storeListingId": approved.storeListingId,
+            "organizationId": approved.organizationId,
+            "teamId": approved.teamId,
         }
     )
 
@@ -2268,7 +2326,7 @@ async def test_owns_private_active_expert_adds_the_visibility_filter(
         await prisma.models.Expert.prisma().update(
             where={"id": hired.expert.id}, data={"visibility": shared}
         )
-        assert await experts_db.owns_active_expert(test_user.id, hired.expert.id)
+        assert not await experts_db.owns_active_expert(test_user.id, hired.expert.id)
         assert not await experts_db.owns_private_active_expert(
             test_user.id, hired.expert.id
         )
@@ -2386,6 +2444,8 @@ async def test_existing_non_private_hire_is_never_revived():
     no revive, no create."""
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
         isArchived=True,
     )
@@ -2407,10 +2467,129 @@ async def test_existing_non_private_hire_is_never_revived():
         patch.object(experts_db, "transaction", fake_transaction),
         pytest.raises(experts_db.ExpertNotFoundError),
     ):
-        await experts_db._reserve_hired_expert("owner-1", "template-1", {})
+        await experts_db._reserve_hired_expert(
+            "owner-1", "template-1", "personal-org", "personal-team", {}
+        )
 
     tx.expert.update.assert_not_awaited()
     tx.expert.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_existing_private_hire_backfills_missing_scope():
+    existing = SimpleNamespace(
+        id="expert-1",
+        ownerUserId="owner-1",
+        isTemplate=False,
+        visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        isArchived=False,
+        organizationId=None,
+        teamId=None,
+    )
+    updated = SimpleNamespace(
+        **{
+            **vars(existing),
+            "organizationId": "personal-org",
+            "teamId": "personal-team",
+        }
+    )
+    tx = SimpleNamespace(
+        execute_raw=AsyncMock(),
+        expert=SimpleNamespace(
+            find_first=AsyncMock(return_value=existing),
+            update=AsyncMock(return_value=updated),
+            create=AsyncMock(),
+            count=AsyncMock(return_value=0),
+        ),
+    )
+
+    @asynccontextmanager
+    async def fake_transaction(*args, **kwargs):
+        yield tx
+
+    with patch.object(experts_db, "transaction", fake_transaction):
+        row, state = await experts_db._reserve_hired_expert(
+            "owner-1", "template-1", "personal-org", "personal-team", {}
+        )
+
+    assert row is updated
+    assert state == "existing"
+    tx.expert.update.assert_awaited_once_with(
+        where={"id": "expert-1"},
+        data={"organizationId": "personal-org", "teamId": "personal-team"},
+        include=experts_db._WORKFLOW_INCLUDE,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_existing_private_hire_rejects_foreign_scope():
+    existing = SimpleNamespace(
+        id="expert-1",
+        ownerUserId="owner-1",
+        isTemplate=False,
+        visibility=prisma.enums.ResourceVisibility.PRIVATE,
+        isArchived=False,
+        organizationId="other-org",
+        teamId="other-team",
+    )
+    tx = SimpleNamespace(
+        execute_raw=AsyncMock(),
+        expert=SimpleNamespace(
+            find_first=AsyncMock(return_value=existing),
+            update=AsyncMock(),
+            create=AsyncMock(),
+            count=AsyncMock(return_value=0),
+        ),
+    )
+
+    @asynccontextmanager
+    async def fake_transaction(*args, **kwargs):
+        yield tx
+
+    with (
+        patch.object(experts_db, "transaction", fake_transaction),
+        pytest.raises(experts_db.ExpertPrivateTenancyNotFoundError),
+    ):
+        await experts_db._reserve_hired_expert(
+            "owner-1", "template-1", "personal-org", "personal-team", {}
+        )
+
+    tx.expert.update.assert_not_awaited()
+    tx.expert.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_create_raised_expert_row_persists_exact_scope():
+    created = SimpleNamespace(id="expert-1")
+    tx = SimpleNamespace(
+        execute_raw=AsyncMock(),
+        expert=SimpleNamespace(
+            count=AsyncMock(side_effect=[0, 0]),
+            create=AsyncMock(return_value=created),
+        ),
+    )
+
+    @asynccontextmanager
+    async def fake_transaction(*args, **kwargs):
+        yield tx
+
+    with patch.object(experts_db, "transaction", fake_transaction):
+        result = await experts_db._create_raised_expert_row(
+            "owner-1",
+            "Otto",
+            "Operator",
+            "Direct",
+            organization_id="personal-org",
+            team_id="personal-team",
+            avatar_url=None,
+            color=None,
+            about=None,
+        )
+
+    assert result is created
+    create_call = tx.expert.create.await_args.kwargs
+    assert create_call["data"]["organizationId"] == "personal-org"
+    assert create_call["data"]["teamId"] == "personal-team"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2437,6 +2616,8 @@ async def test_hire_existing_team_expert_fails_closed():
     )
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
         isArchived=False,
     )
@@ -2458,6 +2639,11 @@ async def test_hire_existing_team_expert_fails_closed():
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(experts_db, "transaction", fake_transaction),
+        patch.object(
+            experts_db,
+            "resolve_expert_creation_scope",
+            new=AsyncMock(return_value=("personal-org", "personal-team")),
+        ),
         pytest.raises(experts_db.ExpertNotFoundError) as exc_info,
     ):
         await experts_db.hire_expert("owner-1", "template-1", None)
@@ -2492,6 +2678,8 @@ async def test_hire_raced_org_expert_fails_closed():
     )
     raced = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.ORG,
         isArchived=False,
     )
@@ -2515,6 +2703,11 @@ async def test_hire_raced_org_expert_fails_closed():
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(experts_db, "transaction", fake_transaction),
+        patch.object(
+            experts_db,
+            "resolve_expert_creation_scope",
+            new=AsyncMock(return_value=("personal-org", "personal-team")),
+        ),
         pytest.raises(experts_db.ExpertNotFoundError) as exc_info,
     ):
         await experts_db.hire_expert("owner-1", "template-1", None)
@@ -2532,9 +2725,15 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
         id="expert-1",
         ownerUserId="owner-1",
         isArchived=False,
+        organizationId=None,
+        teamId=None,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
     )
-    expert_client = SimpleNamespace(update=AsyncMock(), find_unique=AsyncMock())
+    expert_client = SimpleNamespace(
+        update=AsyncMock(),
+        find_unique=AsyncMock(),
+        find_first=AsyncMock(return_value=row),
+    )
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         patch.object(
@@ -2580,9 +2779,10 @@ async def test_rehire_reattach_failure_restores_archived_state():
     expert_client = SimpleNamespace(update=AsyncMock(), find_unique=AsyncMock())
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
+        # The revived hire still works in the workspace saved on it.
         patch.object(
             experts_db,
-            "get_user_default_team",
+            "resolve_private_expert_tenancy",
             new=AsyncMock(return_value=("personal-org", "personal-team")),
         ),
         patch.object(
@@ -2617,18 +2817,27 @@ async def test_rehire_reattach_failure_restores_archived_state():
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_resolve_private_expert_tenancy_uses_owner_personal_scope():
-    find_first = AsyncMock(return_value=SimpleNamespace(id="expert-1"))
+async def test_resolve_private_expert_tenancy_uses_saved_scope():
+    find_first = AsyncMock(
+        return_value=SimpleNamespace(
+            id="expert-1",
+            organizationId="business-org",
+            teamId="business-team",
+        )
+    )
     manager = SimpleNamespace(find_first=find_first)
-    lookup = AsyncMock(return_value=("personal-org", "personal-team"))
+    lookup = AsyncMock(return_value=("business-org", "business-team"))
 
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=manager),
         patch.object(experts_db, "get_user_default_team", lookup),
+        patch.object(
+            experts_db, "has_live_resource_access", new=AsyncMock(return_value=True)
+        ) as access,
     ):
         result = await experts_db.resolve_private_expert_tenancy("owner-1", "expert-1")
 
-    assert result == ("personal-org", "personal-team")
+    assert result == ("business-org", "business-team")
     find_first.assert_awaited_once_with(
         where={
             "id": "expert-1",
@@ -2638,7 +2847,10 @@ async def test_resolve_private_expert_tenancy_uses_owner_personal_scope():
             "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         }
     )
-    lookup.assert_awaited_once_with("owner-1")
+    lookup.assert_not_awaited()
+    access.assert_awaited_once_with(
+        "owner-1", "business-org", "business-team", "execute"
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2674,7 +2886,11 @@ async def test_resolve_private_expert_tenancy_rejects_unsupported_experts():
 @pytest.mark.asyncio(loop_scope="session")
 async def test_resolve_private_expert_tenancy_fails_without_personal_org():
     manager = SimpleNamespace(
-        find_first=AsyncMock(return_value=SimpleNamespace(id="expert-1"))
+        find_first=AsyncMock(
+            return_value=SimpleNamespace(
+                id="expert-1", organizationId=None, teamId=None
+            )
+        )
     )
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=manager),
@@ -2692,10 +2908,17 @@ async def test_resolve_private_expert_tenancy_fails_without_personal_org():
 @pytest.mark.asyncio(loop_scope="session")
 async def test_resolve_private_expert_tenancy_allows_missing_default_team():
     manager = SimpleNamespace(
-        find_first=AsyncMock(return_value=SimpleNamespace(id="expert-1"))
+        find_first=AsyncMock(
+            return_value=SimpleNamespace(
+                id="expert-1", organizationId="personal-org", teamId=None
+            )
+        )
     )
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=manager),
+        patch.object(
+            experts_db, "has_live_resource_access", new=AsyncMock(return_value=True)
+        ),
         patch.object(
             experts_db,
             "get_user_default_team",
@@ -2760,7 +2983,9 @@ async def test_check_private_expert_skips_the_roster_only_reads():
     """The latest run and the weekly spend are roster card fields; a turn's
     check never needs them, and the latest-run read grows with the expert's
     history."""
-    row = SimpleNamespace(id="expert-1")
+    row = SimpleNamespace(
+        id="expert-1", organizationId="personal-org", teamId="personal-team"
+    )
     expert = SimpleNamespace(id="expert-1")
     manager = SimpleNamespace(find_first=AsyncMock(return_value=row))
     latest_runs = AsyncMock()
@@ -2771,6 +2996,9 @@ async def test_check_private_expert_skips_the_roster_only_reads():
             experts_db,
             "get_user_default_team",
             new=AsyncMock(return_value=("personal-org", "personal-team")),
+        ),
+        patch.object(
+            experts_db, "has_live_resource_access", AsyncMock(return_value=True)
         ),
         patch.object(experts_db, "_latest_runs", latest_runs),
         patch.object(experts_db, "get_weekly_spend", weekly_spend),
@@ -2851,7 +3079,7 @@ async def test_update_skills_resolves_a_library_skill_by_its_listed_name(
 
 
 def _slugs(slug):
-    async def _find(_user_id, names):
+    async def _find(_user_id, names, organization_id=None):
         return {name.strip().lower(): slug for name in names}
 
     return _find
@@ -3259,7 +3487,6 @@ async def test_install_workflow_reuses_library_agent_without_resetting_settings(
     )
     expected_settings = GraphSettings(
         human_in_the_loop_safe_mode=False,
-        sensitive_action_safe_mode=True,
         builder_chat_session_id="builder-session",
     )
     await prisma.models.LibraryAgent.prisma().update(
@@ -3298,7 +3525,6 @@ async def test_install_workflow_restores_archived_deleted_library_agent(
     )
     expected_settings = GraphSettings(
         human_in_the_loop_safe_mode=False,
-        sensitive_action_safe_mode=False,
         builder_chat_session_id="restored-builder-session",
     )
     await prisma.models.LibraryAgent.prisma().update(
@@ -3618,6 +3844,36 @@ async def test_hire_skips_the_schedule_when_the_graph_needs_user_input(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_setup_asks_for_the_inputs_a_hired_marketplace_workflow_needs(
+    server: SpinTestServer, test_user
+):
+    """...and the Team page's Setup needed asks for them. It reads the
+    workflow's graph in the expert's organization, where the hire installed
+    it: read outside it, the marketplace graph isn't found, and the row hands
+    over the bare workflow instead of the inputs it needs."""
+    slv_id = await _seed_store_listing(server, input_value=None)
+    template = await _seed_template(
+        name="Frankie",
+        preload_listings=[slv_id],
+        preload_crons={slv_id: "40 7 * * *"},
+    )
+    with patch.object(scheduling, "get_scheduler_client", return_value=AsyncMock()):
+        hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    [workflow] = hired.expert.workflows
+
+    items = [
+        item
+        for item in await expert_setup.list_setup_items(test_user.id)
+        if item.expert_id == hired.expert.id
+    ]
+
+    assert [(item.workflow_id, item.resolution) for item in items] == [
+        (workflow.id, "inputs")
+    ]
+    assert items[0].missing_inputs
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_scheduler_accepts_a_schedule_missing_a_required_input(
     server: SpinTestServer, test_user
 ):
@@ -3642,6 +3898,9 @@ async def test_the_scheduler_accepts_a_schedule_missing_a_required_input(
         user_id=test_user.id,
         graph_inputs={},
         graph_version=library_agent.agentGraphVersion,
+        # Where the hire installed it, as the scheduler reads it.
+        organization_id=library_agent.organizationId,
+        team_id_restriction=library_agent.teamId,
     )
 
 
@@ -3751,6 +4010,7 @@ async def test_archive_pauses_detaches_and_revive_reattaches(
         assert library_agent is not None
         preset = await prisma.models.AgentPreset.prisma().create(
             data={
+                "organizationId": "org-test",
                 "userId": test_user.id,
                 "name": "Email trigger",
                 "description": "",
@@ -3761,6 +4021,7 @@ async def test_archive_pauses_detaches_and_revive_reattaches(
         )
         disabled_preset = await prisma.models.AgentPreset.prisma().create(
             data={
+                "organizationId": "org-test",
                 "userId": test_user.id,
                 "name": "Manually disabled trigger",
                 "description": "",
@@ -4516,6 +4777,8 @@ async def test_seed_clears_removed_cadence_after_listing_version_rotation(
             "categories": previous.categories,
             "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
             "storeListingId": listing.id,
+            "organizationId": previous.organizationId,
+            "teamId": previous.teamId,
         }
     )
     await prisma.models.StoreListing.prisma().update(
@@ -4702,6 +4965,7 @@ async def test_list_experts_includes_last_run(server: SpinTestServer, test_user)
     assert library_agent is not None
     await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "agentGraphId": library_agent.agentGraphId,
             "agentGraphVersion": library_agent.agentGraphVersion,
             "userId": test_user.id,
@@ -4739,6 +5003,7 @@ async def test_last_run_with_a_failed_step_reports_failed(
     assert library_agent is not None
     await prisma.models.AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "agentGraphId": library_agent.agentGraphId,
             "agentGraphVersion": library_agent.agentGraphVersion,
             "userId": test_user.id,
@@ -5307,11 +5572,14 @@ async def test_list_pods_is_user_scoped(server: SpinTestServer, test_user, other
 @pytest.mark.asyncio(loop_scope="session")
 async def test_list_pods_uses_creation_order(server: SpinTestServer, test_user):
     now = datetime.now(timezone.utc)
+    # Pods belong to an organization; these are in the user's personal one.
+    organization_id, _ = await orgs_db.get_user_default_team(test_user.id)
     later = await prisma.models.ExpertPod.prisma().create(
         data={
             "userId": test_user.id,
             "name": _pod_name("Later"),
             "createdAt": now + timedelta(days=1),
+            "organizationId": organization_id,
         }
     )
     earlier = await prisma.models.ExpertPod.prisma().create(
@@ -5319,6 +5587,7 @@ async def test_list_pods_uses_creation_order(server: SpinTestServer, test_user):
             "userId": test_user.id,
             "name": _pod_name("Earlier"),
             "createdAt": now,
+            "organizationId": organization_id,
         }
     )
 
@@ -5462,6 +5731,9 @@ def _run_execution(**overrides) -> SimpleNamespace:
         "startedAt": None,
         "endedAt": None,
         "stats": None,
+        # Ran in a team of an organization.
+        "organizationId": "org-1",
+        "teamId": "team-1",
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -5498,8 +5770,10 @@ def test_to_expert_run_uses_workflow_name_and_deep_link():
     assert run.output_type == "table"
     assert run.output_key == "result"
     assert run.needs_review is True
+    # Opened in the run's own organization and team.
     assert run.link == (
-        "/library/agents/library-agent-1?activeTab=runs&activeItem=exec-1"
+        "/library/agents/library-agent-1?organizationId=org-1&teamId=team-1"
+        "&activeTab=runs&activeItem=exec-1"
     )
 
 
@@ -5727,7 +6001,7 @@ async def test_list_expert_runs_scopes_queries_and_matches_pending_review():
         )
     )
     review_client = SimpleNamespace(
-        find_many=AsyncMock(return_value=[SimpleNamespace(graphExecId="exec-2")])
+        group_by=AsyncMock(return_value=[{"graphExecId": "exec-2"}])
     )
 
     with (
@@ -5769,7 +6043,7 @@ async def test_list_expert_runs_scopes_queries_and_matches_pending_review():
         "expertId": "expert-1",
         "isDeleted": False,
     }
-    review_where = review_client.find_many.await_args.kwargs["where"]
+    review_where = review_client.group_by.await_args.kwargs["where"]
     assert review_where["userId"] == "owner-1"
     assert set(review_where["graphExecId"]["in"]) == {"exec-1", "exec-2"}
     assert [run.status for run in runs] == ["completed", "review"]
@@ -6040,6 +6314,122 @@ async def test_update_soul_fields_if_current_is_atomic(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_update_soul_fields_if_current_sent_again_answers_applied(
+    server: SpinTestServer, test_user
+):
+    """A resend of the edit, made when its client lost the first send's
+    answer, finds the field moved by that first send to what it sends: the
+    same success, not "someone else changed it", and no second
+    writing-style event. One sending something else is refused."""
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    before = hired.expert.voice_preferences
+
+    def send(voice: str):
+        return experts_db.update_soul_fields_if_current(
+            test_user.id,
+            hired.expert.id,
+            voice_preferences=voice,
+            expected_voice_preferences=before,
+        )
+
+    with patch.object(experts_db, "_emit_writing_style_added") as emitted:
+        first = await send("Warm and concise.")
+        resent = await send("Warm and concise.")
+        other = await send("Something else.")
+
+    assert (first, resent, other) == (True, True, False)
+    emitted.assert_called_once_with(
+        test_user.id, hired.expert.id, before, "Warm and concise."
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_sends_of_one_soul_field_edit_at_once_both_answer_applied(
+    server: SpinTestServer, test_user
+):
+    """Both sends find the original field and wait to change it, behind the
+    expert's row held here: the first changes it, and the second, its
+    compare-and-set now matching nothing, finds the field already what it
+    sends, and answers applied too."""
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    before = hired.expert.voice_preferences
+
+    def send():
+        return experts_db.update_soul_fields_if_current(
+            test_user.id,
+            hired.expert.id,
+            voice_preferences="Warm and concise.",
+            expected_voice_preferences=before,
+        )
+
+    async with row_held("Expert", hired.expert.id) as held:
+        sends = asyncio.gather(send(), send())
+        try:
+            await held.let_go(2)
+        finally:
+            answers = await sends
+
+    fetched = await experts_db.get_expert(test_user.id, hired.expert.id)
+    assert (answers, fetched and fetched.voice_preferences) == (
+        [True, True],
+        "Warm and concise.",
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_update_soul_if_current_sent_again_answers_with_the_soul(
+    server: SpinTestServer, test_user
+):
+    """A resend of the whole-soul edit finds the soul its first send wrote,
+    and answers with the expert as that send did. An edit from the same
+    preview to another soul is refused."""
+    expert_id = await _expert_with_known_soul(test_user.id)
+
+    first = await _apply_next_soul(test_user.id, expert_id)
+    resent = await _apply_next_soul(test_user.id, expert_id)
+    other = await experts_db.update_soul_if_current(
+        test_user.id,
+        expert_id,
+        _NEXT_SOUL.model_copy(update={"identity": "You are someone else."}),
+        expected_name=_CURRENT_SOUL.name,
+        expected_identity=_CURRENT_SOUL.identity,
+        expected_voice_preferences=_CURRENT_SOUL.voice_preferences,
+        expected_boundaries=_CURRENT_SOUL.boundaries,
+    )
+
+    assert [
+        expert and (expert.name, expert.identity) for expert in (first, resent, other)
+    ] == [(_NEXT_SOUL.name, _NEXT_SOUL.identity)] * 2 + [None]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_sends_of_one_soul_edit_at_once_both_answer_with_the_soul(
+    server: SpinTestServer, test_user
+):
+    """Both sends find the original soul and wait to change it, behind the
+    expert's row held here: the first writes the new soul, and the second,
+    its compare-and-set now matching nothing, finds the soul already what it
+    sends, and answers with the expert too."""
+    expert_id = await _expert_with_known_soul(test_user.id)
+
+    async with row_held("Expert", expert_id) as held:
+        sends = asyncio.gather(
+            _apply_next_soul(test_user.id, expert_id),
+            _apply_next_soul(test_user.id, expert_id),
+        )
+        try:
+            await held.let_go(2)
+        finally:
+            answers = await sends
+
+    assert [expert and (expert.name, expert.identity) for expert in answers] == [
+        (_NEXT_SOUL.name, _NEXT_SOUL.identity)
+    ] * 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_update_soul_fields_if_current_scopes_by_owner(
     server: SpinTestServer, test_user, other_user
 ):
@@ -6088,7 +6478,7 @@ async def test_update_skills_resolves_every_name_before_copying(
 ):
     copies: list[str] = []
 
-    async def _find(user_id, names):
+    async def _find(user_id, names, organization_id=None):
         return {n.strip().lower(): n for n in names if n != "missing"}
 
     async def _copy(user_id, expert_id, name):
@@ -6113,7 +6503,7 @@ async def test_update_skills_rejects_attach_and_remove_before_copying(
 ):
     copies: list[str] = []
 
-    async def _find(user_id, names):
+    async def _find(user_id, names, organization_id=None):
         return {n.strip().lower(): n for n in names}
 
     async def _copy(user_id, expert_id, name):
@@ -6172,7 +6562,7 @@ async def test_update_skills_drops_a_name_whose_source_vanished_before_the_copy(
     """The library lookup and the copy are separate awaits, so a skill can be
     deleted in between; the row must not end up listing it."""
 
-    async def _find(user_id, names):
+    async def _find(user_id, names, organization_id=None):
         return {n.strip().lower(): n for n in names}
 
     async def _copy(user_id, expert_id, name):
@@ -6416,7 +6806,7 @@ async def test_update_skills_failing_part_way_still_drops_the_cached_index(
     assert [s.name for s in listed] == ["deep-research"]
 
 
-async def _no_library_skills(_user_id, _names):
+async def _no_library_skills(_user_id, _names, organization_id=None):
     return {}
 
 
@@ -7146,7 +7536,9 @@ async def test_install_workflow_race_returns_winner_without_emitting(
             experts_db.library_db,
             "add_store_agent_to_library",
             new_callable=AsyncMock,
-            return_value=SimpleNamespace(id=winner.library_agent_id),
+            return_value=SimpleNamespace(
+                id=winner.library_agent_id, graph_id=winner.graph_id
+            ),
         ),
         patch.object(experts_db, "emit_funnel_event") as emit,
     ):
@@ -7547,6 +7939,89 @@ async def test_an_expert_can_record_a_routine_it_agreed_in_conversation(
     assert [
         r.id for r in await experts_db.list_routines(test_user.id, hired.expert.id)
     ] == [created.id]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_create_sent_again_records_it_once(
+    server: SpinTestServer, test_user, monkeypatch
+):
+    """A one-shot routine, keyed by the id its caller minted. Its answer is
+    lost, and the client sends it again once its time has passed: the
+    resend finds the routine its first send recorded, before the time is
+    checked, and answers with it. Two sends of another at once, both held at
+    their insert behind the expert's row, record it once too."""
+    template = await _seed_template(name="Once", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    sent_at = datetime.now(timezone.utc)
+
+    def send(routine_id: str):
+        return experts_db.create_routine(
+            test_user.id,
+            hired.expert.id,
+            title="Call the bank",
+            prompt="Remind me to call the bank.",
+            run_at=sent_at + timedelta(minutes=5),
+            routine_id=routine_id,
+        )
+
+    first_key, raced_key = str(uuid.uuid4()), str(uuid.uuid4())
+    first = await send(first_key)
+
+    class _Later(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return sent_at + timedelta(minutes=10)
+
+    with monkeypatch.context() as later:
+        later.setattr(routines, "datetime", _Later)
+        resent = await send(first_key)
+
+    async with row_held("Expert", hired.expert.id) as held:
+        racing = asyncio.gather(send(raced_key), send(raced_key))
+        try:
+            await held.let_go(2)
+        finally:
+            raced = await racing
+
+    rows = await prisma.models.ExpertRoutine.prisma().find_many(
+        where={"expertId": hired.expert.id, "source": "OWNER"}
+    )
+    assert {
+        "answered": [first.id, resent.id, *(routine.id for routine in raced)],
+        "rows": sorted(row.id for row in rows),
+    } == {
+        "answered": [first_key, first_key, raced_key, raced_key],
+        "rows": sorted([first_key, raced_key]),
+    }
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_create_sent_again_for_an_expert_since_archived_is_refused(
+    server: SpinTestServer, test_user
+):
+    """The resend is checked as its first send was, before its routine is
+    looked up: once the expert is archived, the resend is refused, not
+    answered with the routine its first send recorded."""
+    template = await _seed_template(name="Gone", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    key = str(uuid.uuid4())
+
+    def send():
+        return experts_db.create_routine(
+            test_user.id,
+            hired.expert.id,
+            title="Morning triage",
+            prompt="Read overnight tickets and rank them.",
+            crons=["H 8 * * 1-5"],
+            routine_id=key,
+        )
+
+    first = await send()
+    await experts_db.archive_expert(test_user.id, hired.expert.id)
+
+    with pytest.raises(routines.RoutineNotFoundError):
+        await send()
+    assert first.id == key
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -8142,6 +8617,33 @@ async def _record_marketplace_step() -> None:
     )
 
 
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    ("stored_org", "stored_team"),
+    [(None, None), ("other-org", "personal-team"), ("personal-org", "other-team")],
+)
+async def test_resolve_private_expert_tenancy_rejects_row_scope_mismatch(
+    stored_org: str | None, stored_team: str | None
+):
+    manager = SimpleNamespace(
+        find_first=AsyncMock(
+            return_value=SimpleNamespace(
+                id="expert-1", organizationId=stored_org, teamId=stored_team
+            )
+        )
+    )
+    with (
+        patch.object(prisma.models.Expert, "prisma", return_value=manager),
+        patch.object(
+            experts_db,
+            "has_live_resource_access",
+            new=AsyncMock(return_value=False),
+        ),
+        pytest.raises(experts_db.ExpertPrivateTenancyNotFoundError),
+    ):
+        await experts_db.resolve_private_expert_tenancy("owner-1", "expert-1")
+
+
 # ─── Reset ────────────────────────────────────────────────────────────
 
 
@@ -8400,6 +8902,7 @@ async def test_reset_declines_an_approval_waiting_in_needs_you(
     card = f"copilot-node-gate-create_routine:{uuid.uuid4()}"
     await prisma.models.PendingHumanReview.prisma().create(
         data={
+            "organizationId": "org-test",
             "nodeExecId": card,
             "userId": test_user.id,
             "chatSessionId": thread,
@@ -8410,6 +8913,7 @@ async def test_reset_declines_an_approval_waiting_in_needs_you(
     other_card = f"copilot-node-gate-create_routine:{uuid.uuid4()}"
     await prisma.models.PendingHumanReview.prisma().create(
         data={
+            "organizationId": "org-test",
             "nodeExecId": other_card,
             "userId": test_user.id,
             "chatSessionId": elsewhere.session_id,

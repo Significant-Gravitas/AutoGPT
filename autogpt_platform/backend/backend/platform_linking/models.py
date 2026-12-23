@@ -99,15 +99,6 @@ class ResolveServerRequest(BaseModel):
     )
 
 
-class ResolveUserRequest(BaseModel):
-    platform: Platform
-    platform_user_id: str = Field(
-        description="Platform user ID to look up",
-        min_length=1,
-        max_length=255,
-    )
-
-
 class BotChatRequest(BaseModel):
     """Bot message request. If ``platform_server_id`` is set, the turn is
     billed to that server's owner; otherwise billed to ``platform_user_id``
@@ -302,6 +293,7 @@ class TurnDenial(BaseModel):
         "unavailable",
         "empty_message",
         "invalid_message",
+        "organizations_off",
     ]
     message: str
     button_label: str | None = None

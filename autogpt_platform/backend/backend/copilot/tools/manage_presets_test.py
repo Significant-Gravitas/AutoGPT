@@ -24,6 +24,7 @@ from ._test_data import make_session
 
 _USER = "test-user-presets"
 _PATH = "backend.copilot.tools.manage_presets"
+_SCOPE_PATH = "backend.copilot.tools.external_scope"
 
 
 @pytest.fixture
@@ -38,6 +39,8 @@ def _preset(
     is_active=True,
     webhook=True,
     expert_id=None,
+    organization_id=None,
+    team_id=None,
 ):
     preset = MagicMock()
     preset.id = id
@@ -50,6 +53,8 @@ def _preset(
     preset.inputs = {"repo": "owner/repo"}
     preset.credentials = {}
     preset.expert_id = expert_id
+    preset.organization_id = organization_id
+    preset.team_id = team_id
     preset.webhook = (
         MagicMock(url="https://x/ingress", provider="github") if webhook else None
     )
@@ -81,10 +86,14 @@ async def test_list_empty(session):
 @pytest.mark.asyncio
 async def test_list_populated_with_graph_filter(session):
     ldb = MagicMock()
+    ldb.get_library_agent_id_in_tenant = AsyncMock(return_value="lib-1")
     ldb.list_presets = AsyncMock(
         return_value=MagicMock(presets=[_preset()], pagination=MagicMock(total_items=1))
     )
-    with patch(f"{_PATH}.library_db", return_value=ldb):
+    with (
+        patch(f"{_PATH}.library_db", return_value=ldb),
+        patch(f"{_SCOPE_PATH}.library_db", return_value=ldb),
+    ):
         result = await ListPresetsTool()._execute(
             user_id=_USER, session=session, graph_id="graph-1"
         )
@@ -93,6 +102,27 @@ async def test_list_populated_with_graph_filter(session):
     assert result.total_count == 1
     assert result.presets[0].webhook_url == "https://x/ingress"
     assert ldb.list_presets.await_args.kwargs["graph_id"] == "graph-1"
+
+
+@pytest.mark.parametrize("graph_id", ["graph-9", "", "   "])
+@pytest.mark.asyncio
+async def test_list_by_a_graph_id_not_in_the_library_is_an_error(session, graph_id):
+    """A graph_id filter naming no workflow in the library is graph_not_found,
+    not an empty list; an empty one names none either, and only omitting it
+    lists every preset."""
+    ldb = MagicMock()
+    ldb.get_library_agent_id_in_tenant = AsyncMock(return_value=None)
+    ldb.list_presets = AsyncMock()
+    with (
+        patch(f"{_PATH}.library_db", return_value=ldb),
+        patch(f"{_SCOPE_PATH}.library_db", return_value=ldb),
+    ):
+        result = await ListPresetsTool()._execute(
+            user_id=_USER, session=session, graph_id=graph_id
+        )
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "graph_not_found"
+    ldb.list_presets.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -147,7 +177,9 @@ async def test_list_second_page_is_exactly_scoped_to_current_expert():
         graph_id=None,
         expert_id="expert-a",
         filter_by_expert=True,
-        organization_id=None,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+        enforce_team_scope=True,
     )
 
 
@@ -164,7 +196,13 @@ async def test_list_rejects_unsafe_pagination(session, page, page_size):
 @pytest.mark.asyncio
 async def test_list_resolves_library_agent_id(session):
     ldb = MagicMock()
-    ldb.get_library_agent = AsyncMock(return_value=MagicMock(graph_id="graph-xyz"))
+    ldb.get_library_agent = AsyncMock(
+        return_value=MagicMock(
+            graph_id="graph-xyz",
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+        )
+    )
     ldb.list_presets = AsyncMock(
         return_value=MagicMock(presets=[], pagination=MagicMock(total_items=0))
     )
@@ -227,7 +265,13 @@ async def test_update_rename_validates_preset_scope(session):
         )
     assert isinstance(result, PresetUpdatedResponse)
     assert result.name == "Renamed"
-    ldb.get_preset.assert_awaited_once_with(user_id=_USER, preset_id="preset-1")
+    ldb.get_preset.assert_awaited_once_with(
+        user_id=_USER,
+        preset_id="preset-1",
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+        enforce_team_scope=True,
+    )
     assert tdb.update_triggered_preset.await_args.kwargs["inputs"] is None
 
 
@@ -408,7 +452,10 @@ async def test_update_trigger_config_on_a_flat_preset_is_stored_nested(session):
             new=AsyncMock(return_value=(MagicMock(id="wh-1"), None)),
         ),
         patch(f"{tp}.db.update_preset", new=update),
-        patch(f"{tp}.db.set_preset_webhook", new=AsyncMock(return_value=_preset())),
+        patch(
+            f"{tp}.db.replace_preset_webhook",
+            new=AsyncMock(return_value=(_preset(), None)),
+        ),
     ):
         result = await UpdatePresetTool()._execute(
             user_id=_USER,

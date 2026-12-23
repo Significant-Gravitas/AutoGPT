@@ -30,7 +30,8 @@ PassErrorStage = Literal[
 
 # What went wrong: a phase's answer (``InferenceError.code``), the
 # provider's, the infrastructure, the pass's lock or record, a batch
-# payload, or why a stop from outside ended it.
+# payload, its owner no longer holding its memory scope ("refused"), or why
+# a stop from outside ended it.
 PassErrorCode = Literal[
     InferenceErrorCode,
     "provider_error",
@@ -56,6 +57,7 @@ PassErrorCode = Literal[
     "unknown_phase",
     "input_missing",
     "scope_mismatch",
+    "refused",
     "already_closed",
     "duplicate_delivery",
     "by_admin",

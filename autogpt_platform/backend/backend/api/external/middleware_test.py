@@ -1,6 +1,6 @@
-"""Which lookup a credential gets, what checking it costs, and that a banned
-owner's credential, or one issued in an organization its owner has left, is
-refused.
+"""Which lookup a credential gets, what checking it costs, that a banned
+owner's credential is refused, and, on v1, the tenant a credential is pinned to
+and the live re-check of its principal before each action.
 
 An API key is matched on its head and then hashed with Scrypt; an OAuth access
 token is looked up by its digest. A bearer in the token format must never be
@@ -13,20 +13,25 @@ acting as the user afterwards, would otherwise keep working until the
 account's data is erased.
 """
 
+import contextlib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from typing import cast
+from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import pytest
+import pytest_asyncio
 import pytest_mock
 from autogpt_libs.api_key.keysmith import APIKeySmith
 from autogpt_libs.auth import forget_account_state, remember_account_closed
 from fastapi import HTTPException
+from fastapi.params import Depends as DependsParameter
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.testclient import TestClient
 from prisma.enums import APIKeyPermission, APIKeyStatus
 
+from backend.api import org_rollout
 from backend.api.external import middleware
 from backend.api.external.auth_rate_limit import APIKeyValidationBudget
 from backend.api.external.middleware import resolve_auth_info
@@ -37,9 +42,420 @@ from backend.data.auth.oauth import (
     REFRESH_TOKEN_PREFIX,
     InvalidTokenError,
     OAuthAccessTokenInfo,
+    OAuthApplicationInfo,
 )
 
 _NOW = datetime.now(UTC)
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def server():
+    return None
+
+
+@pytest.fixture
+def allow_live_authorization_principal(mocker):
+    @contextlib.asynccontextmanager
+    async def allow(*_args, **_kwargs):
+        yield
+
+    mocker.patch.object(middleware, "_live_authorization_principal", new=allow)
+
+
+async def resolve_permission_dependency(permission, auth):
+    marker = cast(DependsParameter, middleware.require_permission(permission))
+    assert marker.scope == "function"
+    assert marker.dependency is not None
+    dependency = marker.dependency(auth)
+    result = await anext(dependency)
+    await dependency.aclose()
+    return result
+
+
+def scoped_auth(permission: APIKeyPermission) -> APIAuthorizationInfo:
+    return APIAuthorizationInfo(
+        user_id="user-1",
+        scopes=[permission],
+        type="api_key",
+        created_at=datetime.now(UTC),
+        organization_id="org-1",
+        team_id_restriction="team-1",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("permission", "access"),
+    [
+        (APIKeyPermission.READ_GRAPH, "view"),
+        (APIKeyPermission.WRITE_GRAPH, "create"),
+        (APIKeyPermission.EXECUTE_GRAPH, "execute"),
+    ],
+)
+async def test_scoped_key_rechecks_live_resource_access(
+    mocker,
+    allow_live_authorization_principal,
+    permission: APIKeyPermission,
+    access: str,
+) -> None:
+    live_access = mocker.patch.object(
+        middleware,
+        "has_live_resource_access",
+        new=AsyncMock(return_value=False),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await resolve_permission_dependency(permission, scoped_auth(permission))
+
+    assert exc.value.status_code == 403
+    live_access.assert_awaited_once_with(
+        "user-1",
+        "org-1",
+        "team-1",
+        access,
+    )
+
+
+@pytest.mark.asyncio
+async def test_identity_key_does_not_require_resource_access(
+    mocker, allow_live_authorization_principal
+) -> None:
+    live_access = mocker.patch.object(
+        middleware,
+        "has_live_resource_access",
+        new=AsyncMock(),
+    )
+    auth = scoped_auth(APIKeyPermission.IDENTITY)
+
+    assert await resolve_permission_dependency(APIKeyPermission.IDENTITY, auth) == auth
+    live_access.assert_not_awaited()
+
+
+def api_key_auth(*permissions: APIKeyPermission) -> APIKeyInfo:
+    return APIKeyInfo(
+        id="key-1",
+        name="test",
+        head="agpt_x",
+        tail="tail",
+        status=APIKeyStatus.ACTIVE,
+        scopes=list(permissions),
+        created_at=datetime.now(UTC),
+        user_id="user-1",
+        organization_id="org-1",
+        team_id_restriction="team-1",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_a_personal_oauth_token_is_checked_with_one_read(
+    mocker, revoked: bool
+) -> None:
+    """Bound to its owner's own personal scope, a token and its application
+    are read together, with no transaction and no row lock, and a revoked
+    token is still refused."""
+    mocker.patch.object(
+        middleware,
+        "prisma",
+        MagicMock(tx=MagicMock(side_effect=AssertionError("opened a transaction"))),
+    )
+    row = MagicMock(
+        applicationId="app-1",
+        userId="user-1",
+        revokedAt=_NOW if revoked else None,
+        expiresAt=_NOW + timedelta(hours=1),
+        scopes=[APIKeyPermission.EXECUTE_GRAPH],
+        Application=MagicMock(isActive=True, scopes=[APIKeyPermission.EXECUTE_GRAPH]),
+    )
+    delegate = MagicMock(find_unique=AsyncMock(return_value=row))
+    mocker.patch.object(
+        middleware.PrismaOAuthAccessToken, "prisma", return_value=delegate
+    )
+    token = _token("user-1").bound_to(
+        "org-personal", "team-default", owners_personal_scope=True
+    )
+
+    with (
+        pytest.raises(HTTPException, match="no longer active")
+        if revoked
+        else contextlib.nullcontext()
+    ):
+        async with middleware._live_authorization_principal(
+            token, (APIKeyPermission.EXECUTE_GRAPH,)
+        ):
+            pass
+
+    delegate.find_unique.assert_awaited_once_with(
+        where={"id": "token-1"}, include={"Application": True}
+    )
+
+
+@pytest.mark.asyncio
+async def test_api_key_principal_row_is_locked_through_action(mocker) -> None:
+    tx = MagicMock()
+    tx.query_raw = AsyncMock(return_value=[{"id": "key-1"}])
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=tx)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    mocker.patch.object(
+        middleware, "prisma", MagicMock(tx=MagicMock(return_value=transaction))
+    )
+    delegate = MagicMock(
+        find_unique=AsyncMock(
+            return_value=MagicMock(
+                status=APIKeyStatus.ACTIVE,
+                userId="user-1",
+                permissions=[APIKeyPermission.READ_GRAPH],
+            )
+        )
+    )
+    mocker.patch.object(middleware.PrismaAPIKey, "prisma", return_value=delegate)
+
+    async with middleware._live_authorization_principal(
+        api_key_auth(APIKeyPermission.READ_GRAPH),
+        (APIKeyPermission.READ_GRAPH,),
+    ):
+        transaction.__aexit__.assert_not_awaited()
+
+    tx.query_raw.assert_awaited_once_with(
+        'SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE',
+        "key-1",
+    )
+    transaction.__aexit__.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_api_key_permission_downgrade_fails_after_lock(mocker) -> None:
+    tx = MagicMock(query_raw=AsyncMock(return_value=[{"id": "key-1"}]))
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=tx)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    mocker.patch.object(
+        middleware, "prisma", MagicMock(tx=MagicMock(return_value=transaction))
+    )
+    delegate = MagicMock(
+        find_unique=AsyncMock(
+            return_value=MagicMock(
+                status=APIKeyStatus.ACTIVE,
+                userId="user-1",
+                permissions=[],
+            )
+        )
+    )
+    mocker.patch.object(middleware.PrismaAPIKey, "prisma", return_value=delegate)
+
+    with pytest.raises(HTTPException) as exc:
+        async with middleware._live_authorization_principal(
+            api_key_auth(APIKeyPermission.READ_GRAPH),
+            (APIKeyPermission.READ_GRAPH,),
+        ):
+            pass
+
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_long_action_releases_principal_lock_and_rechecks_before_return(mocker):
+    tx = MagicMock(query_raw=AsyncMock(return_value=[{"id": "key-1"}]))
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=tx)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    mocker.patch.object(
+        middleware, "prisma", MagicMock(tx=MagicMock(return_value=transaction))
+    )
+    row = MagicMock(
+        status=APIKeyStatus.ACTIVE,
+        userId="user-1",
+        permissions=[APIKeyPermission.EXECUTE_BLOCK],
+    )
+    delegate = MagicMock(find_unique=AsyncMock(return_value=row))
+    mocker.patch.object(middleware.PrismaAPIKey, "prisma", return_value=delegate)
+    with pytest.raises(HTTPException, match="no longer active"):
+        async with middleware._live_authorization_principal(
+            api_key_auth(APIKeyPermission.EXECUTE_BLOCK),
+            (APIKeyPermission.EXECUTE_BLOCK,),
+            hold_until_return=False,
+        ):
+            transaction.__aexit__.assert_awaited_once()
+            row.status = APIKeyStatus.REVOKED
+    assert delegate.find_unique.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_personal_keys_long_action_rechecks_it_before_return(
+    mocker,
+) -> None:
+    """A route that lets the check go while it acts (`hold_until_return`
+    False, as block execution does) reads a personal key again, with no lock
+    and no transaction, once the action returns: one revoked during the
+    action is refused."""
+    mocker.patch.object(
+        middleware,
+        "prisma",
+        MagicMock(tx=MagicMock(side_effect=AssertionError("opened a transaction"))),
+    )
+    row = MagicMock(
+        status=APIKeyStatus.ACTIVE,
+        userId="user-1",
+        permissions=[APIKeyPermission.EXECUTE_BLOCK],
+    )
+    delegate = MagicMock(find_unique=AsyncMock(return_value=row))
+    mocker.patch.object(middleware.PrismaAPIKey, "prisma", return_value=delegate)
+    key = api_key_auth(APIKeyPermission.EXECUTE_BLOCK).bound_to(
+        "org-1", "team-1", owners_personal_scope=True
+    )
+
+    with pytest.raises(HTTPException, match="no longer active") as refused:
+        async with middleware._live_authorization_principal(
+            key, (APIKeyPermission.EXECUTE_BLOCK,), hold_until_return=False
+        ):
+            assert delegate.find_unique.await_count == 1
+            row.status = APIKeyStatus.REVOKED
+
+    assert refused.value.status_code == 401
+    assert delegate.find_unique.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "moved_to",
+    [{"organization_id": "org-team"}, {"team_id_restriction": "team-other"}],
+    ids=["another organization", "another team"],
+)
+async def test_a_personal_credential_moved_to_another_scope_takes_its_row_lock(
+    mocker, moved_to: dict[str, str]
+) -> None:
+    """Binding marks a credential as in its owner's own personal scope only
+    while it acts there: a copy moved to another organization or team is no
+    longer marked, and its row is locked in the request's transaction."""
+    mocker.patch.object(
+        middleware,
+        "resolve_credential_scope",
+        AsyncMock(
+            return_value=org_rollout.CredentialScope(
+                organization_id="org-1",
+                team_id="team-1",
+                in_owners_personal_scope=True,
+            )
+        ),
+    )
+    bound = await middleware._in_credential_scope(
+        api_key_auth(APIKeyPermission.READ_GRAPH), "org-1", None
+    )
+    assert bound.in_owners_personal_scope
+
+    moved = bound.model_copy(update=moved_to)
+
+    assert not moved.in_owners_personal_scope
+    tx = MagicMock(query_raw=AsyncMock(return_value=[{"id": "key-1"}]))
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=tx)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    mocker.patch.object(
+        middleware, "prisma", MagicMock(tx=MagicMock(return_value=transaction))
+    )
+    row = MagicMock(
+        status=APIKeyStatus.ACTIVE,
+        userId="user-1",
+        permissions=[APIKeyPermission.READ_GRAPH],
+    )
+    mocker.patch.object(
+        middleware.PrismaAPIKey,
+        "prisma",
+        return_value=MagicMock(find_unique=AsyncMock(return_value=row)),
+    )
+
+    async with middleware._live_authorization_principal(
+        moved, (APIKeyPermission.READ_GRAPH,)
+    ):
+        pass
+
+    tx.query_raw.assert_awaited_once_with(
+        'SELECT "id" FROM "APIKey" WHERE "id" = $1 FOR SHARE', "key-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_oauth_without_app_scope_uses_live_default_context(mocker) -> None:
+    token = OAuthAccessTokenInfo(
+        id="token-1",
+        user_id="user-1",
+        scopes=[APIKeyPermission.READ_GRAPH],
+        created_at=datetime.now(UTC),
+        expires_at=datetime.now(UTC),
+        application_id="app-1",
+    )
+    application = OAuthApplicationInfo(
+        id="app-1",
+        name="App",
+        client_id="client-1",
+        redirect_uris=[],
+        grant_types=[],
+        scopes=[APIKeyPermission.READ_GRAPH],
+        owner_id="owner-1",
+        is_active=True,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    default_context = mocker.patch.object(
+        org_rollout,
+        "get_user_default_team",
+        new=AsyncMock(return_value=("org-1", "team-1")),
+    )
+
+    scoped = await middleware._scope_oauth_token(token, application)
+
+    assert scoped.organization_id == "org-1"
+    assert scoped.team_id_restriction == "team-1"
+    default_context.assert_awaited_once_with("user-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "app_org, app_team, acts_in",
+    [
+        ("personal-org", None, ("personal-org", "default-team")),
+        ("org-2", "team-2", ("org-2", "team-2")),
+        ("org-2", None, ("org-2", None)),
+    ],
+    ids=["callers-personal-org", "team-of-an-org", "org-home"],
+)
+async def test_an_oauth_app_in_an_organization_acts_there(
+    mocker, app_org: str, app_team: str | None, acts_in: tuple[str, str | None]
+) -> None:
+    """Whether the owner is still a member there is `require_auth`'s check."""
+    token = OAuthAccessTokenInfo(
+        id="token-1",
+        user_id="user-1",
+        scopes=[APIKeyPermission.READ_GRAPH],
+        created_at=datetime.now(UTC),
+        expires_at=datetime.now(UTC),
+        application_id="app-1",
+    )
+    application = OAuthApplicationInfo(
+        id="app-1",
+        name="App",
+        client_id="client-1",
+        redirect_uris=[],
+        grant_types=[],
+        scopes=[APIKeyPermission.READ_GRAPH],
+        owner_id="owner-1",
+        is_active=True,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+        organization_id=app_org,
+        team_id_restriction=app_team,
+    )
+    mocker.patch.object(
+        org_rollout,
+        "get_user_default_team",
+        new=AsyncMock(return_value=("personal-org", "default-team")),
+    )
+
+    scoped = await middleware._scope_oauth_token(token, application)
+
+    assert (scoped.organization_id, scoped.team_id_restriction) == acts_in
+
 
 EVERY_CREDENTIAL = pytest.mark.parametrize(
     "headers",
@@ -66,8 +482,9 @@ def fresh_membership_answers():
     [("banned", 403), ("until_tomorrow", 403), ("lapsed", 200), ("unbanned", 200)],
 )
 @EVERY_CREDENTIAL
+@pytest.mark.usefixtures("issued_credential_scope")
 def test_a_credential_answers_by_its_owners_ban_state(
-    mocker, auth_row, state, status, headers
+    mocker, auth_row, personal_default_team, state, status, headers
 ):
     user_id = auth_row(state)
     mocker.patch.object(middleware, "validate_api_key", return_value=_key(user_id))
@@ -93,6 +510,7 @@ def test_a_credential_answers_by_its_owners_ban_state(
     ],
 )
 @pytest.mark.parametrize("valid", [True, False])
+@pytest.mark.usefixtures("issued_credential_scope")
 def test_explicit_key_wins_for_admission_and_validation(mocker, api_key, bearer, valid):
     admit = mocker.patch.object(
         middleware, "enforce_api_key_validate_rate_limit", return_value=None
@@ -195,6 +613,7 @@ def test_a_closed_accounts_key_keeps_its_validation_reservation(
     ],
 )
 @EVERY_CREDENTIAL
+@pytest.mark.usefixtures("issued_credential_scope")
 def test_a_credential_issued_in_an_organization_needs_its_owner_still_in_it(
     mocker, headers, organization_id, team_id, member, status
 ):
@@ -223,6 +642,7 @@ def test_a_credential_issued_in_an_organization_needs_its_owner_still_in_it(
 
 
 @EVERY_CREDENTIAL
+@pytest.mark.usefixtures("issued_credential_scope")
 def test_a_credential_that_names_no_organization_reads_no_membership(mocker, headers):
     """Keys made before organizations act in the owner's personal one."""
     mocker.patch.object(middleware, "validate_api_key", return_value=_key("user-1"))
@@ -237,6 +657,7 @@ def test_a_credential_that_names_no_organization_reads_no_membership(mocker, hea
     is_member.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("issued_credential_scope")
 def test_a_former_members_key_keeps_its_validation_reservation(mocker):
     budget = APIKeyValidationBudget(head_key="budget")
     mocker.patch.object(
@@ -329,6 +750,15 @@ def test_no_api_key_is_issued_with_an_oauth_token_prefix() -> None:
     assert REFRESH_TOKEN_PREFIX in APIKeySmith.RESERVED_PREFIXES
 
 
+@pytest.fixture
+def issued_credential_scope(mocker):
+    async def same_scope(auth, *args):
+        return auth
+
+    mocker.patch.object(middleware, "_scope_api_key", side_effect=same_scope)
+    mocker.patch.object(middleware, "_scope_oauth_token", side_effect=same_scope)
+
+
 def _client() -> TestClient:
     app = fastapi.FastAPI()
 
@@ -360,4 +790,14 @@ def _token(user_id: str) -> OAuthAccessTokenInfo:
         created_at=_NOW,
         expires_at=_NOW + timedelta(hours=1),
         application_id="app-1",
+    )
+
+
+@pytest.fixture
+def personal_default_team(mocker):
+    """v1 pins a credential minted before organizations to this tenant."""
+    return mocker.patch.object(
+        org_rollout,
+        "get_user_default_team",
+        AsyncMock(return_value=("personal-org", "default-team")),
     )

@@ -48,6 +48,10 @@ export function formatElapsedTime(ms: number): string {
   return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
 }
 
+/** The chips a chat is addressed with: who it goes to, and where it starts. */
+export const CHIP_CLASS =
+  "ml-2 inline-flex h-9 items-center gap-1.5 rounded-2xl border border-border-base bg-surface pl-1.5 pr-2 text-body font-medium text-foreground-body shadow-sm";
+
 export const CARD_ICON_BUTTON_CLASS =
   "size-9 rounded-pill border-transparent bg-fill-strong/[0.06] p-0 text-foreground-strong shadow-none transition-[background-color,transform] hover:border-transparent hover:bg-fill-strong/10 hover:text-foreground-strong active:scale-[0.98] aria-expanded:bg-fill-strong/[0.12]";
 

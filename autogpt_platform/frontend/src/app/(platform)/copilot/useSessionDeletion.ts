@@ -1,6 +1,10 @@
-import { useDeleteV2DeleteSession } from "@/app/api/__generated__/endpoints/chat/chat";
+import { deleteV2DeleteSession } from "@/app/api/__generated__/endpoints/chat/chat";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { parseAsString, useQueryStates } from "nuqs";
 import {
   SESSION_GROUP_PAGES_QUERY_KEY,
@@ -8,10 +12,10 @@ import {
   type SessionGroupsResult,
   removeSessionFromGroups,
 } from "./sessionGroups";
-import { useCopilotUIStore } from "./store";
+import { useCopilotUIStore, type DeleteTarget } from "./store";
 import {
+  getSessionListQueryKey,
   SESSION_DELETE_MUTATION_KEY,
-  SESSION_LIST_QUERY_KEY,
   type SessionListInfiniteData,
   removeSessionFromList,
 } from "./useSessionList";
@@ -37,69 +41,89 @@ export function useSessionDeletion() {
   const sessionToDelete = useCopilotUIStore((s) => s.sessionToDelete);
   const setSessionToDelete = useCopilotUIStore((s) => s.setSessionToDelete);
 
-  const { mutate: deleteSession, isPending: isDeleting } =
-    useDeleteV2DeleteSession({
-      mutation: {
-        mutationKey: SESSION_DELETE_MUTATION_KEY,
-        onSuccess: (_data, variables) => {
-          queryClient.setQueryData<SessionListInfiniteData>(
-            SESSION_LIST_QUERY_KEY,
-            (data) => removeSessionFromList(data, variables.sessionId),
-          );
-          queryClient.setQueriesData<SessionGroupsResult>(
-            { queryKey: SESSION_GROUPS_QUERY_KEY },
-            (data) => removeSessionFromGroups(data, variables.sessionId),
-          );
-          queryClient.setQueriesData<SessionListInfiniteData>(
-            { queryKey: SESSION_GROUP_PAGES_QUERY_KEY },
-            (data) => removeSessionFromList(data, variables.sessionId),
-          );
-          // Use the mutation's own `variables` — not the closed-over store
-          // value — so a rapid open/cancel/open-different sequence can't
-          // accidentally clear the wrong active session after the network
-          // round-trip.
-          if (variables.sessionId === sessionId) {
-            leaveChat();
-          }
+  const { mutate: deleteSession, isPending: isDeleting } = useMutation({
+    mutationKey: SESSION_DELETE_MUTATION_KEY,
+    mutationFn: (target: DeleteTarget) =>
+      deleteV2DeleteSession(
+        target.id,
+        getTenantRequestInit(target.organizationId, target.teamId),
+      ),
+    onSuccess: (_data, target) => {
+      queryClient.setQueriesData<SessionListInfiniteData>(
+        {
+          queryKey: getSessionListQueryKey(
+            target.organizationId,
+            target.teamId,
+          ),
         },
-        onError: (error) => {
-          toast({
-            title: "Failed to delete chat",
-            description:
-              error instanceof Error ? error.message : "An error occurred",
-            variant: "destructive",
-          });
+        (data) => removeSessionFromList(data, target.id),
+      );
+      queryClient.setQueriesData<SessionGroupsResult>(
+        {
+          queryKey: getTeamScopedQueryKey(
+            SESSION_GROUPS_QUERY_KEY,
+            target.organizationId,
+            target.teamId,
+          ),
         },
-        onSettled: () => {
-          queryClient.invalidateQueries({ queryKey: SESSION_LIST_QUERY_KEY });
+        (data) => removeSessionFromGroups(data, target.id),
+      );
+      queryClient.setQueriesData<SessionListInfiniteData>(
+        {
+          queryKey: getTeamScopedQueryKey(
+            SESSION_GROUP_PAGES_QUERY_KEY,
+            target.organizationId,
+            target.teamId,
+          ),
         },
-      },
-    });
+        (data) => removeSessionFromList(data, target.id),
+      );
+      if (target.id === sessionId) leaveChat();
+    },
+    onError: (error) => {
+      toast({
+        title: "Failed to delete chat",
+        description:
+          error instanceof Error ? error.message : "An error occurred",
+        variant: "destructive",
+      });
+    },
+    onSettled: (_data, _error, target) => {
+      queryClient.invalidateQueries({
+        queryKey: getSessionListQueryKey(target.organizationId, target.teamId),
+      });
+      for (const prefix of [
+        SESSION_GROUPS_QUERY_KEY,
+        SESSION_GROUP_PAGES_QUERY_KEY,
+      ]) {
+        void queryClient.invalidateQueries({
+          queryKey: getTeamScopedQueryKey(
+            prefix,
+            target.organizationId,
+            target.teamId,
+          ),
+        });
+      }
+    },
+  });
 
   function leaveChat() {
     setChatParams({ sessionId: null, expertId: null });
   }
 
-  function requestDelete(id: string, title: string | null | undefined) {
-    if (isDeleting) return;
-    setSessionToDelete({ id, title });
+  function requestDelete(target: DeleteTarget) {
+    if (!isDeleting) setSessionToDelete(target);
   }
 
   function confirmDelete() {
     if (!sessionToDelete) return;
-    deleteSession({ sessionId: sessionToDelete.id });
-    // Leaving now keeps the composer from sending into a chat that is
-    // already on its way out.
-    if (sessionToDelete.id === sessionId) {
-      leaveChat();
-    }
+    deleteSession(sessionToDelete);
+    if (sessionToDelete.id === sessionId) leaveChat();
     setSessionToDelete(null);
   }
 
   function cancelDelete() {
-    if (!isDeleting) {
-      setSessionToDelete(null);
-    }
+    setSessionToDelete(null);
   }
 
   return {

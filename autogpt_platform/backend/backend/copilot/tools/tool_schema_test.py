@@ -322,8 +322,8 @@ from ._test_data import make_session
 # dev a8af1a85568 plus the interview:
 #     merged tree                                 78,393 (90 tools)
 #     + headroom                      +300        78,693
-# render_ui's block schema adds its whole size. Only sessions with
-# copilot-visual-answers on declare it:
+# render_ui's block schema adds its whole size. Only sessions a person
+# reads declare it:
 #     dev + render_ui                 +4,402      82,606
 # Raised for request_work_check and flag_mistake, the two tools this PR adds:
 # both open a chat card, so they must be eager. Measured on this branch,
@@ -350,7 +350,8 @@ from ._test_data import make_session
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 86_074
+# Dev 8671b3d10d plus Orgs: measured 86,881, plus 300 headroom.
+_CHAR_BUDGET = 87_181
 
 
 @pytest.fixture(scope="module")
@@ -700,6 +701,32 @@ def test_get_available_tools_hides_graphiti_when_disabled() -> None:
     # Non-graphiti tools stay visible.
     assert "find_capability" in filtered
     assert "TodoWrite" in filtered
+
+
+@pytest.mark.parametrize("shared_memory", [False, True])
+def test_get_available_tools_sends_no_card_hints(shared_memory: bool) -> None:
+    """The card's display hints (``title``, ``format``, ``entity``) stay out
+    of the schemas the model is sent, with the memory tools' shared-tier
+    arguments shown or hidden."""
+    from backend.copilot.tools import ensure_tools_loaded, get_available_tools
+    from backend.copilot.tools.base import CARD_HINTS
+
+    def hinted(parameters: dict[str, Any]) -> set[str]:
+        return {
+            key
+            for key, spec in parameters.get("properties", {}).items()
+            if CARD_HINTS & spec.keys()
+        }
+
+    assert any(
+        hinted(tool.parameters) for tool in ensure_tools_loaded().values()
+    ), "sanity: some tool's arguments carry card hints"
+
+    for schema in get_available_tools(
+        shared_memory=shared_memory, include_deferred=True
+    ):
+        function = schema["function"]
+        assert not hinted(function.get("parameters", {})), function["name"]
 
 
 def test_get_copilot_tool_names_hides_graphiti_when_disabled() -> None:

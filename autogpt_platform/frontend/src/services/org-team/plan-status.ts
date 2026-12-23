@@ -1,0 +1,54 @@
+import type { OrgPlanStatus } from "@/app/api/__generated__/models/orgPlanStatus";
+
+// Renewing a team plan is a sales conversation: sales invoices the company,
+// then AutoGPT staff extend the plan. The same address the plan footer's
+// "Talk to sales" uses.
+export const RENEW_PLAN_URL = "mailto:sales@agpt.co";
+
+// Plan dates are UTC days, as the admin's Team plans page writes them: a plan
+// counts until its end, so its last day is the UTC day just before.
+function lastDayOf(timestamp: Date | string) {
+  return new Date(new Date(timestamp).getTime() - 1);
+}
+
+export function formatPlanDay(timestamp: Date | string, now = new Date()) {
+  const day = lastDayOf(timestamp);
+  return day.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+    ...(day.getUTCFullYear() === now.getUTCFullYear()
+      ? {}
+      : { year: "numeric" }),
+  });
+}
+
+// Staff can extend or end a plan at any time, so a page left open asks again
+// this often; it asks right after the plan's own next boundary too.
+const PLAN_STATUS_POLL_MS = 5 * 60_000;
+const BOUNDARY_GRACE_MS = 1_000;
+
+// How long until the status should be asked again: just after the end date
+// or the end of the grace days, whichever comes next, and never later than
+// the poll.
+export function msUntilPlanStatusChanges(
+  status: Pick<OrgPlanStatus, "ends_at" | "full_access_until"> | null,
+  now = Date.now(),
+) {
+  const boundaries = [status?.ends_at, status?.full_access_until]
+    .filter((at): at is Date => at != null)
+    .map((at) => new Date(at).getTime() - now)
+    .filter((untilBoundary) => untilBoundary > 0);
+  if (boundaries.length === 0) return PLAN_STATUS_POLL_MS;
+  return Math.min(
+    PLAN_STATUS_POLL_MS,
+    Math.min(...boundaries) + BOUNDARY_GRACE_MS,
+  );
+}
+
+// Why Run, Schedule and Otto's chat are off while the organization is
+// read-only: the same words its banner starts with.
+export function readOnlyReason(status: OrgPlanStatus) {
+  const ended = status.ends_at ? ` on ${formatPlanDay(status.ends_at)}` : "";
+  return `${status.org_name}'s plan ended${ended}. Workflows and chats are read-only until it's renewed.`;
+}

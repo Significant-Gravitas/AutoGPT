@@ -13,6 +13,8 @@ at the bottom prove the NULL semantics against the real Postgres.
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,7 +38,11 @@ from backend.copilot.db import (
     update_chat_session_title,
     user_has_any_session,
 )
-from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSessionMetadata
+from backend.copilot.model import (
+    ONBOARDING_INTERVIEW_KIND,
+    PENDING_QUESTION_MAX_LENGTH,
+    ChatSessionMetadata,
+)
 from backend.util.json import SafeJson
 
 _NULL_SAFE_DREAM_FILTER = "(metadata->>'kind' IS DISTINCT FROM 'dream')"
@@ -62,11 +68,13 @@ def _make_prisma_session(session_id: str = "sess-1") -> PrismaChatSession:
         totalCompletionTokens=0,
         chatStatus="idle",
         isPinned=False,
+        isMultiplayer=False,
         isShared=False,
         shareToken=None,
         sharedAt=None,
         autoShareExecutions=False,
         visibility=ResourceVisibility.PRIVATE,
+        organizationId="org-1",
     )
 
 
@@ -301,6 +309,7 @@ async def _create_legacy_session_without_kind_key(user_id: str) -> str:
         data=ChatSessionCreateInput(
             id=legacy_id,
             userId=user_id,
+            organizationId="org-test",
             credentials=SafeJson({}),
             successfulAgentRuns=SafeJson({}),
             successfulAgentSchedules=SafeJson({}),
@@ -465,6 +474,45 @@ async def test_pending_question_query_avoids_select_star_and_excludes_delegated(
     assert "\"metadata\" -> 'delegated_by_session_id' IS NULL" not in query
     assert raw.call_args.args[1:] == ("u1", 5)
     assert raw.call_args.kwargs["model"] is PrismaChatSession
+
+
+def test_a_stored_pending_question_is_cut_when_read():
+    metadata = ChatSessionMetadata.model_validate(
+        {
+            "pending_question": {
+                "text": "q" * (PENDING_QUESTION_MAX_LENGTH * 3),
+                "asked_at": "2026-11-19T12:00:00+00:00",
+            }
+        }
+    )
+
+    assert metadata.pending_question is not None
+    assert metadata.pending_question.text == "q" * PENDING_QUESTION_MAX_LENGTH
+
+
+@pytest.mark.asyncio
+async def test_pending_question_text_is_cut_before_it_is_stored(
+    caplog: pytest.LogCaptureFixture,
+):
+    raw = AsyncMock(return_value=1)
+    with (
+        patch("backend.copilot.db.db.execute_raw_with_schema", raw),
+        caplog.at_level(logging.ERROR, logger="backend.copilot.limit_report"),
+    ):
+        await set_session_pending_question(
+            "s1", "u1", "q" * (PENDING_QUESTION_MAX_LENGTH * 3), datetime.now(UTC)
+        )
+
+    stored = json.loads(raw.call_args.args[3])
+    assert stored["text"] == "q" * PENDING_QUESTION_MAX_LENGTH
+    # The cut reaches Sentry as an ERROR, with the sizes and no question text.
+    [hit] = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert hit == {
+        "copilot_limit": "pending_question_length",
+        "size": PENDING_QUESTION_MAX_LENGTH * 3,
+        "cap": PENDING_QUESTION_MAX_LENGTH,
+        "user_id": "u1",
+    }
 
 
 @pytest.mark.asyncio

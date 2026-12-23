@@ -8,9 +8,12 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
+import { AuthTokenUnavailableError } from "@/lib/autogpt-server-api/helpers";
 import { IMPERSONATION_HEADER_NAME } from "@/lib/constants";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   COPILOT_COMPLETION_NOTIFICATION,
+  CopilotAuthError,
   deduplicateMessages,
   extractSendMessageText,
   getCopilotAuthHeaders,
@@ -19,10 +22,16 @@ import {
   hasVisibleAssistantContent,
   parseSessionIDs,
   isEngineSwitchPart,
+  resolveInterruptedMessage,
   resolveSessionDryRun,
   shouldDebounceReconnect,
   shouldSuppressDuplicateSend,
 } from "../helpers";
+import {
+  convertChatSessionMessagesToUiMessages,
+  storedRowOf,
+  withStoredRowOf,
+} from "../helpers/convertChatSessionToUiMessages";
 
 vi.mock("@/lib/auth/actions", () => ({
   getWebSocketToken: vi.fn(),
@@ -68,6 +77,43 @@ describe("hasVisibleAssistantContent", () => {
         ]),
       ),
     ).toBe(false);
+  });
+});
+
+describe("resolveInterruptedMessage", () => {
+  it("keeps the stored row of each part it closes", () => {
+    const [reply] = convertChatSessionMessagesToUiMessages(
+      "session-1",
+      [
+        {
+          role: "assistant",
+          content: "Reading the logs.",
+          sequence: 4,
+          tool_calls: [
+            {
+              id: "call-logs",
+              function: { name: "read_logs", arguments: "{}" },
+            },
+          ],
+        },
+      ],
+      { isComplete: false },
+    ).messages;
+    const [text, step] = reply.parts;
+    if (text.type !== "text") throw new Error("The reply opens with its text");
+    const typing = withStoredRowOf(text, {
+      ...text,
+      state: "streaming" as const,
+    });
+
+    const [closed] = resolveInterruptedMessage([
+      { ...reply, parts: [typing, step] },
+    ]);
+
+    expect(
+      closed.parts.map((part) => ("state" in part ? part.state : undefined)),
+    ).toEqual(["done", "output-error", undefined]);
+    expect(closed.parts.map(storedRowOf)).toEqual([4, 4, null]);
   });
 });
 
@@ -877,6 +923,7 @@ describe("getCopilotAuthHeaders", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetSystemHeaders.mockReturnValue({});
+    useOrgTeamStore.setState({ activeOrgID: null, activeTeamID: null });
   });
 
   it("returns Authorization header when token is present and no impersonation active", async () => {
@@ -924,51 +971,41 @@ describe("getCopilotAuthHeaders", () => {
     });
   });
 
-  it("throws when getWebSocketToken returns an error", async () => {
+  it("includes the active organization on direct Copilot requests", async () => {
     mockGetWebSocketToken.mockResolvedValue({
-      token: null,
-      error: "Token fetch failed",
-    });
-
-    await expect(getCopilotAuthHeaders()).rejects.toThrow(
-      "Authentication failed — please sign in again.",
-    );
-  });
-
-  it("throws when getWebSocketToken returns no token and no error", async () => {
-    mockGetWebSocketToken.mockResolvedValue({
-      token: null,
+      token: "test-jwt-token",
       error: undefined,
     });
+    useOrgTeamStore.setState({ activeOrgID: "org-1", activeTeamID: null });
 
-    await expect(getCopilotAuthHeaders()).rejects.toThrow(
-      "Authentication failed — please sign in again.",
-    );
+    await expect(getCopilotAuthHeaders()).resolves.toEqual({
+      Authorization: "Bearer test-jwt-token",
+      "X-Org-Id": "org-1",
+    });
   });
 
   it.each([
-    ["no session", { token: null }, false],
-    [
-      "a refused session",
-      { token: null, error: "401", retryable: false },
-      false,
-    ],
-    [
-      "a token service outage",
-      { token: null, error: "Service unavailable", retryable: true },
-      true,
-    ],
-  ])(
-    "says whether a lookup after %s can still succeed",
-    async (_case, answer, retryable) => {
-      mockGetWebSocketToken.mockResolvedValue(answer);
+    ["the session is refused", { error: "Unauthorized", retryable: false }],
+    ["there is no session", { error: undefined }],
+  ])("asks to sign in again when %s", async (_case, answer) => {
+    mockGetWebSocketToken.mockResolvedValue({ token: null, ...answer });
 
-      await expect(getCopilotAuthHeaders()).rejects.toMatchObject({
-        name: "CopilotAuthError",
-        retryable,
-      });
-    },
-  );
+    await expect(getCopilotAuthHeaders()).rejects.toBeInstanceOf(
+      CopilotAuthError,
+    );
+  });
+
+  it("answers a token the server could not mint with a retryable 503", async () => {
+    mockGetWebSocketToken.mockResolvedValue({
+      token: null,
+      error: "connection timeout",
+      retryable: true,
+    });
+
+    const error = await getCopilotAuthHeaders().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AuthTokenUnavailableError);
+    expect((error as AuthTokenUnavailableError).status).toBe(503);
+  });
 });
 
 describe("isEngineSwitchPart", () => {

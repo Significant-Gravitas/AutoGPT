@@ -293,9 +293,6 @@ async def _run_in_a_dry_run_session(input_data: dict, **kwargs):
             new_callable=AsyncMock,
             return_value=None,
         ) as spend_gate,
-        patch(
-            "backend.copilot.tools.run_block.check_hitl_review", new_callable=AsyncMock
-        ) as review_gate,
     ):
         response = await RunBlockTool()._execute(
             user_id=_TEST_USER_ID,
@@ -304,7 +301,7 @@ async def _run_in_a_dry_run_session(input_data: dict, **kwargs):
             input_data=input_data,
             **kwargs,
         )
-    return response, simulate, (spend_gate, review_gate)
+    return response, simulate, spend_gate
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -329,14 +326,13 @@ async def test_a_dry_run_session_returns_details_for_a_call_that_only_looks(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_dry_run_session_simulates_a_call_that_would_run_the_block():
-    """Simulation never calls the real service, so the spend and review gates
-    stay out of it."""
-    response, simulate, gates = await _run_in_a_dry_run_session(
+    """Simulation never calls the real service, so the spend gate stays out
+    of it."""
+    response, simulate, spend_gate = await _run_in_a_dry_run_session(
         {"url": "https://example.com"}
     )
 
-    for gate in gates:
-        gate.assert_not_awaited()
+    spend_gate.assert_not_awaited()
 
     simulate.assert_awaited_once()
     call = simulate.await_args

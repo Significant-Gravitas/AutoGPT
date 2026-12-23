@@ -21,7 +21,11 @@ from backend.api.features.experts.credentials import (
 from backend.api.features.experts.experts_db import LIVE_WORKFLOWS
 from backend.api.features.experts.models import ExpertSetupItem
 from backend.api.features.experts.scheduling import unsatisfied_required_inputs
+from backend.api.features.orgs.db import get_user_default_team
+from backend.data.expert_access import owned_rows_where
 from backend.data.model import Credentials
+from backend.data.tenancy import has_live_resource_access
+from backend.util.exceptions import SubGraphsTooLargeError
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +40,22 @@ _INCLUDE: prisma.types.ExpertInclude = {
 }
 
 
-async def list_setup_items(user_id: str) -> list[ExpertSetupItem]:
+async def list_setup_items(
+    user_id: str, *, organization_id: str | None = None
+) -> list[ExpertSetupItem]:
+    if organization_id is None:
+        organization_id, _ = await get_user_default_team(user_id)
+    if organization_id is None or not await has_live_resource_access(
+        user_id, organization_id, None, "view"
+    ):
+        return []
     experts = await prisma.models.Expert.prisma().find_many(
-        where={"ownerUserId": user_id, "isTemplate": False, "isArchived": False},
+        where={
+            **owned_rows_where(user_id),
+            "isTemplate": False,
+            "isArchived": False,
+            "organizationId": organization_id,
+        },
         include=_INCLUDE,
         order={"createdAt": "asc"},
     )
@@ -51,7 +68,7 @@ async def list_setup_items(user_id: str) -> list[ExpertSetupItem]:
     if not pending:
         return []
 
-    credentials = await _user_credentials(user_id)
+    credentials = await _user_credentials(user_id, organization_id=organization_id)
     reachable_by_expert: dict[str, list[Credentials]] = {}
     items: list[ExpertSetupItem] = []
     for expert, workflow in pending:
@@ -62,7 +79,12 @@ async def list_setup_items(user_id: str) -> list[ExpertSetupItem]:
             )
         items.extend(
             await _workflow_items(
-                user_id, expert, workflow, credentials, reachable_by_expert[expert.id]
+                user_id,
+                organization_id,
+                expert,
+                workflow,
+                credentials,
+                reachable_by_expert[expert.id],
             )
         )
     return items
@@ -70,6 +92,7 @@ async def list_setup_items(user_id: str) -> list[ExpertSetupItem]:
 
 async def _workflow_items(
     user_id: str,
+    organization_id: str,
     expert: prisma.models.Expert,
     workflow: prisma.models.ExpertWorkflow,
     credentials: list[Credentials],
@@ -95,12 +118,19 @@ async def _workflow_items(
     if library_agent is None:
         return [item(providers=[], resolution="workflow")]
     try:
+        # Read where the hire installed it: a library read outside the
+        # expert's organization doesn't find a marketplace workflow's graph.
         graph = await get_graph(
             library_agent.agentGraphId,
             library_agent.agentGraphVersion,
             user_id,
             include_subgraphs=True,
+            organization_id=organization_id,
         )
+    except SubGraphsTooLargeError:
+        # Reported where the bound was hit; a stack trace on every read of a
+        # workflow that will keep being too large says nothing new.
+        graph = None
     except Exception:
         logger.warning(
             f"Could not load graph for workflow #{workflow.id} on expert "

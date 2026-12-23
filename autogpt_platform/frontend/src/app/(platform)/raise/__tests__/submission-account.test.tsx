@@ -12,18 +12,15 @@ const { createExpert, push } = vi.hoisted(() => ({
   push: vi.fn(),
 }));
 
-vi.mock(
-  "@/app/api/__generated__/endpoints/experts/experts",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/app/api/__generated__/endpoints/experts/experts")
-    >()),
-    useCreateRaisedExpert: () => ({
-      mutateAsync: createExpert,
-      isPending: false,
-    }),
+vi.mock("@/services/experts/scoped-mutations", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/experts/scoped-mutations")
+  >()),
+  useCreateRaisedExpert: () => ({
+    mutateAsync: createExpert,
+    isPending: false,
   }),
-);
+}));
 vi.mock("next/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("next/navigation")>()),
   useRouter: () => ({ push }),
@@ -60,13 +57,24 @@ it("completes the submission when the same account's role changes", async () => 
       sessionEpoch: sessionEpoch + 1,
       user: { ...owner, role: "admin" },
     }));
-    return { data: { expert: { id: "new-expert" }, failed_attachments: [] } };
+    return {
+      data: {
+        expert: {
+          id: "new-expert",
+          organization_id: "org-1",
+          team_id: "team-1",
+        },
+        failed_attachments: [],
+      },
+    };
   });
   const { result } = renderSubmission();
 
   await act(() => result.current.finish(draft, kit));
 
-  expect(push).toHaveBeenCalledWith("/copilot?expertId=new-expert&kickoff=1");
+  expect(push).toHaveBeenCalledWith(
+    "/copilot?expertId=new-expert&organizationId=org-1&teamId=team-1&kickoff=1",
+  );
   expect(loadDraft(owner.id)).toBe(EMPTY_DRAFT);
 });
 

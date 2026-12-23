@@ -79,12 +79,17 @@ async def _a_queued_run(server: SpinTestServer) -> GraphExecutionEntry:
         ),
         user.id,
     )
+    # Read back with the organization and team it was saved in, where its run goes.
+    saved = await graph.get_graph(workflow.id, workflow.version, user_id=user.id)
+    assert saved is not None
     run = await create_graph_execution(
         graph_id=workflow.id,
         graph_version=workflow.version,
         starting_nodes_input=[(node.id, node.input_default) for node in workflow.nodes],
         inputs={},
         user_id=user.id,
+        organization_id=saved.organization_id,
+        team_id=saved.team_id,
     )
     await update_graph_execution_stats(run.id, status=ExecutionStatus.QUEUED)
     return GraphExecutionEntry(
