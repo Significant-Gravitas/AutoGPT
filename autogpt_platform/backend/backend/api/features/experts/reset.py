@@ -39,6 +39,7 @@ from backend.copilot.tools.e2b_sandbox import (
     find_owned_sandbox_id,
     kill_expert_sandbox,
 )
+from backend.data.expert_access import owner_access_where
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
 from backend.util.funnel_analytics import emit_funnel_event
@@ -80,10 +81,8 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         }
     )
     if expert is None:
