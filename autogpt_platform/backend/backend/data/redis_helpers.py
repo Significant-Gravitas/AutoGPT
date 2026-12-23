@@ -120,7 +120,8 @@ return items
 # Push to a capped list only when a hash field currently matches the expected
 # value, the hash is the sender's, the list is not closed to the hash's current
 # owner, and no hold deadline has yet to pass. Returns the list length, -1 on a
-# failed guard, -2 at capacity, or -3 when the hash is someone else's. A queued
+# failed guard, -2 at capacity, or -3 when the hash is someone else's, which is
+# checked before the closed list and the hold deadline. A queued
 # ID with an expired receipt restores that receipt from the list's PTTL.
 #
 #   KEYS[1]  hash key

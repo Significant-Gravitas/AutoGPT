@@ -5510,7 +5510,7 @@ def test_cancel_goes_straight_to_the_executor_only_for_a_running_turn(
         chat_routes.turn_queue, "cancel_queued_turn", step("queued?", False)
     )
     mocker.patch.object(chat_routes, "enqueue_cancel_task", step("tell the executor"))
-    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0)
+    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0.01)
     turn = ActiveSession(
         session_id="sess-1",
         user_id=TEST_USER_ID,
@@ -5598,7 +5598,8 @@ def test_cancel_session_enqueues_cancel_and_confirms(
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    mock_enqueue.assert_called_once_with("sess-1")
+    # The executor ignores a cancel for a turn it no longer runs.
+    mock_enqueue.assert_called_once_with("sess-1", "turn-1")
 
 
 def test_cancel_session_timeout_completes_as_cancelled_not_as_an_error(
