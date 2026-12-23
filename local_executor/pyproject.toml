@@ -52,7 +52,7 @@ dev = [
     "pytest-mock>=3.12",
     "ruff>=0.4",
     # The mypy CI's typecheck job pins: another can fail code this one passed.
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     # tests/test_packaging.py builds the wheel `pipx install` builds.
     "hatchling",
 ]
