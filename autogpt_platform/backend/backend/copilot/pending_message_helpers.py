@@ -60,7 +60,12 @@ from backend.data.db_accessors import (
     require_exact_chat_session_scope,
 )
 from backend.data.redis_client import get_redis_async
-from backend.data.redis_helpers import RedisListCapacityExceeded, as_str, incr_with_ttl
+from backend.data.redis_helpers import (
+    RedisListCapacityExceeded,
+    as_str,
+    hash_compare_and_set,
+    incr_with_ttl,
+)
 from backend.data.workspace import (
     build_files_block,
     resolve_attachable_workspace_files,
@@ -168,6 +173,25 @@ async def stop_follow_ups(session_id: str) -> list[PendingMessage]:
         hold_field=STOP_HOLD_FIELD,
         hold_until=time.time() + STOP_HOLD_SECONDS,
     )
+
+
+async def hold_for_stop_on_its_way(session_id: str) -> None:
+    """Close the running turn to follow-ups as :func:`stop_follow_ups` does, for
+    a message that got here before the Stop sent ahead of it. Discards nothing:
+    that is left to the Stop, which reports what it dropped. The hold lapses if
+    the Stop never comes. Raises :class:`StreamRegistryUnavailable` when Redis
+    can't answer."""
+    try:
+        await hash_compare_and_set(
+            await get_redis_async(),
+            get_session_meta_key(session_id),
+            "status",
+            expected="running",
+            new="running",
+            updates={STOP_HOLD_FIELD: repr(time.time() + STOP_HOLD_SECONDS)},
+        )
+    except _REDIS_ERRORS as exc:
+        raise StreamRegistryUnavailable() from exc
 
 
 async def wait_for_stopped_turn(session_id: str) -> bool:

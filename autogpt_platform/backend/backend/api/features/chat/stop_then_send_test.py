@@ -121,6 +121,74 @@ async def test_a_message_sent_while_a_stop_settles_runs_as_the_next_turn(
     assert await peek_pending_messages(session_id) == []
 
 
+async def test_a_message_that_overtakes_its_stop_runs_as_the_next_turn(
+    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+) -> None:
+    """The browser sends the Stop through the web app's proxy and the message
+    straight to the API, so the message can get here first (SECRT-4304)."""
+    stopped_turn = f"stopped-{uuid.uuid4().hex}"
+    await stream_registry.create_session(
+        session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
+    )
+    await push_pending_message(session_id, PendingMessage(content="typed before"))
+    world = _stub_boundaries(mocker, test_user_id)
+
+    async with _client() as client:
+        send = asyncio.create_task(
+            client.post(
+                f"/sessions/{session_id}/stream",
+                json={"message": "do this instead", "after_stop": True},
+            )
+        )
+        # Only once the running turn has taken or refused the message.
+        await asyncio.wait_for(world.send_reached_gate.wait(), timeout=10)
+        cancel = asyncio.create_task(client.post(f"/sessions/{session_id}/cancel"))
+        await asyncio.wait_for(world.cancel_published.wait(), timeout=10)
+        await stream_registry.mark_session_completed(
+            session_id,
+            error_message=stream_registry.CANCELLED_MESSAGE,
+            skip_error_publish=True,
+            turn_id=stopped_turn,
+        )
+        await _executor_lets_go(session_id, stopped_turn)
+        sent = await asyncio.wait_for(send, timeout=30)
+        cancelled = await asyncio.wait_for(cancel, timeout=10)
+
+    assert cancelled.json()["discarded_messages"] == ["typed before"]
+    assert "data-follow-up-queued" not in sent.text
+    assert world.started == ["do this instead"]
+    assert await peek_pending_messages(session_id) == []
+
+
+async def test_a_message_whose_stop_never_arrives_queues_once_its_hold_lapses(
+    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+) -> None:
+    await stream_registry.create_session(
+        session_id,
+        test_user_id,
+        "chat_stream",
+        "chat",
+        turn_id=f"running-{uuid.uuid4().hex}",
+    )
+    world = _stub_boundaries(mocker, test_user_id)
+    mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 0.5)
+
+    async with _client() as client:
+        sent = await asyncio.wait_for(
+            client.post(
+                f"/sessions/{session_id}/stream",
+                json={"message": "the Stop was lost", "after_stop": True},
+            ),
+            timeout=30,
+        )
+
+    assert "data-follow-up-queued" in sent.text
+    assert world.started == []
+    assert [m.content for m in await peek_pending_messages(session_id)] == [
+        "the Stop was lost"
+    ]
+
+
 @pytest.mark.parametrize("sent_before_the_turn_ends", [True, False])
 async def test_a_message_sent_while_a_stop_settles_waits_for_the_executor_to_let_go(
     mocker: pytest_mock.MockerFixture,

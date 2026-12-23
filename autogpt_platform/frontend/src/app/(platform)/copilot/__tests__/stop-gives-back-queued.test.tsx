@@ -1,6 +1,7 @@
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import {
+  assistantTextChunks,
   createStreamHold,
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
@@ -18,6 +19,7 @@ import {
   TEST_SESSION_ID,
   typeAndSend,
 } from "./sse-helpers";
+import { isStopUnanswered } from "../unansweredStops";
 
 // Stop discards the follow-ups queued before it on the server, and their text
 // goes back to the composer of the chat that was stopped.
@@ -148,6 +150,44 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
     },
     20_000,
   );
+
+  // The Stop and the send take different routes to the server, so only the
+  // send itself can say which came first (SECRT-4304).
+  it("a message sent before the Stop is answered says it comes after one", async () => {
+    const { buffer } = await ottoAnswers();
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    const sent: { message: string; after_stop?: boolean }[] = [];
+    server.use(
+      http.post(`${SESSION_URL}/stream`, async ({ request }) => {
+        const body = (await request.json()) as (typeof sent)[number];
+        sent.push(body);
+        const id = `answer-${sent.length}`;
+        return streamSseResponse(
+          assistantTextChunks(`Answer to ${body.message}`, {
+            messageId: id,
+            textPartId: `${id}-text`,
+          }),
+          { abortSignal: request.signal },
+        );
+      }),
+    );
+
+    await clickStop();
+    await typeAndSend("Just Monday");
+    await screen.findByText("Answer to Just Monday", undefined, {
+      timeout: 5000,
+    });
+    cancel.release();
+    await waitFor(() => expect(isStopUnanswered(TEST_SESSION_ID)).toBe(false));
+    await typeAndSend("Thanks");
+    await waitFor(() => expect(sent).toHaveLength(2), { timeout: 5000 });
+
+    expect(sent.map((s) => [s.message, s.after_stop ?? false])).toEqual([
+      ["Just Monday", true],
+      ["Thanks", false],
+    ]);
+  }, 20_000);
 
   it("Stop puts every follow-up queued before it back, under one notice", async () => {
     const { buffer } = await queueAFollowUpWhileOttoAnswers();

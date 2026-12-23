@@ -44044,6 +44044,12 @@
             ],
             "title": "Autopilot Mode",
             "description": "The chat's approval mode from this turn on; None keeps the mode it already has."
+          },
+          "after_stop": {
+            "type": "boolean",
+            "title": "After Stop",
+            "description": "Sent after a Stop the server has not answered yet, and may arrive before it: the message starts the next turn.",
+            "default": false
           }
         },
         "type": "object",

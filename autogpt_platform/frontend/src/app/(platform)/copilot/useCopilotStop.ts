@@ -4,6 +4,7 @@ import type { UIMessage } from "ai";
 import { resolveInProgressTools } from "./helpers";
 import type { CopilotTenantScope } from "./helpers";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { whileStopUnanswered } from "./unansweredStops";
 
 /**
  * User-visible marker appended to the last assistant message so the UI
@@ -52,12 +53,14 @@ export function useCopilotStop({
 
     if (!sessionId) return null;
     try {
-      const res = await postV2CancelSessionTask(
-        sessionId,
-        getTenantRequestInit(
-          sessionTenantScope?.organizationId,
-          sessionTenantScope?.teamId,
-          sessionTenantScope !== undefined,
+      const res = await whileStopUnanswered(sessionId, () =>
+        postV2CancelSessionTask(
+          sessionId,
+          getTenantRequestInit(
+            sessionTenantScope?.organizationId,
+            sessionTenantScope?.teamId,
+            sessionTenantScope !== undefined,
+          ),
         ),
       );
       if (

@@ -19,6 +19,7 @@ import { isVoiceTurn } from "./voice/pendingVoiceStart";
 import { isTokenDevtoolEnabled } from "./tokenDevtool/gate";
 import { createUsageCapturingFetch } from "./tokenDevtool/usageTap";
 import type { CopilotLlmModel } from "./store";
+import { isStopUnanswered } from "./unansweredStops";
 
 export interface MutableValue<T> {
   current: T;
@@ -208,6 +209,7 @@ export function streamRequestBody(
     voice: isVoiceTurn(),
     expert_kickoff: kickoffExpertId !== null,
     ...optionalAutopilotMode(sessionId),
+    ...(isStopUnanswered(sessionId) ? { after_stop: true } : {}),
   };
 }
 

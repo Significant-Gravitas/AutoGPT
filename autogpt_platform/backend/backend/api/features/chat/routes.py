@@ -128,6 +128,7 @@ from backend.copilot.pending_message_helpers import (
     StreamRegistryUnavailable,
     already_accepted_response,
     client_message_in_progress_error,
+    hold_for_stop_on_its_way,
     is_turn_in_flight,
     queue_pending_for_http,
     resolve_attachments_for_http,
@@ -718,6 +719,11 @@ class StreamChatRequest(BaseModel):
         default=None,
         description="The chat's approval mode from this turn on; None keeps "
         "the mode it already has.",
+    )
+    after_stop: bool = Field(
+        default=False,
+        description="Sent after a Stop the server has not answered yet, and may "
+        "arrive before it: the message starts the next turn.",
     )
 
 
@@ -3099,6 +3105,8 @@ async def stream_chat_post(
                 )
             if session.is_multiplayer:
                 await _refuse_someone_elses_turn(session, user_id)
+            if request.after_stop:
+                await hold_for_stop_on_its_way(session_id)
             # A turn the user stopped takes no follow-ups: this message is the next
             # turn, or a follow-up again if the Stop's hold lapses with the turn alive.
             for _ in range(2):
