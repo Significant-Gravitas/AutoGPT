@@ -14,118 +14,107 @@ from backend.copilot.gate.shell_commands import read_commands
 
 _HOME = "/home/user"
 
-# Where each `pwd` runs, under the home folder. Every one of them does run.
-_KNOWN = [
-    ("cd a && pwd >&2; pwd >&2", ["a", "a"]),
-    ("cd a >/dev/null\ncd 'b'\npwd >&2", ["a/b"]),
-    ("cd a; cd; pwd >&2; cd ~/a; cd $HOME; pwd >&2", ["", ""]),
+# Every folder each `pwd` may run in, under the home folder, which is ".". All of them do
+# run, in a home folder without a `c`.
+_PLACES = [
+    ("cd a && pwd >&2; pwd >&2", ["a", "a ."]),
+    ("cd a >/dev/null && cd 'b' && pwd >&2", ["a/b"]),
+    ("cd a && cd && pwd >&2; cd ~/a && cd $HOME && pwd >&2", [".", "."]),
     # What runs in a shell of its own keeps its `cd` to itself: a subshell, a
     # substitution, a part of a pipeline.
-    ("(cd a; pwd >&2); pwd >&2", ["a", ""]),
-    ("x=$(cd a; pwd >&2); pwd >&2", ["a", ""]),
-    ('echo "$(cd a && pwd >&2)"; pwd >&2', ["a", ""]),
-    ("x=`cd a; pwd >&2`; pwd >&2", ["a", ""]),
+    ("(cd a && pwd >&2); pwd >&2", ["a", "."]),
+    ("x=$(cd a && pwd >&2); pwd >&2", ["a", "."]),
+    ('echo "$(cd a && pwd >&2)"; pwd >&2', ["a", "."]),
+    ("x=`cd a && pwd >&2`; pwd >&2", ["a", "."]),
+    ("$((cd a && pwd >&2) | cat); pwd >&2", ["a", "."]),
+    ("cd a | cat; pwd >&2", ["."]),
+    ("true | { cd a && cd b && pwd >&2; }; pwd >&2", ["a/b", "."]),
+    ("true |\n while read x; do :; done | { cd a && pwd >&2; } && pwd >&2", ["a", "."]),
     # What fills in a heredoc's body runs with the command it feeds.
-    ("cat <<E; cd a; pwd >&2\n$(pwd >&2)\nE", ["a", ""]),
-    ("(cat <<E; cd a; cat <<F; cd b\n$(pwd >&2)\nE\n`pwd >&2`\nF\n)", ["", "a"]),
-    ("$((cd a; pwd >&2) | cat); pwd >&2", ["a", ""]),
-    ("cd a | cat; pwd >&2", [""]),
-    ("true | { cd a; cd b; pwd >&2; }; pwd >&2", ["a/b", ""]),
-    ("true |\n  while read x; do :; done | { cd a; pwd >&2; } && pwd >&2", ["a", ""]),
-    # So does a list left in the background, as a whole.
-    ("cd a && pwd >&2 & pwd >&2", ["a", ""]),
-    ("cd a &&\ncd b && pwd >&2 & pwd >&2", ["a/b", ""]),
-    ("cd a; { cd b; pwd >&2; } & pwd >&2", ["a/b", "a"]),
+    ("cat <<E; cd a && pwd >&2\n$(pwd >&2)\nE", ["a", "."]),
+    ("(cat <<E; cd a && cat <<F; cd b\n$(pwd >&2)\nE\n`pwd >&2`\nF\n)", [".", "a"]),
+    # A list left in the background is a shell of its own, as a whole.
+    ("cd a && pwd >&2 & pwd >&2", ["a", "."]),
+    ("cd a &&\ncd b && pwd >&2 & pwd >&2", ["a/b", "."]),
+    ("{ cd a && pwd >&2; } & pwd >&2", ["a", "."]),
     # A group shares the shell it is in, as does what comes before a `cd`.
-    ("{ cd a; }; pwd >&2", ["a"]),
-    ("{ cd a; } 2>/dev/null; (cd b) 3>&1; pwd >&2", ["a"]),
-    ("time { cd a; pwd >&2\n}; pwd >&2", ["a", "a"]),
-    ("time -p { cd a; }; time -p -- (cd b; pwd >&2); pwd >&2", ["a/b", "a"]),
-    ("time ! { cd a; } | cat; time -- { cd b; }; pwd >&2", ["b"]),
-    ("X=1 cd a; time -- cd b; pwd >&2; builtin cd ~; pwd >&2", ["a/b", ""]),
+    ("{ cd a; } && pwd >&2", ["a"]),
+    (
+        '{ cd a; } > "$(echo /dev/null)" && pwd >&2; (cd b) 3>&1 && pwd >&2',
+        ["a", "a ."],
+    ),
+    ("time { cd a && pwd >&2\n} && pwd >&2", ["a", "a"]),
+    ("time -p { cd a; } && time -p -- (cd b && pwd >&2) && pwd >&2", ["a/b", "a"]),
+    ("time ! { cd a; } | cat; time -- { cd b; } && pwd >&2", ["b"]),
+    ("X=1 cd a && time -- cd b && pwd >&2; builtin cd ~ && pwd >&2", ["a/b", "."]),
     # A loop starts every turn where it began when no `cd` in it is its own, and a
     # full path is the same one every time.
-    ("for d in 1 2; do pwd >&2; (cd a; pwd >&2); done; pwd >&2", ["", "a", ""]),
-    ("for d in 1 2; do cd ~/a; pwd >&2; done; cd ~; pwd >&2", ["a", ""]),
+    ("for d in 1 2; do pwd >&2; (cd a && pwd >&2); done; pwd >&2", [".", "a", "."]),
+    ("for d in 1 2; do cd ~/a; pwd >&2; done; cd ~ && pwd >&2", ["a", "."]),
+    ("for ((i = 0; i < 1; i++)) do cd ~/a; pwd >&2; done", ["a"]),
     ("while false; do cd a; done; cd ~/b; pwd >&2", ["b"]),
-    # A branch's `cd` holds in that branch, and one that ends where it began
-    # leaves the folder known.
-    ("if cd a; then cd b; pwd >&2; fi", ["a/b"]),
-    ("if true; then cd a; cd ..; fi; pwd >&2", [""]),
-    ("case x in y) cd a ;; (x | z) cd b; pwd >&2 ;; esac", ["b"]),
+    # A branch's `cd` holds in that branch, and may not have run after it.
+    ("if cd a; then cd b && pwd >&2; fi", ["a/b"]),
+    ("case x in y) cd a ;; (x | z) cd b && pwd >&2 ;; esac", ["b"]),
+    ("if false; then cd a || exit; fi; pwd >&2", ["a ."]),
+    ("if cd a; then :; fi 3>&1; pwd >&2", ["a ."]),
+    ("if true; then cd a || exit; else cd b || exit; fi; pwd >&2", ["a b"]),
+    ("case x in x) cd a || exit ;; y) cd b || exit ;; esac; pwd >&2", ["a b ."]),
+    ("case x in x) cd a ;& y) pwd >&2 ;; esac", ["a ."]),
+    ("case x in x) cd a ;;& x) pwd >&2 ;; esac", ["a ."]),
     # A function without a `cd` of its own leaves the shell where it was.
-    ("run() { (cd a); echo; }; cd b; run; pwd >&2", ["b"]),
-    ("run() ( cd a ); cd b; run; pwd >&2", ["b"]),
-    # What follows a `&&` runs only where all before it worked.
+    ("run() { (cd a); echo; }; cd b && run && pwd >&2", ["b"]),
+    ("run() ( cd ~/a ); cd b && run && pwd >&2", ["b"]),
+    # What follows a `&&` runs where all before it worked; what follows a `||`, or an
+    # `else`, where the one before it failed. A `!` turns the two round.
     ("true && cd a && pwd >&2", ["a"]),
     ("cd a || exit 1; pwd >&2", ["a"]),
-    # What follows a `||`, or an `else`, runs where the one before it failed.
-    ("cd c 2>/dev/null || pwd >&2", [""]),
-    ("true && cd c 2>/dev/null || pwd >&2", [""]),
-    ("{ cd c 2>/dev/null; } || pwd >&2", [""]),
-    ("if cd c 2>/dev/null; then :; else pwd >&2; fi", [""]),
-    ("if cd a; [[ a == b ]]; then :; else pwd >&2; fi", ["a"]),
-    # A `!` turns the two round.
-    ("if ! cd c 2>/dev/null; then pwd >&2; fi", [""]),
+    ("cd c || pwd >&2", ["."]),
+    ("true && cd c || pwd >&2", ["."]),
+    ("{ cd c; } || pwd >&2", ["."]),
+    ("if cd c; then :; else pwd >&2; fi", ["."]),
+    ("if ! cd c; then pwd >&2; fi", ["."]),
     ("! cd a || pwd >&2", ["a"]),
-    ("! false; cd c 2>/dev/null || pwd >&2", [""]),
-]
-
-# Where a `pwd` may run, when what comes before it may fail or be passed over.
-_EITHER = [
-    ("false && cd a; pwd >&2", ["a", ""]),
-    ("true && cd a; pwd >&2", ["a", ""]),
-    ("false || true && cd a; pwd >&2", ["a", ""]),
-    ("cd a && false && cd b; pwd >&2", ["a/b", "a"]),
-    # A test, a sum or a redirect of its own can fail as well.
-    ("cd a; [[ a == b ]] && cd b; pwd >&2", ["a/b", "a"]),
-    ("cd a; ((0)) && cd b; pwd >&2", ["a/b", "a"]),
-    ("cd a; 2>/dev/null < c && cd b; pwd >&2", ["a/b", "a"]),
-    ("{ false && cd a; }; pwd >&2", ["a", ""]),
-    # Had all of it worked, the shell would have exited.
-    ("cd c 2>/dev/null && true && exit; pwd >&2", ["c", ""]),
-    ("cd c 2>/dev/null || cd b; pwd >&2", ["c", "b"]),
-    ("false || { cd a; cd b; }; pwd >&2", ["a/b", ""]),
-    ("if false; then cd a; fi; pwd >&2", ["a", ""]),
-    ("if cd a; then :; fi 3>&1; pwd >&2", ["a", ""]),
-    ("if true; then cd a; else cd b; fi; pwd >&2", ["a", "b"]),
-    ("if false; then :; elif cd a; then cd b; fi; pwd >&2", ["a/b", ""]),
-    ("if cd a && false; then :; elif pwd >&2; then :; fi", ["a", ""]),
-    ("case x in x) cd a ;; y) cd b ;; esac; pwd >&2", ["a", "b", ""]),
-    ("case x in x) cd a ;& y) pwd >&2 ;; esac", ["a", ""]),
-    ("case x in x) cd a ;;& x) pwd >&2 ;; esac", ["a", ""]),
+    ("! false; cd c || pwd >&2", ["."]),
+    # After either, any part of the list may have failed: a command, a `cd`, a test, a
+    # sum, a redirect.
+    ("cd c; pwd >&2", ["c ."]),
+    ("cd a b; pwd >&2", ["a ."]),
+    ("false && cd a; pwd >&2", ["a ."]),
+    ("false || true && cd a; pwd >&2", ["a ."]),
+    ("cd a && false && cd b; pwd >&2", ["a a/b ."]),
+    ("cd a && [[ a == b ]] && { cd b || exit; }; pwd >&2", ["a a/b ."]),
+    ("cd a && ((0)) && { cd b || exit; }; pwd >&2", ["a a/b ."]),
+    ("cd a && < c && { cd b || exit; }; pwd >&2", ["a a/b ."]),
+    ("{ false && cd a; }; pwd >&2", ["a ."]),
+    ("cd c || cd b; pwd >&2", ["b c ."]),
+    ("false || { cd a; cd b; }; pwd >&2", ["a a/b b ."]),
+    ("if cd a && false; then :; elif pwd >&2; then :; fi", ["a ."]),
+    ("cd c && true && exit; pwd >&2", ["c ."]),
+    # A block whose redirect fails does not run.
+    ("{ cd a || exit; } < c; pwd >&2", ["a ."]),
+    ("{ cd a && true; } < c || pwd >&2", ["a ."]),
 ]
 
 
-@pytest.mark.parametrize("command, folders", _KNOWN)
-def test_each_command_is_placed_in_the_folder_it_runs_in(command, folders):
-    assert _placed(command) == [{_path(folder)} for folder in folders]
-
-
-@pytest.mark.parametrize("command, folders", _EITHER)
-def test_a_command_is_placed_in_every_folder_it_may_run_in(command, folders):
-    assert _placed(command) == [{_path(folder) for folder in folders}]
+@pytest.mark.parametrize("command, places", _PLACES)
+def test_a_command_is_placed_in_every_folder_it_may_run_in(command, places):
+    assert _placed(command) == [
+        {_path(folder) for folder in folders.split()} for folders in places
+    ]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX bash")
-@pytest.mark.parametrize("command, folders", _KNOWN)
-def test_bash_runs_them_there(command, folders, tmp_path):
-    home = tmp_path.resolve()
-    assert _bash_places(command, home) == {
-        (str(place), str(home / folder)) for place, folder in enumerate(folders)
-    }
+@pytest.mark.parametrize("command, places", _PLACES)
+def test_bash_runs_it_in_one_of_them(command, places, tmp_path):
+    ran_in = _bash_places(command, tmp_path.resolve())
+    assert {number for number, _ in ran_in} == set(range(len(places)))
+    for number, folder in ran_in:
+        assert folder in places[number].split()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX bash")
-@pytest.mark.parametrize("command, folders", _EITHER)
-def test_bash_runs_it_in_one_of_them(command, folders, tmp_path):
-    home = tmp_path.resolve()
-    ((_, ran_in),) = _bash_places(command, home)
-    assert ran_in in {str(home / folder) for folder in folders}
-
-
-def _bash_places(command: str, home: Path) -> set[tuple[str, ...]]:
-    """Which `pwd` of the command bash runs where, in a home folder without a `c`."""
+def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
+    """Which `pwd` of the command bash runs where."""
     (home / "a" / "b").mkdir(parents=True)
     (home / "b").mkdir()
     done = subprocess.run(
@@ -136,7 +125,10 @@ def _bash_places(command: str, home: Path) -> set[tuple[str, ...]]:
         text=True,
         timeout=60,
     )
-    return {tuple(line) for line in re.findall(r"^@(\d+) (.+)$", done.stderr, re.M)}
+    return {
+        (int(number), os.path.relpath(folder, home))
+        for number, folder in re.findall(r"^@(\d+) (.+)$", done.stderr, re.M)
+    }
 
 
 @pytest.mark.parametrize(
@@ -161,8 +153,8 @@ def _bash_places(command: str, home: Path) -> set[tuple[str, ...]]:
         "run() { pwd; }; cd a; run",
         "function run { pwd; }; run",
         # Too many folders to name the script in each, or one too deep to exist.
-        "x && cd a; x && cd b; x && cd c; x && cd d; pwd",
-        "cd a/b; " * 1_500 + "pwd",
+        "cd a; cd b; cd c; cd d; cd e; pwd",
+        "cd a/b && " * 1_500 + "pwd",
     ],
 )
 def test_a_folder_that_cannot_be_told_is_unknown(command):
@@ -170,8 +162,8 @@ def test_a_folder_that_cannot_be_told_is_unknown(command):
 
 
 def test_an_absolute_cd_is_known_from_anywhere():
-    command = "cd $DIR; cd /srv; pwd; run() { cd /tmp; pwd; }"
-    assert _placed(command) == [{"/srv"}, {"/tmp"}]
+    command = "cd $DIR; cd /srv; pwd; run() { cd /tmp; pwd; }; run; cd /etc || pwd"
+    assert _placed(command) == [{"/srv"}, {"/tmp"}, None]
 
 
 def _path(folder: str) -> str:

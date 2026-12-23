@@ -14,10 +14,12 @@ Mark = Literal[
     "command",
     # What runs no command but can fail as one can: a test, a sum, a redirect.
     "check",
-    # What opens a block of commands, up to its "end". A subshell, or a substitution,
-    # is a shell of its own. The others run in the shell they are in: a group once, a
-    # loop any number of times, one of the branches or none, a function when called.
+    # What opens a block of commands, up to its "end". A subshell is a shell of its own,
+    # as is a substitution, which comes before the command it is in. The others run in
+    # the shell they are in: a group once, a loop any number of times, one of the
+    # branches or none, a function when called.
     "subshell",
+    "substitution",
     "group",
     "loop",
     "branches",
@@ -73,10 +75,10 @@ _BLOCKS: dict[str, tuple[Mark, str]] = {
 # These, the ones a command comes right after, and the opening of a test.
 _KEYWORDS = frozenset({*_BLOCKS, "then", "do", "elif", "else", "!", "[["})
 # The closer of the block each of these belongs in. The rest close one that is not open,
-# or name a function in a way that is not read here.
+# or begin what is not read here: a coprocess, a function named in another way.
 _ONLY_IN: dict[str, str | None] = {
     **{"then": "fi", "elif": "fi", "else": "fi", "do": "done"},
-    **dict.fromkeys(("}", "fi", "esac", "done", "function")),
+    **dict.fromkeys(("}", "fi", "esac", "done", "function", "coproc")),
 }
 # `time` and its options. It times a whole block as well as a command.
 _TIME = frozenset({"time", "-p", "--"})
@@ -220,6 +222,7 @@ class _Reader:
             double = text.startswith("((", at)
             if double and self._arithmetic():
                 self._mark("check")
+                level.header = False  # A `for`'s ends here; its `do` may come next.
             else:
                 self.at += 1
                 self.doubled += double
@@ -314,9 +317,9 @@ class _Reader:
     def _mark(self, mark: Mark) -> None:
         self.steps.append(Step(mark=mark))
 
-    def _subshell(self) -> None:
+    def _subshell(self, mark: Mark = "subshell") -> None:
         """Commands in a shell of their own, up to its ``)``."""
-        self._mark("subshell")
+        self._mark(mark)
         self.read(closer=")")
         self._mark("end")
 
@@ -439,7 +442,7 @@ class _Reader:
             self.at += 1
             if not (self.text.startswith("$((", start) and self._arithmetic()):
                 self.at += 1
-                self._subshell()
+                self._subshell("substitution")
         else:
             self.at += 1
         return self.text[start : self.at]
@@ -452,7 +455,7 @@ class _Reader:
         escaped = r'\\([$`\\"])' if in_quotes else r"\\([$`\\])"
         inside = _Reader(re.sub(escaped, r"\1", match[1]))
         inside.read()
-        self._mark("subshell")
+        self._mark("substitution")
         self.steps += inside.steps
         self._mark("end")
 

@@ -7,6 +7,7 @@ nor is code an interpreter reads from a pipe, a heredoc or a redirect outside it
 command, or loads from a package.
 """
 
+import asyncio
 import posixpath
 import re
 from typing import Literal
@@ -32,8 +33,11 @@ OptionKind = Literal[
 # As much of a run as is quoted to say it could not be followed, and as many of them.
 _SHOWN_CHARS = 200
 _MAX_UNCLEAR = 10
-# Longer than the supervisor could judge, and seconds of work to read.
-_MAX_COMMAND_CHARS = 64_000
+# Read in all: the command, and any code in it for a shell, which can hold more such
+# code, read again at every level. The supervisor could not judge as much either.
+_MAX_CHARS_READ = 64_000
+# Far more than reading that much takes.
+_MAX_SECONDS = 10.0
 
 
 class RunTargets(BaseModel):
@@ -175,7 +179,6 @@ _PREFIXES = {
     "nohup": _opts(),
     "time": _opts(flags="-p -v -a -q", valued="-o -f"),
     "exec": _opts(flags="-c -l", valued="-a"),
-    "coproc": _opts(),
     "builtin": _opts(),
     # `command -v x` prints where x is and runs nothing.
     "command": _opts(flags="-p", inline="-v -V"),
@@ -214,33 +217,50 @@ class _Run(BaseModel):
 def run_targets(command: str) -> RunTargets:
     """The absolute paths of the files ``command`` runs directly, and the runs it
     could not resolve."""
-    if len(command) > _MAX_COMMAND_CHARS:
-        return RunTargets(unclear=[_shown(command)])
-    found = _runs_in(command, frozenset({E2B_WORKDIR}))
-    unclear = list(dict.fromkeys(found.unclear))
+    finder = _Finder()
+    finder.read(command, frozenset({E2B_WORKDIR}))
+    unclear = list(dict.fromkeys(finder.unclear))
     if (more := len(unclear) - _MAX_UNCLEAR) > 0:
         unclear[_MAX_UNCLEAR:] = [f"… and {more} more"]
-    return RunTargets(paths=list(dict.fromkeys(found.paths)), unclear=unclear)
+    return RunTargets(paths=list(dict.fromkeys(finder.paths)), unclear=unclear)
 
 
-def _runs_in(code: str, folders: Folders) -> RunTargets:
-    found = RunTargets()
-    shell = read_commands(code, folders)
-    for placed in shell.commands:
-        try:
-            run = _run_of(placed.command)
-            for file in run.files:
-                found.paths += _resolved(placed.folders, file)
-        except _Unclear:
-            found.unclear.append(_shown(placed.command.text))
-            continue
-        if run.code is not None:
-            inside = _runs_in(run.code, placed.folders)
-            found.paths += inside.paths
-            found.unclear += inside.unclear
-    if shell.unfinished or not _BY_NAME.isdisjoint(map(_known_as, shell.functions)):
-        found.unclear.append(_shown(code))
-    return found
+async def run_targets_in_time(command: str) -> RunTargets:
+    """``run_targets`` off the event loop, and unclear should it ever take too long."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(run_targets, command), _MAX_SECONDS
+        )
+    except TimeoutError:
+        return RunTargets(unclear=[_shown(command)])
+
+
+class _Finder:
+    """Finds the runs in a command, and in the code it gives to a shell."""
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+        self.unclear: list[str] = []
+        self.chars_left = _MAX_CHARS_READ
+
+    def read(self, code: str, folders: Folders) -> None:
+        self.chars_left -= len(code)
+        if self.chars_left < 0:
+            self.unclear.append(_shown(code))
+            return
+        shell = read_commands(code, folders)
+        for placed in shell.commands:
+            try:
+                run = _run_of(placed.command)
+                for file in run.files:
+                    self.paths += _resolved(placed.folders, file)
+            except _Unclear:
+                self.unclear.append(_shown(placed.command.text))
+                continue
+            if run.code is not None:
+                self.read(run.code, placed.folders)
+        if shell.unfinished or not _BY_NAME.isdisjoint(map(_known_as, shell.functions)):
+            self.unclear.append(_shown(code))
 
 
 def _resolved(folders: Folders, file: str) -> list[str]:
@@ -282,10 +302,10 @@ def _interpreted(args: list[str], options: _Options, stdin: list[str | None]) ->
     index = 0
     while index < len(args):
         word = args[index]
-        if word == "--" or word == "-" and options.code:
+        if word == "--" or (word == "-" and options.code):
             index += 1
             break
-        if word in options.subcommands or word == "-" and not options.stdin:
+        if word in options.subcommands or (word == "-" and not options.stdin):
             index += 1
             continue
         if not word.startswith(("-", "+")):
@@ -293,11 +313,12 @@ def _interpreted(args: list[str], options: _Options, stdin: list[str | None]) ->
         kind = _option_kind(word, options)
         seen.add(kind)
         # What follows these is no option, unless it follows a shell's `-s`.
-        if kind in ("inline", "script") or kind == "stdin" and not options.code:
+        if kind in ("inline", "script") or (kind == "stdin" and not options.code):
             break
         if kind == "module":
             files += _module(word, args[index + 1 : index + 2], options)
-        index += 2 if kind == "valued" or kind == "module" and "=" not in word else 1
+        apart = kind == "valued" or (kind == "module" and "=" not in word)
+        index += 2 if apart else 1
     given = args[index:]
     if "inline" in seen:
         return _Run(files=files)

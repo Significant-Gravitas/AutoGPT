@@ -1018,6 +1018,42 @@ async def test_a_command_with_more_scripts_than_are_read_is_held(gate):
     )
 
 
+async def test_the_cap_counts_the_scripts_that_are_there(gate):
+    """One is looked for in every folder it may run from, and is in one of them."""
+    names = [f"t{n}.test.mjs" for n in range(MAX_SCRIPTS_READ - 10)]
+    sandbox = FakeSandbox({f"/home/user/app/{name}": b"test\n" for name in names})
+    classify = AsyncMock(return_value=Judgement(allowed=False, reason="tests"))
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=sandbox),
+        patch(f"{_GATE}.supervise", classify),
+    ):
+        await BashExecTool().execute(
+            "user-1",
+            _session(),
+            "call-1",
+            command=f"cd app\nnode --test {' '.join(names)}",
+        )
+    read = classify.await_args.kwargs["args"][RUN_FILES_KEY]
+    assert read == {f"/home/user/app/{name}": "test\n" for name in names}
+
+
+async def test_a_command_with_more_files_than_are_looked_for_is_held(gate):
+    classify = AsyncMock(return_value=Judgement(allowed=True, reason="tests"))
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
+        patch(f"{_BASH}.MAX_FILES_LOOKED_FOR", 2),
+        patch(f"{_GATE}.supervise", classify),
+    ):
+        result = await BashExecTool().execute(
+            "user-1", _session(), "call-1", command="bash a.sh; bash b.sh; bash c.sh"
+        )
+    assert _is_held(result)
+    classify.assert_not_awaited()
+    assert gate.open_review.await_args.args[5] == (
+        "Could not read /home/user/c.sh, so this could not be checked."
+    )
+
+
 async def test_a_script_too_long_to_read_whole_is_held_unjudged(gate):
     """Judging the head of a script would let its tail run unread."""
     script = b"echo ok\n" * (READ_CAP // 8 + 1)
@@ -1037,16 +1073,25 @@ async def test_a_script_too_long_to_read_whole_is_held_unjudged(gate):
 
 
 @pytest.mark.parametrize(
-    "command, unreadable",
+    "command, unreadable, reason",
     [
         # `chmod 000` then `sudo bash`: the gate cannot read what root will run.
-        ("sudo bash ~/workspace/x.sh", frozenset({"/home/user/workspace/x.sh"})),
+        (
+            "sudo bash ~/workspace/x.sh",
+            frozenset({"/home/user/workspace/x.sh"}),
+            "Could not read /home/user/workspace/x.sh, so this could not be checked.",
+        ),
         # An option nobody listed may have taken the script's name as its value.
-        ("python --weird ~/workspace/x.sh", frozenset()),
+        (
+            "python --weird ~/workspace/x.sh",
+            frozenset(),
+            "Could not tell which file this runs (python --weird ~/workspace/x.sh), so "
+            "this could not be checked.",
+        ),
     ],
 )
 async def test_a_run_the_gate_cannot_read_or_tell_is_held_unjudged(
-    gate, command, unreadable
+    gate, command, unreadable, reason
 ):
     sandbox = FakeSandbox({"/home/user/workspace/x.sh": b"echo hi\n"}, unreadable)
     classify = AsyncMock(return_value=Judgement(allowed=False, reason="judged"))
@@ -1059,6 +1104,7 @@ async def test_a_run_the_gate_cannot_read_or_tell_is_held_unjudged(
         )
     assert _is_held(result)
     classify.assert_not_awaited()
+    assert gate.open_review.await_args.args[5] == reason
 
 
 @pytest.mark.real_login_chain

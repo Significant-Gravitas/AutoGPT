@@ -44,7 +44,7 @@ from backend.copilot.context import (
     sdk_tool_result_redirect_hint,
 )
 from backend.copilot.credential_selection import selected_credentials
-from backend.copilot.gate.executed_files import RunFiles, run_targets
+from backend.copilot.gate.executed_files import RunFiles, run_targets_in_time
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
@@ -87,6 +87,8 @@ MAX_BASH_TIMEOUT_SECONDS = 25 * 60
 # Each script a command runs is a read of its own. Past this many the rest count as
 # unread: together they are more than the supervisor can judge anyway.
 MAX_SCRIPTS_READ = 50
+# One is looked for in every folder it may run from, so most of these are not there.
+MAX_FILES_LOOKED_FOR = 400
 E2B_COMMAND_STOP_TIMEOUT_SECONDS = 10
 
 
@@ -229,21 +231,11 @@ class BashExecTool(BaseTool):
             or is_local_pc_executor(sandbox)
         ):
             return None
-        # Off the event loop: a command of hundreds of kilobytes takes seconds.
-        targets = await asyncio.to_thread(run_targets, command)
-        reads = await asyncio.gather(
-            *(read_capped(sandbox, path) for path in targets.paths[:MAX_SCRIPTS_READ]),
-            return_exceptions=True,
-        )
+        targets = await run_targets_in_time(command)
+        scripts = await _read_scripts(sandbox, targets.paths)
         # `bash -l` runs these before the command itself.
         texts = await changed_login_files(sandbox)
-        for path, raw in zip(targets.paths, reads):
-            if isinstance(raw, BaseException):
-                texts[path] = None
-            elif raw is not None:  # Absent: made by this command, or it fails.
-                texts[path] = judged_text(raw)
-        texts |= dict.fromkeys(targets.paths[MAX_SCRIPTS_READ:])
-        return RunFiles(texts=texts, unclear=targets.unclear)
+        return RunFiles(texts=texts | scripts, unclear=targets.unclear)
 
     @property
     def is_available(self) -> bool:
@@ -891,6 +883,28 @@ _SHELL_KILLED_MESSAGE = (
     "`pkill -x <name>` instead, or `pkill -f '[p]attern'` if the command does "
     "not also contain `pattern`."
 )
+
+
+async def _read_scripts(
+    sandbox: AsyncSandbox, paths: list[str]
+) -> dict[str, str | None]:
+    """Each script as the supervisor reads it, None for one that could not be read or was
+    not tried. One that is not there is left out: the command makes it, runs it from
+    another folder, or fails."""
+    texts: dict[str, str | None] = {}
+    looked_for, most = 0, min(len(paths), MAX_FILES_LOOKED_FOR)
+    while looked_for < most and len(texts) < MAX_SCRIPTS_READ:
+        batch = paths[looked_for : min(looked_for + MAX_SCRIPTS_READ, most)]
+        reads = await asyncio.gather(
+            *(read_capped(sandbox, path) for path in batch), return_exceptions=True
+        )
+        for path, raw in zip(batch, reads):
+            if isinstance(raw, BaseException):
+                texts[path] = None
+            elif raw is not None:
+                texts[path] = judged_text(raw)
+        looked_for += len(batch)
+    return texts | dict.fromkeys(paths[looked_for:])
 
 
 async def _lands_on(path: str) -> bool:

@@ -1,9 +1,7 @@
 """The simple commands in a shell command, each with every folder it may run in.
 
-A ``cd`` is taken to work, and counts as failing only where the command says what to do
-then: behind ``||``, or in an ``else``. Any other command may fail. So after
-``make && cd x;`` the shell may be in either folder, and in ``cd x || y``, y runs in the
-one before.
+Any command may fail, a ``cd`` as well. So after ``cd x;`` the shell may be in x or in
+the folder before, and in ``cd x || y``, y runs in the one before.
 
 The folder is unknown:
 
@@ -12,8 +10,8 @@ The folder is unknown:
   function with a ``cd``;
 - after a ``cd`` to a path the command does not spell out.
 
-What ``eval``, a sourced file, ``CDPATH`` or a new ``HOME`` does to it is not followed,
-nor is a ``cd`` that fails with nothing said about it.
+From a folder that is not known, a ``cd`` to a full path is taken to work. What
+``eval``, a sourced file, ``CDPATH`` or a new ``HOME`` does to it is not followed.
 """
 
 import posixpath
@@ -30,13 +28,14 @@ Folders = frozenset[str] | None
 
 _NOWHERE: Folders = frozenset()
 # In more than this, the folder is unknown: a script is read in every one of them.
-_MAX_FOLDERS = 8
+_MAX_FOLDERS = 16
 # Linux opens no longer path.
 _MAX_PATH_CHARS = 4_096
 _HOME = re.compile(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)")
 # A pattern, a brace expansion, a descriptor, or what the shell fills in.
 _NOT_LITERAL = re.compile(r"[$`*?\[{<>]|^/(dev/(stdin|fd/)|proc/)")
-_OPENERS = frozenset({"subshell", "group", "loop", "branches", "function"})
+_OWN_SHELL = frozenset({"subshell", "substitution", "function"})
+_OPENERS = _OWN_SHELL | {"group", "loop", "branches"}
 _CDS = frozenset({"cd", "pushd", "popd"})
 # What a command can come after and still run in the shell itself.
 _IN_THIS_SHELL = re.compile(r"time|-p|--|builtin|command|[A-Za-z_]\w*\+?=.*", re.DOTALL)
@@ -74,7 +73,9 @@ def read_commands(text: str, folders: Folders) -> ShellCommands:
             blocks.append(_Block(step.mark, None if unknown else block.here))
         elif step.mark == "end":
             blocks.pop()
-            blocks[-1].last = block.outcome(blocks[-1].here)
+            # A substitution is a part of the command it is in, which comes after it.
+            if block.mark != "substitution":
+                blocks[-1].last = block.outcome(blocks[-1].here)
         else:
             block.next_part(step.mark)
     return shell
@@ -139,7 +140,7 @@ def _calls(steps: list[Step]) -> dict[int, set[str]]:
             calls[opened[-1]].add(_own(step.command.words)[0])
         elif step.mark == "end":
             block = opened.pop()
-            if opened and steps[block].mark not in ("subshell", "function"):
+            if opened and steps[block].mark not in _OWN_SHELL:
                 calls[opened[-1]] |= calls[block]
     return calls
 
@@ -157,8 +158,6 @@ class _After(BaseModel):
 
     worked: Folders
     failed: Folders
-    # Where a `cd` that does not work leaves it.
-    stuck: Folders = _NOWHERE
 
     @classmethod
     def staying(cls, here: Folders) -> "_After":
@@ -166,18 +165,11 @@ class _After(BaseModel):
 
     @property
     def either(self) -> Folders:
-        if self.worked == _NOWHERE:
-            # It exits where all of it works, so what follows runs where a part did not.
-            return self.not_worked
         return _any_of(self.worked, self.failed)
 
     @property
-    def not_worked(self) -> Folders:
-        return _any_of(self.failed, self.stuck)
-
-    @property
     def turned_round(self) -> "_After":
-        return _After(worked=self.not_worked, failed=self.worked)
+        return _After(worked=self.failed, failed=self.worked)
 
 
 def _any_of(*places: Folders) -> Folders:
@@ -214,7 +206,7 @@ class _Block:
             # Its `..` is the folder before by name, symlink or not.
             if there is not None:
                 there = frozenset(posixpath.normpath(path) for path in there)
-            self.last = _After(worked=there, failed=_NOWHERE, stuck=self.here)
+            self.last = _After(worked=there, failed=self.here or _NOWHERE)
         elif name == "exit":
             self.last = _After.staying(_NOWHERE)
         else:
@@ -229,19 +221,21 @@ class _Block:
             self.inverted = not self.inverted
             return
         if mark == "check":
-            # The redirect of a block leaves the shell where that did.
-            self.last = self.last or _After.staying(self.here)
+            # A block whose redirect fails does not run.
+            last = self.last or _After.staying(self.here)
+            failed = _any_of(last.failed, self.here)
+            self.last = _After(worked=last.worked, failed=failed)
             return
         done = self._done()
         if mark == "&&":
             here = done.worked
         elif mark == "||":
-            here = done.not_worked
+            here = done.failed
         elif mark == "&":
             # The whole list ran in a shell of its own.
             here = self.list_from
         elif mark == "then":
-            here, self.next_from = done.worked, done.not_worked
+            here, self.next_from = done.worked, done.failed
         elif mark in ("else", ";;", ";&"):
             here = self._next_branch(mark, done.either)
         else:
@@ -281,12 +275,9 @@ class _Block:
         if self.inverted:
             last = last.turned_round
         if self.joined_by == "&&":
-            return _After(
-                worked=last.worked,
-                failed=_any_of(before.failed, last.failed),
-                stuck=_any_of(before.stuck, last.stuck),
-            )
+            failed = _any_of(before.failed, last.failed)
+            return _After(worked=last.worked, failed=failed)
         if self.joined_by == "||":
             worked = _any_of(before.worked, last.worked)
-            return _After(worked=worked, failed=last.failed, stuck=last.stuck)
+            return _After(worked=worked, failed=last.failed)
         return last

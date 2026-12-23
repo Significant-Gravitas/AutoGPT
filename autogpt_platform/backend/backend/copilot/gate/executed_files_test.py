@@ -1,8 +1,15 @@
 """The files a shell command runs, which the supervisor reads with the command."""
 
+import threading
+
 import pytest
 
-from backend.copilot.gate.executed_files import RunTargets, run_targets
+from backend.copilot.gate import executed_files
+from backend.copilot.gate.executed_files import (
+    RunTargets,
+    run_targets,
+    run_targets_in_time,
+)
 
 _HOME = "/home/user"
 _W = f"{_HOME}/workspace"
@@ -145,7 +152,6 @@ def test_a_direct_run_names_the_file(command, paths):
         "echo $((echo a; ./x.sh) | wc -l)",
         "run() { ~/x.sh; }; run",
         "function run {\n  ~/x.sh\n}\nrun",
-        "coproc ./x.sh",
         "exit; ./x.sh",
     ],
 )
@@ -250,6 +256,8 @@ def test_other_commands_name_nothing(command):
         "pushd a; bash x.sh",
         # A function's body runs wherever it is called.
         "run() { bash x.sh; }; cd a; run",
+        # A coprocess is not read, nor what follows it.
+        "coproc ./x.sh",
         # Left open, so what follows cannot be read; nor can it run.
         "echo 'open; bash x.sh",
         "echo $(date; bash x.sh",
@@ -269,7 +277,8 @@ def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
     "command, folders",
     [
         ("make && cd a; bash x.sh", ["a/", ""]),
-        ("cd a || cd b; ./x.sh", ["a/", "b/"]),
+        ("cd a\nbash x.sh", ["a/", ""]),
+        ("cd a || cd b; ./x.sh", ["a/", "b/", ""]),
         ("[ -d a ] || { mkdir a; cd a; }; bash -c './x.sh'", ["a/", ""]),
         ("if [ -d a ]; then cd a; fi; bash x.sh", ["a/", ""]),
         ("case $1 in a) cd a;; b) cd b;; esac; bash x.sh", ["a/", "b/", ""]),
@@ -279,6 +288,46 @@ def test_a_run_is_named_in_every_folder_it_may_start_from(command, folders):
     """Those that are not there are dropped, so it takes no one's answer."""
     paths = [f"{_HOME}/{folder}x.sh" for folder in folders]
     assert run_targets(command) == RunTargets(paths=paths)
+
+
+@pytest.mark.parametrize(
+    "command, unclear",
+    [
+        ("ls; bash $DIR/x.sh 1 && ls", "bash $DIR/x.sh 1"),
+        ("cd $DIR\nbash x.sh > log", "bash x.sh > log"),
+        ("cd app && bash -c 'ls; node --weird x.js'", "node --weird x.js"),
+        ("ls; echo 'open; bash x.sh", "ls; echo 'open; bash x.sh"),
+    ],
+)
+def test_an_unclear_run_is_named_as_written(command, unclear):
+    assert run_targets(command).unclear == [unclear]
+
+
+def test_code_given_to_a_shell_in_code_is_read_only_so_far():
+    """Each level is read again at every level around it, so 40 would never end."""
+    code = "bash x.sh"
+    for _ in range(40):
+        code = f'bash -c "$({code})"'
+    targets = run_targets(code)
+    assert targets.paths == [f"{_HOME}/x.sh"]
+    assert len(targets.unclear) > 1
+
+
+async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
+    release = threading.Event()
+
+    def slow(command: str) -> RunTargets:
+        release.wait(60)
+        return RunTargets(paths=["/late.sh"])
+
+    monkeypatch.setattr(executed_files, "run_targets", slow)
+    monkeypatch.setattr(executed_files, "_MAX_SECONDS", 0.01)
+    try:
+        assert await run_targets_in_time("bash x.sh") == RunTargets(
+            unclear=["bash x.sh"]
+        )
+    finally:
+        release.set()
 
 
 def test_one_unclear_run_hides_no_other():

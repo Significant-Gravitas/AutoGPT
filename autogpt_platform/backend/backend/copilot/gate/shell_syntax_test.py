@@ -112,7 +112,9 @@ def test_a_heredoc_without_its_end_takes_the_rest():
         "time f() { a; }",
         "function f # b\n{ a; }",
         "coproc { a; }",
+        "a (b)",
         "coproc (a)",
+        'a "$(coproc { case b in c) d ;; esac; })"',
         "a >",
         # An operator split over two lines, and the old arithmetic.
         "a &\\\n& b",
