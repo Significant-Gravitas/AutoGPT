@@ -70,7 +70,7 @@ def db(mocker):
         return_value=MagicMock(isPersonal=False)
     )
     prisma.orgmember.find_unique = AsyncMock(return_value=None)
-    prisma.orginvitation.find_first = AsyncMock(return_value=None)
+    prisma.orginvitation.find_many = AsyncMock(return_value=[])
     prisma.team.find_many = AsyncMock(return_value=[])
 
     @asynccontextmanager
