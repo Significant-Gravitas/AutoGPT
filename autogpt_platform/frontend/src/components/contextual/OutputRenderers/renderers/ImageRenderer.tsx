@@ -1,4 +1,5 @@
 import React from "react";
+import { OutputMedia } from "../components/OutputMedia";
 import {
   OutputRenderer,
   OutputMetadata,
@@ -111,15 +112,17 @@ function renderImage(
   const altText = metadata?.filename || "Output image";
 
   return (
-    <div className="group relative">
-      {/* eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured */}
-      <img
-        src={imageUrl}
-        alt={altText}
-        className="h-auto max-w-full rounded-md border border-border-base"
-        loading="lazy"
-      />
-    </div>
+    <OutputMedia src={imageUrl} label={metadata?.filename}>
+      <div className="group relative">
+        {/* eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured */}
+        <img
+          src={imageUrl}
+          alt={altText}
+          className="h-auto max-w-full rounded-md border border-border-base"
+          loading="lazy"
+        />
+      </div>
+    </OutputMedia>
   );
 }
 

@@ -2,15 +2,16 @@
 
 import { createContext, type ReactNode } from "react";
 
-/** Whether an expert's picture may come from another site. */
+/** Whether a picture may be drawn from another site. */
 export const OutsidePicturesContext = createContext(true);
 
 interface Props {
   children: ReactNode;
 }
 
-/** Experts inside show a picture kept here, or the default one. For pages
- *  that people other than the expert's owner open. */
+/** Only pictures kept here are drawn inside: an expert whose picture isn't
+ *  shows the default one, and a message or an output links to it. For pages
+ *  that people other than the owner open. */
 export function KnownPicturesOnly({ children }: Props) {
   return (
     <OutsidePicturesContext.Provider value={false}>

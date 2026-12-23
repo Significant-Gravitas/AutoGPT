@@ -254,6 +254,34 @@ describe("SharedChatPage", () => {
     expect(container.innerHTML).not.toContain("pictures.example");
   });
 
+  test("links to a message's picture on another site instead of drawing it", async () => {
+    const [question] = deployChatMessages().messages;
+    server.use(
+      getGetV2GetSharedChatMockHandler200(deployChat()),
+      getGetV2GetSharedChatMessagesMockHandler200({
+        messages: [
+          {
+            ...question,
+            content: "See ![the map](https://pictures.example/map.png)",
+          },
+        ],
+        has_more: false,
+        oldest_sequence: 0,
+      }),
+    );
+
+    const { container } = render(
+      <ShareLayout>
+        <SharedChatPage />
+      </ShareLayout>,
+    );
+
+    expect((await screen.findByText("the map")).dataset.streamdown).toBe(
+      "link",
+    );
+    expect(container.querySelector('img[src*="pictures.example"]')).toBeNull();
+  });
+
   test("centers the loading state across the shared chat chrome", () => {
     server.use(
       getGetV2GetSharedChatMockHandler200(
