@@ -39,15 +39,20 @@ export const PREVIEW_PAGE = `<!doctype html>
 </html>
 `;
 
-/** Gives *html* to the preview page in *frame* each time it says it's ready, so
- *  a preview that reloads itself comes back. Returns the way to stop. */
+/** Gives *html* to the preview page in *frame* when it says it's ready, once:
+ *  what the frame holds later may be another site's page. A preview that has to
+ *  load again takes a new frame. Returns the way to stop waiting. */
 export function sendPreview(frame: HTMLIFrameElement, html: string) {
   function send(event: MessageEvent) {
     if (event.source === null || event.source !== frame.contentWindow) return;
     if (event.data !== READY) return;
+    stop();
     // Its origin has no name to send to. The window is the one just checked.
     frame.contentWindow.postMessage({ html }, "*");
   }
+  function stop() {
+    window.removeEventListener("message", send);
+  }
   window.addEventListener("message", send);
-  return () => window.removeEventListener("message", send);
+  return stop;
 }

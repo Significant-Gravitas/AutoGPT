@@ -43,20 +43,30 @@ describe("SandboxedHtmlFrame on a shared page", () => {
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 
-  it("gives that page the document when it asks, again after a reload", () => {
+  it("gives that page the document when it asks, once", () => {
     const { preview } = renderPreview("<h1>Hi</h1>");
     expect(preview.postMessage).not.toHaveBeenCalled();
 
     say(READY, preview);
     say(READY, preview);
 
-    expect(preview.postMessage).toHaveBeenCalledTimes(2);
-    expect(preview.postMessage).toHaveBeenLastCalledWith(
+    expect(preview.postMessage).toHaveBeenCalledTimes(1);
+    expect(preview.postMessage).toHaveBeenCalledWith(
       {
         html: `<!doctype html><html><head><meta name="referrer" content="no-referrer"><base href="${window.location.origin}/"></head><body><h1>Hi</h1></body></html>`,
       },
       "*",
     );
+  });
+
+  it("takes a new frame for another document", () => {
+    const { frame, preview, rerender } = renderPreview("<h1>Hi</h1>");
+    say(READY, preview);
+    rerender(<SandboxedHtmlFrame html="<h1>Again</h1>" title="Preview" />);
+
+    expect(screen.getByTitle("Preview")).not.toBe(frame);
+    say(READY, preview);
+    expect(preview.postMessage).toHaveBeenCalledTimes(1);
   });
 
   it("answers no other window, no other message, and nobody once it's gone", () => {

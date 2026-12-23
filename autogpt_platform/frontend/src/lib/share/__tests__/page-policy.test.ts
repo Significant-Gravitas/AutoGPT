@@ -77,6 +77,17 @@ describe("sharedPagePolicy", () => {
     }
   });
 
+  it("needs no place for the uploads of an install with one bucket", () => {
+    // Their address is the storage host's, so a shared page shows the default
+    // picture for an expert and a link in an output (`media-sources.ts`).
+    const upload = "https://storage.googleapis.com/uploads/users/user-1/a.png";
+    const site = "https://app.example.com";
+
+    expect(allows(sharedPagePolicy(new URL(site).host), site, upload)).toBe(
+      false,
+    );
+  });
+
   it("names no bucket anyone could have on the storage host", () => {
     const paths = sharedPagePolicy("app.example.com")
       .split(" ")
