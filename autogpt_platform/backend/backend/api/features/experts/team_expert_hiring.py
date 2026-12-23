@@ -22,6 +22,7 @@ from backend.api.features.experts.errors import (
     RaisedExpertLifetimeLimitExceededError,
 )
 from backend.api.features.experts.experts_db import (
+    WORKFLOW_INCLUDE,
     claim_setup,
     raised_identity,
     template_copy,
@@ -30,7 +31,6 @@ from backend.api.features.experts.experts_db import (
 from backend.api.features.experts.team_expert_models import RaiseForTeamRequest
 from backend.api.features.experts.team_expert_workflows import add_marketplace_workflow
 from backend.api.features.experts.team_expert_writes import (
-    WORKFLOW_INCLUDE,
     TeamExpertChange,
     changing_team_experts,
 )
@@ -57,11 +57,11 @@ async def hire_for_team(
         ExpertLimitExceededError: the team has as many experts as it may.
     """
     template = await template_row(template_id, WORKFLOW_INCLUDE)
-    hidden = template is None or not await template_visible(
+    visible = template is not None and await template_visible(
         template.isDraft, template.accessFlag, user_id
     )
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        if template is None or hidden:
+        if template is None or not visible:
             raise ExpertTemplateNotFoundError(template_id)
         await change.lock_team()
         expert, created = await _hired_once(change, template, name)

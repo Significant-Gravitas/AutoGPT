@@ -25,14 +25,11 @@ from backend.data.expert_access import (
     team_experts_where,
 )
 from backend.data.tenancy import lock_live_scope_shared
-from backend.util.exceptions import (
-    ExpertNotFoundError,
-    NotAuthorizedError,
-    NotFoundError,
-)
+from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.json import SafeJson
 
 TEAM_NOT_FOUND = "Team not found"
+EXPERT_NOT_FOUND = "Expert not found"
 JOIN_FIRST = "Join this team to manage its experts."
 ROLE_REFUSES = (
     "Your role in this team doesn't let you manage its experts. Ask one of its admins."
@@ -72,7 +69,7 @@ class TeamExpertChange:
         """The team's expert, not archived.
 
         Raises:
-            ExpertNotFoundError: the team has no such expert.
+            NotFoundError: the team has no such expert.
         """
         row = await self.tx.expert.find_first(
             where={
@@ -83,7 +80,7 @@ class TeamExpertChange:
             include=WORKFLOW_INCLUDE,
         )
         if row is None:
-            raise ExpertNotFoundError(expert_id)
+            raise NotFoundError(EXPERT_NOT_FOUND)
         return row
 
     async def update(
@@ -92,7 +89,7 @@ class TeamExpertChange:
         """Write *data* to the team's expert and read it back.
 
         Raises:
-            ExpertNotFoundError: the team has no such expert, or it's archived.
+            NotFoundError: the team has no such expert, or it's archived.
         """
         updated = await self.tx.expert.update_many(
             where={
@@ -103,7 +100,7 @@ class TeamExpertChange:
             data=data,
         )
         if updated == 0:
-            raise ExpertNotFoundError(expert_id)
+            raise NotFoundError(EXPERT_NOT_FOUND)
         return await self.expert(expert_id)
 
     async def start_pause(self, expert_id: str) -> bool:
@@ -111,7 +108,7 @@ class TeamExpertChange:
         once included.
 
         Raises:
-            ExpertNotFoundError: the team has no such expert, or it's archived.
+            NotFoundError: the team has no such expert, or it's archived.
         """
         paused = await self.tx.expert.update_many(
             where={

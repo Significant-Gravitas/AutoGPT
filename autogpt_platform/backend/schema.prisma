@@ -1928,6 +1928,7 @@ model ExpertWorkflow {
   // Duplicate install on an expert returns the existing row.
   @@unique([expertId, storeListingVersionId])
   @@index([expertId, createdAt, id])
+  @@index([libraryAgentId])
 }
 
 enum ExpertSetupStatus {
