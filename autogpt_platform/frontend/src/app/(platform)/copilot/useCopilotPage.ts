@@ -140,9 +140,16 @@ function useCopilotPageSession() {
   const createOrganizationId = explicitCreateScope
     ? explicitCreateScope.organizationId
     : activeOrgID;
-  const createTeamId = explicitCreateScope
-    ? explicitCreateScope.teamId
-    : selectedCreateTeamId;
+  // From a new chat's send until its create succeeds or fails, the chat's
+  // team is the one it was sent to, whatever is picked meanwhile.
+  const [startingChat, setStartingChat] = useState<{
+    teamId: string | null;
+  } | null>(null);
+  const createTeamId = startingChat
+    ? startingChat.teamId
+    : explicitCreateScope
+      ? explicitCreateScope.teamId
+      : selectedCreateTeamId;
   const isTeamContextReady =
     explicitCreateScope !== null || isSelectedTeamContextReady;
   const teamRequestInit = getTenantRequestInit(
@@ -193,6 +200,11 @@ function useCopilotPageSession() {
     adoptLatestExpertThread: !newThreadParam,
     createRequestInit: teamRequestInit,
   });
+
+  async function startChat(...args: Parameters<typeof createSession>) {
+    setStartingChat({ teamId: createTeamId });
+    return await createSession(...args).finally(() => setStartingChat(null));
+  }
 
   const {
     expertsById,
@@ -298,8 +310,8 @@ function useCopilotPageSession() {
     isSessionError,
     isSessionNotFound,
     removedChat,
-    createSession,
-    isCreatingSession,
+    createSession: startChat,
+    isCreatingSession: isCreatingSession || startingChat !== null,
     sessionDryRun,
     sessionExecutionTarget,
     sessionChatStatus,
