@@ -62,6 +62,7 @@ from backend.integrations.expert_connections import (
     team_expert_actor,
 )
 from backend.util.exceptions import ExpertNotFoundError
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -110,6 +111,8 @@ class Opened(BaseModel):
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    # A tool call here is about whose connections it reads, not its approval.
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
     # People's own GitHub accounts are signed in and never need a refresh.
     signed_in = MagicMock(needs_refresh=MagicMock(return_value=False))
     monkeypatch.setattr(
@@ -229,6 +232,17 @@ async def test_whoever_manages_the_experts_gives_them_the_teams_connections(
     ] * 2
     listed = await api.get(scene.path(), headers=member)
     assert listed.json()["expert"]["connected_providers"] == ["github"]
+
+    # Nor the host of a server that isn't in the catalog.
+    await _grant(scene, scene.mcp)
+    hosts = [
+        (await api.get(scene.path("/connections"), headers=headers)).text
+        for headers in (member, scene.headers(scene.owner))
+    ]
+    assert ["mcp.example.com" in text for text in hosts] == [True, False]
+    await prisma.expertcredential.delete_many(
+        where={"expertId": scene.expert_id, "credentialId": scene.mcp}
+    )
 
     taken = await api.delete(scene.path(f"/connections/{scene.github}"), headers=lead)
     twice = await api.delete(scene.path(f"/connections/{scene.github}"), headers=lead)
@@ -404,16 +418,13 @@ async def test_a_connection_is_gone_at_the_next_call_of_a_turn(
     """The turn began with it, and has used it: nothing it kept outlives it."""
     await _grant(scene, scene.github, scene.mcp)
     person = scene.member
-    reads = [PLACES[name][0] for name in PLACES if name != "the shell's keys"]
+    places = [place for name, place in PLACES.items() if name != "the shell's keys"]
     with _acting(await scene.actor(person), scene):
-        for read in reads:
-            assert "TEAM" in repr(_said(await read(scene, person))) or (
-                scene.github in repr(await read(scene, person))
-                or "github" in repr(await read(scene, person))
-            )
+        for read, expected in places:
+            assert _said(await read(scene, person)) == _said(expected(scene))
         await _end(scene, end)
 
-        for read in reads:
+        for read, _expected in places:
             try:
                 left = repr(_said(await read(scene, person)))
             except ExpertNotFoundError:
@@ -424,20 +435,39 @@ async def test_a_connection_is_gone_at_the_next_call_of_a_turn(
     assert opened.times == 0
 
 
-async def test_a_grant_taken_while_a_lease_waits_gives_nothing(scene: Scene) -> None:
+async def test_a_grant_taken_while_a_lease_waits_gives_nothing(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
     await _grant(scene, scene.github)
     owners = IntegrationCredentialsManager().shared(scene.org_id)
+    # Its owners' store is asked for the lease only once the grant was found.
+    found = asyncio.Event()
+    theirs = expert_connections.TeamExpertConnections._owners
+
+    def asked(self: expert_connections.TeamExpertConnections) -> Any:
+        found.set()
+        return theirs(self)
+
+    monkeypatch.setattr(expert_connections.TeamExpertConnections, "_owners", asked)
     held = await owners.acquire_lease(f"team:{scene.squad}", scene.github)
-    with _acting(await scene.actor(), scene):
-        waiting = asyncio.create_task(
-            expert_connections.turn_connections().acquire_lease("", scene.github)
-        )
-        await asyncio.sleep(0.2)
+    waiting: asyncio.Task[Any] | None = None
+    try:
+        with _acting(await scene.actor(), scene):
+            waiting = asyncio.create_task(
+                expert_connections.turn_connections().acquire_lease("", scene.github)
+            )
+        async with asyncio.timeout(30):
+            await found.wait()
         await _end(scene, "revoked")
+        assert not waiting.done()
         await held.release()
         with pytest.raises(ValueError, match="not found"):
             async with asyncio.timeout(30):
                 await waiting
+    finally:
+        await held.release()
+        if waiting is not None:
+            await cancel_left_running(waiting)
 
 
 # ------------------------------------------------------- the store stays closed
@@ -508,7 +538,8 @@ async def test_only_someone_in_the_team_starts_work_with_its_expert(
 class _Probe(BaseTool):
     """A tool that says as whom it runs, and goes to the person's store."""
 
-    seen: list[TeamExpertActor | None] = []
+    def __init__(self) -> None:
+        self.seen: list[TeamExpertActor | None] = []
 
     @property
     def name(self) -> str:
@@ -539,9 +570,10 @@ async def test_a_tool_and_a_step_run_as_the_teams_expert(scene: Scene) -> None:
         organization_id=scene.org_id,
         team_id=scene.squad,
     )
-    answered = await _Probe().execute(scene.member.user_id, session, "call-1")
+    probe = _Probe()
+    answered = await probe.execute(scene.member.user_id, session, "call-1")
     assert "closed" in str(answered.output)
-    assert _Probe.seen == [await scene.actor()]
+    assert probe.seen == [await scene.actor()]
 
     seen: list[TeamExpertActor | None] = []
 
@@ -640,6 +672,32 @@ async def test_a_members_own_git_name_is_not_put_on_the_experts_commits(
             user_id, allowed_ids=None
         )
     assert (own, experts) == ({"GIT_AUTHOR_NAME": "Own"}, None)
+
+
+async def test_the_teams_git_name_ends_with_its_connection(scene: Scene) -> None:
+    user_id = scene.member.user_id
+    await _grant(scene, scene.github)
+
+    async def git_name() -> dict[str, str] | None:
+        return await integration_creds.get_github_user_git_identity(
+            user_id, allowed_ids=frozenset({scene.github})
+        )
+
+    with _acting(await scene.actor(), scene):
+        kept = (user_id, integration_creds._scope(), None, frozenset({scene.github}))
+        integration_creds._gh_identity_cache[kept] = {"GIT_AUTHOR_NAME": "Team"}
+        assert await git_name() == {"GIT_AUTHOR_NAME": "Team"}
+        await _end(scene, "revoked")
+        assert await git_name() is None
+
+
+async def test_an_archived_expert_comes_back_without_its_connections(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _grant(scene, scene.github)
+    archived = await api.delete(scene.path(), headers=scene.headers(scene.lead))
+    assert archived.status_code == 204, archived.text
+    assert not await prisma.expertcredential.count(where={"expertId": scene.expert_id})
 
 
 async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(

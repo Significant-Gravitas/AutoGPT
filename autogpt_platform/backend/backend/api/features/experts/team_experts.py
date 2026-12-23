@@ -164,11 +164,13 @@ async def resume(
 async def archive(
     user_id: str, organization_id: str, team_id: str, expert_id: str
 ) -> None:
-    """Archive the expert. Hiring its template for the team again brings it
-    back. One already archived stays so."""
+    """Archive the expert and take its connections away, as nobody can while
+    it's archived. Hiring its template for the team again brings it back, without
+    them. One already archived stays so."""
     async with changing_team_experts(
         user_id, organization_id, team_id, "stop"
     ) as change:
+        await change.lock_team()
         archived = await change.tx.expert.update_many(
             where={
                 "id": expert_id,
@@ -178,6 +180,7 @@ async def archive(
             data={"isArchived": True},
         )
         if archived:
+            await change.tx.expertcredential.delete_many(where={"expertId": expert_id})
             await change.record("TEAM_EXPERT_ARCHIVED", expert_id)
             return
         if not await change.tx.expert.count(

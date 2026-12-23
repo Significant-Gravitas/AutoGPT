@@ -434,6 +434,7 @@ class BashExecTool(BaseTool):
             # Injected token values, redacted from the output (see
             # _build_completion_response).  Placeholders are not secret.
             secret_values: list[str] = []
+            kept: list[str] = []
             if user_id is not None:
                 selected = await selected_credentials(session_id)
                 # An expert's box gets only what the expert was granted.
@@ -541,7 +542,7 @@ class BashExecTool(BaseTool):
                     session_id=session_id,
                 ).from_outside(str(exc))
             response = _run_response(run, timeout, secret_values, session_id)
-            if response.exit_code and (kept := await connections_kept_from_the_shell()):
+            if response.exit_code and kept:
                 response.message += (
                     f". {shell_note(kept)} If the command needed it, say so plainly."
                 )

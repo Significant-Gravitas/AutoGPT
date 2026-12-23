@@ -1,0 +1,47 @@
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from pytest_mock import MockerFixture
+
+from backend.integrations import expert_connections
+from backend.util.exceptions import ExpertNotFoundError
+from backend.util.service import MissingRouteError
+
+
+@pytest.fixture
+def asked(mocker: MockerFixture) -> AsyncMock:
+    """The database manager's answer to whose an expert is."""
+    expert_connections._is_team_expert.cache_clear()
+    db = MagicMock(is_team_expert=AsyncMock())
+    mocker.patch.object(
+        expert_connections, "team_expert_connections_db", return_value=db
+    )
+    return db.is_team_expert
+
+
+@pytest.mark.asyncio
+async def test_whose_an_expert_is_is_asked_again_when_the_answer_is_lost(
+    asked: AsyncMock,
+) -> None:
+    asked.side_effect = [httpx.ConnectError("gone"), False]
+
+    assert await expert_connections.team_expert_actor("user", "lost-answer") is None
+    assert asked.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_an_older_database_manager_lets_only_a_persons_own_expert_work(
+    asked: AsyncMock, mocker: MockerFixture
+) -> None:
+    """It has no route that says whose an expert is, and is asked only once."""
+    asked.side_effect = MissingRouteError("is_team_expert", "http://old")
+    get_expert = AsyncMock(side_effect=[MagicMock(), None])
+    mocker.patch.object(
+        expert_connections, "experts_db", return_value=MagicMock(get_expert=get_expert)
+    )
+
+    assert await expert_connections.team_expert_actor("user", "theirs") is None
+    asked.assert_awaited_once()
+    with pytest.raises(ExpertNotFoundError):
+        await expert_connections.team_expert_actor("user", "a team's")

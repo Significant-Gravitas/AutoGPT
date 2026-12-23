@@ -26,7 +26,8 @@ from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.util.exceptions import NotFoundError
 
 NOT_THE_TEAMS = (
-    "Connection not found. Only one the team or the organization owns can be given."
+    "Connection not found. Only a connection the team or the organization owns can "
+    "be given to this expert."
 )
 
 

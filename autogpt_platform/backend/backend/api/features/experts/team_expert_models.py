@@ -24,6 +24,8 @@ from backend.api.features.experts.models import (
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
 from backend.integrations.service_identity import (
+    UNKNOWN_MCP_SERVICE,
+    ServiceIdentity,
     credential_display_name,
     service_for_credential,
 )
@@ -194,6 +196,9 @@ class TeamExpertConnection(BaseModel):
     def of(shared: SharedCredential, *, named: bool) -> "TeamExpertConnection":
         credential = shared.credentials
         identity = service_for_credential(credential)
+        if not named and identity.service.startswith("mcp:"):
+            # A server nobody listed is known by its host, which is the team's.
+            identity = ServiceIdentity(service=UNKNOWN_MCP_SERVICE)
         return TeamExpertConnection(
             id=credential.id if named else None,
             title=credential_display_name(credential) if named else None,

@@ -222,7 +222,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   with its owner every time (`backend/data/team_expert_connections.py`), so one
   that was removed or moved is gone at the next call, in the middle of a turn
   too. Someone who only looks at the team sees which services, not which
-  accounts.
+  accounts, and not the address of an MCP server the team added itself.
+  Archiving the expert takes its connections away, and hiring it again doesn't
+  bring them back.
 - **Never a person's own.** Where work starts (a chat turn, a tool, a run, a step
   of it, the proxy that puts keys into a sandbox's requests), `acting_as` says a
   team's expert is at work, once it's checked that the person is in its team.

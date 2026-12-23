@@ -15,7 +15,7 @@ ordinary one does, so callers read, lease and refresh the same way for both.
 import logging
 from typing import NoReturn
 
-from backend.data.db_accessors import team_expert_connections_db
+from backend.data.db_accessors import experts_db, team_expert_connections_db
 from backend.data.model import Credentials, OAuth2Credentials
 from backend.data.shared_credentials import SharedCredential
 from backend.integrations.credential_lease import CredentialLease
@@ -28,7 +28,9 @@ from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.shared_credentials_store import SharedCredentialsStore
 from backend.util.cache import cached
-from backend.util.service import MissingRouteError
+from backend.util.exceptions import ExpertNotFoundError
+from backend.util.retry import create_retry_decorator
+from backend.util.service import UNANSWERED_CALL_ERRORS, MissingRouteError
 
 logger = logging.getLogger(__name__)
 
@@ -56,25 +58,41 @@ async def team_expert_actor(
 
     Raises:
         ExpertNotFoundError: a team owns it and *user_id* may not start work
-            with it.
+            with it, or nothing can say that none does.
     """
-    if user_id is None or expert_id is None or not await _is_teams(expert_id):
+    if user_id is None or expert_id is None:
+        return None
+    if not await _is_teams(user_id, expert_id):
         return None
     return await team_expert_connections_db().team_expert_actor(user_id, expert_id)
 
 
-async def _is_teams(expert_id: str) -> bool:
+async def _is_teams(user_id: str, expert_id: str) -> bool:
     try:
         return bool(await _is_team_expert(expert_id))
     except MissingRouteError:
-        # A database manager from before team experts had connections. It finds
-        # an expert only by its person, so it refuses a team's by itself.
+        # An older database manager can't say whose the expert is, but it knows
+        # the person's own. Any other might be a team's, so its work is refused.
+        own = await experts_db().get_expert(
+            user_id, expert_id, include_workflows=False, include_archived=True
+        )
+        if own is None:
+            raise ExpertNotFoundError(expert_id)
         return False
 
 
+def _worth_another_try(error: BaseException) -> bool:
+    return isinstance(error, UNANSWERED_CALL_ERRORS) and not isinstance(
+        error, MissingRouteError
+    )
+
+
+# Asked by every tool call, step and turn of every expert, so a lost answer is
+# asked for again. Here, not by the client, which would go on asking an older
+# database manager for a route it lacks.
 @cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
+@create_retry_decorator(max_attempts=5, max_wait=5, retry_if=_worth_another_try)
 async def _is_team_expert(expert_id: str) -> bool | None:
-    # One attempt, so an older database manager's missing route answers at once.
     return await team_expert_connections_db(should_retry=False).is_team_expert(
         expert_id
     )
@@ -83,7 +101,9 @@ async def _is_team_expert(expert_id: str) -> bool | None:
 class TeamExpertConnectionsStore(SharedCredentialsStore):
     """The connections one team's expert was granted, with the platform's own
     keys, as a person's store lists them with theirs. Read afresh each time.
-    Like the store it extends, it refuses every change to the list."""
+    Like the store it extends, it refuses every change to the list, and like a
+    person's (`IntegrationCredentialsStore`) it reads the whole list: the store
+    it extends reads one connection at a time, of an owner it's told."""
 
     def __init__(self, actor: TeamExpertActor) -> None:
         super().__init__()

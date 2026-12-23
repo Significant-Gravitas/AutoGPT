@@ -248,10 +248,11 @@ async def _still_allowed(
     """For a team's expert, what it has now of *allowed_ids*: a cached token is
     found by these, so one whose grant or connection is gone isn't served. As
     given for everyone else."""
-    if acting_team_expert() is None:
+    actor = acting_team_expert()
+    if actor is None:
         return allowed_ids
     try:
-        now = await turn_connections().store.get_all_creds("")
+        now = await turn_connections().store.get_all_creds(actor.user_id)
     except Exception as e:
         logger.warning("Failed to read a team expert's connections", exc_info=True)
         if strict:
@@ -785,6 +786,7 @@ async def get_github_user_git_identity(
     Results are cached for 10 minutes; "not connected" results are cached for
     60 s (same as null-token cache).
     """
+    allowed_ids = await _still_allowed(allowed_ids, False, "github")
     key: _IdentityKey = (
         user_id,
         _scope(),

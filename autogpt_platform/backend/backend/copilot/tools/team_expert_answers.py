@@ -28,10 +28,18 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
         {str(e.get("provider_name") or e.get("provider")) for e in missing.values()}
     )
     kept = {name.lower() for name in await connections_kept_from_the_shell()}
+    who = (
+        "Someone who manages the team's experts can give this expert one of the "
+        "team's or the organization's connections."
+    )
     if result.rejection is not None:
         why = (
             f"The team's connection to {_listed(names)} no longer works, so it has to "
             "be reconnected or replaced."
+        )
+        who = (
+            "Whoever manages the team's connections can do that, or an owner or "
+            "admin of the organization for one of its own."
         )
     elif kept and all(name.lower() in kept for name in names):
         why = shell_note(names)
@@ -43,8 +51,7 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     return ErrorResponse(
         message=(
             f"{why} Say so plainly, and don't ask the user to connect an account of "
-            "their own. Someone who manages the team's experts can give this expert "
-            "one of the team's or the organization's connections."
+            f"their own. {who}"
         ),
         error="team_connection_missing",
         session_id=result.session_id,
