@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from backend.copilot.gate.held import is_answer_row
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
 
-from .expert_delegation import DELEGATED_TASK_KEY
+from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
 
 
 class DelegatedTurn(BaseModel):
@@ -61,35 +61,26 @@ def delegated_turn(
 
 
 def _asked_at(rows: list[ChatMessage], delegator_id: str) -> int | None:
-    """Where the delegator's last task is. Before tasks were marked, one is a
-    message of the delegator's that starts a turn: one that was sent into a
-    running turn is part of that. Before messages named their sender, it is the
-    message that opened the thread."""
+    """Where the delegator's last task is. Before messages named their sender, it
+    is the message that opened the thread."""
     asked = [index for index, row in enumerate(rows) if row.role == "user"]
-    sent = [
-        index
-        for index in asked
-        if _is_from(rows[index], delegator_id) and _starts_a_turn(rows, index)
-    ]
-    if sent:
-        return sent[-1]
-    return asked[0] if asked and _opens_the_thread(rows, asked[0]) else None
+    tasks = [index for index in asked if _is_task(rows[index], delegator_id)]
+    if tasks:
+        return tasks[-1]
+    return asked[0] if asked and rows[asked[0]].sequence == 0 else None
+
+
+def _is_task(row: ChatMessage, delegator_id: str) -> bool:
+    """A task from before they were marked is told by not being a message sent
+    with ``message_session``, which can land in anyone's turn."""
+    if not _is_from(row, delegator_id):
+        return False
+    marked = (row.metadata or {}).get(DELEGATED_TASK_KEY)
+    return bool(marked) or not (row.content or "").startswith(SESSION_MESSAGE_OPENING)
 
 
 def _is_from(row: ChatMessage, session_id: str) -> bool:
     return (row.metadata or {}).get("from_session_id") == session_id
-
-
-def _starts_a_turn(rows: list[ChatMessage], index: int) -> bool:
-    if (rows[index].metadata or {}).get(DELEGATED_TASK_KEY):
-        return True
-    if index == 0:
-        return _opens_the_thread(rows, index)
-    return _is_an_ending(rows[index - 1])
-
-
-def _opens_the_thread(rows: list[ChatMessage], index: int) -> bool:
-    return rows[index].sequence == 0
 
 
 def _is_an_ending(row: ChatMessage) -> bool:

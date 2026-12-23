@@ -4,10 +4,11 @@ from backend.copilot.gate.held import _RESULT_KEY, _WAKE_KEY
 from backend.copilot.model import ChatMessage, ChatSession
 
 from .delegated_turn import delegated_turn
-from .expert_delegation import DELEGATED_TASK_KEY
+from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
 
 _SENT = {"from_session_id": "delegator"}
 _TASK = {**_SENT, DELEGATED_TASK_KEY: True}
+_NOTE = f'{SESSION_MESSAGE_OPENING}"delegator">\nby the way\n</session_message>'
 
 
 def _user(content: str, metadata: dict | None = None) -> ChatMessage:
@@ -58,12 +59,12 @@ def _calling() -> ChatMessage:
             id="its background work came back",
         ),
         pytest.param(
-            [_user("a", _TASK), _said("b"), _user("more", _SENT), _said("c")],
+            [_user("a", _TASK), _said("b"), _user(_NOTE, _SENT), _said("c")],
             None,
             id="the delegator wrote again",
         ),
         pytest.param(
-            [_user("a", _TASK), _calling(), _user("more", _SENT), _said("c")],
+            [_user("a", _TASK), _calling(), _user(_NOTE, _SENT), _said("c")],
             None,
             id="the delegator wrote into its own turn",
         ),
@@ -73,7 +74,7 @@ def _calling() -> ChatMessage:
                 _said("b"),
                 _user("mine"),
                 _calling(),
-                _user("by the way", _SENT),
+                _user(_NOTE, _SENT),
                 _said("private"),
             ],
             ["a", "b"],
@@ -83,6 +84,17 @@ def _calling() -> ChatMessage:
             [_user("a", _SENT), _said("b"), _user("mine"), _said("c")],
             ["a", "b"],
             id="sent before tasks were marked",
+        ),
+        pytest.param(
+            [
+                _user("a", _SENT),
+                _said("b"),
+                _user("mine, cancelled in the queue"),
+                _user("a second task", _SENT),
+                _said("its answer"),
+            ],
+            None,
+            id="a second one after an unanswered message, before they were marked",
         ),
         pytest.param(
             [_user("a"), _said("b"), _user("mine")],
@@ -119,7 +131,7 @@ def test_a_message_before_the_answer_belongs_to_the_turn_that_runs_last(runs_las
         [_user("mine"), _said("c")],
         [_said("c")],
         # Sent into a turn whose start isn't loaded: maybe the user's.
-        [_user("by the way", _SENT), _said("c")],
+        [_user(_NOTE, _SENT), _said("c")],
     ],
 )
 def test_a_task_older_than_the_loaded_messages_gives_nothing(rows):

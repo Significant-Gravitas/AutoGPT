@@ -360,6 +360,48 @@ class TestTheUserGoesOnInTheThread:
         assert "Private" not in polled.model_dump_json()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("registered", ["the user's", "the delegated"])
+    async def test_what_was_streamed_to_the_user_meanwhile_is_not_given(
+        self, registered, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The chat is read a moment before the user's message is saved, so the
+        wait is for their turn; or the delegated turn goes on to answer them."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [_task_from(parent)]
+        answer = ChatMessage(role="assistant", content="The answer you asked for")
+        if registered == "the user's":
+            thread.messages.append(answer)
+
+        async def streams(**_):
+            if registered == "the delegated":
+                thread.messages.append(answer)
+            thread.messages += [
+                ChatMessage(
+                    role="user", content="between us", created_at=datetime.now(UTC)
+                ),
+                ChatMessage(role="assistant", content="Private"),
+            ]
+            return "completed", SessionResult(response_text="Private")
+
+        turn = MagicMock(
+            status="running",
+            tool_call_id=(
+                mock_turn.await_args.kwargs["tool_call_id"]
+                if registered == "the delegated"
+                else "chat_stream"
+            ),
+        )
+
+        polled = await _poll(parent, thread, monkeypatch, registered=turn, wait=streams)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            "completed",
+            "The answer you asked for",
+        )
+        assert "Private" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
     async def test_the_users_queued_turn_is_not_waited_for(
         self, roster, mock_turn, mock_sessions, monkeypatch
     ):

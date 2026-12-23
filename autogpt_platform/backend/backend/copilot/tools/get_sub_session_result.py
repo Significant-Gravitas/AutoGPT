@@ -250,16 +250,13 @@ class GetSubSessionResultTool(BaseTool):
         outcome: SessionOutcome
         result: SessionResult
         stopped: ChatSession | None = None
+        waited = False
         # In a teammate's own chat, only the turn this chat asked for.
         asked = (
             delegated_turn(
                 sub,
                 session.session_id,
-                # A queued turn runs after the registered one.
-                runs_last=registry_session is not None
-                and not queued
-                and registry_session.tool_call_id
-                == delegation_call_id(session.session_id),
+                runs_last=_runs_last(registry_session, sub, session),
             )
             if borrowed
             else None
@@ -296,6 +293,7 @@ class GetSubSessionResultTool(BaseTool):
             # seconds, and only that record says whether the work completed.
             outcome, result = "running", SessionResult()
         elif queued:
+            waited = True
             outcome, result = await wait_for_queued_session(
                 session_id=inner_session_id, user_id=user_id, timeout=effective_wait
             )
@@ -308,6 +306,7 @@ class GetSubSessionResultTool(BaseTool):
                 else ("completed", terminal_result)
             )
         elif effective_wait > 0:
+            waited = True
             outcome, result = await wait_for_session_result(
                 session_id=inner_session_id,
                 user_id=user_id,
@@ -316,11 +315,29 @@ class GetSubSessionResultTool(BaseTool):
         else:
             outcome, result = "running", SessionResult()
 
+        if waited and borrowed and outcome == "completed":
+            # The user can go on there meanwhile, so what was streamed can be the
+            # answer to them.
+            latest = await get_chat_session(inner_session_id)
+            asked = latest and delegated_turn(
+                latest,
+                session.session_id,
+                runs_last=_runs_last(
+                    await stream_registry.get_session(inner_session_id), latest, session
+                ),
+            )
+            if latest is None:
+                outcome, result = "running", SessionResult()
+            elif asked is not None:
+                sub = asked.thread_then(latest)
+                stopped = sub if asked.ended and was_stopped(sub) else None
+                outcome, result = _outcome_of(asked, actor)
+
         elapsed = time.monotonic() - started_at
 
         # Not for a background child, whose record says how it ended: one that ran
         # out of time can leave the same marker as a stopped one.
-        if stopped is None and terminal_result is None and recorded is None:
+        if stopped is None and waited and recorded is None:
             stopped = await stopped_while_waiting(outcome, inner_session_id)
         if stopped is not None:
             return apply_delegated_expert(
@@ -452,6 +469,31 @@ def _recorded_result(
     return "refused", SessionResult(
         refusal=f"{actor} {label} before it could report a result; its chat holds what it did."
     )
+
+
+def _runs_last(
+    registered: stream_registry.ActiveSession | None,
+    thread: ChatSession,
+    session: ChatSession,
+) -> bool:
+    """Whether the last turn in *thread* is the one *session* delegated. A queued
+    turn runs after the registered one."""
+    return (
+        registered is not None
+        and thread.chat_status != CHAT_STATUS_QUEUED
+        and registered.tool_call_id == delegation_call_id(session.session_id)
+    )
+
+
+def _outcome_of(
+    asked: DelegatedTurn, actor: str
+) -> tuple[SessionOutcome, SessionResult]:
+    if not asked.ended:
+        return "refused", SessionResult(refusal=_overtaken(actor))
+    last = asked.messages[-1]
+    if is_failure_marker(last):
+        return "failed", SessionResult()
+    return "completed", SessionResult(response_text=last.content or "")
 
 
 def _overtaken(actor: str) -> str:
