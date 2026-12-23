@@ -12,6 +12,8 @@ from pydantic import BaseModel
 
 Mark = Literal[
     "command",
+    # What runs no command but can fail as one can: a test, a sum, a redirect.
+    "check",
     # What opens a block of commands, up to its "end". A subshell, or a substitution,
     # is a shell of its own. The others run in the shell they are in: a group once, a
     # loop any number of times, one of the branches or none, a function when called.
@@ -21,10 +23,14 @@ Mark = Literal[
     "branches",
     "function",
     "end",
-    # Among branches: what comes next runs after what came before, a condition or a
-    # branch that falls through, and where the next one starts.
+    # Among branches: an `if`'s, whose condition ends at "then", and a `case`'s, where
+    # ";&" goes on into the next one. They stand for `elif` and `;;&` too.
     "then",
     "else",
+    ";;",
+    ";&",
+    # What comes next counts as failing when it works, and the other way round.
+    "!",
     # How one command follows another; ";" stands for a newline too.
     ";",
     "&",
@@ -37,7 +43,7 @@ Mark = Literal[
 _REDIRECT = re.compile(r"(\d*)(<<<|<<-?|<>|<&|<(?!\()|>>|>&|>\||>(?!\()|&>>?)")
 _OPERATOR = re.compile(r";;&|;;|;&|;|&&|&(?!>)|\|\||\|&|\||\n")
 _JOINS: dict[str, Mark] = {"&&": "&&", "||": "||", "|": "|", "|&": "|"}
-_BRANCH_ENDS = frozenset({";;", ";&", ";;&"})
+_BRANCH_ENDS: dict[str, Mark] = {";;": ";;", ";&": ";&", ";;&": ";&"}
 # `name() {` or `function name {`, up to the bracket its body opens with.
 _FUNCTION = re.compile(
     r"(?:function[ \t]+([\w.:-]++)[ \t]*(?:\([ \t]*\))?|([\w.:-]++)[ \t]*\([ \t]*\))"
@@ -47,9 +53,13 @@ _PLAIN = re.compile(r"[^ \t\n;&|()<>'\"\\$`]+")
 _PLAIN_IN_QUOTES = re.compile(r"[^\"\\$`]+|.", re.DOTALL)
 _ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]++|\\.)*+)'", re.DOTALL)
 _BACKTICKS = re.compile(r"`((?:[^`\\]++|\\.)*+)`", re.DOTALL)
-_BRACKET = re.compile(r"[()]")
+# What opens, closes or quotes in a sum, and what each opens up to.
+_NESTING = re.compile(r"\\.|\$?\(|\$\{|\$?'|[)}\"`]", re.DOTALL)
+_CLOSERS = {"(": ")", "$(": ")", "${": "}", '"': '"'}
 # How far past a `((` its end is looked for, as a run of them looks at each one.
 _MAX_ARITHMETIC_CHARS = 2_000
+# An operator that goes on after a `\` and a newline, as `&&` can.
+_SPLIT_OPERATOR = re.compile(r"[&|]\\\n[&|>]")
 # What each keyword opens, and the word that closes it.
 _BLOCKS: dict[str, tuple[Mark, str]] = {
     "{": ("group", "}"),
@@ -62,6 +72,16 @@ _BLOCKS: dict[str, tuple[Mark, str]] = {
 }
 # These, the ones a command comes right after, and the opening of a test.
 _KEYWORDS = frozenset({*_BLOCKS, "then", "do", "elif", "else", "!", "[["})
+# The closer of the block each of these belongs in. The rest close one that is not open,
+# or name a function in a way that is not read here.
+_ONLY_IN: dict[str, str | None] = {
+    **{"then": "fi", "elif": "fi", "else": "fi", "do": "done"},
+    **dict.fromkeys(("}", "fi", "esac", "done", "function")),
+}
+# `time` and its options. It times a whole block as well as a command.
+_TIME = frozenset({"time", "-p", "--"})
+# What comes before the bracket of a pattern, as in `ls !(a|b)`.
+_PATTERN_MARKS = "!@+?*"
 
 
 class SimpleCommand(BaseModel):
@@ -77,14 +97,14 @@ class SimpleCommand(BaseModel):
 class Step(BaseModel):
     mark: Mark
     command: SimpleCommand | None = None
-    # The function whose body a "function" opens; empty where that is a subshell, so a
-    # call to it leaves the caller's shell alone.
+    # The function whose body a "function" opens.
     name: str = ""
 
 
 class Syntax(BaseModel):
     steps: list[Step]
-    # A quote, bracket or block was left open, so the rest could not be read.
+    # The rest could not be read: something was left open, or stands where bash does not
+    # allow it, or is bash that is not read here.
     unfinished: bool
 
 
@@ -106,6 +126,8 @@ class _Heredoc(BaseModel):
     strip_tabs: bool
     # Its tag is quoted, so the shell runs nothing in its body.
     literal: bool
+    # The steps before the command it feeds, which its body is filled in for.
+    steps_before: int
 
 
 class _Level(BaseModel):
@@ -124,6 +146,13 @@ class _Level(BaseModel):
     start: int | None = None
     end: int = 0
 
+    @property
+    def at_command(self) -> bool:
+        """A command, or a block of them, can begin here."""
+        return not self.words or (
+            self.words[0] == "time" and _TIME.issuperset(self.words)
+        )
+
 
 class _Reader:
     def __init__(self, text: str) -> None:
@@ -132,6 +161,8 @@ class _Reader:
         self.steps: list[Step] = []
         # Opened on the line being read; their bodies start on the next one.
         self.heredocs: list[_Heredoc] = []
+        # How many `((` that are two subshells it is in.
+        self.doubled = 0
 
     def read(self, opener: str = "", closer: str = "") -> None:
         """Every command up to ``closer``, or to the end of the text."""
@@ -153,6 +184,8 @@ class _Reader:
         if text[at] in " \t":
             self.at += 1
         elif text.startswith("\\\n", at):
+            if _SPLIT_OPERATOR.match(text, at - 1):
+                raise _Unfinished
             self.at += 2
         elif text[at] == "#":
             self.at = self._line_end()
@@ -171,18 +204,27 @@ class _Reader:
             self._redirect(level, match)
         elif level.start is None and (match := _FUNCTION.match(text, at)):
             self.at = match.end()
-            name, closer = match[1] or match[2], "}"
+            self.steps.append(Step(mark="function", name=match[1] or match[2]))
             if match[3] == "(":
-                name, closer = "", ")"
-            self.steps.append(Step(mark="function", name=name))
-            self.read(closer=closer)
+                self._subshell()
+            else:
+                self.read(closer="}")
             self._mark("end")
         elif text[at] == "(" and level.words and text[at - 1] == "=":
             level.skip_to = ")"  # `x=(…)`
         elif text[at] == "(":
-            if not (text.startswith("((", at) and self._arithmetic()):
+            if level.at_command:
+                level.words, level.start = [], None
+            elif text[at - 1] not in _PATTERN_MARKS:
+                raise _Unfinished
+            double = text.startswith("((", at)
+            if double and self._arithmetic():
+                self._mark("check")
+            else:
                 self.at += 1
+                self.doubled += double
                 self._subshell()
+                self.doubled -= double
         elif text[at] == ")":
             if level.closer != ")":
                 raise _Unfinished
@@ -212,12 +254,14 @@ class _Reader:
     def _read_word(self, level: _Level) -> bool:
         start = self.at
         word = self._word()
-        # A keyword is one only unquoted and first, or after `time`, which times a
-        # whole block too.
-        if word == self.text[start : self.at] and level.words in ([], ["time"]):
+        # A keyword is one only unquoted.
+        if word == self.text[start : self.at] and level.at_command:
             if word == level.closer:
                 return True
+            if _ONLY_IN.get(word, level.closer) != level.closer:
+                raise _Unfinished
             if word in _KEYWORDS and not level.header:
+                level.words, level.start = [], None
                 self._keyword(level, word)
                 return False
         if level.header and word == "do" and len(level.words) == 1:
@@ -231,6 +275,7 @@ class _Reader:
     def _keyword(self, level: _Level, word: str) -> None:
         if word == "[[":
             level.skip_to = "]]"
+            self._mark("check")
         elif word in _BLOCKS:
             mark, closer = _BLOCKS[word]
             self._mark(mark)
@@ -238,8 +283,8 @@ class _Reader:
             self._mark("end")
         elif word in ("elif", "else"):
             self._mark("else")
-        elif word == "then":
-            self._mark("then")
+        elif word == "then" or word == "!":
+            self._mark(word)
 
     def _operator(self, level: _Level, operator: str) -> None:
         if operator == "\n":
@@ -250,9 +295,7 @@ class _Reader:
         level.joined = operator in _JOINS
         if level.closer == "esac" and operator in _BRANCH_ENDS:
             level.skip_to = ")"
-            if operator != ";;":
-                self._mark("then")
-            self._mark("else")
+            self._mark(_BRANCH_ENDS[operator])
         else:
             self._mark(_JOINS.get(operator, "&" if operator == "&" else ";"))
 
@@ -264,6 +307,8 @@ class _Reader:
                 stdin=level.stdin,
             )
             self.steps.append(Step(mark="command", command=command))
+        elif level.start is not None and not level.header:
+            self._mark("check")
         level.words, level.stdin, level.start, level.header = [], [], None, False
 
     def _mark(self, mark: Mark) -> None:
@@ -284,10 +329,18 @@ class _Reader:
         start = self.at
         target = self._word()
         level.end = self.at
-        if operator in ("<<", "<<-") and self.at > start:
-            literal = target != self.text[start : self.at]
+        if self.at == start:
+            raise _Unfinished
+        if operator in ("<<", "<<-"):
+            if self.doubled:
+                raise _Unfinished  # Bash loses the body, and runs its lines.
             self.heredocs.append(
-                _Heredoc(tag=target, strip_tabs=operator == "<<-", literal=literal)
+                _Heredoc(
+                    tag=target,
+                    strip_tabs=operator == "<<-",
+                    literal=target != self.text[start : self.at],
+                    steps_before=len(self.steps),
+                )
             )
         if operator.startswith("<") and descriptor in ("", "0"):
             fed_by = {"<": target, "<>": target, "<&": f"<&{target}"}
@@ -296,6 +349,7 @@ class _Reader:
     def _skip_heredocs(self) -> None:
         """Past the bodies of the heredocs opened on the line before."""
         heredocs, self.heredocs = self.heredocs, []
+        added = 0
         for heredoc in heredocs:
             start = end = self.at
             while self.at < len(self.text):
@@ -306,7 +360,10 @@ class _Reader:
                     break
                 end = self.at
             if not heredoc.literal:
-                self._fill_in(self.text[start:end])
+                steps = _filling_in(self.text[start:end])
+                before = heredoc.steps_before + added
+                self.steps[before:before] = steps
+                added += len(steps)
 
     def _line_end(self) -> int:
         end = self.text.find("\n", self.at)
@@ -374,6 +431,8 @@ class _Reader:
         start = self.at
         if self.text[start] == "`":
             self._backticks(in_quotes)
+        elif self.text.startswith("$[", start):
+            raise _Unfinished  # The old arithmetic.
         elif self.text.startswith("${", start):
             self._parameter()
         elif self.text.startswith(("$(", "<(", ">("), start):
@@ -384,12 +443,6 @@ class _Reader:
         else:
             self.at += 1
         return self.text[start : self.at]
-
-    def _fill_in(self, text: str) -> None:
-        """The commands the shell runs to fill in ``text``."""
-        inside = _Reader(text)
-        inside._quoted("")
-        self.steps += inside.steps
 
     def _backticks(self, in_quotes: bool) -> None:
         match = _BACKTICKS.match(self.text, self.at)
@@ -422,15 +475,36 @@ class _Reader:
     def _arithmetic(self) -> bool:
         """Past the ``((…))`` here, where ``<<`` and ``#`` are the sum's. False, still
         in place, when its brackets close apart, as two subshells' do."""
-        depth = 0
-        limit = self.at + _MAX_ARITHMETIC_CHARS
-        for bracket in _BRACKET.finditer(self.text, self.at, limit):
-            depth += 1 if bracket[0] == "(" else -1
-            if depth == 1 and bracket[0] == ")":
-                end = bracket.end()
-                if not self.text.startswith(")", end):
-                    return False
-                self._fill_in(self.text[self.at : end])
-                self.at = end + 1
-                return True
-        return False
+        end = self._end_of_bracket(self.at + 2)
+        if not self.text.startswith(")", end):
+            return False
+        self.steps += _filling_in(self.text[self.at : end])
+        self.at = end + 1
+        return True
+
+    def _end_of_bracket(self, at: int) -> int:
+        """Past the ``)`` that closes the bracket opened just before ``at``."""
+        open_up_to = [")"]
+        limit = at + _MAX_ARITHMETIC_CHARS
+        while open_up_to and (match := _NESTING.search(self.text, at, limit)):
+            mark, at = match[0], match.end()
+            in_quotes = open_up_to[-1] == '"'
+            if mark == open_up_to[-1]:
+                open_up_to.pop()
+            elif mark == "$'" and not in_quotes:
+                quoted = _ANSI_QUOTED.match(self.text, match.start())
+                at = quoted.end() if quoted else limit
+            elif mark == "`" or mark == "'" and not in_quotes:
+                at = self.text.find(mark, at) + 1 or limit
+            elif mark in _CLOSERS and not (in_quotes and mark == "("):
+                open_up_to.append(_CLOSERS[mark])
+        if open_up_to:
+            raise _Unfinished
+        return at
+
+
+def _filling_in(text: str) -> list[Step]:
+    """The commands the shell runs to fill in ``text``."""
+    reader = _Reader(text)
+    reader._quoted("")
+    return reader.steps

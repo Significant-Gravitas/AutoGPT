@@ -60,6 +60,8 @@ def test_what_feeds_the_stdin_of_a_command(text, stdin):
         # In quotes, a comment or arithmetic, `<<` opens nothing.
         "a '<<E' \"<<E\" # <<E\nlast",
         "((1 << E)); a $((2 << E))\nlast",
+        'a $(( $(b ")" \')\') + ${c:-")"} << E ))\nlast',
+        "((a $'b\\'c (') ); a $((b <<E\n)\nE\n) ) && last",
         # A `case` closes its patterns with a `)` nothing opened.
         "a $(case x in y) b ;; (z) c ;; esac)\nlast",
         "x=(a ')' # )\n  c)\nlast",
@@ -70,6 +72,16 @@ def test_what_feeds_the_stdin_of_a_command(text, stdin):
 )
 def test_text_that_only_looks_like_shell_hides_no_command_after_it(text):
     assert _commands(text)[-1].words == ["last"]
+
+
+def test_a_bracket_in_quotes_does_not_end_a_sum():
+    """It would take the commands before it for arithmetic, and hide them."""
+    commands = _commands("((a; b '))' \"((\" ) ); last")
+    assert [command.words for command in commands] == [
+        ["a"],
+        ["b", "))", "(("],
+        ["last"],
+    ]
 
 
 def test_a_heredoc_without_its_end_takes_the_rest():
@@ -90,10 +102,36 @@ def test_a_heredoc_without_its_end_takes_the_rest():
         "x=(a",
         "[[ a",
         "a)",
+        # A word or a bracket where bash allows none, or that opens what is not read:
+        # another function's body, a coprocess.
+        "a; }",
+        "a; done",
+        "a; then b",
+        "while a; else b; done",
+        "f() if a; then b; fi",
+        "time f() { a; }",
+        "function f # b\n{ a; }",
+        "coproc { a; }",
+        "coproc (a)",
+        "a >",
+        # An operator split over two lines, and the old arithmetic.
+        "a &\\\n& b",
+        "a |\\\n| b",
+        "a $[1 << 2]\nb",
+        # Bash loses the heredoc's body here, and runs its lines.
+        "((a <<E\nb\nE\n) )",
+        # Too long to tell a sum's `<<` from a heredoc's.
+        "((" + " " * 2_000 + "1 << 2 ))\nb",
+        "a $((" + " " * 2_000 + "1 << 2 ))\nb",
     ],
 )
-def test_what_is_left_open_is_unfinished(text):
+def test_what_cannot_be_read_is_unfinished(text):
+    """Read on regardless, it would hide the commands after it, or misplace them."""
     assert read_syntax(text).unfinished
+
+
+def test_a_pattern_in_brackets_is_not_another_shell_syntax():
+    assert _commands("a !(b|c) *.@(d|e); last")[-1].words == ["last"]
 
 
 def test_brackets_that_could_be_arithmetic_are_not_read_again_at_every_level():

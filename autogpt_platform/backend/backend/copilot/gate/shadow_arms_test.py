@@ -447,12 +447,22 @@ async def test_the_judges_event_carries_no_argument_message_or_file(capture, jud
         verdict="ask", outcome="card", tier="own_recoverable", auth="own_idea"
     )
 
+    files = RunFiles(
+        texts={"/home/user/payroll-9c2e.sh": "ledger-4b1d", "/home/user/b.sh": None},
+        unclear=["bash $X/payroll-9c2e.sh"],
+    )
+
     shadow_arms.launch(
-        "user-1", Inputs(user_messages=[], arm_call=secret_call), dict(_EVENT)
+        "user-1",
+        Inputs(user_messages=[], arm_call=secret_call, files=files),
+        dict(_EVENT),
     )
     await _settled()
 
-    sent = json.dumps(list(_recorded(capture).values()), default=str)
+    events = _recorded(capture).values()
+    # The files looked at, not the runs whose file could not be told.
+    assert [event["files_n"] for event in events] == [2, 2]
+    sent = json.dumps(list(events), default=str)
     assert "verdict" in sent
     assert [
         s for s in ("payroll-9c2e", "ledger-4b1d", "quarterly-secret-7f3a") if s in sent

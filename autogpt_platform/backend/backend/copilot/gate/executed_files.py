@@ -2,8 +2,9 @@
 ``source x``, ``./x``), so the supervisor judges a script by what it does rather
 than by the line that starts it. A run whose file cannot be told for certain is
 reported as unclear, never guessed. One through ``make``, a test runner's own
-search, ``eval``, a wrapper not listed here or another script is not found, nor is
-code an interpreter reads from a pipe, a heredoc or a redirect outside its command.
+search, ``eval`` or ``trap``, a wrapper not listed here or another script is not found,
+nor is code an interpreter reads from a pipe, a heredoc or a redirect outside its
+command, or loads from a package.
 """
 
 import posixpath
@@ -14,14 +15,25 @@ from pydantic import BaseModel
 
 from backend.copilot.context import E2B_WORKDIR
 
-from .shell_commands import read_commands, resolve_path
+from .shell_commands import Folders, read_commands, resolve_path
 from .shell_syntax import SimpleCommand
 
 OptionKind = Literal[
-    "flag", "attached", "valued", "inline", "code", "stdin", "script", "tests"
+    "flag",
+    "attached",
+    "valued",
+    "module",
+    "inline",
+    "code",
+    "stdin",
+    "script",
+    "tests",
 ]
-# As much of a run as is quoted to say it could not be followed.
+# As much of a run as is quoted to say it could not be followed, and as many of them.
 _SHOWN_CHARS = 200
+_MAX_UNCLEAR = 10
+# Longer than the supervisor could judge, and seconds of work to read.
+_MAX_COMMAND_CHARS = 64_000
 
 
 class RunTargets(BaseModel):
@@ -48,6 +60,8 @@ class _Options(BaseModel):
     flags: frozenset[str] = frozenset()
     # Take the next word as their value.
     valued: frozenset[str] = frozenset()
+    # So do these, and run it first where it is a file (``node -r ./x.js``).
+    module: frozenset[str] = frozenset()
     # No file on disk runs: the code is in the command itself, or the option
     # prints a version or help and exits.
     inline: frozenset[str] = frozenset()
@@ -61,27 +75,33 @@ class _Options(BaseModel):
     tests: frozenset[str] = frozenset()
     # Words before the file that are not it (``tsx watch x.ts``).
     subcommands: frozenset[str] = frozenset()
+    # What the file's name may be given without (``node app`` runs app.js).
+    endings: tuple[str, ...] = ()
 
 
 def _opts(
     flags: str = "",
     valued: str = "",
+    module: str = "",
     inline: str = "",
     code: str = "",
     stdin: str = "",
     script: str = "",
     tests: str = "",
     subcommands: str = "",
+    endings: str = "",
 ) -> _Options:
     return _Options(
         flags=frozenset(flags.split()),
         valued=frozenset(valued.split()),
+        module=frozenset(module.split()),
         inline=frozenset(inline.split()),
         code=frozenset(code.split()),
         stdin=frozenset(stdin.split()),
         script=frozenset(script.split()),
         tests=frozenset(tests.split()),
         subcommands=frozenset(subcommands.split()),
+        endings=tuple(endings.split()),
     )
 
 
@@ -101,20 +121,23 @@ _NODE = _opts(
     "--experimental-test-coverage --experimental-test-module-mocks "
     "--experimental-strip-types --experimental-vm-modules "
     "--transpile-only -T --files --swc --esm --skip-project --no-cache",
-    valued="-r --require --import --loader --experimental-loader --inspect-port "
-    "--title --env-file --conditions -C --input-type --tsconfig -P --project -O "
-    "--compiler-options --dir --cwd --test-name-pattern --test-skip-pattern "
-    "--test-reporter --test-reporter-destination --test-concurrency "
+    valued="--inspect-port --title --env-file --conditions -C --input-type --tsconfig "
+    "-P --project -O --compiler-options --dir --cwd --test-name-pattern "
+    "--test-skip-pattern --test-reporter-destination --test-concurrency "
     "--test-timeout --test-shard --disable-warning",
+    module="-r --require --import --loader --experimental-loader --test-reporter "
+    "--test-global-setup",
     inline="-e --eval -p --print -i --interactive -v --version -h --help",
     stdin="-",
     tests="--test",
+    endings=".js",
 )
+_TS_NODE = _NODE.model_copy(update={"endings": (".ts", ".tsx", ".js")})
 _INTERPRETERS = {
     **dict.fromkeys(("bash", "sh", "zsh", "dash", "ksh"), _SHELL),
     "node": _NODE.model_copy(update={"subcommands": frozenset({"inspect"})}),
-    "tsx": _NODE.model_copy(update={"subcommands": frozenset({"watch"})}),
-    "ts-node": _NODE,
+    "tsx": _TS_NODE.model_copy(update={"subcommands": frozenset({"watch"})}),
+    "ts-node": _TS_NODE,
     "python": _opts(
         flags="-b -B -d -E -I -i -O -OO -P -q -s -S -u -v -x",
         valued="-W -X --check-hash-based-pycs",
@@ -152,6 +175,8 @@ _PREFIXES = {
     "nohup": _opts(),
     "time": _opts(flags="-p -v -a -q", valued="-o -f"),
     "exec": _opts(flags="-c -l", valued="-a"),
+    "coproc": _opts(),
+    "builtin": _opts(),
     # `command -v x` prints where x is and runs nothing.
     "command": _opts(flags="-p", inline="-v -V"),
     "nice": _opts(valued="-n --adjustment"),
@@ -161,6 +186,8 @@ _PREFIXES = {
         flags="--preserve-status --foreground -v", valued="-s --signal -k --kill-after"
     ),
 }
+# What is known here by its name, unless the command makes a function of it.
+_BY_NAME = frozenset({*_INTERPRETERS, *_PREFIXES, "cd", "pushd", "popd", "exit"})
 # Where the words above live, so `/usr/bin/env` is `env`.
 _BIN = re.compile(r"^/(usr/)?bin/")
 _PYTHON_NAME = re.compile(r"python(\d+(\.\d+)*)?")
@@ -170,6 +197,8 @@ _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
 _TEST_SEARCH = re.compile(r".*[*?\[{].*|.*/|\.{1,2}", re.DOTALL)
 # What the shell fills in, so the word is not the name that runs.
 _FILLED_IN = re.compile(r"[$`]")
+# A module by its path; any other name is a package's, or built in.
+_MODULE_PATH = re.compile(r"[./~$`]|file:")
 
 
 class _Unclear(Exception):
@@ -185,37 +214,40 @@ class _Run(BaseModel):
 def run_targets(command: str) -> RunTargets:
     """The absolute paths of the files ``command`` runs directly, and the runs it
     could not resolve."""
-    found = _runs_in(command, E2B_WORKDIR)
-    return RunTargets(
-        paths=list(dict.fromkeys(found.paths)),
-        unclear=list(dict.fromkeys(found.unclear)),
-    )
+    if len(command) > _MAX_COMMAND_CHARS:
+        return RunTargets(unclear=[_shown(command)])
+    found = _runs_in(command, frozenset({E2B_WORKDIR}))
+    unclear = list(dict.fromkeys(found.unclear))
+    if (more := len(unclear) - _MAX_UNCLEAR) > 0:
+        unclear[_MAX_UNCLEAR:] = [f"… and {more} more"]
+    return RunTargets(paths=list(dict.fromkeys(found.paths)), unclear=unclear)
 
 
-def _runs_in(code: str, cwd: str | None) -> RunTargets:
+def _runs_in(code: str, folders: Folders) -> RunTargets:
     found = RunTargets()
-    shell = read_commands(code, cwd)
+    shell = read_commands(code, folders)
     for placed in shell.commands:
         try:
             run = _run_of(placed.command)
-            found.paths += [_resolved(placed.cwd, file) for file in run.files]
+            for file in run.files:
+                found.paths += _resolved(placed.folders, file)
         except _Unclear:
             found.unclear.append(_shown(placed.command.text))
             continue
         if run.code is not None:
-            inside = _runs_in(run.code, placed.cwd)
+            inside = _runs_in(run.code, placed.folders)
             found.paths += inside.paths
             found.unclear += inside.unclear
-    if shell.unfinished:
+    if shell.unfinished or not _BY_NAME.isdisjoint(map(_known_as, shell.functions)):
         found.unclear.append(_shown(code))
     return found
 
 
-def _resolved(cwd: str | None, file: str) -> str:
-    path = resolve_path(cwd, file)
-    if path is None:
+def _resolved(folders: Folders, file: str) -> list[str]:
+    paths = resolve_path(folders, file)
+    if paths is None:
         raise _Unclear(file)
-    return path
+    return sorted(paths)
 
 
 def _shown(run: str) -> str:
@@ -229,9 +261,7 @@ def _run_of(command: SimpleCommand) -> _Run:
     words = _strip_prefixes(command.words)
     if not words:
         return _Run()
-    program = posixpath.basename(words[0])
-    key = "python" if _PYTHON_NAME.fullmatch(program) else program
-    options = _INTERPRETERS.get(key)
+    options = _INTERPRETERS.get(_known_as(posixpath.basename(words[0])))
     if options is None:
         # A program named by path is itself the file that runs. One the shell works
         # out (``$PY x.py``) could be anything.
@@ -240,50 +270,74 @@ def _run_of(command: SimpleCommand) -> _Run:
     return _interpreted(words[1:], options, command.stdin)
 
 
+def _known_as(program: str) -> str:
+    return "python" if _PYTHON_NAME.fullmatch(program) else program
+
+
 def _interpreted(args: list[str], options: _Options, stdin: list[str | None]) -> _Run:
-    """What an interpreter runs: what it is given, else what feeds its stdin."""
+    """What an interpreter runs: what its options load, then what it is given, else
+    what feeds its stdin."""
     seen: set[OptionKind] = set()
+    files: list[str] = []
     index = 0
     while index < len(args):
-        word, following = args[index], args[index + 1 : index + 2]
-        if word == "--":
+        word = args[index]
+        if word == "--" or word == "-" and options.code:
             index += 1
             break
-        if word in options.stdin:
-            return _from_stdin(stdin)
-        if word in options.subcommands or word == "-":
+        if word in options.subcommands or word == "-" and not options.stdin:
             index += 1
             continue
         if not word.startswith(("-", "+")):
             break
         kind = _option_kind(word, options)
-        if kind == "inline":
-            return _Run()
-        if kind == "script":
-            return _Run(files=following)
-        if kind == "stdin":
-            return _from_stdin(stdin)
         seen.add(kind)
-        index += 2 if kind == "valued" else 1
+        # What follows these is no option, unless it follows a shell's `-s`.
+        if kind in ("inline", "script") or kind == "stdin" and not options.code:
+            break
+        if kind == "module":
+            files += _module(word, args[index + 1 : index + 2], options)
+        index += 2 if kind == "valued" or kind == "module" and "=" not in word else 1
     given = args[index:]
+    if "inline" in seen:
+        return _Run(files=files)
+    if {"code", "stdin"} <= seen:
+        raise _Unclear("-s")
     if "code" in seen:
         return _Run(code=given[0] if given else None)
-    if "tests" in seen:
-        return _Run(
-            files=[
-                word
-                for word in given
-                if not word.startswith("-") and not _TEST_SEARCH.fullmatch(word)
-            ]
-        )
-    return _Run(files=given[:1]) if given else _from_stdin(stdin)
+    if "script" in seen:
+        files += given[1:2]
+    elif "tests" in seen:
+        named = [word for word in given if not word.startswith("-")]
+        files += [word for word in named if not _TEST_SEARCH.fullmatch(word)]
+    elif "stdin" in seen or not given:
+        files += _feeding(stdin)
+    else:
+        files += _spelled_out(given[0], options)
+    return _Run(files=files)
 
 
-def _from_stdin(stdin: list[str | None]) -> _Run:
+def _module(option: str, following: list[str], options: _Options) -> list[str]:
+    """The file a module option names, with ``=`` or as the word after it, if any."""
+    _, attached, value = option.partition("=")
+    name = value if attached else "".join(following)
+    if name.startswith("file:"):
+        raise _Unclear(name)
+    return _spelled_out(name, options) if _MODULE_PATH.match(name) else []
+
+
+def _spelled_out(file: str, options: _Options) -> list[str]:
+    """``file``, and what it can stand for: one that is not there is dropped."""
+    if posixpath.splitext(file)[1]:
+        return [file]
+    return [file, *(file + ending for ending in options.endings)]
+
+
+def _feeding(stdin: list[str | None]) -> list[str]:
     # Redirections apply left to right, so two feeding stdin leave it unclear.
     if len(stdin) > 1:
         raise _Unclear("<")
-    return _Run(files=[file for file in stdin if file is not None])
+    return [file for file in stdin if file is not None]
 
 
 def _strip_prefixes(words: list[str]) -> list[str]:
@@ -321,6 +375,8 @@ def _option_kind(word: str, options: _Options) -> OptionKind:
         return "stdin"
     if name in options.script:
         return "script"
+    if name in options.module:
+        return "module"
     if name in options.valued:
         return "attached" if attached else "valued"
     if name in options.flags or (attached and word.startswith("--")):

@@ -13,6 +13,13 @@ _W = f"{_HOME}/workspace"
     [
         ("bash ~/workspace/x.sh", [f"{_W}/x.sh"]),
         ("cd workspace && python3 run.py --fast", [f"{_W}/run.py"]),
+        # Behind `||`, it runs where the `cd` that failed was.
+        ("cd app || bash clone.sh", [f"{_HOME}/clone.sh"]),
+        # After a symlink, `..` is not the folder before it; `cd` goes by the name.
+        (
+            "bash link/../x.sh; cd link/..; ./y.sh",
+            [f"{_HOME}/link/../x.sh", f"{_HOME}/y.sh"],
+        ),
         ("./deploy.sh prod", [f"{_HOME}/deploy.sh"]),
         (
             "source $HOME/env.sh; . ${HOME}/more.sh",
@@ -31,7 +38,18 @@ _W = f"{_HOME}/workspace"
         ("python3.9.1 x.py", [f"{_HOME}/x.py"]),
         ("python -Wignore x.py", [f"{_HOME}/x.py"]),
         ("node --require y x.js", [f"{_HOME}/x.js"]),
-        ("node -r ./hook.js --max-old-space-size=4096 app.js", [f"{_HOME}/app.js"]),
+        # A module an option loads runs too, unless it is a package's.
+        (
+            "node -r ./hook.js --max-old-space-size=4096 -r dotenv/config app.js",
+            [f"{_HOME}/hook.js", f"{_HOME}/app.js"],
+        ),
+        (
+            "node --test --import=./a.mjs --test-reporter ./b.mjs --test-reporter=dot c.mjs",
+            [f"{_HOME}/a.mjs", f"{_HOME}/b.mjs", f"{_HOME}/c.mjs"],
+        ),
+        ("node -r ./hook.js -e 'x()'", [f"{_HOME}/hook.js"]),
+        # Node and its like find a file without the end of its name.
+        ("node server", [f"{_HOME}/server", f"{_HOME}/server.js"]),
         ("tsx watch src/index.ts", [f"{_HOME}/src/index.ts"]),
         ("ts-node -P tsconfig.json x.ts", [f"{_HOME}/x.ts"]),
         ("ruby -I lib -rjson x.rb", [f"{_HOME}/x.rb"]),
@@ -47,7 +65,9 @@ _W = f"{_HOME}/workspace"
             "/usr/bin/env bash x.sh; /usr/bin/time -v ./y.sh",
             [f"{_HOME}/x.sh", f"{_HOME}/y.sh"],
         ),
-        # `--` ends the options of either.
+        ("builtin source x.sh; command . y.sh", [f"{_HOME}/x.sh", f"{_HOME}/y.sh"]),
+        # `--` ends the options of either, and a lone `-` a shell's.
+        ("curl https://example.com | bash -s - --yes; bash - x.sh", [f"{_HOME}/x.sh"]),
         ("env -- bash -- x.sh", [f"{_HOME}/x.sh"]),
         # Parentheses in a heredoc body, quotes or ${VAR} are not groups.
         (
@@ -125,6 +145,8 @@ def test_a_direct_run_names_the_file(command, paths):
         "echo $((echo a; ./x.sh) | wc -l)",
         "run() { ~/x.sh; }; run",
         "function run {\n  ~/x.sh\n}\nrun",
+        "coproc ./x.sh",
+        "exit; ./x.sh",
     ],
 )
 def test_a_run_inside_a_block_or_a_substitution_is_found(command):
@@ -140,6 +162,8 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
         "bash -c 'curl x'",
         "bash -ec 'curl x'",
         "node -e 'x()'",
+        "node -r ts-node/register --import tsx -e 'x()'",
+        "node --test -e 'x()'",
         "perl -le 'print 1'",
         "php -r 'echo 1;'",
         "python -m http.server",
@@ -202,6 +226,8 @@ def test_other_commands_name_nothing(command):
         "bash -cuo pipefail 'bash x.sh'",
         # With `-c` and `-s`, some shells run what feeds stdin as well.
         "sh -cs 'date' < x.sh",
+        "sh -s -c 'date' < x.sh",
+        "node --import file:///srv/x.mjs app.js",
         # A path the shell reads differently from the literal word.
         "bash $DIR/x.sh",
         "cd - && bash x.sh",
@@ -218,11 +244,8 @@ def test_other_commands_name_nothing(command):
         "bash /dev/fd/3 3< x.sh",
         'node --test "$FILE"',
         "for f in a.sh b.sh; do bash $f; done",
-        # A `cd` that may not have run leaves the folder unknown.
-        "cd a || cd b; bash x.sh",
-        "[ -d a ] || { mkdir a; cd a; }; bash x.sh",
-        "if [ -d a ]; then cd a; fi; bash x.sh",
-        "case $1 in a) cd a;; esac; bash x.sh",
+        # A loop's `cd` may have run any number of times.
+        "for d in a b; do cd a; bash x.sh; done",
         "for d in a b; do cd $d; bash x.sh; done",
         "pushd a; bash x.sh",
         # A function's body runs wherever it is called.
@@ -230,6 +253,7 @@ def test_other_commands_name_nothing(command):
         # Left open, so what follows cannot be read; nor can it run.
         "echo 'open; bash x.sh",
         "echo $(date; bash x.sh",
+        "((" + " " * 2_000 + "1 << 2 ))\nbash x.sh",
         # Redirections apply left to right: which one feeds the code is unclear.
         "bash < first.sh < second.sh",
         "bash <<EOF < x.sh\necho hi\nEOF",
@@ -241,6 +265,22 @@ def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
     assert len(targets.unclear) == 1
 
 
+@pytest.mark.parametrize(
+    "command, folders",
+    [
+        ("make && cd a; bash x.sh", ["a/", ""]),
+        ("cd a || cd b; ./x.sh", ["a/", "b/"]),
+        ("[ -d a ] || { mkdir a; cd a; }; bash -c './x.sh'", ["a/", ""]),
+        ("if [ -d a ]; then cd a; fi; bash x.sh", ["a/", ""]),
+        ("case $1 in a) cd a;; b) cd b;; esac; bash x.sh", ["a/", "b/", ""]),
+    ],
+)
+def test_a_run_is_named_in_every_folder_it_may_start_from(command, folders):
+    """Those that are not there are dropped, so it takes no one's answer."""
+    paths = [f"{_HOME}/{folder}x.sh" for folder in folders]
+    assert run_targets(command) == RunTargets(paths=paths)
+
+
 def test_one_unclear_run_hides_no_other():
     targets = run_targets(
         "bash build.sh; $T/zipalign \\\n  app.apk; $T/zipalign app.apk; node x.js"
@@ -248,6 +288,24 @@ def test_one_unclear_run_hides_no_other():
     assert targets.paths == [f"{_HOME}/build.sh", f"{_HOME}/x.js"]
     # Named as written, on one line, once.
     assert targets.unclear == ["$T/zipalign app.apk"]
+
+
+@pytest.mark.parametrize("name", ["cd", "exit", "bash", "python3", "env", "builtin"])
+@pytest.mark.parametrize("body", ["{ echo; }", "( echo )"])
+def test_a_function_that_takes_a_name_read_here_is_unclear(name, body):
+    """What it does there is no longer what the name says."""
+    assert len(run_targets(f"{name}() {body}; {name} a").unclear) == 1
+
+
+def test_a_command_too_long_to_judge_is_not_read():
+    targets = run_targets("bash x.sh # " + "x" * 64_000)
+    assert targets.paths == []
+    assert len(targets.unclear) == 1
+
+
+def test_only_the_first_unclear_runs_are_named():
+    unclear = run_targets("; ".join(f"bash $X{n}" for n in range(12))).unclear
+    assert unclear == [*(f"bash $X{n}" for n in range(10)), "… and 2 more"]
 
 
 def test_a_long_unclear_run_is_named_by_its_start():
@@ -258,6 +316,6 @@ def test_a_long_unclear_run_is_named_by_its_start():
 @pytest.mark.parametrize("opened", ["$(", "(", "((", "$((x;", "${a:-", "{ ", "if "])
 def test_nesting_too_deep_to_read_is_unclear_not_an_error(opened):
     """A crash here would refuse the call, and in shadow lose the judgement."""
-    targets = run_targets("bash x.sh; " + opened * 20_000)
+    targets = run_targets("bash x.sh; " + opened * 10_000)
     assert targets.paths == [f"{_HOME}/x.sh"]
     assert len(targets.unclear) == 1
