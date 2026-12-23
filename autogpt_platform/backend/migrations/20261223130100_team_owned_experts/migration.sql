@@ -6,7 +6,7 @@
 --
 -- Both columns only change the catalog (a constant default, and null), and the
 -- constraints are added NOT VALID and validated in
--- 20261223120400_team_owned_experts_validate, so nothing here reads a row. It
+-- 20261223130400_team_owned_experts_validate, so nothing here reads a row. It
 -- takes an ACCESS EXCLUSIVE lock on "Expert" and a SHARE ROW EXCLUSIVE lock on
 -- "User" until this commit.
 

@@ -1,4 +1,4 @@
--- Validates the constraints 20261223120100_team_owned_experts added NOT VALID,
+-- Validates the constraints 20261223130100_team_owned_experts added NOT VALID,
 -- in a transaction of their own: each scan holds a SHARE UPDATE EXCLUSIVE lock
 -- on "Expert" (and, for the key, a ROW SHARE lock on "User"), so reads and
 -- writes of both go on. A row that fails stops the migration. This counts them

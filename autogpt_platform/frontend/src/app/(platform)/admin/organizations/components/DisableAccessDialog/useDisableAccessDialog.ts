@@ -3,6 +3,7 @@
 import { useGetAdminGetOrganizationAccess } from "@/app/api/__generated__/endpoints/admin/admin";
 import { okData } from "@/app/api/helpers";
 import { useState } from "react";
+import { describeWaitingSetup } from "../../helpers";
 
 interface Args {
   userId: string;
@@ -24,6 +25,7 @@ export function useDisableAccessDialog({ userId, onConfirm }: Args) {
     setIsOpen,
     owned: statusQuery.data?.owned_organizations,
     isLoadingOwned: statusQuery.isLoading,
+    waitingSetup: describeWaitingSetup(statusQuery.data),
     confirm,
   };
 }

@@ -13,6 +13,7 @@ from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, Depends, HTTPException, Query, Security, UploadFile
 from fastapi.responses import StreamingResponse
+from prisma.models import OrgCustomerSetup
 
 from backend.api.features.store import exceptions as store_exceptions
 from backend.api.features.store import media as store_media
@@ -24,13 +25,14 @@ from backend.api.live_auth import (
 )
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data import org_spend
-from backend.data.entitlement import covering_org_to_open
+from backend.data.entitlement import covering_org_to_open, is_user_paywalled
 from backend.data.spend_view import SpendView
 from backend.data.tenancy import live_org_context_barrier, live_org_permission_barrier
 from backend.util.settings import Settings
 
 from . import db as org_db
 from . import member_removal
+from .customer_setup_creation import setup_awaiting_creation
 from .model import (
     CreateAliasRequest,
     CreateOrgRequest,
@@ -85,12 +87,14 @@ async def create_org(
 ) -> OrgResponse:
     """Create a team organization owned by the caller. Needs organizations
     turned on for the caller's own account, not only inherited access."""
-    await require_org_creation(user_id)
+    needs_grant = await require_org_creation(user_id)
     return await org_db.create_org(
         name=request.name,
         slug=request.slug,
         user_id=user_id,
         description=request.description,
+        needs_grant=needs_grant,
+        for_team_plan=request.for_team_plan,
     )
 
 
@@ -134,12 +138,39 @@ async def get_default_org(
     can_create, covering = await asyncio.gather(
         org_creation_enabled(user_id), _covering_org_id(user_id, org.id)
     )
+    # Only someone about to meet the paywall is told of a plan that waits, so
+    # nobody else's page load asks.
+    is_waiting, waiting = (
+        await _setup_waiting(user_id, org.id)
+        if can_create and covering is None
+        else (False, None)
+    )
     return DefaultOrgResponse(
         **org.model_dump(),
         default_team=default_team,
         can_create_organization=can_create,
         covering_org_id=covering,
+        team_plan_waiting=is_waiting,
+        team_plan_organization_name=waiting.organizationName if waiting else None,
     )
+
+
+async def _setup_waiting(
+    user_id: str, personal_org_id: str
+) -> tuple[bool | None, OrgCustomerSetup | None]:
+    """Whether a plan waits, and which. Not for someone their own plan lets in,
+    who meets no paywall; None when it can't be read."""
+    try:
+        waiting = await setup_awaiting_creation(user_id)
+        if waiting is None or not await is_user_paywalled(user_id, personal_org_id):
+            return False, None
+        return True, waiting
+    except Exception:
+        logger.warning(
+            f"Could not read whether a plan waits for user {user_id[:8]}",
+            exc_info=True,
+        )
+        return None, None
 
 
 async def _covering_org_id(user_id: str, personal_org_id: str) -> str | None:

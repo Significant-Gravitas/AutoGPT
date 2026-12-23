@@ -61,6 +61,19 @@ def plan_grace_days() -> int:
     return settings.config.org_plan_grace_days
 
 
+def full_access_until(ends_at: datetime | None) -> datetime | None:
+    """When a plan with this end date stops counting: the date plus the grace
+    days. None without an end date."""
+    return None if ends_at is None else ends_at + timedelta(days=plan_grace_days())
+
+
+def end_has_passed(ends_at: datetime | None, now: datetime | None = None) -> bool:
+    """Whether a plan with this end date has stopped counting. The one rule for
+    it, also for a plan sold but not started (``org_customer_setup``)."""
+    until = full_access_until(ends_at)
+    return until is not None and until <= (now or datetime.now(timezone.utc))
+
+
 class OrgPlan(BaseModel):
     tier: SubscriptionTier
     seats: int
@@ -70,28 +83,19 @@ class OrgPlan(BaseModel):
     updated_at: datetime
 
     def full_access_until(self) -> datetime | None:
-        """When the plan stops counting: its end date plus the grace days.
-        None for a plan without an end date."""
-        if self.ends_at is None:
-            return None
-        return self.ends_at + timedelta(days=plan_grace_days())
+        """:func:`full_access_until` this plan's end date."""
+        return full_access_until(self.ends_at)
 
     def counts(self, now: datetime | None = None) -> bool:
         """Whether the plan entitles the organization's members right now."""
-        if not self._in_force():
-            return False
-        until = self.full_access_until()
-        return until is None or until > (now or datetime.now(timezone.utc))
+        return self._in_force() and not end_has_passed(self.ends_at, now)
 
     def has_ended(self, now: datetime | None = None) -> bool:
         """Whether an active plan ran past its end date and grace days, which
         makes its organization read-only until the plan is extended or
         replaced. A canceled plan or one without a tier never ended: it was
         stopped, or never started."""
-        if not self._in_force():
-            return False
-        until = self.full_access_until()
-        return until is not None and until <= (now or datetime.now(timezone.utc))
+        return self._in_force() and end_has_passed(self.ends_at, now)
 
     def _in_force(self) -> bool:
         return self.status == ACTIVE_STATUS and self.tier in PLAN_TIERS

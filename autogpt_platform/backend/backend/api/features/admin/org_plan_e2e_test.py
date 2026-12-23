@@ -212,7 +212,7 @@ async def test_a_team_plan_from_sale_to_its_end_date(
             admin,
             "POST",
             f"/api/admin/org-plans/orgs/{org_id}/credits",
-            json={"amount": 1000, "reference": "INV-1001"},
+            json={"amount": 1000, "reference": f"INV-{org_id}"},
         )
         assert credits.status_code == 200, credits.text
         assert credits.json()["granted"] is granted
