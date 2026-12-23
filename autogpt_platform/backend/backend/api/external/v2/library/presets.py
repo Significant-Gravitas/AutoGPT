@@ -273,19 +273,21 @@ async def delete_preset(
     Needs the role that deletes it in the web app, where the preset lives."""
     preset = await _preset_in_tenant(preset_id, auth)
 
-    async with live_resource_delete_barrier(
-        auth.user_id, preset.organization_id, preset.team_id
-    ):
-        detached = await triggers.delete_preset_detaching_webhook(
-            user_id=auth.user_id,
-            preset_id=preset_id,
-            organization_id=preset.organization_id,
-            team_id=preset.team_id,
-            enforce_team_scope=True,
-        )
     # Deregistering the webhook calls its provider, so it waits until the
-    # scope's locks are let go: a membership change there doesn't wait on it.
-    await triggers.prune_detached_webhook(auth.user_id, detached)
+    # scope's locks are let go, even when the delete fails: a membership change
+    # there doesn't wait on it.
+    async with triggers.pruning_detached_webhooks(auth.user_id) as detached:
+        async with live_resource_delete_barrier(
+            auth.user_id, preset.organization_id, preset.team_id
+        ):
+            await triggers.delete_preset_detaching_webhook(
+                user_id=auth.user_id,
+                preset_id=preset_id,
+                detached=detached,
+                organization_id=preset.organization_id,
+                team_id=preset.team_id,
+                enforce_team_scope=True,
+            )
 
 
 @presets_router.post(
