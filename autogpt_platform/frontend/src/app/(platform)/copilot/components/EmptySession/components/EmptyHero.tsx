@@ -1,10 +1,11 @@
 "use client";
 
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Text } from "@/components/atoms/Text/Text";
 import { TextGenerateEffect } from "./TextGenerateEffect/TextGenerateEffect";
-import { getExpertIntroSuffix } from "../helpers";
+import { getExpertIntroSuffix, getGreetingTemplate } from "../helpers";
 import { EditNameDialog } from "./EditNameDialog/EditNameDialog";
+import { SlottedText } from "./SlottedText";
 
 interface Props {
   name: string | null;
@@ -12,6 +13,11 @@ interface Props {
    * the composer below it. */
   intro: string | null;
   recipientPicker?: ReactNode;
+  /** Where the chat starts. Absent when there is nothing to pick. */
+  teamChip?: ReactNode;
+  teamChipRef?: Ref<HTMLSpanElement>;
+  /** An organization's sentence keeps only its first half on a phone. */
+  isInOrganization?: boolean;
   isExpert?: boolean;
   expertRole?: string | null;
 }
@@ -23,9 +29,18 @@ export function EmptyHero({
   name,
   intro,
   recipientPicker,
+  teamChip,
+  teamChipRef,
+  isInOrganization = false,
   isExpert,
   expertRole,
 }: Props) {
+  const recipient = (
+    <span className="mr-1 inline-block align-middle [&_button]:ml-0 [&_button]:text-lead">
+      {recipientPicker}
+    </span>
+  );
+
   return (
     <>
       <div className="mb-1 flex items-center justify-center gap-3 pt-8 md:pt-0">
@@ -47,13 +62,32 @@ export function EmptyHero({
         </div>
       ) : recipientPicker ? (
         <div className="mb-8 text-heading-sm leading-relaxed tracking-normal text-foreground-strong">
-          {isExpert ? "I'm" : "Tell"}{" "}
-          <span className="mr-1 inline-block align-middle [&_button]:ml-0 [&_button]:text-lead">
-            {recipientPicker}
-          </span>
-          {isExpert
-            ? getExpertIntroSuffix(expertRole ?? null)
-            : " about your work, and it will find what to automate."}
+          {isExpert ? (
+            <>
+              I&apos;m {recipient}
+              {getExpertIntroSuffix(expertRole ?? null)}
+            </>
+          ) : (
+            <SlottedText
+              template={getGreetingTemplate(Boolean(teamChip))}
+              slots={{
+                recipient,
+                place: (
+                  <span
+                    ref={teamChipRef}
+                    className="inline-block max-w-full align-middle [&_button]:ml-0 [&_button]:text-lead"
+                  >
+                    {teamChip}
+                  </span>
+                ),
+                ending: (
+                  <span className={isInOrganization ? "max-md:hidden" : ""}>
+                    , and it will find what to automate.
+                  </span>
+                ),
+              }}
+            />
+          )}
         </div>
       ) : (
         // Keyed on the text so switching recipient re-types the line.

@@ -19,23 +19,27 @@ import { SEND_AT_RESET_PLACEHOLDER } from "../SendAtReset/helpers";
 import { SuggestedTasksBlock } from "../SuggestedTasks/SuggestedTasksBlock";
 import { useCollapsedSuggestions } from "../SuggestedTasks/useCollapsedSuggestions";
 import { useSuggestedTasks } from "../SuggestedTasks/useSuggestedTasks";
+import { ChatOwnerLine } from "./components/ChatOwnerLine";
 import { EmptyHero } from "./components/EmptyHero";
 import { ExecutionTargetPicker } from "./components/ExecutionTargetPicker/ExecutionTargetPicker";
 import { ExpertKickoffLoader } from "./components/ExpertKickoffLoader/ExpertKickoffLoader";
 import { GreetingLoader } from "./components/GreetingLoader";
+import { useHomeTeamChip } from "./components/TeamChip/useHomeTeamChip";
 import {
   getExpertInputPlaceholder,
   getGreetingName,
   getIntroLine,
+  getTeamPlaceholder,
 } from "./helpers";
-import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
-import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
 import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
 import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { duration } from "@/components/styles/motion";
+
+const COMPOSER_ID = "chat-input-empty";
+const OWNER_LINE_ID = `${COMPOSER_ID}-owner`;
 
 interface Props {
   isCreatingSession: boolean;
@@ -125,9 +129,10 @@ export function EmptySession({
   // or the one a chat with Otto would be made in.
   const { organizationId } = useCopilotTenantScope();
   const rosterScope = usePrivateResourceScope();
-  const { readOnlyReason } = useOrgPlanStatus(
-    selectedExpert ? rosterScope.organizationId : organizationId,
-  );
+  const chatOrganizationID = selectedExpert
+    ? rosterScope.organizationId
+    : organizationId;
+  const { readOnlyReason } = useOrgPlanStatus(chatOrganizationID);
   const isComposerDisabled =
     isCreatingSession ||
     !!isInteractionLocked ||
@@ -158,6 +163,19 @@ export function EmptySession({
       onSelect={selectRecipient}
     />
   );
+
+  // An expert's chat runs where the expert was hired: there is no team to pick
+  // however they were picked, in the greeting or through a link.
+  const isForExpert = Boolean(selectedExpert) || isLoadingRecipient;
+  const teamChip = useHomeTeamChip({
+    organizationID: chatOrganizationID,
+    teamID: createTeamId,
+    onSelect: onCreateTeamChange,
+    composerID: COMPOSER_ID,
+    canPick: canSelectCreateTeam && !isForExpert,
+    isLoading: !isTeamContextReady && !isForExpert,
+    hasSentence: !intro.isVisible,
+  });
 
   const { inputPlaceholder } = useHomeComposer({
     enabled:
@@ -207,6 +225,9 @@ export function EmptySession({
               name={greetingName}
               intro={introLine}
               recipientPicker={recipientPicker}
+              teamChip={teamChip.sentenceChip}
+              teamChipRef={teamChip.sentenceChipRef}
+              isInOrganization={teamChip.isInOrganization}
               isExpert={Boolean(selectedExpert)}
               expertRole={selectedExpert?.role}
             />
@@ -216,17 +237,6 @@ export function EmptySession({
               the greeting page instead of sitting under a bare hero. */}
           {!intro.isAwaitingGreeting && (
             <div className={cn("mb-6", intro.isVisible && "max-w-[48rem]")}>
-              {canSelectCreateTeam && (
-                <div className="mb-2 flex justify-end px-2">
-                  <TeamPicker
-                    surfaceKey={CreateSurface.Copilot}
-                    hasTeams={canSelectCreateTeam}
-                    value={createTeamId}
-                    onChange={onCreateTeamChange}
-                    wrapperClassName="w-56 text-left"
-                  />
-                </div>
-              )}
               <div
                 {...tourTarget("composer")}
                 className={cn(
@@ -245,7 +255,10 @@ export function EmptySession({
                   <div className="mb-3 text-left">{usageNotice}</div>
                 )}
                 <ChatInput
-                  inputId="chat-input-empty"
+                  inputId={COMPOSER_ID}
+                  describedBy={
+                    teamChip.isInOrganization ? OWNER_LINE_ID : undefined
+                  }
                   draftKey={`new:${selectedExpert?.id ?? expertId ?? "default"}`}
                   stacked
                   voiceMode={voiceMode}
@@ -260,7 +273,11 @@ export function EmptySession({
                       ? SEND_AT_RESET_PLACEHOLDER
                       : selectedExpert
                         ? getExpertInputPlaceholder(selectedExpert.name)
-                        : inputPlaceholder)
+                        : teamChip.isInOrganization && !intro.isVisible
+                          ? getTeamPlaceholder(
+                              teamChip.places?.selected.name ?? null,
+                            )
+                          : inputPlaceholder)
                   }
                   className={cn(
                     "w-full max-md:[&_[data-slot=input-group-control]]:min-h-16",
@@ -272,9 +289,19 @@ export function EmptySession({
                   expertName={expertName}
                   assistantName={selectedExpert?.name ?? expertName ?? null}
                   recipientPicker={
-                    intro.isVisible ? recipientPicker : undefined
+                    intro.isVisible ? (
+                      <>
+                        {recipientPicker}
+                        {teamChip.composerChip}
+                      </>
+                    ) : (
+                      teamChip.composerChip
+                    )
                   }
                 />
+                {teamChip.isInOrganization && (
+                  <ChatOwnerLine id={OWNER_LINE_ID} places={teamChip.places} />
+                )}
                 {/* Where the chat runs, as a quiet row on the composer's own
                     edges. Not in the card's bottom row: that already holds
                     the +, the overflow menu, the mic and send, and has no

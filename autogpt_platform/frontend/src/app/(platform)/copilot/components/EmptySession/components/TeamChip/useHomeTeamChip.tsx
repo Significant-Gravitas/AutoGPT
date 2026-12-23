@@ -1,0 +1,68 @@
+import { useState } from "react";
+import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { useIsMobile } from "../../../../useIsMobile";
+import { CHIP_CLASS } from "../../../ChatInput/helpers";
+import { TeamChip } from "./TeamChip";
+import { useChatPlaces } from "./useChatPlaces";
+import { useIsOffScreen } from "./useIsOffScreen";
+
+interface Args {
+  organizationID: string | null;
+  teamID: string | null;
+  onSelect: (teamID: string | null) => void;
+  composerID: string;
+  canPick: boolean;
+  /** The organization's teams are on their way. */
+  isLoading: boolean;
+  /** The greeting's sentence is on screen to hold the chip. */
+  hasSentence: boolean;
+}
+
+// Home's team chip: in the greeting's sentence, and in the composer while the
+// sentence is out of sight on a phone or isn't there at all.
+export function useHomeTeamChip({
+  organizationID,
+  teamID,
+  onSelect,
+  composerID,
+  canPick,
+  isLoading,
+  hasSentence,
+}: Args) {
+  const places = useChatPlaces(organizationID, teamID);
+  const isMobile = useIsMobile();
+  const [isComposerChipOpen, setIsComposerChipOpen] = useState(false);
+  const { ref, isOffScreen } = useIsOffScreen(isComposerChipOpen);
+  const pickable = canPick ? places : null;
+  const isInComposer = !hasSentence || (isMobile && isOffScreen);
+
+  return {
+    isInOrganization: places !== null,
+    places: pickable,
+    sentenceChipRef: ref,
+    sentenceChip: pickable ? (
+      <TeamChip
+        key={organizationID}
+        places={pickable}
+        onSelect={onSelect}
+        composerID={composerID}
+      />
+    ) : places && isLoading ? (
+      <span role="status" aria-label="Loading teams" className={CHIP_CLASS}>
+        <Skeleton className="size-6 rounded-md" />
+        <Skeleton className="h-3 w-16" />
+      </span>
+    ) : undefined,
+    composerChip:
+      pickable && isInComposer ? (
+        <TeamChip
+          key={organizationID}
+          places={pickable}
+          onSelect={onSelect}
+          composerID={composerID}
+          onOpenChange={setIsComposerChipOpen}
+          className="ml-0 max-w-40"
+        />
+      ) : undefined,
+  };
+}

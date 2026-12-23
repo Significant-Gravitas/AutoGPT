@@ -4,14 +4,31 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
+import {
+  CreateSurface,
+  setLastUsedTeam,
+} from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   copilotStreamHandler,
 } from "@/tests/integrations/copilot-sse";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  FIRST_VISIT_PLACE,
+  getFirstVisitTeamID,
+  hasPickedPlace,
+} from "../helpers/firstVisitPlace";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { useCopilotUIStore } from "../store";
 import {
@@ -72,80 +89,329 @@ function team(id: string, name: string, isDefault = false) {
   };
 }
 
+function organization(id: string, name: string, isPersonal = false) {
+  return { id, name, slug: id, avatarUrl: null, isPersonal, memberCount: 3 };
+}
+
+const TEAMS = [
+  team("team-home", "General", true),
+  team("team-b", "Research"),
+  team("team-c", "Finance"),
+];
+
+const MARIA = {
+  id: "3f8b0f7e-9f30-4a3b-a6a1-000000000002",
+  name: "Maria",
+  role: "Bookkeeper",
+  avatar_url: null,
+  is_archived: false,
+};
+
+const DESKTOP_WIDTH = window.innerWidth;
+
+function setScreenWidth(width: number) {
+  window.innerWidth = width;
+  window.dispatchEvent(new Event("resize"));
+}
+
+// Reports what a test says is on screen; the environment has no layout.
+let reportVisibility: (ratio: number) => void = () => {};
+
+class FakeIntersectionObserver {
+  constructor(callback: IntersectionObserverCallback) {
+    reportVisibility = (intersectionRatio) =>
+      callback(
+        [{ intersectionRatio } as IntersectionObserverEntry],
+        this as unknown as IntersectionObserver,
+      );
+  }
+  observe() {}
+  disconnect() {}
+}
+
+let scopes: { org: string | null; team: string | null }[] = [];
+
 beforeEach(() => {
+  scopes = [];
+  vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
   useCopilotUIStore.setState({ initialPrompt: null });
   window.localStorage.clear();
-  // A team organization where the person is in Default and Research.
   useOrgTeamStore.setState({
     activeOrgID: "org-1",
     activeTeamID: null,
-    orgs: [
-      {
-        id: "org-1",
-        name: "Acme",
-        slug: "acme",
-        avatarUrl: null,
-        isPersonal: false,
-        memberCount: 3,
-      },
-    ],
-    teams: [team("team-home", "Default", true), team("team-b", "Research")],
+    orgs: [organization("org-1", "Acme"), organization("org-2", "Globex")],
+    teams: TEAMS,
+    listedTeamIDs: ["team-b", "team-c"],
     isLoaded: true,
   });
   server.use(
     http.get(/\/api\/proxy\/api\/home(?:\?.*)?$/, () =>
       HttpResponse.json(makeDashboard([])),
     ),
+    http.get("*/api/experts/identities", () => HttpResponse.json([MARIA])),
+    getGetV2ListChatTransportsMockHandler200({
+      transports: [
+        {
+          auth_provider: "platform",
+          credential_id: null,
+          label: "AutoGPT Platform",
+          available: true,
+          default: true,
+        },
+      ],
+    }),
+    http.post("*/api/chat/sessions", ({ request }) => {
+      scopes.push({
+        org: request.headers.get("X-Org-Id"),
+        team: request.headers.get("X-Team-Id"),
+      });
+      return HttpResponse.json(
+        getPostV2CreateSessionResponseMock200({ id: TEST_SESSION_ID }),
+      );
+    }),
+    copilotStreamHandler({
+      baseUrl: TEST_BACKEND_BASE_URL,
+      sessionId: TEST_SESSION_ID,
+      chunks: assistantTextChunks("On it."),
+    }),
   );
 });
 
 afterEach(() => {
   cleanup();
+  setScreenWidth(DESKTOP_WIDTH);
+  vi.unstubAllGlobals();
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
   useCopilotUIStore.setState({ initialPrompt: null });
 });
 
+function startingIn(name: string) {
+  return { name: `Starting in ${name}. Change where this chat starts` };
+}
+
+async function openMenu(name: string) {
+  fireEvent.click(await screen.findByRole("button", startingIn(name)));
+  return await screen.findByRole("radiogroup", { name: "Start this chat in" });
+}
+
+function rowNames(list: HTMLElement) {
+  return within(list)
+    .getAllByRole("radio")
+    .map((row) => row.querySelector("bdi")?.textContent);
+}
+
 describe("Otto's new chat", { timeout: 15_000 }, () => {
   it("creates the chat in the team picked for it", async () => {
-    const scopes: { org: string | null; team: string | null }[] = [];
-    server.use(
-      getGetV2ListChatTransportsMockHandler200({
-        transports: [
-          {
-            auth_provider: "platform",
-            credential_id: null,
-            label: "AutoGPT Platform",
-            available: true,
-            default: true,
-          },
-        ],
-      }),
-      http.post("*/api/chat/sessions", ({ request }) => {
-        scopes.push({
-          org: request.headers.get("X-Org-Id"),
-          team: request.headers.get("X-Team-Id"),
-        });
-        return HttpResponse.json(
-          getPostV2CreateSessionResponseMock200({ id: TEST_SESSION_ID }),
-        );
-      }),
-      copilotStreamHandler({
-        baseUrl: TEST_BACKEND_BASE_URL,
-        sessionId: TEST_SESSION_ID,
-        chunks: assistantTextChunks("On it."),
-      }),
-    );
-
     renderHost({ newChat: true });
-    fireEvent.click(await screen.findByRole("combobox", { name: "Team" }));
-    fireEvent.click(await screen.findByRole("option", { name: "Research" }));
+    const list = await openMenu("Acme");
+    expect(rowNames(list)).toEqual(["General", "Research", "Finance", "Acme"]);
+    fireEvent.click(within(list).getByRole("radio", { name: /Research/ }));
+
+    expect(
+      await screen.findByRole("button", startingIn("Research")),
+    ).toBeDefined();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByLabelText("Chat message input"),
+      ),
+    );
     await typeAndSend("plan the launch");
 
     await waitFor(() =>
       expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
     );
+  });
+
+  it("starts a first visit in the organization and sends no team", async () => {
+    renderHost({ newChat: true });
+    await screen.findByRole("button", startingIn("Acme"));
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].org).toBe("org-1");
+    expect(scopes[0].team || null).toBeNull();
+  });
+
+  it("goes back to no team when the organization is picked", async () => {
+    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    renderHost({ newChat: true });
+    const list = await openMenu("Research");
+    fireEvent.click(within(list).getByRole("radio", { name: /Acme.*No team/ }));
+    await screen.findByRole("button", startingIn("Acme"));
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].team || null).toBeNull();
+  });
+
+  it("moves with the arrows, picks with Enter and closes with Escape", async () => {
+    const user = userEvent.setup();
+    renderHost({ newChat: true });
+    const chip = await screen.findByRole("button", startingIn("Acme"));
+    chip.focus();
+    await user.keyboard("{Enter}");
+    const list = await screen.findByRole("radiogroup");
+    const [general, , finance, acme] = within(list).getAllByRole("radio");
+    expect(document.activeElement).toBe(acme);
+    expect(acme.getAttribute("aria-checked")).toBe("true");
+
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(general);
+    expect(acme.getAttribute("aria-checked")).toBe("true");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("radiogroup")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(chip));
+
+    await user.keyboard("{Enter}");
+    await screen.findByRole("radiogroup");
+    await user.keyboard("{ArrowUp}{Enter}");
+    expect(finance.textContent).toContain("Finance");
+    expect(
+      await screen.findByRole("button", startingIn("Finance")),
+    ).toBeDefined();
+  });
+
+  it("offers no team once an expert is picked in the greeting", async () => {
+    const user = userEvent.setup();
+    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    renderHost({ newChat: true });
+    await screen.findByRole("button", startingIn("Research"));
+    await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /Maria/ }));
+
+    await screen.findByRole("button", { name: /^Sending to Maria/ });
+    expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
+    expect(screen.getByText("Only you see this chat.")).toBeDefined();
+    expect(screen.queryByText(/Workflows Otto makes/)).toBeNull();
+  });
+
+  it("drops a team the person was taken out of while the menu is open", async () => {
+    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    renderHost({ newChat: true });
+    const list = await openMenu("Research");
+    act(() => useOrgTeamStore.getState().setTeams([TEAMS[0], TEAMS[2]]));
+
+    expect(rowNames(list)).toEqual(["General", "Finance", "Acme"]);
+    fireEvent.keyDown(document.activeElement ?? list, { key: "Escape" });
+    await screen.findByRole("button", startingIn("Acme"));
+    await typeAndSend("plan the launch");
+    await waitFor(() => expect(scopes).toHaveLength(1));
+    expect(scopes[0].team || null).toBeNull();
+  });
+
+  it("closes the menu and shows the new organization's place on a switch", async () => {
+    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
+    setLastUsedTeam("org-2", CreateSurface.Copilot, "team-x");
+    renderHost({ newChat: true });
+    await openMenu("Research");
+    act(() => useOrgTeamStore.getState().setActiveOrg("org-2"));
+
+    await waitFor(() => expect(screen.queryByRole("radiogroup")).toBeNull());
+    expect(screen.getByRole("status", { name: "Loading teams" })).toBeDefined();
+    expect(
+      (screen.getByLabelText("Chat message input") as HTMLTextAreaElement)
+        .disabled,
+    ).toBe(true);
+
+    act(() => {
+      const store = useOrgTeamStore.getState();
+      store.setTeams([{ ...team("team-x", "Platform"), orgId: "org-2" }]);
+      store.setLoaded(true);
+    });
+    await screen.findByRole("button", startingIn("Platform"));
+    await typeAndSend("plan the launch");
+    await waitFor(() =>
+      expect(scopes).toEqual([{ org: "org-2", team: "team-x" }]),
+    );
+  });
+
+  it("searches and lists all of many teams", async () => {
+    const user = userEvent.setup();
+    const many = Array.from({ length: 11 }, (_, index) =>
+      team(`team-${index}`, `Team ${String.fromCharCode(65 + index)}`),
+    );
+    useOrgTeamStore.setState({
+      teams: [TEAMS[0], ...many],
+      listedTeamIDs: ["team-3", "team-1"],
+    });
+    setLastUsedTeam("org-1", CreateSurface.Copilot, "team-10");
+    renderHost({ newChat: true });
+    const list = await openMenu("Team K");
+    // The first five, the picked one and the organization.
+    expect(rowNames(list)).toEqual([
+      "General",
+      "Team D",
+      "Team B",
+      "Team A",
+      "Team C",
+      "Team K",
+      "Acme",
+    ]);
+
+    const search = screen.getByRole("searchbox", { name: "Search 12 teams" });
+    await user.type(search, "team h");
+    expect(rowNames(list)).toEqual(["Team H", "Acme"]);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement?.textContent).toContain("Team H");
+    await user.clear(search);
+    await user.type(search, "zzz");
+    expect(screen.getByText("No team matches that search.")).toBeDefined();
+    expect(rowNames(list)).toEqual(["Acme"]);
+    await user.clear(search);
+
+    await user.click(screen.getByRole("button", { name: "All 12 teams" }));
+    expect(rowNames(list)).toHaveLength(13);
+    expect(document.activeElement?.textContent).toContain("Team E");
+    expect(screen.queryByRole("button", { name: "All 12 teams" })).toBeNull();
+  });
+
+  it("keeps the chip in the composer while a phone's greeting is out of sight", async () => {
+    setScreenWidth(390);
+    renderHost({ newChat: true });
+    await screen.findByRole("button", startingIn("Acme"));
+    const form = screen.getByLabelText("Chat message input").closest("form");
+    if (!form) throw new Error("no composer");
+    expect(within(form).queryByRole("button", startingIn("Acme"))).toBeNull();
+
+    act(() => reportVisibility(0));
+    fireEvent.click(within(form).getByRole("button", startingIn("Acme")));
+    const drawer = await screen.findByRole("dialog", {
+      name: "Start this chat in",
+    });
+    fireEvent.click(within(drawer).getByRole("radio", { name: /Research/ }));
+    expect(
+      within(form).getByRole("button", {
+        ...startingIn("Research"),
+        hidden: true,
+      }),
+    ).toBeDefined();
+
+    act(() => reportVisibility(1));
+    await waitFor(() =>
+      expect(
+        within(form).queryByRole("button", {
+          ...startingIn("Research"),
+          hidden: true,
+        }),
+      ).toBeNull(),
+    );
+  });
+});
+
+describe("the place a first visit starts in", () => {
+  it("is the organization, and General once the setting says so", () => {
+    expect(FIRST_VISIT_PLACE).toBe("organization");
+    expect(getFirstVisitTeamID(TEAMS, FIRST_VISIT_PLACE)).toBeNull();
+    expect(getFirstVisitTeamID(TEAMS, "general")).toBe("team-home");
+  });
+
+  it("ends once a place is picked, the organization included", () => {
+    expect(hasPickedPlace("org-1")).toBe(false);
+    setLastUsedTeam("org-1", CreateSurface.Copilot, null);
+    expect(hasPickedPlace("org-1")).toBe(true);
+    expect(hasPickedPlace("org-2")).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
 import type { User } from "@/lib/auth/types";
+import type { ChatPlace } from "./components/TeamChip/helpers";
 import { getExpertRoleLabel as getExpertDisplayRoleLabel } from "@/services/experts/expert-role-label";
 
 export const AUTOPILOT_INTRO =
@@ -53,6 +54,35 @@ export function getExpertIntroSuffix(role: string | null) {
 
 export function getExpertInputPlaceholder(expertName: string) {
   return `What should ${expertName} work on?`;
+}
+
+// Whole sentences with named slots, filled by `SlottedText`.
+export function getGreetingTemplate(hasPlace: boolean) {
+  return hasPlace
+    ? "Tell {recipient} about your work in {place}{ending}"
+    : "Tell {recipient} about your work{ending}";
+}
+
+/** Who gets the workflows Otto makes in a chat that starts in `place`. */
+export function getTeamLineTemplate(place: ChatPlace) {
+  switch (place.kind) {
+    case "organization":
+      return "Workflows Otto makes belong to all of {organization}: anyone here can run and change them.";
+    case "general":
+      return "Workflows Otto makes belong to {place}, the team everyone at {organization} is in.";
+    case "private":
+      return "Workflows Otto makes belong to {place}, a private team.";
+    case "open":
+      return "Workflows Otto makes belong to {place}.";
+  }
+}
+
+const LONGEST_NAME_IN_PLACEHOLDER = 20;
+
+export function getTeamPlaceholder(placeName: string | null) {
+  return placeName && [...placeName].length <= LONGEST_NAME_IN_PLACEHOLDER
+    ? `What should ${placeName} work on?`
+    : "What should we work on?";
 }
 
 export function getInputPlaceholder(width?: number) {
