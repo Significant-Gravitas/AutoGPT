@@ -26,6 +26,7 @@ from backend.data.db import (
     prisma,
     transaction,
 )
+from backend.data.expert_access import owned_rows_where
 from backend.data.org_access import forget_org_access_best_effort, holds_grant
 from backend.data.org_credit import forget_personal_org_owner
 from backend.data.org_migration import (
@@ -1150,7 +1151,7 @@ async def assert_no_owned_resources(
     where = _resource_where(org_id, user_id, team_id)
     expert_where = {
         "organizationId": org_id,
-        "ownerUserId": user_id,
+        **owned_rows_where(user_id),
         "isArchived": False,
     }
     if team_id is not None:

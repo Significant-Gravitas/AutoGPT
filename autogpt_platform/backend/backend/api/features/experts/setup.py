@@ -22,6 +22,7 @@ from backend.api.features.experts.experts_db import LIVE_WORKFLOWS
 from backend.api.features.experts.models import ExpertSetupItem
 from backend.api.features.experts.scheduling import unsatisfied_required_inputs
 from backend.api.features.orgs.db import get_user_default_team
+from backend.data.expert_access import owned_rows_where
 from backend.data.model import Credentials
 from backend.data.tenancy import has_live_resource_access
 from backend.util.exceptions import SubGraphsTooLargeError
@@ -50,7 +51,7 @@ async def list_setup_items(
         return []
     experts = await prisma.models.Expert.prisma().find_many(
         where={
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
             "organizationId": organization_id,
