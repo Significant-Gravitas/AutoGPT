@@ -92,7 +92,7 @@ export function getPlaceDetail(place: ChatPlace, organizationName: string) {
     case "general":
       return `The team everyone at ${organizationName} is in`;
     case "private":
-      return "Private team";
+      return "Private team. Owners and admins can look.";
     case "open":
       return null;
   }

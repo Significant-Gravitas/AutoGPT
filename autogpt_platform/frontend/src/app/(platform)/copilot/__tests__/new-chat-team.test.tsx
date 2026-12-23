@@ -410,6 +410,8 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     const search = screen.getByRole("searchbox", { name: "Search 12 teams" });
     await user.type(search, "team h");
     expect(rowNames(list)).toEqual(["Team H", "Acme"]);
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("radiogroup")).toBe(list);
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement?.textContent).toContain("Team H");
     await user.clear(search);

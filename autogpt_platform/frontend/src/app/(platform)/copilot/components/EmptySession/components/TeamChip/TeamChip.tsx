@@ -41,6 +41,7 @@ export function TeamChip({
     setIsOpen,
     handleSelect,
     handleListClosed,
+    handleEscapeKeyDown,
     handleCloseAutoFocus,
   } = useTeamChip({ onSelect, composerID, onOpenChange });
 
@@ -85,6 +86,7 @@ export function TeamChip({
         align="start"
         aria-label={TITLE}
         collisionPadding={16}
+        onEscapeKeyDown={handleEscapeKeyDown}
         onCloseAutoFocus={handleCloseAutoFocus}
         variant="menu"
         className="max-h-(--radix-popover-content-available-height) w-80 overflow-y-auto"

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { isComposingEvent } from "@/lib/keyboard";
 import { useIsMobile } from "../../../../useIsMobile";
 
 interface Args {
@@ -30,6 +31,12 @@ export function useTeamChip({ onSelect, composerID, onOpenChange }: Args) {
     if (hasPickedRef.current) document.getElementById(composerID)?.focus();
   }
 
+  // While an IME composes, Escape drops its candidate and not the menu, as in
+  // the drawer.
+  function handleEscapeKeyDown(event: KeyboardEvent) {
+    if (isComposingEvent(event)) event.preventDefault();
+  }
+
   // Focus goes back to the chip, unless the composer has just taken it.
   function handleCloseAutoFocus(event: Event) {
     if (document.activeElement?.id === composerID) event.preventDefault();
@@ -41,6 +48,7 @@ export function useTeamChip({ onSelect, composerID, onOpenChange }: Args) {
     setIsOpen,
     handleSelect,
     handleListClosed,
+    handleEscapeKeyDown,
     handleCloseAutoFocus,
   };
 }
