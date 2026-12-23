@@ -11,8 +11,10 @@ export const useDraftRecoveryPopup = (isInitialLoadComplete: boolean) => {
     nodeCount,
     edgeCount,
     diff,
+    isFromEarlierVersion,
     loadDraft: onLoad,
     discardDraft: onDiscard,
+    closeRecovery,
   } = useDraftManager(isInitialLoadComplete);
 
   useEffect(() => {
@@ -23,7 +25,7 @@ export const useDraftRecoveryPopup = (isInitialLoadComplete: boolean) => {
         popupRef.current &&
         !popupRef.current.contains(event.target as Node)
       ) {
-        onDiscard();
+        closeRecovery();
       }
     };
 
@@ -35,14 +37,14 @@ export const useDraftRecoveryPopup = (isInitialLoadComplete: boolean) => {
       clearTimeout(timeoutId);
       document.removeEventListener("mousedown", handleClickOutside);
     };
-  }, [isOpen, onDiscard]);
+  }, [isOpen, closeRecovery]);
 
   useEffect(() => {
     if (!isOpen) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isKey(event, "Escape")) {
-        onDiscard();
+        closeRecovery();
       }
     };
 
@@ -50,13 +52,14 @@ export const useDraftRecoveryPopup = (isInitialLoadComplete: boolean) => {
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, onDiscard]);
+  }, [isOpen, closeRecovery]);
   return {
     popupRef,
     isOpen,
     nodeCount,
     edgeCount,
     diff,
+    isFromEarlierVersion,
     savedAt,
     onLoad,
     onDiscard,

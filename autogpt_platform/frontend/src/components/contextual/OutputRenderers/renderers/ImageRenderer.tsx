@@ -112,7 +112,7 @@ function renderImage(
   const altText = metadata?.filename || "Output image";
 
   return (
-    <OutputMedia src={imageUrl} label={metadata?.filename}>
+    <OutputMedia src={imageUrl} kind="image" label={metadata?.filename}>
       <div className="group relative">
         {/* eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured */}
         <img

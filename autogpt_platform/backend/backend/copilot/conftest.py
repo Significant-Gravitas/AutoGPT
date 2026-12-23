@@ -66,8 +66,8 @@ def live_workspace_access(mocker) -> MagicMock:
     of that access (``_guard_stream_with_live_access``). Both are granted
     here, the stream passed through as it comes, for suites that drive the
     processor to test something else; without this they reach the tenancy
-    tables, or a DatabaseManager these tests don't run. Returns the store
-    that answers the check."""
+    tables, or a DatabaseManager these tests don't run. A stopped reply isn't
+    marked in the chat store either. Returns the store that answers the check."""
     store = MagicMock()
     store.has_live_resource_access = AsyncMock(return_value=True)
     mocker.patch("backend.copilot.executor.processor.credit_db", return_value=store)
@@ -75,12 +75,17 @@ def live_workspace_access(mocker) -> MagicMock:
         "backend.copilot.executor.processor._guard_stream_with_live_access",
         _unguarded_stream,
     )
+    mocker.patch(
+        "backend.copilot.executor.stopped_reply.extend_saved_session", AsyncMock()
+    )
     return store
 
 
-async def _unguarded_stream(stream, *_scope, **_):
+async def _unguarded_stream(stream, *_scope, on_event=None):
     try:
         async for event in stream:
+            if on_event is not None:
+                on_event(event)
             yield event
     finally:
         await stream.aclose()

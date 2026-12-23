@@ -10,7 +10,12 @@ what is missing once the engine is done.
 import logging
 
 from backend.copilot.markers import append_error_marker, has_trailing_marker
-from backend.copilot.model import ChatMessage, ChatSession, extend_saved_session
+from backend.copilot.model import (
+    CHAT_STATUS_IDLE,
+    ChatMessage,
+    ChatSession,
+    extend_saved_session,
+)
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamFinish,
@@ -18,6 +23,7 @@ from backend.copilot.response_model import (
 )
 from backend.copilot.stream_registry import CANCELLED_MESSAGE, get_session
 from backend.data.acting_for import acting_for
+from backend.data.db_accessors import chat_db
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +74,15 @@ class StoppedReply:
         turn = await get_session(saved.session_id)
         if turn is not None and turn.turn_id != self._turn_id:
             return
+        # A send takes the chat before it saves its message, and registers its
+        # turn only after that. The stopped turn's own hold on the chat reads the
+        # same until it is released, a moment after its status changes: nothing is
+        # added then either. A turn without a user never took the chat, which is
+        # idle.
+        if turn is not None and turn.status != "running":
+            status = await chat_db().get_chat_session_status(saved.session_id)
+            if status != CHAT_STATUS_IDLE:
+                return
         reply = [
             row
             for row in saved.messages

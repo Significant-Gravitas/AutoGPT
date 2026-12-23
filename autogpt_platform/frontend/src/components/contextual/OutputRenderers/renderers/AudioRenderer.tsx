@@ -73,7 +73,7 @@ function renderAudio(
     metadata?.mimeType || guessMimeType(audioURL) || "audio/mpeg";
 
   return (
-    <OutputMedia src={audioURL} label={metadata?.filename}>
+    <OutputMedia src={audioURL} kind="audio" label={metadata?.filename}>
       <div className="group relative">
         <audio controls preload="metadata" className="w-full">
           <source src={audioURL} type={mimeType} />
