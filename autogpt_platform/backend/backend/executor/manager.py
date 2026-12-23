@@ -83,7 +83,7 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     iterate_with_credential_lease_guard,
 )
-from backend.integrations.credential_scope import acting_as, credential_scope
+from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
@@ -731,7 +731,7 @@ async def execute_node(
 ) -> BlockOutput:
     context = data.execution_context
     actor = await team_expert_actor(data.user_id, context.expert_id)
-    with credential_scope(context.organization_id), acting_as(actor):
+    with credential_scope(context.organization_id), acting_only_as(actor):
         iterator = _execute_node_authorized(
             node,
             data,

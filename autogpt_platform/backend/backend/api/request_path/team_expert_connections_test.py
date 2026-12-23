@@ -15,7 +15,7 @@ import hashlib
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -43,6 +43,7 @@ from backend.copilot.tools.utils import get_user_credentials
 from backend.data import shared_credential_access
 from backend.data import user as user_db
 from backend.data.db import prisma
+from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.model import APIKeyCredentials, Credentials, OAuth2Credentials
 from backend.executor import manager as executor_manager
 from backend.executor import utils as executor_utils
@@ -61,7 +62,10 @@ from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.expert_connections import (
     team_expert_actor,
 )
+from backend.util import service as service_module
 from backend.util.exceptions import ExpertNotFoundError
+from backend.util.service import get_service_client
+from backend.util.service_auth import internal_auth_headers
 from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -191,6 +195,45 @@ async def scene(accounts: Accounts) -> AsyncIterator[Scene]:
     finally:
         await prisma.expert.delete_many(where={"organizationId": org_id})
         await prisma.integrationcredential.delete_many(where={"organizationId": org_id})
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def worker(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[str]]:
+    """This process as a worker is: with no database, it asks the database
+    manager over its own routes. The ones it asked are listed."""
+    monkeypatch.setattr(service_module, "instrument_fastapi", lambda *_a, **_k: None)
+    app = httpx.ASGITransport(app=DatabaseManager().build_fastapi_app())
+    asked: list[str] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path.rsplit("/", 1)[-1])
+        answered = await app.handle_async_request(request)
+        return httpx.Response(
+            answered.status_code,
+            headers=answered.headers,
+            content=await answered.aread(),
+        )
+
+    client = get_service_client(DatabaseManagerAsyncClient)
+    inner = cast(Any, client)
+    inner._async_clients[asyncio.get_running_loop()] = httpx.AsyncClient(
+        transport=httpx.MockTransport(answer),
+        base_url=inner.base_url,
+        headers=internal_auth_headers(),
+    )
+    monkeypatch.setattr(
+        expert_connections,
+        "team_expert_connections_db",
+        lambda should_retry=True: client,
+    )
+    monkeypatch.setattr(expert_connections, "experts_db", lambda: client)
+    monkeypatch.setattr(integration_creds, "experts_db", lambda: client)
+    expert_connections._is_team_expert.cache_clear()
+    try:
+        yield asked
+    finally:
+        expert_connections._is_team_expert.cache_clear()
+        await inner.aclose()
 
 
 # ------------------------------------------------------------------ giving
@@ -454,7 +497,9 @@ async def test_a_grant_taken_while_a_lease_waits_gives_nothing(
     try:
         with _acting(await scene.actor(), scene):
             waiting = asyncio.create_task(
-                expert_connections.turn_connections().acquire_lease("", scene.github)
+                expert_connections.turn_connections().acquire_lease(
+                    scene.member.user_id, scene.github
+                )
             )
         async with asyncio.timeout(30):
             await found.wait()
@@ -468,6 +513,40 @@ async def test_a_grant_taken_while_a_lease_waits_gives_nothing(
         await held.release()
         if waiting is not None:
             await cancel_left_running(waiting)
+
+
+async def test_a_worker_reads_the_same_through_the_database_manager(
+    scene: Scene, opened: Opened, worker: list[str]
+) -> None:
+    person = scene.member
+    await _grant(scene, scene.github, scene.mcp, scene.elsewhere)
+    await _grant(scene, *await _own_ids(person))
+    before = opened.times
+
+    actor = await scene.actor()
+    with pytest.raises(ExpertNotFoundError):
+        await scene.actor(scene.owner)
+    with _acting(actor, scene):
+        theirs = expert_connections.turn_connections()
+        listed = await theirs.store.get_all_creds(person.user_id)
+        token = await _token(scene, person)
+        found = await auto_lookup_mcp_credential(person.user_id, SERVER)
+        lease = await theirs.acquire_lease(person.user_id, scene.github)
+        await lease.release()
+        for id in (scene.elsewhere, *await _own_ids(person, scene.org_id)):
+            with pytest.raises(ValueError, match="not found"):
+                await theirs.acquire_lease(person.user_id, id)
+
+    assert (_said(listed), token) == (["TEAM", "TEAM-MCP"], "SECRET-TEAM")
+    assert found and found.access_token.get_secret_value() == "SECRET-TEAM-MCP"
+    assert lease.credentials.title == "TEAM"
+    assert {
+        "is_team_expert",
+        "team_expert_actor",
+        "list_team_expert_connections",
+        "get_team_expert_connection",
+    } <= set(worker)
+    assert opened.times == before
 
 
 # ------------------------------------------------------- the store stays closed
@@ -510,6 +589,56 @@ async def test_a_persons_store_refuses_while_a_teams_expert_acts(
     assert opened.times == before
     # And the person's own work is as it was.
     assert await manager.scoped(scene.org_id).get(person.user_id, own) is not None
+
+
+async def test_a_teams_expert_answers_only_whoever_started_its_work(
+    scene: Scene, opened: Opened
+) -> None:
+    await _grant(scene, scene.github)
+    before, other = opened.times, scene.lead.user_id
+    with _acting(await scene.actor(), scene):
+        theirs = expert_connections.turn_connections()
+        for ask in (
+            lambda: theirs.store.get_all_creds(other),
+            lambda: theirs.store.get_creds_by_id(other, scene.github),
+            lambda: theirs.get(other, scene.github),
+            lambda: theirs.acquire_lease(other, scene.github),
+            lambda: theirs.refresh_if_needed(other, _signed_in(scene.lead)),
+        ):
+            with pytest.raises(PersonalConnectionsClosedError):
+                await ask()
+    assert opened.times == before
+
+
+async def test_work_of_its_own_never_takes_the_expert_it_was_started_from(
+    scene: Scene,
+) -> None:
+    """A step and a swap lookup for nobody's expert, from inside the work of a
+    team's: each reads the person's own."""
+    person = scene.member
+    [own, *_] = await _own_ids(person, scene.org_id)
+    record = {
+        "owner": "session:chat-1",
+        "user_id": person.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    with _acting(await scene.actor(), scene):
+        assert await _step_runs_as(scene, None) is None
+        with (
+            patch.object(
+                swap_credentials, "credential_record", AsyncMock(return_value=record)
+            ),
+            patch.object(
+                swap_credentials, "granted_to_box", AsyncMock(return_value={own})
+            ),
+        ):
+            found = await swap_credentials.resolve_swap_credential(
+                person.user_id, "github", "api.github.com", BOX
+            )
+        assert acting_team_expert() is not None
+    assert found and found.values == {own: f"SECRET-OWN-{person.user_id}"}
 
 
 async def test_only_someone_in_the_team_starts_work_with_its_expert(
@@ -574,7 +703,10 @@ async def test_a_tool_and_a_step_run_as_the_teams_expert(scene: Scene) -> None:
     answered = await probe.execute(scene.member.user_id, session, "call-1")
     assert "closed" in str(answered.output)
     assert probe.seen == [await scene.actor()]
+    assert await _step_runs_as(scene, scene.expert_id) == await scene.actor()
 
+
+async def _step_runs_as(scene: Scene, expert_id: str | None) -> TeamExpertActor | None:
     seen: list[TeamExpertActor | None] = []
 
     async def step(*_args: Any) -> AsyncIterator[tuple[str, str]]:
@@ -582,7 +714,7 @@ async def test_a_tool_and_a_step_run_as_the_teams_expert(scene: Scene) -> None:
         yield "output", "done"
 
     entry = MagicMock(user_id=scene.member.user_id)
-    entry.execution_context.expert_id = scene.expert_id
+    entry.execution_context.expert_id = expert_id
     entry.execution_context.organization_id = scene.org_id
     with patch.object(executor_manager, "_execute_node_authorized", step):
         outputs = [
@@ -591,7 +723,9 @@ async def test_a_tool_and_a_step_run_as_the_teams_expert(scene: Scene) -> None:
                 MagicMock(), entry, MagicMock()
             )
         ]
-    assert (outputs, seen) == ([("output", "done")], [await scene.actor()])
+    assert outputs == [("output", "done")]
+    [actor] = seen
+    return actor
 
 
 async def test_a_run_is_checked_as_the_teams_expert(scene: Scene) -> None:

@@ -231,7 +231,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   While it does, `turn_connections`
   (`backend/integrations/expert_connections.py`) reads only what the expert was
   given, and the person's own store refuses to open
-  (`PersonalConnectionsClosedError`). `architecture_team_expert_connections_test.py`
+  (`PersonalConnectionsClosedError`). The expert's connections answer only for the
+  person who started the work. An expert that is gone, or a team's with nobody to
+  start it, is refused. `architecture_team_expert_connections_test.py`
   lists every module that opens a store and what a team's expert gets there.
 - **What that leaves out.** Its chats run on the platform's model, never on a
   member's ChatGPT or Copilot sign-in. Its shell holds no key: behind the swap
@@ -244,7 +246,7 @@ sits in the General team and is still theirs alone. `ownerType` decides.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
   someone who is the only member of an org deletes the experts its teams own.
 - **Deleting a team** archives its experts in the same write, each with an audit
-  row. They stay with the team, out of reach, as its workflows.
+  row, and takes their connections. They stay with the team, out of reach, as its workflows.
 
 ## Not yet
 

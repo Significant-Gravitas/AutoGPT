@@ -57,28 +57,29 @@ async def team_expert_actor(
     find no team's.
 
     Raises:
-        ExpertNotFoundError: a team owns it and *user_id* may not start work
-            with it, or nothing can say that none does.
+        ExpertNotFoundError: a team owns it and *user_id*, or nobody, may not
+            start work with it; it's gone; or nothing can say whose it is.
     """
-    if user_id is None or expert_id is None:
+    if expert_id is None or not await _is_teams(user_id, expert_id):
         return None
-    if not await _is_teams(user_id, expert_id):
-        return None
+    if user_id is None:
+        raise ExpertNotFoundError(expert_id)
     return await team_expert_connections_db().team_expert_actor(user_id, expert_id)
 
 
-async def _is_teams(user_id: str, expert_id: str) -> bool:
+async def _is_teams(user_id: str | None, expert_id: str) -> bool:
     try:
-        return bool(await _is_team_expert(expert_id))
+        teams = await _is_team_expert(expert_id)
     except MissingRouteError:
         # An older database manager can't say whose the expert is, but it knows
         # the person's own. Any other might be a team's, so its work is refused.
-        own = await experts_db().get_expert(
+        own = user_id and await experts_db().get_expert(
             user_id, expert_id, include_workflows=False, include_archived=True
         )
-        if own is None:
-            raise ExpertNotFoundError(expert_id)
-        return False
+        teams = False if own else None
+    if teams is None:
+        raise ExpertNotFoundError(expert_id)
+    return teams
 
 
 def _worth_another_try(error: BaseException) -> bool:
@@ -114,6 +115,7 @@ class TeamExpertConnectionsStore(SharedCredentialsStore):
     async def _get_persisted_user_creds_unlocked(
         self, user_id: str
     ) -> list[Credentials]:
+        _check_starter(self._actor, user_id)
         granted = await team_expert_connections_db().list_team_expert_connections(
             self._actor.user_id, self._actor.expert_id
         )
@@ -138,7 +140,8 @@ class TeamExpertConnectionsStore(SharedCredentialsStore):
 
 class TeamExpertConnections(IntegrationCredentialsManager):
     """`IntegrationCredentialsManager` for a team's expert. The ``user_id`` its
-    methods take is ignored: each finds the connection's owner, the team or the
+    methods take has to be the person's who started the work, and says nothing
+    about whose the connection is: each finds its owner, the team or the
     organization, and reads, leases and refreshes it under that owner's locks, as
     every other user of the connection does. It adds, changes and deletes none."""
 
@@ -162,6 +165,7 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         lock: bool = True,
         allow_sdk_default: bool = False,
     ) -> Credentials | None:
+        _check_starter(self._actor, user_id)
         granted = await self.granted(credentials_id)
         if granted is None:
             # One of the platform's keys, or nothing.
@@ -176,6 +180,7 @@ class TeamExpertConnections(IntegrationCredentialsManager):
         *,
         refresh: bool = True,
     ) -> CredentialLease:
+        _check_starter(self._actor, user_id)
         granted = await self.granted(credentials_id)
         if granted is None:
             return await super().acquire_lease(
@@ -196,6 +201,7 @@ class TeamExpertConnections(IntegrationCredentialsManager):
     async def refresh_if_needed(
         self, user_id: str, credentials: OAuth2Credentials, lock: bool = True
     ) -> OAuth2Credentials:
+        _check_starter(self._actor, user_id)
         granted = await self.granted(credentials.id)
         if granted is None:
             raise ValueError("Credentials are unavailable in this organization")
@@ -220,6 +226,12 @@ class TeamExpertConnections(IntegrationCredentialsManager):
 
     def _owners(self) -> IntegrationCredentialsManager:
         return IntegrationCredentialsManager().shared(self._actor.organization_id)
+
+
+def _check_starter(actor: TeamExpertActor, user_id: str) -> None:
+    # Work that inherited the expert's scope but is for someone else.
+    if user_id != actor.user_id:
+        _refuse()
 
 
 def _refuse() -> NoReturn:

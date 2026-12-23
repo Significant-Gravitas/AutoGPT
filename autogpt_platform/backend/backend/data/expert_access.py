@@ -174,7 +174,13 @@ def owned_rows_where(user_id: str) -> ExpertWhereInput:
 
     Not access: for the queries that also have to find a row its owner can't
     reach at the moment (whether it still exists, how many they hold, what is
-    left to clean up), and for those that have never asked its visibility."""
+    left to clean up), and for those that have never asked its visibility.
+
+    Raises:
+        ValueError: there is no person. The rows with no owner are the teams'.
+    """
+    if user_id is None:
+        raise ValueError("A person's own experts need a person")
     return {"ownerUserId": user_id}
 
 

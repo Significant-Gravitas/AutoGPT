@@ -30,7 +30,7 @@ from backend.copilot.integration_creds import (
     granted_to_box,
 )
 from backend.copilot.providers import SUPPORTED_PROVIDERS, ProviderEntry
-from backend.integrations.credential_scope import acting_as, credential_scope
+from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.expert_connections import team_expert_actor
 from backend.util.e2b_network import credential_record
 from backend.util.exceptions import NotFoundError
@@ -150,7 +150,8 @@ async def resolve_swap_credential(
     # the proxy: a grant resolves only within that organization's credentials.
     expert_id = owner_id if kind == "expert" else None
     actor = await team_expert_actor(user_id, expert_id)
-    with credential_scope(record.get("organization_id") or None), acting_as(actor):
+    organization_id = record.get("organization_id") or None
+    with credential_scope(organization_id), acting_only_as(actor):
         allowed_ids = await expert_allowed_ids(user_id, expert_id)
         for credential_id in sorted(granted):
             # The token cache's path, keyed by the credential: one lookup per

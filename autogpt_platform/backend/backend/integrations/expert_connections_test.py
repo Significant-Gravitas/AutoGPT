@@ -31,6 +31,23 @@ async def test_whose_an_expert_is_is_asked_again_when_the_answer_is_lost(
 
 
 @pytest.mark.asyncio
+async def test_nobody_starts_work_with_a_teams_expert(asked: AsyncMock) -> None:
+    asked.side_effect = [True, False]
+
+    with pytest.raises(ExpertNotFoundError):
+        await expert_connections.team_expert_actor(None, "a team's")
+    assert await expert_connections.team_expert_actor(None, "a person's") is None
+
+
+@pytest.mark.asyncio
+async def test_an_expert_that_is_gone_is_nobodys_own(asked: AsyncMock) -> None:
+    asked.return_value = None
+
+    with pytest.raises(ExpertNotFoundError):
+        await expert_connections.team_expert_actor("user", "gone")
+
+
+@pytest.mark.asyncio
 async def test_an_older_database_manager_lets_only_a_persons_own_expert_work(
     asked: AsyncMock, mocker: MockerFixture
 ) -> None:
@@ -45,3 +62,5 @@ async def test_an_older_database_manager_lets_only_a_persons_own_expert_work(
     asked.assert_awaited_once()
     with pytest.raises(ExpertNotFoundError):
         await expert_connections.team_expert_actor("user", "a team's")
+    with pytest.raises(ExpertNotFoundError):
+        await expert_connections.team_expert_actor(None, "anyone's")

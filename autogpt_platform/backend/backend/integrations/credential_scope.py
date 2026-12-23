@@ -66,10 +66,20 @@ def acting_team_expert() -> TeamExpertActor | None:
 @contextmanager
 def acting_as(actor: TeamExpertActor | None) -> Iterator[None]:
     """The work inside is *actor*'s. None changes nothing, so a scope entered
-    inside a team's expert's work never opens a person's connections again."""
+    inside a team's expert's work never opens a person's connections again.
+    For what runs inside other work, as a tool call does in its turn."""
     if actor is None:
         yield
         return
+    with acting_only_as(actor):
+        yield
+
+
+@contextmanager
+def acting_only_as(actor: TeamExpertActor | None) -> Iterator[None]:
+    """The work inside is *actor*'s, or with None a person's, whatever it was
+    started from. For what is work of its own and asked who acts itself: a turn,
+    a step, a lookup of the swap proxy."""
     token = _team_expert.set(actor)
     try:
         yield

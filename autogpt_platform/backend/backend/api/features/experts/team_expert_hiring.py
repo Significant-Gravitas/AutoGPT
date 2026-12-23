@@ -143,6 +143,8 @@ async def _hired_once(
         where={"id": existing.id, **team_experts_where(change.standing)},
         data={"isArchived": False},
     )
+    # Archiving takes its connections too, but an older server's didn't.
+    await change.tx.expertcredential.delete_many(where={"expertId": existing.id})
     # It comes back at work, whatever paused it before it was archived.
     revived = await change.clear_pause(existing.id)
     await change.record("TEAM_EXPERT_HIRED", existing.id, sourceTemplateId=template.id)
