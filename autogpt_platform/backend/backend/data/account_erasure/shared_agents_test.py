@@ -67,6 +67,8 @@ def db(monkeypatch):
         AsyncMock(return_value=("placeholder-org", "placeholder-team")),
     )
     monkeypatch.setattr(shared_agents, "clear_store_caches", clear)
+    hold = AsyncMock()
+    monkeypatch.setattr(shared_agents, "hold_sole_orgs", hold)
 
     async def query(sql, *_args, **_kwargs):
         # None of these agents is in an org someone else keeps.
@@ -75,6 +77,7 @@ def db(monkeypatch):
     monkeypatch.setattr(shared_agents, "query_raw_with_schema", query)
     return SimpleNamespace(
         tx=tx,
+        hold=hold,
         listings=listings,
         execute=execute,
         hand_over=hand_over,
@@ -100,7 +103,6 @@ async def test_a_dry_run_counts_and_changes_nothing(db):
     assert report.counts == {
         "agents": 2,
         "listings": 1,
-        "other_members_listings": 0,
         "library_entries_relabelled": 2,
     }
     db.ensure.assert_not_awaited()
@@ -124,27 +126,12 @@ async def test_an_account_nobody_else_uses_creates_no_placeholder(db):
 
 
 @pytest.mark.asyncio
-async def test_rehoming_only_other_members_listings_clears_the_store_caches(
-    db, monkeypatch
-):
-    rehome = AsyncMock()
-    monkeypatch.setattr(shared_agents, "_rehome_other_members_listings", rehome)
-    departed = SimpleNamespace(id="listing-2", owningUserId="colleague")
-    db.listings.prisma.return_value.find_many = AsyncMock(return_value=[departed])
-    subject = Subject(user_id=USER_ID, sole_org_ids=["org-of-user"])
-
-    await shared_agents.transfer_shared_agents(subject, dry_run=False)
-
-    rehome.assert_awaited_once_with([departed])
-    db.hand_over.assert_not_awaited()
-    db.clear.assert_called_once()
-
-
-@pytest.mark.asyncio
 async def test_agents_and_listings_go_to_the_placeholder_in_one_transaction(db):
     report = await shared_agents.transfer_shared_agents(SUBJECT, dry_run=False)
 
     assert report.status == StepStatus.DONE
+    # Only while the orgs it takes them out of still go with it (`sole_orgs`).
+    db.hold.assert_awaited_once_with(db.tx, SUBJECT)
     db.ensure.assert_awaited_once_with(db.tx)
     for call in db.execute.await_args_list:
         assert call.kwargs["client"] is db.tx

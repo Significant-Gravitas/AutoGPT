@@ -3,7 +3,7 @@
 import stripe
 from pydantic import BaseModel, RootModel, TypeAdapter
 
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
 
 
 class InvoiceId(RootModel[str]):
@@ -157,7 +157,7 @@ async def first_settled_invoice(customer_id: str) -> dict | None:
     )
     first: dict | None = None
     async for raw in stripe_list_items(invoices):
-        invoice = dict(raw)
+        invoice = stripe_dict(raw)
         if not raw.id:
             raise ValueError("Stripe invoice has no durable identity")
         if invoice.get("lines", {}).get("has_more"):
@@ -165,7 +165,7 @@ async def first_settled_invoice(customer_id: str) -> dict | None:
                 stripe.Invoice.list_lines_async, raw.id, limit=100
             )
             invoice["lines"] = {
-                "data": [dict(line) async for line in stripe_list_items(lines)],
+                "data": [stripe_dict(line) async for line in stripe_list_items(lines)],
                 "has_more": False,
             }
         if not settled_recurring_invoice(invoice):
