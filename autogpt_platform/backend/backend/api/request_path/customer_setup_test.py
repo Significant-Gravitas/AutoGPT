@@ -24,7 +24,7 @@ from backend.api.features.orgs import customer_setup, customer_setup_admin
 from backend.api.features.orgs import db as org_db
 from backend.api.request_path.conftest import USER_HEADER, Accounts
 from backend.api.rest_api import app
-from backend.data import org_customer_setup, org_plan
+from backend.data import org_customer_setup, org_plan, org_plan_admin
 from backend.data.account_erasure import database
 from backend.data.account_erasure.preflight import load_subject
 from backend.data.db import execute_raw_with_schema, prisma
@@ -362,8 +362,9 @@ async def _until(tx: Any, reached: Callable[[], bool]) -> str | None:
     return None
 
 
-# How Postgres names the account's lock (``lock_account_orgs``).
-ACCOUNT_LOCK = "advisory"
+# How Postgres names the account's lock (``lock_account_orgs``) and that of an
+# organization's plan (``lock_org_plan``).
+ADVISORY_LOCK = "advisory"
 
 
 def _race_for_the_setup(monkeypatch: pytest.MonkeyPatch, sign_ins: int) -> list[str]:
@@ -445,7 +446,7 @@ async def test_two_tabs_creating_organizations_apply_it_once(
         shop.create_org(buyer, "First"), shop.create_org(buyer, "Second")
     )
 
-    assert held_by == [ACCOUNT_LOCK]
+    assert held_by == [ADVISORY_LOCK]
     assert [tab.status_code for tab in tabs] == [200, 200]
     plans = [_plan(org) for org in await shop.orgs(buyer)]
     assert sorted(plans, key=str) == sorted([WHOLE, BARE], key=str)
@@ -462,7 +463,7 @@ async def test_two_sign_ins_at_once_make_one_named_organization(
 
     await asyncio.gather(shop.sign_in(buyer), shop.sign_in(buyer))
 
-    assert held_by == [ACCOUNT_LOCK]
+    assert held_by == [ADVISORY_LOCK]
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
@@ -482,13 +483,87 @@ async def test_creating_one_while_signing_in_applies_it_once(
         shop.create_org(buyer, "Their own"), shop.sign_in(buyer)
     )
 
-    assert held_by == [ACCOUNT_LOCK]
+    assert held_by == [ADVISORY_LOCK]
     assert created.status_code == 200, created.text
     plans = {org["name"]: _plan(org) for org in await shop.orgs(buyer)}
     if name is None:
         assert plans == {"Their own": WHOLE}
     else:
         assert plans == {"Their own": BARE, "Acme": WHOLE}
+
+
+async def _stuck_buyer_with_a_setup(shop: Shop) -> tuple[str, str]:
+    """A buyer whose organization has no plan, and a setup for it that their
+    next sign-in applies; with the organization's id."""
+    buyer = await _team_owner(shop, "Acme")
+    (org,) = await shop.orgs(buyer)
+    await shop.sign_in(buyer, proven=False)
+    await shop.saved(buyer)
+    return buyer, org["org_id"]
+
+
+async def _set_plan_by_hand(shop: Shop, org_id: str) -> None:
+    answer = await shop.send(
+        shop.staff,
+        "PUT",
+        f"/api/admin/org-plans/orgs/{org_id}",
+        json={"tier": "PRO", "seats": 9},
+    )
+    assert answer.status_code == 200, answer.text
+
+
+async def test_a_plan_being_set_by_hand_is_not_overwritten(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The admin's plan is written, not yet committed, as the buyer signs in."""
+    buyer, org_id = await _stuck_buyer_with_a_setup(shop)
+    write, written = org_plan_admin.write_org_plan, asyncio.Event()
+    signing_in: list[asyncio.Task[None]] = []
+    held_by: list[str | None] = []
+
+    async def write_then_hold(tx: Any, *args: Any) -> None:
+        await write(tx, *args)
+        written.set()
+        held_by.append(
+            await _until(tx, lambda: bool(signing_in) and signing_in[0].done())
+        )
+
+    monkeypatch.setattr(org_plan_admin, "write_org_plan", write_then_hold)
+    setting = asyncio.create_task(_set_plan_by_hand(shop, org_id))
+    await asyncio.wait_for(written.wait(), WAIT_S)
+    signing_in.append(asyncio.create_task(shop.sign_in(buyer)))
+    await asyncio.gather(setting, signing_in[0])
+
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [("PRO", 9, 0, True)]
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["state"] == "next_sign_in"
+    assert held_by == [ADVISORY_LOCK]
+
+
+async def test_a_plan_set_by_hand_waits_for_the_setup_being_applied(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setup found the organization without a plan and is about to write
+    its own: the admin's comes after it, and stands."""
+    buyer, org_id = await _stuck_buyer_with_a_setup(shop)
+    claim, chosen = customer_setup.claim_setup, asyncio.Event()
+    setting: list[asyncio.Task[None]] = []
+    held_by: list[str | None] = []
+
+    async def hold_then_claim(tx: Any, *args: Any) -> bool:
+        chosen.set()
+        held_by.append(await _until(tx, lambda: bool(setting) and setting[0].done()))
+        return await claim(tx, *args)
+
+    monkeypatch.setattr(customer_setup, "claim_setup", hold_then_claim)
+    signing_in = asyncio.create_task(shop.sign_in(buyer))
+    await asyncio.wait_for(chosen.wait(), WAIT_S)
+    setting.append(asyncio.create_task(_set_plan_by_hand(shop, org_id)))
+    await asyncio.gather(signing_in, setting[0])
+
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [("PRO", 9, 5000, True)]
+    assert await shop.waiting(buyer) is None
+    assert held_by == [ADVISORY_LOCK]
 
 
 async def test_a_failure_leaves_the_setup_whole_and_never_fails_the_sign_in(

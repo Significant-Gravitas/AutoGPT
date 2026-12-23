@@ -29,6 +29,7 @@ from backend.data.org_customer_setup import (
 )
 from backend.data.org_migration import _resolve_unique_slug, _sanitize_slug
 from backend.data.org_plan import forget_org_plan
+from backend.data.org_plan_admin import lock_org_plan
 from backend.data.organization_access import (
     forget_members_best_effort,
     lock_account_orgs,
@@ -112,8 +113,10 @@ async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
         orgs = await owned_team_orgs(user_id, client=tx)
         if name_is_taken(orgs, setup.organizationName):
             return False, None
-        claimed = await claim_setup(tx, setup, user_id)
         theirs = org_to_fill(orgs, setup.organizationName)
+        if theirs is not None and not await _still_takes_a_setup(tx, theirs):
+            return False, None
+        claimed = await claim_setup(tx, setup, user_id)
         if theirs is not None:
             org_id = theirs.id
         elif setup.organizationName is not None:
@@ -126,6 +129,16 @@ async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
         created = theirs is None
         await apply_setup(tx, setup, org_id, user_id, created=created)
         return claimed, AppliedSetup(org_id=org_id, created=created)
+
+
+async def _still_takes_a_setup(tx: Prisma, org: OwnedOrg) -> bool:
+    """Whether *org* has no plan, read again once nobody else can give it one:
+    an admin may just have set it by hand. The setup then waits, untouched."""
+    await lock_org_plan(tx, org.id)
+    return any(
+        now.id == org.id and now.takes_a_setup
+        for now in await owned_team_orgs(org.owner_id, client=tx)
+    )
 
 
 async def owned_team_orgs(user_id: str, client: Prisma | None = None) -> list[OwnedOrg]:

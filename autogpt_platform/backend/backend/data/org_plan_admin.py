@@ -84,6 +84,17 @@ async def set_org_plan(
     return await org_plan_summary(org_id)
 
 
+async def lock_org_plan(tx: Prisma, org_id: str) -> None:
+    """Hold *org_id*'s plan still until *tx* ends. Every write of a plan takes
+    it (:func:`write_org_plan`); one that depends on what the plan is now takes
+    it first, then reads. It comes after the account's lock
+    (``lock_account_orgs``) in a transaction that takes both, and nobody
+    holding it waits for that one, so the two can't deadlock."""
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"org-plan:{org_id}"
+    )
+
+
 async def write_org_plan(
     tx: Prisma, org_id: str, admin_user_id: str, plan: OrgPlanInput
 ) -> None:
@@ -97,6 +108,7 @@ async def write_org_plan(
         "status": plan.status,
         "note": (plan.note or "").strip() or None,
     }
+    await lock_org_plan(tx, org_id)
     before, after = await _write_plan(tx, org_id, fields)
     await _audit(
         tx,

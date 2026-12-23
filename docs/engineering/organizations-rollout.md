@@ -72,7 +72,8 @@ on the page with what it waits for. An admin can change or cancel it; canceling
 takes back the access it gave, unless an admin has turned organizations on for
 the account since, so nobody can create an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
 address is kept after it. The applying code locks the account, then the row
-(`backend/data/org_customer_setup.py`).
+(`backend/data/org_customer_setup.py`), then the organization's plan, which
+**Team plans** locks too: a plan set by hand meanwhile stays, and the setup waits.
 
 - **Proof of the address.** A setup applies only to the address an account
   signs in with and has proved is its own, the rule for an invitation that makes
