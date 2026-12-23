@@ -1,6 +1,7 @@
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import {
+  assistantTextChunks,
   createStreamHold,
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
@@ -13,11 +14,13 @@ import {
   clickStop,
   renderHost,
   resetChatRuntimes,
+  sessionDetail,
   STREAM_PATHS,
   TEST_BACKEND_BASE_URL,
   TEST_SESSION_ID,
   typeAndSend,
 } from "./sse-helpers";
+import { useCopilotUIStore } from "../store";
 
 // Stop discards the follow-ups queued before it on the server, and their text
 // goes back to the composer of the chat that was stopped.
@@ -33,11 +36,17 @@ vi.mock("@/services/environment", async (importActual) => {
   };
 });
 
+// The sign-in token a request waits for before it leaves.
+const token = vi.hoisted(() => ({ ready: Promise.resolve() }));
+
 vi.mock("../helpers", async (importActual) => {
   const actual = await importActual<typeof import("../helpers")>();
   return {
     ...actual,
-    getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
+    getCopilotAuthHeaders: async () => {
+      await token.ready;
+      return { "x-test-auth": "yes" };
+    },
   };
 });
 
@@ -96,6 +105,9 @@ beforeEach(() => {
 afterEach(() => {
   // A failed assertion would otherwise leave a held request pending.
   for (const release of heldGates.splice(0)) release();
+  token.ready = Promise.resolve();
+  useCopilotUIStore.setState({ copilotLlmModel: "standard" });
+  vi.useRealTimers();
   resetChatRuntimes();
   server.resetHandlers();
 });
@@ -148,6 +160,130 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
     },
     20_000,
   );
+
+  // The Stop goes through the app's proxy and the message straight to the
+  // backend, where it could arrive first and be discarded (SECRT-4304).
+  it.each(["answered", "failed"])(
+    "a message sent right after Stop shows at once and leaves once the Stop is %s",
+    async (outcome) => {
+      holdTheClock();
+      const { buffer } = await ottoAnswers();
+      const cancel = hold();
+      buffer.cancelGate = cancel.until;
+      buffer.cancelFails = outcome === "failed";
+      const sent = answerEachMessage(buffer);
+
+      await clickStop();
+      await typeAndSend("Just Monday");
+      await screen.findByText("Just Monday");
+      expect(sent).toEqual([]);
+
+      cancel.release();
+      await screen.findByText("Answer to Just Monday", undefined, {
+        timeout: 5000,
+      });
+      expect(sent).toEqual(["Just Monday, after 1 Stop"]);
+    },
+    20_000,
+  );
+
+  // A send also waits there until the page knows what the plan allows.
+  it("a message sent right after Stop waits for it on a page just opened", async () => {
+    holdTheClock();
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    const offers = hold();
+    server.use(
+      http.get("*/api/chat/connections", async () => {
+        await offers.until;
+        return HttpResponse.json({ offers: [] });
+      }),
+    );
+    const { buffer, host } = await ottoAnswersAsThePageOpens();
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    const sent = answerEachMessage(buffer);
+
+    await clickStop();
+    await typeAndSend("Just Monday");
+    offers.release();
+    await screen.findByRole("button", { name: "Sending" });
+    expect(screen.getByText("Just Monday")).toBeDefined();
+    expect(sent).toEqual([]);
+
+    cancel.release();
+    await screen.findByText("Answer to Just Monday", undefined, {
+      timeout: 5000,
+    });
+    expect(sent).toEqual(["Just Monday, after 1 Stop"]);
+    // A page still open would read the reset runtime's turn again.
+    host.unmount();
+  }, 20_000);
+
+  it("a second message waits behind the one still held", async () => {
+    holdTheClock();
+    const { buffer } = await ottoAnswers();
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    const sent = answerEachMessage(buffer);
+
+    await clickStop();
+    await typeAndSend("Just Monday");
+    await screen.findByText("Just Monday");
+    await sendFollowUp("And Tuesday");
+    expect(buffer.messages).toEqual([]);
+
+    cancel.release();
+    await waitFor(() => expect(buffer.messages).toEqual(["And Tuesday"]), {
+      timeout: 5000,
+    });
+    expect(sent).toEqual(["Just Monday, after 1 Stop"]);
+  }, 20_000);
+
+  it("a second message waits behind one still getting its token", async () => {
+    holdTheClock();
+    const { buffer } = await ottoAnswers();
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    const sent = answerEachMessage(buffer);
+
+    await clickStop();
+    const firstToken = hold();
+    token.ready = firstToken.until;
+    await typeAndSend("Just Monday");
+    await screen.findByText("Just Monday");
+    token.ready = Promise.resolve();
+    await sendFollowUp("And Tuesday");
+    firstToken.release();
+    // Time enough for a request that doesn't wait to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(buffer.messages).toEqual([]);
+
+    cancel.release();
+    await waitFor(() => expect(buffer.messages).toEqual(["And Tuesday"]), {
+      timeout: 5000,
+    });
+    expect(sent).toEqual(["Just Monday, after 1 Stop"]);
+  }, 20_000);
+
+  // So a Stop never has a held message to deal with.
+  it("offers no Stop while a message is held", async () => {
+    holdTheClock();
+    const { buffer } = await ottoAnswers();
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    answerEachMessage(buffer);
+
+    await clickStop();
+    await typeAndSend("Just Monday");
+
+    await screen.findByRole("button", { name: "Sending" });
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+
+    cancel.release();
+    await screen.findByText("Answer to Just Monday", undefined, {
+      timeout: 5000,
+    });
+  }, 20_000);
 
   it("Stop puts every follow-up queued before it back, under one notice", async () => {
     const { buffer } = await queueAFollowUpWhileOttoAnswers();
@@ -358,6 +494,62 @@ async function ottoAnswers() {
   return { buffer, host };
 }
 
+async function ottoAnswersAsThePageOpens() {
+  const { hold } = createStreamHold(4);
+  server.use(
+    http.get(`${SESSION_URL}/stream`, ({ request }) =>
+      streamSseResponse(stoppableTurnChunks(), {
+        hold,
+        turnId: "turn-1",
+        abortSignal: request.signal,
+      }),
+    ),
+  );
+  const host = renderHost({
+    sessionResponse: http.get(PROXIED_SESSION_URL, () =>
+      HttpResponse.json(
+        sessionDetail({
+          active_stream: buffer.cancelsAnswered
+            ? null
+            : {
+                turn_id: "turn-1",
+                last_message_id: "0-0",
+                started_at: "2026-05-13T00:04:00Z",
+              },
+        }),
+      ),
+    ),
+  });
+  const buffer = serverPendingBuffer();
+  await screen.findByText(LIVE_PARTIAL, undefined, { timeout: 5000 });
+  return { buffer, host };
+}
+
+/** The page gives up on a Stop after 8 seconds. Only a running test advances
+ *  this clock, so a paused runner can't use them up. */
+function holdTheClock() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+}
+
+/** Lists each new message with how many Stops had been answered before it. */
+function answerEachMessage(buffer: ReturnType<typeof serverPendingBuffer>) {
+  const sent: string[] = [];
+  server.use(
+    http.post(`${SESSION_URL}/stream`, async ({ request }) => {
+      const { message } = (await request.json()) as { message: string };
+      sent.push(`${message}, after ${buffer.cancelsAnswered} Stop`);
+      return streamSseResponse(
+        assistantTextChunks(`Answer to ${message}`, {
+          messageId: "next-answer",
+          textPartId: "next-answer-text",
+        }),
+        { abortSignal: request.signal },
+      );
+    }),
+  );
+  return sent;
+}
+
 async function sendFollowUp(text = QUEUED) {
   const user = userEvent.setup();
   await user.type(composer(), text);
@@ -377,6 +569,7 @@ function serverPendingBuffer() {
     // False when the cancel's own step failed and it can't say what it took.
     discardsKnown: true,
     cancelReason: null as string | null,
+    cancelFails: false,
     // True while the backend is unreachable: a re-read gets the proxy's 502.
     peeksFail: false,
     peeksFailed: 0,
@@ -415,6 +608,7 @@ function serverPendingBuffer() {
       const discarded = buffer.messages;
       buffer.messages = [];
       buffer.cancelsAnswered += 1;
+      if (buffer.cancelFails) return HttpResponse.json({}, { status: 502 });
       return HttpResponse.json({
         cancelled: true,
         reason: buffer.cancelReason,

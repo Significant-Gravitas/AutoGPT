@@ -84,6 +84,8 @@ _SESSION_STATUS_FIELD = "status"
 _SESSION_RUNNING = "running"
 _SESSION_TURN_FIELD = "turn_id"
 _FOLLOW_UPS_CLOSED_BY_FIELD = "follow_ups_closed_by"
+# Who the running turn runs as: ``ActiveSession.sender_id``.
+_SESSION_SENDER_FIELDS = ("actor_user_id", "user_id")
 
 # Client idempotency keys (``StreamChatRequest.message_id``, already scoped to
 # user + session) of sends the chat API has accepted.  A buffered message has
@@ -376,10 +378,15 @@ async def push_pending_message_if_session_running(
     session_meta_key: str,
     hold_field: str,
     deduplicate: bool = False,
+    sender_id: str | None = None,
 ) -> int | None:
     """Append a pending message only while the stream meta is still running,
     its turn has not yet taken its last look at the buffer, and no Stop holds
-    that turn's follow-ups (see :func:`take_pending_and_hold`)."""
+    that turn's follow-ups (see :func:`take_pending_and_hold`).
+
+    ``sender_id`` refuses, with ``RedisHashNotTheSenders``, a turn that runs as
+    someone else, in the step that appends: another person's turn can take the
+    chat between an earlier check and this."""
     redis = await get_redis_async()
     key = _buffer_key(session_id)
     payload = message.model_dump_json()
@@ -400,6 +407,8 @@ async def push_pending_message_if_session_running(
         closed_by_field=_FOLLOW_UPS_CLOSED_BY_FIELD,
         owner_field=_SESSION_TURN_FIELD,
         hold_field=hold_field,
+        sender=sender_id,
+        sender_fields=_SESSION_SENDER_FIELDS,
     )
     if new_length is None:
         logger.info(
