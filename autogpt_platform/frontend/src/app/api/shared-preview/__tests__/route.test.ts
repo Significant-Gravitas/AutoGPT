@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { GET } from "../route";
@@ -13,8 +12,8 @@ type Listener = (event: {
 
 // Runs the page's own script, framed by *parent* or opened by its address.
 async function openPage({ isFramed }: { isFramed: boolean }) {
-  const page = await GET().text();
-  const [, script] = /<script>([\s\S]*?)<\/script>/.exec(page) ?? [];
+  const page = new DOMParser().parseFromString(await GET().text(), "text/html");
+  const [script] = Array.from(page.scripts, ({ text }) => text);
   const listeners = new Set<Listener>();
   const parent = { postMessage: vi.fn() };
   const document = { open: vi.fn(), write: vi.fn(), close: vi.fn() };

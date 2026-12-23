@@ -78,11 +78,12 @@ describe("sharedPagePolicy", () => {
   });
 
   it("names no bucket anyone could have on the storage host", () => {
-    const storage = "https://storage.googleapis.com";
     const paths = sharedPagePolicy("app.example.com")
       .split(" ")
-      .filter((source) => source.startsWith(storage))
-      .map((source) => new URL(source).pathname);
+      .filter((source) => URL.canParse(source))
+      .map((source) => new URL(source))
+      .filter(({ host }) => host === "storage.googleapis.com")
+      .map(({ pathname }) => pathname);
 
     expect(paths).toHaveLength(1);
     // One exact address: a slash at the end would allow all that's under it.
