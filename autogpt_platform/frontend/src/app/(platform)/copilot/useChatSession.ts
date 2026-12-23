@@ -635,6 +635,11 @@ export function useChatSession({
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.organization_id ?? null)
       : null;
+  // The one organization a send, the picker and the plan notices all use: the
+  // open chat's, or the one a new chat is created in. The server opens a chat
+  // only in the organization the request names, so until the chat loads, as
+  // right after a first send creates it, or if it names none, that is the one.
+  const chatOrganizationId = sessionOrganizationId ?? requestOrganizationId;
   const sessionTeamId =
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.team_id ?? null)
@@ -687,7 +692,7 @@ export function useChatSession({
     sessionLlmCredentialId,
     chatLlmAuthProvider,
     sessionExpertId,
-    sessionOrganizationId,
+    chatOrganizationId,
     sessionTeamId,
     sessionTenantScope,
     isAdoptingExpertSession,

@@ -140,9 +140,16 @@ function useCopilotPageSession() {
   const createOrganizationId = explicitCreateScope
     ? explicitCreateScope.organizationId
     : activeOrgID;
-  const createTeamId = explicitCreateScope
-    ? explicitCreateScope.teamId
-    : selectedCreateTeamId;
+  // From a new chat's send until its create succeeds or fails, the chat's
+  // team is the one it was sent to, whatever is picked meanwhile.
+  const [startingChat, setStartingChat] = useState<{
+    teamId: string | null;
+  } | null>(null);
+  const createTeamId = startingChat
+    ? startingChat.teamId
+    : explicitCreateScope
+      ? explicitCreateScope.teamId
+      : selectedCreateTeamId;
   const isTeamContextReady =
     explicitCreateScope !== null || isSelectedTeamContextReady;
   const teamRequestInit = getTenantRequestInit(
@@ -159,7 +166,7 @@ function useCopilotPageSession() {
     sessionLlmCredentialId,
     chatLlmAuthProvider,
     sessionExpertId,
-    sessionOrganizationId,
+    chatOrganizationId,
     sessionTeamId,
     sessionTenantScope,
     isAdoptingExpertSession,
@@ -194,13 +201,11 @@ function useCopilotPageSession() {
     createRequestInit: teamRequestInit,
   });
 
-  // The one organization a send, the picker and the plan notices all use: the
-  // open chat's, or the one a new chat is created in. The server opens a chat
-  // only in the organization the request names, so until it loads, as right
-  // after a first send creates it, that is the one.
-  const chatOrganizationId = sessionTenantScope
-    ? sessionOrganizationId
-    : createOrganizationId;
+  async function startChat(...args: Parameters<typeof createSession>) {
+    setStartingChat({ teamId: createTeamId });
+    return await createSession(...args).finally(() => setStartingChat(null));
+  }
+
   const { tier: chatTier, refetch: refetchConnections } = useChatConnections(
     chatOrganizationId,
     sessionLlmAuthProvider,
@@ -322,8 +327,8 @@ function useCopilotPageSession() {
     isSessionError,
     isSessionNotFound,
     removedChat,
-    createSession,
-    isCreatingSession,
+    createSession: startChat,
+    isCreatingSession: isCreatingSession || startingChat !== null,
     sessionDryRun,
     sessionExecutionTarget,
     sessionChatStatus,

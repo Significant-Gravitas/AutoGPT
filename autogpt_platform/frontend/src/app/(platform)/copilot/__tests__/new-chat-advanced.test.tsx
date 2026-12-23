@@ -187,3 +187,17 @@ describe("a new chat in a team organization", { timeout: 15_000 }, () => {
     expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
   });
 });
+
+describe("an open chat that names no organization", () => {
+  it("goes by the organization its request named, not the personal one", async () => {
+    const { sent, asked } = serve({ acme: TEAM_LOCK, own: null });
+    useCopilotUIStore.getState().setCopilotLlmModel("advanced");
+    renderHost();
+
+    await waitFor(() => expect(asked).not.toEqual([]));
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(sent.map((s) => s.model)).toEqual(["standard"]));
+    expect(new Set(asked)).toEqual(new Set([ACME.id]));
+  });
+});
