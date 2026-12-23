@@ -47,7 +47,7 @@ from backend.data.model import APIKeyCredentials, Credentials, OAuth2Credentials
 from backend.executor import manager as executor_manager
 from backend.executor import utils as executor_utils
 from backend.executor.run_credentials import read_run_credentials
-from backend.integrations import expert_connections
+from backend.integrations import creds_manager, expert_connections
 from backend.integrations.credential_scope import (
     PersonalConnectionsClosedError,
     TeamExpertActor,
@@ -109,6 +109,11 @@ class Opened(BaseModel):
 @pytest.fixture(autouse=True)
 def organizations_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    # People's own GitHub accounts are signed in and never need a refresh.
+    signed_in = MagicMock(needs_refresh=MagicMock(return_value=False))
+    monkeypatch.setattr(
+        creds_manager, "_get_provider_oauth_handler", AsyncMock(return_value=signed_in)
+    )
     # What a test cached isn't another's.
     integration_creds._invalidate_all_provider_caches()
 
@@ -817,7 +822,7 @@ async def _own_ids(person: Account) -> list[str]:
         where={"ownerType": CredentialOwnerType.USER, "ownerId": person.user_id},
         order=[{"provider": "asc"}, {"id": "asc"}],
     )
-    assert len(rows) == 4
+    assert len(rows) == 6
     return [row.id for row in rows]
 
 

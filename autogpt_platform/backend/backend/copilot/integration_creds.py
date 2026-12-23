@@ -237,6 +237,25 @@ async def expert_allowed_ids(
     )
 
 
+async def _still_allowed(
+    allowed_ids: frozenset[str] | None, strict: bool, provider: str
+) -> frozenset[str] | None:
+    """For a team's expert, what it has now of *allowed_ids*: a cached token is
+    found by these, so one whose grant or connection is gone isn't served. As
+    given for everyone else."""
+    if acting_team_expert() is None:
+        return allowed_ids
+    try:
+        now = await turn_connections().store.get_all_creds("")
+    except Exception as e:
+        logger.warning("Failed to read a team expert's connections", exc_info=True)
+        if strict:
+            raise ProviderTokenUnavailable(provider) from e
+        return frozenset()
+    has = frozenset(c.id for c in now if not is_system_credential(c.id))
+    return has if allowed_ids is None else has & allowed_ids
+
+
 class ProviderTokenUnavailable(Exception):
     """The token could not be looked up or refreshed: unknown, not absent."""
 
@@ -274,6 +293,7 @@ async def get_provider_token(
     a process whose callers share one event loop (see ``refresh_if_needed``).
     """
     _ensure_cache_invalidation_listener()
+    allowed_ids = await _still_allowed(allowed_ids, strict, provider)
     cache_key = _cache_key(
         user_id, provider, required_scopes, credential_id, allowed_ids
     )
