@@ -485,11 +485,23 @@ class CreateFeatureRequestTool(BaseTool):
         try:
             data = await client.query(ISSUE_PROJECT_QUERY, {"id": issue_ref})
         except Exception:
-            logger.error("Failed to look up a feature request issue")
+            logger.exception("Failed to look up a feature request issue")
             return None
         issue = data.get("issue") or {}
         issue_id = issue.get("id")
-        if not issue_id or (issue.get("project") or {}).get("id") != project_id:
-            logger.error("Refused an existing_issue_id that is not a feature request")
-            return None
-        return issue_id
+        issue_project_id = (issue.get("project") or {}).get("id")
+        if not issue:
+            reason = "Linear found no issue"
+        elif not issue_id:
+            reason = "the issue has no ID"
+        elif not issue_project_id:
+            reason = "the issue is in no project"
+        elif issue_project_id != project_id:
+            reason = "the issue is in another project"
+        else:
+            return issue_id
+        # The reason goes only to the log: every refusal gives the caller one answer.
+        logger.error(
+            "Refused an existing_issue_id that is not a feature request: %s", reason
+        )
+        return None

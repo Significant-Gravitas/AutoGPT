@@ -300,18 +300,37 @@ class TestCreateFeatureRequestTool:
         assert client.mutate.call_count == 2
 
     @pytest.mark.parametrize(
-        "lookup",
+        "lookup, logged",
         [
-            _issue_lookup_response(issue_id="internal-1", project_id="other-project"),
-            _issue_lookup_response(issue_id="internal-1", project_id=None),
-            {"issue": None},
-            {"issue": {"project": {"id": _FAKE_PROJECT_ID}}},
-            RuntimeError("Entity not found: Issue"),
+            pytest.param(
+                _issue_lookup_response(
+                    issue_id="internal-1", project_id="other-project"
+                ),
+                "the issue is in another project",
+                id="other_project",
+            ),
+            pytest.param(
+                _issue_lookup_response(issue_id="internal-1", project_id=None),
+                "the issue is in no project",
+                id="no_project",
+            ),
+            pytest.param({"issue": None}, "Linear found no issue", id="no_issue"),
+            pytest.param(
+                {"issue": {"project": {"id": _FAKE_PROJECT_ID}}},
+                "the issue has no ID",
+                id="no_issue_id",
+            ),
+            pytest.param(
+                RuntimeError("Entity not found: Issue"),
+                "RuntimeError: Entity not found: Issue",
+                id="lookup_error",
+            ),
         ],
-        ids=["other_project", "no_project", "no_issue", "no_issue_id", "lookup_error"],
     )
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_existing_issue_outside_project_is_refused(self, lookup, caplog):
+    async def test_existing_issue_outside_project_is_refused(
+        self, lookup, logged, caplog
+    ):
         """Nothing is written unless the issue is in the feature requests project."""
         session = make_session(user_id=_TEST_USER_ID)
 
@@ -332,8 +351,9 @@ class TestCreateFeatureRequestTool:
         assert resp.error == "Unknown existing_issue_id"
         client.query.assert_awaited_once()
         client.mutate.assert_not_called()
-        # The refusal reaches Sentry, which takes ERROR and above.
+        # The refusal reaches Sentry, which takes ERROR and above, with its cause.
         assert [r.levelno for r in caplog.records] == [logging.ERROR]
+        assert logged in caplog.text
 
     # ---- Validation errors -------------------------------------------------
 
