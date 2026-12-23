@@ -305,7 +305,9 @@ async def _mcp_lookup(scene: Scene, person: Account) -> object:
 
 async def _connected(scene: Scene, person: Account) -> object:
     state = await load_connection_state(person.user_id, scene.expert_id)
-    return sorted({"github", "mcp"} & set(state.providers)), state.ungranted
+    # What the person has and the expert wasn't given isn't named either.
+    others = state.ungranted.providers if state.ungranted else ()
+    return sorted({"github", "mcp"} & set(state.providers)), sorted(others)
 
 
 async def _run_validates(scene: Scene, person: Account) -> object:
@@ -356,7 +358,7 @@ PLACES: dict[str, tuple[Place, Callable[[Scene], object]]] = {
     "the shell's placeholders": (_placeholders, lambda s: {"github": s.github}),
     "the shell's keys": (_shell_keys, lambda s: {}),
     "an MCP server": (_mcp_lookup, lambda s: "SECRET-TEAM-MCP"),
-    "what counts as connected": (_connected, lambda s: (["github", "mcp"], None)),
+    "what counts as connected": (_connected, lambda s: (["github", "mcp"], [])),
     "a run's validation": (_run_validates, lambda s: ["TEAM", "TEAM-MCP"]),
     "a step's connection": (_node_reads, lambda s: ["TEAM", "TEAM-MCP"]),
     "a lease": (_leased, lambda s: ["TEAM", "TEAM-MCP"]),
@@ -443,7 +445,7 @@ async def test_a_grant_taken_while_a_lease_waits_gives_nothing(scene: Scene) -> 
 async def test_a_persons_store_refuses_while_a_teams_expert_acts(
     scene: Scene, opened: Opened
 ) -> None:
-    person, [own, *_] = scene.member, await _own_ids(scene.member)
+    person, [own, *_] = scene.member, await _own_ids(scene.member, scene.org_id)
     manager = IntegrationCredentialsManager()
     before = opened.times
     calls: dict[str, Callable[[], Awaitable[object]]] = {
@@ -817,13 +819,13 @@ async def _shared_ids(scene: Scene) -> list[str]:
     return [scene.github, scene.mcp, scene.org_github, scene.elsewhere]
 
 
-async def _own_ids(person: Account) -> list[str]:
+async def _own_ids(person: Account, organization_id: str | None = None) -> list[str]:
     rows = await prisma.integrationcredential.find_many(
         where={"ownerType": CredentialOwnerType.USER, "ownerId": person.user_id},
         order=[{"provider": "asc"}, {"id": "asc"}],
     )
     assert len(rows) == 6
-    return [row.id for row in rows]
+    return [row.id for row in rows if organization_id in (None, row.organizationId)]
 
 
 def _key(name: str) -> APIKeyCredentials:
@@ -850,6 +852,7 @@ def _mcp(name: str, manual: bool = True) -> OAuth2Credentials:
         scopes=[],
         metadata={
             "mcp_server_url": SERVER,
+            "mcp_token_url": f"{SERVER}/token",
             "note": hashlib.sha256(name.encode()).hexdigest()[:8],
         },
     )
