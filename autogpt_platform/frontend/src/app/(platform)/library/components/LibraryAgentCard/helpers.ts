@@ -5,6 +5,15 @@ import {
   getV2ListLibraryAgentsResponse,
 } from "@/app/api/__generated__/endpoints/library/library";
 import { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { OwnerType } from "@/app/api/__generated__/models/ownerType";
+
+// Folders are a person's own, so a workflow its team or organization owns goes
+// in none, and the backend refuses to move one.
+export function isInAPersonsLibrary(agent: Pick<LibraryAgent, "owner_type">) {
+  return (
+    agent.owner_type !== OwnerType.TEAM && agent.owner_type !== OwnerType.ORG
+  );
+}
 
 interface UpdateFavoriteInQueriesParams {
   queryClient: QueryClient;
@@ -84,6 +93,8 @@ export function updateFavoriteInQueries({
               can_access_graph: agent.can_access_graph,
               creator_image_url: agent.creator_image_url,
               image_url: agent.image_url,
+              owner_type: agent.owner_type,
+              can_delete: agent.can_delete,
               is_favorite: true,
             };
 

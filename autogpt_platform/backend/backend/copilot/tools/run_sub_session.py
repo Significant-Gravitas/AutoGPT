@@ -68,6 +68,7 @@ from .models import (
     WorkspaceFileInfoData,
 )
 from .render_ui import without_render_ui
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 from .workspace_files import AGENT_CREATED_METADATA
 
 logger = logging.getLogger(__name__)
@@ -356,15 +357,26 @@ class RunSubSessionTool(BaseTool):
             if outcome == "completed"
             else None
         )
-        outcome_response = response_from_outcome(
-            outcome=outcome,
-            result=result,
-            inner_session_id=inner_session_id,
-            parent_session_id=session.session_id,
-            elapsed=elapsed,
-            workspace_files=workspace_files,
-            organization_id=session.organization_id,
-            team_id=session.team_id,
+        stopped = await stopped_while_waiting(outcome, inner_session_id)
+        outcome_response = (
+            stopped_response(
+                stopped,
+                parent_session_id=session.session_id,
+                actor="Subtask",
+                borrowed=False,
+                elapsed=elapsed,
+            )
+            if stopped is not None
+            else response_from_outcome(
+                outcome=outcome,
+                result=result,
+                inner_session_id=inner_session_id,
+                parent_session_id=session.session_id,
+                elapsed=elapsed,
+                workspace_files=workspace_files,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+            )
         )
         outcome_response.message += await build_spawn_state_note()
         if discarded:

@@ -53,6 +53,7 @@ from backend.data.model import (
 from backend.executor.auto_credentials import (
     MissingAutoCredentialsError,
     acquire_auto_credentials,
+    picked_credential_ids,
 )
 from backend.executor.billing import (
     _block_has_paid_cost_entry,
@@ -464,6 +465,17 @@ async def execute_block(
         creds_manager = IntegrationCredentialsManager().scoped(organization_id)
         credential_leases: dict[str, CredentialLease] = {}
         credential_field_name = "credentials"
+        # A file from the picker names the login the block runs with, so that
+        # one stands in for the matched one here and in a reconnect card.
+        picked = picked_credential_ids(block.input_schema, input_data)
+        matched_credentials = {
+            name: (
+                meta.model_copy(update={"id": picked[name], "title": None})
+                if name in picked and picked[name] != meta.id
+                else meta
+            )
+            for name, meta in matched_credentials.items()
+        }
         try:
             for field_name, cred_meta in matched_credentials.items():
                 credential_field_name = field_name
@@ -471,6 +483,10 @@ async def execute_block(
                 # credential below, so the input it is priced on must name
                 # that same credential, not whatever the model passed.
                 input_data[field_name] = cred_meta.model_dump()
+                if field_name in picked:
+                    # acquire_auto_credentials leases it below; a lease here
+                    # too would make that one wait for this run's own lock.
+                    continue
                 if cred_meta.provider == ProviderName.CODEX:
                     lease = await creds_manager.acquire_lease(user_id, cred_meta.id)
                     credential_leases[field_name] = lease
@@ -568,6 +584,18 @@ async def execute_block(
                 creds_manager=creds_manager,
                 user_id=user_id,
                 expert_id=expert_id,
+            )
+        except HTTPClientError as e:
+            # The picked login's refresh was refused: the same card as above.
+            await _release_credential_leases(credential_leases)
+            return _credential_rejected_response(
+                block=block,
+                block_id=block_id,
+                input_data=input_data,
+                matched_credentials=matched_credentials,
+                session_id=session_id,
+                status_code=credential_rejection_status(e),
+                exc=e,
             )
         except MissingAutoCredentialsError as e:
             await _release_credential_leases(credential_leases)
@@ -1214,6 +1242,15 @@ def _build_credential_rejected_card(
             f"The saved {provider_name} credential{named} could not be "
             "refreshed. Reconnect it or pick a different one, then re-run."
         )
+    picker_inputs: list[dict[str, Any]] = []
+    if picked_credential_ids(block.input_schema, input_data):
+        # The file names its own login, so another account alone changes nothing.
+        picker_inputs = get_picker_inputs_from_schema(
+            block.input_schema.jsonschema(),
+            exclude_fields=set(block.input_schema.get_credentials_fields()),
+            input_data=input_data,
+        )
+        message += " To use a different account, also choose the file again with it."
     return SetupRequirementsResponse(
         message=message,
         session_id=session_id,
@@ -1227,7 +1264,7 @@ def _build_credential_rejected_card(
             ),
             requirements={
                 "credentials": list(missing_creds_dict.values()),
-                "inputs": [],
+                "inputs": picker_inputs,
                 "execution_modes": ["immediate"],
             },
         ),

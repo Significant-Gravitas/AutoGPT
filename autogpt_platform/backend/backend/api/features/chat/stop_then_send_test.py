@@ -121,6 +121,51 @@ async def test_a_message_sent_while_a_stop_settles_runs_as_the_next_turn(
     assert await peek_pending_messages(session_id) == []
 
 
+async def test_a_message_held_by_a_stop_never_joins_someone_elses_turn(
+    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+) -> None:
+    """In a multiplayer chat, another person's turn takes the chat while the
+    message waits out the stopped one, which was the sender's own."""
+    stopped_turn = f"stopped-{uuid.uuid4().hex}"
+    await stream_registry.create_session(
+        session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
+    )
+    world = _stub_boundaries(mocker, test_user_id)
+    chat_routes._validate_and_get_writable_session.return_value.is_multiplayer = True
+    # Past the hold the message would just join the sender's own turn.
+    mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 60)
+    await stop_follow_ups(session_id)
+
+    async def someone_else_takes_the_chat(sid: str) -> bool:
+        await stream_registry.mark_session_completed(
+            sid,
+            error_message=stream_registry.CANCELLED_MESSAGE,
+            skip_error_publish=True,
+            turn_id=stopped_turn,
+        )
+        await stream_registry.create_session(
+            sid,
+            test_user_id,
+            "chat_stream",
+            "chat",
+            turn_id=f"theirs-{uuid.uuid4().hex}",
+            actor_user_id="someone-else",
+        )
+        return True
+
+    mocker.patch.object(
+        chat_routes, "wait_for_stopped_turn", new=someone_else_takes_the_chat
+    )
+
+    async with _client() as client:
+        sent = await asyncio.wait_for(_send(client, session_id), timeout=30)
+
+    assert sent.status_code == 409
+    assert "someone else" in sent.json()["detail"]
+    assert world.started == []
+    assert await peek_pending_messages(session_id) == []
+
+
 @pytest.mark.parametrize("sent_before_the_turn_ends", [True, False])
 async def test_a_message_sent_while_a_stop_settles_waits_for_the_executor_to_let_go(
     mocker: pytest_mock.MockerFixture,
@@ -277,15 +322,21 @@ async def test_a_stop_holds_a_send_no_longer_than_its_own_deadline(
     assert time.monotonic() - started >= 0.3
 
 
+@pytest.mark.parametrize("rival_sender", [None, "someone-else"])
 async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_turn(
-    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+    mocker: pytest_mock.MockerFixture,
+    session_id: str,
+    test_user_id: str,
+    rival_sender: str | None,
 ) -> None:
+    """Only the sender's own: one running as someone else refuses it."""
     stopped_turn = f"stopped-{uuid.uuid4().hex}"
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
     world = _stub_boundaries(mocker, test_user_id)
     world.rival = "from the other tab"
+    world.rival_sender = rival_sender
 
     async def executor_confirms_the_stop() -> None:
         await world.send_reached_gate.wait()
@@ -312,9 +363,14 @@ async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_t
     assert world.rival_turn is not None
     await asyncio.wait_for(world.rival_turn, timeout=10)
 
+    assert world.started == ["from the other tab"]
+    if rival_sender is not None:
+        assert send.status_code == 409
+        assert "someone else" in send.json()["detail"]
+        assert await peek_pending_messages(session_id) == []
+        return
     assert send.status_code == 200
     assert "data-follow-up-queued" in send.text
-    assert world.started == ["from the other tab"]
     assert [m.content for m in await peek_pending_messages(session_id)] == [
         "from this tab"
     ]
@@ -576,6 +632,7 @@ class _World:
         self.started: list[str] = []
         # Another tab's send, admitted just before this one asks for the slot.
         self.rival: str | None = None
+        self.rival_sender: str | None = None
         self.rival_turn: asyncio.Task[None] | None = None
         self.schedule = AsyncMock(side_effect=self._admit)
 
@@ -603,6 +660,7 @@ class _World:
             "chat_stream",
             "chat",
             turn_id=f"rival-{uuid.uuid4().hex}",
+            actor_user_id=self.rival_sender,
         )
 
 

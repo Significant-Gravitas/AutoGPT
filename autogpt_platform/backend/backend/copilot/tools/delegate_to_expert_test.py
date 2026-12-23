@@ -16,8 +16,10 @@ import pytest
 
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.executor.utils import TurnPublishUnconfirmed
+from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, LocalExecutionTargetMetadata
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
+from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools.local_pc_machine import (
     MachineNotConnectedError,
     MachineSessionBinding,
@@ -26,7 +28,7 @@ from backend.copilot.tools.local_pc_machine import (
 from .delegate_to_expert import DelegateToExpertTool
 from .expert_delegation import CALLER_NAME_LIMIT
 from .get_sub_session_result import GetSubSessionResultTool
-from .models import ErrorResponse, SubSessionStatusResponse
+from .models import ErrorResponse, SubSessionStatusResponse, ToolResponseBase
 
 
 def _session(
@@ -174,10 +176,87 @@ def mock_sessions(monkeypatch):
     monkeypatch.setattr(
         "backend.copilot.tools.expert_delegation.get_chat_session", fake_get
     )
-    monkeypatch.setattr(
-        "backend.copilot.tools.get_sub_session_result.get_chat_session", fake_get
-    )
+    for module in ("get_sub_session_result", "stopped_sub_session"):
+        monkeypatch.setattr(
+            f"backend.copilot.tools.{module}.get_chat_session", fake_get
+        )
     return created
+
+
+class TestAStoppedDelegation:
+    """The thread is the teammate's own chat, and the user can start a turn in it
+    too, so the delegator hears of the Stop and gets none of the text."""
+
+    @pytest.mark.asyncio
+    async def test_a_stop_while_the_delegator_waits(
+        self, roster, mock_turn, mock_sessions
+    ):
+        async def stopped(**_):
+            _stop(mock_sessions[0], "do it", "Half an answer")
+            return "failed", SessionResult()
+
+        mock_turn.side_effect = stopped
+
+        delegated = await DelegateToExpertTool()._execute(
+            user_id="alice", session=_session(), expert_id="expert-b", prompt="do it"
+        )
+
+        _assert_only_told_of_the_stop(delegated)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("waits", [False, True])
+    async def test_a_later_turn_the_user_started_there(
+        self, waits, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent = _session()
+        await DelegateToExpertTool()._execute(
+            user_id="alice", session=parent, expert_id="expert-b", prompt="do it"
+        )
+        [thread] = mock_sessions
+        thread.messages = [
+            ChatMessage(role="user", content="do it"),
+            ChatMessage(role="assistant", content="Done"),
+        ]
+        if waits:
+            thread.messages.append(ChatMessage(role="user", content="between us"))
+        else:
+            _stop(thread, "between us", "Half an answer")
+
+        async def stopped(**_):
+            thread.messages.pop()
+            _stop(thread, "between us", "Half an answer")
+            return "failed", SessionResult()
+
+        tool = "backend.copilot.tools.get_sub_session_result"
+        monkeypatch.setattr(f"{tool}.wait_for_session_result", stopped)
+        monkeypatch.setattr(
+            f"{tool}.stream_registry.get_session", AsyncMock(return_value=None)
+        )
+
+        polled = await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=parent,
+            sub_session_id=thread.session_id,
+            wait_if_running=30,
+        )
+
+        _assert_only_told_of_the_stop(polled)
+
+
+def _stop(thread: MagicMock, asked: str, written: str) -> None:
+    thread.messages += [
+        ChatMessage(role="user", content=asked),
+        ChatMessage(role="assistant", content=written),
+    ]
+    append_error_marker(thread, CANCELLED_MESSAGE, retryable=False)
+
+
+def _assert_only_told_of_the_stop(told: ToolResponseBase) -> None:
+    assert isinstance(told, SubSessionStatusResponse)
+    assert (told.status, told.response) == ("cancelled", None)
+    assert (told.message or "").startswith("Bea was stopped before it finished.")
+    assert told.sub_autopilot_session_link
+    assert "Half an answer" not in told.model_dump_json()
 
 
 class TestDelegatedSessionOrigin:
