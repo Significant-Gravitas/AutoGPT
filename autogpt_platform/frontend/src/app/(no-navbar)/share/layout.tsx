@@ -1,3 +1,4 @@
+import { PreviewsOnOwnPage } from "@/components/contextual/SandboxedHtmlFrame/PreviewsOnOwnPage";
 import { KnownPicturesOnly } from "@/components/molecules/ExpertAvatar/KnownPicturesOnly";
 import type { Metadata } from "next";
 import { LeaveByPageLoad } from "./components/LeaveByPageLoad";
@@ -24,7 +25,7 @@ export default function ShareLayout({
   return (
     <KnownPicturesOnly>
       <LeaveByPageLoad />
-      {children}
+      <PreviewsOnOwnPage>{children}</PreviewsOnOwnPage>
     </KnownPicturesOnly>
   );
 }

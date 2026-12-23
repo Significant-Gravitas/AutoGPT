@@ -53,7 +53,6 @@ describe("the policy a page is sent", () => {
     },
   );
 
-  // The config leaves its policy out for that path too: it ignores case.
   it("sends it whatever the case of the path", async () => {
     expect(await sentPolicy("/Share/token")).toContain("img-src ");
   });

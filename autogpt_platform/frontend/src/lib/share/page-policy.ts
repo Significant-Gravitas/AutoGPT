@@ -2,8 +2,9 @@ const SHARED_PAGE = /^\/share\//i;
 
 // Pictures and icons that ship with the app, and what next/image makes of them.
 // `/_next/image` also answers for the other sites `next.config.mjs` lists under
-// `images`, and a policy can't tell those apart: it doesn't read the query. So
-// nothing people write or share may be drawn with next/image on a shared page.
+// `images`, and a policy can't tell those apart: it doesn't read the query. A
+// picture in a message or an output can't name it (`media-sources.ts`); one in a
+// diagram can, and then this site fetches it, not the visitor's browser.
 const BUNDLED_PATHS = [
   "/_next/image",
   "/_next/static/media/",

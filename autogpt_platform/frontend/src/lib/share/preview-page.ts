@@ -3,7 +3,8 @@
 // (`page-policy.ts`), and a preview may show pictures from other sites.
 
 export const PREVIEW_PATH = "/api/shared-preview";
-const READY = "shared-preview-ready";
+/** What the preview page tells the page that frames it. */
+export const READY = "shared-preview-ready";
 
 /** `sandbox allow-scripts`, without `allow-same-origin`, gives the page an
  *  origin of its own, so it can't read this site, in the frame or opened by its

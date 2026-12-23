@@ -1,10 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { useMountEffect } from "@/hooks/useMountEffect";
 import { wrapWithHeadInjection } from "@/lib/iframe-sandbox-csp";
-import { isSharedPage } from "@/lib/share/page-policy";
 import { PREVIEW_PATH, sendPreview } from "@/lib/share/preview-page";
+import { PreviewsOnOwnPageContext } from "./PreviewsOnOwnPage";
 
 const NO_REFERRER_META = `<meta name="referrer" content="no-referrer">`;
 
@@ -49,16 +49,14 @@ interface Props {
  * it from a page of its own instead, which carries none either.
  */
 export function SandboxedHtmlFrame(props: Props) {
-  const isShared =
-    typeof window !== "undefined" && isSharedPage(window.location.pathname);
-  return isShared ? (
-    <SharedPageFrame key={props.html} {...props} />
+  return useContext(PreviewsOnOwnPageContext) ? (
+    <OwnPageFrame key={props.html} {...props} />
   ) : (
     <BlobFrame key={props.html} {...props} />
   );
 }
 
-function SharedPageFrame({ html, title, className }: Props) {
+function OwnPageFrame({ html, title, className }: Props) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [src, setSrc] = useState<string>();
 

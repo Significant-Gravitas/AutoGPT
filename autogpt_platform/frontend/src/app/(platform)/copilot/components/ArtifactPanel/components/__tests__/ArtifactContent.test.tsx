@@ -12,6 +12,7 @@ import { classifyArtifact, type ArtifactClassification } from "../../helpers";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
 import { ArtifactReactPreview } from "../ArtifactReactPreview";
+import { PreviewsOnOwnPage } from "@/components/contextual/SandboxedHtmlFrame/PreviewsOnOwnPage";
 import { captureFrameDocuments } from "@/tests/integrations/sandboxed-frame";
 
 // Mock the renderers so we don't pull in the full renderer dependency tree
@@ -936,6 +937,7 @@ describe("ArtifactContent", () => {
           isSourceView={false}
           classification={makeClassification({ type: "html" })}
         />,
+        { wrapper: PreviewsOnOwnPage },
       );
 
       const iframe = await screen.findByTitle("page.html");

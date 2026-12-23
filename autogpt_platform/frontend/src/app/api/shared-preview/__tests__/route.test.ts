@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { READY } from "@/lib/share/preview-page";
 import { GET } from "../route";
 
 const SITE = "https://app.example.com";
@@ -43,10 +44,7 @@ describe("the page a shared preview loads in", () => {
 
   it("takes its content from the page that frames it, once", async () => {
     const { parent, document, receive } = await openPage({ isFramed: true });
-    expect(parent.postMessage).toHaveBeenCalledWith(
-      "shared-preview-ready",
-      SITE,
-    );
+    expect(parent.postMessage).toHaveBeenCalledWith(READY, SITE);
 
     const event = { source: parent, origin: SITE };
     receive({ ...event, data: { html: "<h1>First</h1>" } });

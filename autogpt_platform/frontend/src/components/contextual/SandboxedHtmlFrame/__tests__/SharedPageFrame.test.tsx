@@ -1,25 +1,18 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { READY } from "@/lib/share/preview-page";
+import { PreviewsOnOwnPage } from "../PreviewsOnOwnPage";
 import { SandboxedHtmlFrame } from "../SandboxedHtmlFrame";
-
-const SHARE_TOKEN = "share-token-0123456789abcdef";
-const READY = "shared-preview-ready";
-
-let initialPath: string;
-
-beforeEach(() => {
-  initialPath = window.location.pathname;
-  window.history.pushState({}, "", `/share/chat/${SHARE_TOKEN}`);
-});
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  window.history.pushState({}, "", initialPath);
 });
 
 function renderPreview(html: string) {
-  const view = render(<SandboxedHtmlFrame html={html} title="Preview" />);
+  const view = render(<SandboxedHtmlFrame html={html} title="Preview" />, {
+    wrapper: PreviewsOnOwnPage,
+  });
   const frame = screen.getByTitle<HTMLIFrameElement>("Preview");
   const preview = { postMessage: vi.fn() };
   Object.defineProperty(frame, "contentWindow", { value: preview });
