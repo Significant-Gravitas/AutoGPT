@@ -49,6 +49,7 @@ export function OrgProfileSection({ org, isAdmin, onSaved }: Props) {
                   id={field.name}
                   label="Name"
                   disabled={!isAdmin}
+                  textSize="body-lg"
                   wrapperClassName="!mb-0"
                 />
               </FormControl>
@@ -67,6 +68,7 @@ export function OrgProfileSection({ org, isAdmin, onSaved }: Props) {
                   id={field.name}
                   label="URL slug"
                   disabled={!isAdmin}
+                  textSize="body-lg"
                   wrapperClassName="!mb-0"
                 />
               </FormControl>
@@ -85,6 +87,7 @@ export function OrgProfileSection({ org, isAdmin, onSaved }: Props) {
                   id={field.name}
                   label="Description"
                   disabled={!isAdmin}
+                  textSize="body-lg"
                   wrapperClassName="!mb-0"
                 />
               </FormControl>

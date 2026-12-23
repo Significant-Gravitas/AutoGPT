@@ -281,6 +281,47 @@ describe("OrgInvitePage", () => {
     },
   );
 
+  it("lets someone refused for an unverified address verify it and come back here", async () => {
+    answerDetails(detailsWith({}));
+    const asked = vi.fn();
+    server.use(
+      http.post(ACCEPT_PATH, () =>
+        HttpResponse.json(
+          {
+            detail:
+              "Verify your email address to accept an invitation that makes you an admin or billing manager.",
+          },
+          { status: 403 },
+        ),
+      ),
+      http.post("*/api/auth/send-verification-email", async ({ request }) => {
+        asked(await request.json());
+        return HttpResponse.json({ status: true });
+      }),
+    );
+
+    render(<OrgInvitePage />);
+    const accept = await screen.findByRole("button", {
+      name: "Accept invitation",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Verify email address" }),
+    ).toBeNull();
+    fireEvent.click(accept);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Verify email address" }),
+    );
+
+    // An account already in use is mailed a link that sets a password instead.
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "We sent an email to sam@example.com. Open the link in it to verify your address. If it asks for a new password, set one and log in with it. Then come back to this invitation and accept it.",
+    );
+    expect(asked).toHaveBeenCalledWith({
+      email: "sam@example.com",
+      callbackURL: `/auth/callback?method=email&next=${encodeURIComponent(`/org/invite/${TOKEN}`)}`,
+    });
+  });
+
   it("tells another account where the invitation went, and lets it switch", async () => {
     signIn("bob@other.test");
     // All the server tells an account the invitation wasn't sent to.

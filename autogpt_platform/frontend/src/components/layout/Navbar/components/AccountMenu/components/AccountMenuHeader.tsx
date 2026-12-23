@@ -11,6 +11,7 @@ import { AccountMenuOrgList } from "./AccountMenuOrgList";
 import { InitialAvatar } from "./InitialAvatar";
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
 interface Props {
@@ -30,6 +31,9 @@ export function AccountMenuHeader({
 }: Props) {
   const popupId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
+  // A phone has no room beside the menu, and a popover keeps to its side even
+  // when that is off the screen, so there it opens over the menu instead.
+  const isPhone = useBreakpoint() === "base";
   const collaborationEnabled = useGetFlag(Flag.SHOW_ORG_SETTINGS);
   const profile = (
     <>
@@ -93,11 +97,11 @@ export function AccountMenuHeader({
 
       <PopoverContent
         id={popupId}
-        side="right"
+        side={isPhone ? "bottom" : "right"}
         align="start"
-        sideOffset={12}
+        sideOffset={isPhone ? 4 : 12}
         variant="menu"
-        className="w-64"
+        className="max-h-[var(--radix-popover-content-available-height)] w-64 overflow-y-auto"
         data-testid="account-menu-org-popover"
       >
         <AccountMenuOrgList onSelect={() => setIsOpen(false)} />

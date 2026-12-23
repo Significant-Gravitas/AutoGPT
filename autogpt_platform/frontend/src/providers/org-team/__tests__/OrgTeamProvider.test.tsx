@@ -1061,6 +1061,22 @@ describe("OrgTeamProvider", () => {
     expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
   });
 
+  it("opens the saved organization when a load that failed is tried again", async () => {
+    window.localStorage.setItem("active-org-id", COMPANY_ORG.id);
+    mockLoggedIn();
+    server.use(http.get("/api/proxy/api/orgs", () => HttpResponse.error()));
+    renderProvider();
+    await waitForOrgs();
+    expect(useOrgTeamStore.getState().activeOrgID).toBeNull();
+
+    mockOrgsResponse([COMPANY_ORG_API, PERSONAL_ORG_API]);
+    act(() => useOrgTeamStore.getState().retryLookup());
+    expect(useOrgTeamStore.getState().isLoaded).toBe(false);
+
+    await waitForOrgs();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
+  });
+
   it("keeps the stored org while the session is still hydrating", async () => {
     // Regression: isLoggedIn is transiently false during session
     // hydration. Clearing context then flips activeOrgID to null,
