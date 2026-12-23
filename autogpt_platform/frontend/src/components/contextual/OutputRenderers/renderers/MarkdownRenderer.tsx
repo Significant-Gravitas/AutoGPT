@@ -102,7 +102,12 @@ function MarkdownImage({
 }: React.JSX.IntrinsicElements["img"]) {
   const insideLink = React.useContext(InsideLinkContext);
   return (
-    <OutputMedia src={String(src)} label={alt} insideLink={insideLink}>
+    <OutputMedia
+      src={String(src)}
+      kind="image"
+      label={alt}
+      insideLink={insideLink}
+    >
       {/* eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured */}
       <img
         src={src}
@@ -137,7 +142,7 @@ function renderVideoEmbed(url: string): React.ReactNode {
 
   if (videoExtensions.some((ext) => embedUrl.toLowerCase().includes(ext))) {
     return (
-      <OutputMedia src={embedUrl}>
+      <OutputMedia src={embedUrl} kind="video">
         <div className="my-4">
           <video
             controls

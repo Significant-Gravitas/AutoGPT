@@ -1,5 +1,5 @@
 import { PreviewsOnOwnPage } from "@/components/contextual/SandboxedHtmlFrame/PreviewsOnOwnPage";
-import { KnownPicturesOnly } from "@/components/molecules/ExpertAvatar/KnownPicturesOnly";
+import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
 import type { Metadata } from "next";
 import { LeaveByPageLoad } from "./components/LeaveByPageLoad";
 

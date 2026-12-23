@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { ExpertAvatar } from "./ExpertAvatar";
-import { KnownPicturesOnly } from "./KnownPicturesOnly";
+import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
 
 const MINA = "/autogpt-characters/v1.1/expert-mina/neutral/128.webp";
 const JULES = "/autogpt-characters/v2.1/expert-jules/neutral/128.webp";
