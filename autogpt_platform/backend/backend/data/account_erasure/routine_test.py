@@ -31,6 +31,7 @@ STEP_NAMES = [
     "shared_agents",
     "marketplace",
     "files",
+    "computers",
     "memory",
     "mailerlite",
     "ban_record",
@@ -61,6 +62,7 @@ class Steps:
             "shared_agents": "transfer_shared_agents",
             "marketplace": "delete_marketplace",
             "files": "delete_files",
+            "computers": "end_computers",
             "memory": "delete_memory",
             "posthog": "delete_posthog_person",
             "mailerlite": "forget_mailerlite_subscriber",
@@ -350,7 +352,9 @@ async def test_a_refused_id_runs_no_step_even_in_a_dry_run(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", ["subscriptions", "files", "memory", "mailerlite"])
+@pytest.mark.parametrize(
+    "step", ["subscriptions", "files", "computers", "memory", "mailerlite"]
+)
 async def test_a_step_skipped_for_want_of_its_service_stops_before_the_rows(
     monkeypatch, account, unused_services, step
 ):
