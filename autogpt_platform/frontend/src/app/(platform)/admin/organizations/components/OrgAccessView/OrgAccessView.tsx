@@ -3,6 +3,7 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { AdminSection } from "../../../components/AdminSection";
 import { AccessGrantList } from "../AccessGrantList/AccessGrantList";
+import { CustomerSetups } from "../CustomerSetups/CustomerSetups";
 import { EnableAccessForm } from "../EnableAccessForm/EnableAccessForm";
 import { TeamPlans } from "../TeamPlans/TeamPlans";
 import { useOrgAccessView } from "./useOrgAccessView";
@@ -23,8 +24,14 @@ export function OrgAccessView() {
         </Text>
       </div>
       <AdminSection
+        title="Set up a customer"
+        description="Give a buyer organizations, a plan, seats and credits in one step, before or after they sign up. Their organization starts with all of it."
+      >
+        <CustomerSetups />
+      </AdminSection>
+      <AdminSection
         title="Turn organizations on"
-        description="Find the account by the email it signs in with."
+        description="Access only, with no plan. Find the account by the email it signs in with."
       >
         <EnableAccessForm isEnabling={view.isEnabling} onEnable={view.enable} />
       </AdminSection>

@@ -2,6 +2,8 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import { ChatUsageOrganizationContext } from "../../../../../ChatUsageOrganizationContext";
 import { CopilotAuthError } from "../../../../../helpers";
 import {
   ChatUnavailableError,
@@ -105,6 +107,38 @@ describe("ChatErrorBanner", () => {
         "Sending needs an active plan, so this message wasn't sent.",
       ),
     ).toBeNull();
+  });
+
+  it("no plan in a team's chat opened from a personal workspace: no personal plans", () => {
+    useOrgTeamStore.setState({
+      activeOrgID: PERSONAL.id,
+      orgs: [PERSONAL, ACME],
+      isLoaded: true,
+    });
+    render(
+      <ChatUsageOrganizationContext value={ACME.id}>
+        <ChatErrorBanner error={NO_ORG_PLAN} />
+      </ChatUsageOrganizationContext>,
+    );
+
+    expect(screen.getByText(ORG_NEEDS_A_PLAN)).toBeDefined();
+    expect(screen.queryByText("See plans")).toBeNull();
+  });
+
+  it("no plan in a personal chat opened from a team: offers personal plans", () => {
+    useOrgTeamStore.setState({
+      activeOrgID: ACME.id,
+      orgs: [PERSONAL, ACME],
+      isLoaded: true,
+    });
+    render(
+      <ChatUsageOrganizationContext value={PERSONAL.id}>
+        <ChatErrorBanner error={NO_PLAN} />
+      </ChatUsageOrganizationContext>,
+    );
+
+    // A button, not a link: the personal organization has to open first.
+    expect(screen.getByRole("button", { name: "See plans" })).toBeDefined();
   });
 
   it("a send no check could confirm: offers to send it again", async () => {

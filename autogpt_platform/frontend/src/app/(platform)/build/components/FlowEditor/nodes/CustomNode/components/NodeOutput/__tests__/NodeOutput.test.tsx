@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from "@/tests/integrations/test-utils";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NodeDataViewer } from "../components/NodeDataViewer/NodeDataViewer";
 import { NodeDataRenderer } from "../NodeOutput";
@@ -162,6 +163,7 @@ it("shows the files a block saved as images", () => {
     ["workspace://file-1#image/webp", "workspace://file-2#image/png"],
   ];
   useNodeStore.setState({ latestNodeOutputData: { "node-1": { files } } });
+  useOrgTeamStore.setState({ activeOrgID: "org-1", activeTeamID: null });
 
   render(<NodeDataRenderer nodeId="node-1" />);
 
@@ -170,7 +172,7 @@ it("shows the files a block saved as images", () => {
       .getAllByRole("img", { name: "Image" })
       .map((image) => image.getAttribute("src")),
   ).toEqual([
-    "/api/proxy/api/workspace/files/file-1/download",
-    "/api/proxy/api/workspace/files/file-2/download",
+    "/api/workspace/files/file-1/download?organizationId=org-1",
+    "/api/workspace/files/file-2/download?organizationId=org-1",
   ]);
 });
