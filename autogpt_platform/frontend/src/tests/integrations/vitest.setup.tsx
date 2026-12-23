@@ -5,6 +5,7 @@ import { mockAuthRequest } from "./mock-auth-request";
 import { cleanup, configure } from "@testing-library/react";
 import { toast } from "sonner";
 import { resetCheckoutRedirect } from "@/hooks/useCheckoutRedirect";
+import { dropPendingOpen } from "@/services/org-team/pending-open";
 import { seedFaker } from "./faker-seed";
 
 // Auth tests send the client IP in X-Forwarded-For, as a listed proxy would
@@ -88,6 +89,7 @@ beforeEach(async () => {
     lastSentTeamUse: null,
     isLoaded: true,
     switchCount: 0,
+    lookupRetries: 0,
     personalOrgID: null,
     awaitingPersonalOrg: false,
   });
@@ -95,6 +97,9 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup();
   await settleOpenRequests();
+  // An organization switch left under way watches the page until Home opens,
+  // and would go on once the test's window is gone.
+  dropPendingOpen();
   server.resetHandlers();
   // The checkout redirect is page-wide state that outlives a render; a
   // redirect left by one test would disable the next test's buttons.

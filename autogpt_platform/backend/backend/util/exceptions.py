@@ -561,6 +561,11 @@ class ConflictError(Exception):
     already taken, or a lost race with a concurrent change, which a retry may win."""
 
 
+class PrivateConflictError(ConflictError):
+    """A `ConflictError` whose message names a person or their organization:
+    shown to the caller, never logged."""
+
+
 class ScheduleLimitError(ValueError):
     """The account already holds the most schedules it may (HTTP 400), so a
     new one is refused until one is deleted."""

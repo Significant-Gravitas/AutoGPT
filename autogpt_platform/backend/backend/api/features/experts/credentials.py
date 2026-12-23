@@ -20,6 +20,7 @@ import prisma.models
 
 from backend.api.features.experts import scheduling
 from backend.api.features.experts.models import ExpertCredentialRef
+from backend.data.expert_access import owned_rows_where
 from backend.data.model import Credentials
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.service_identity import (
@@ -42,7 +43,7 @@ async def _owned_expert(user_id: str, expert_id: str) -> prisma.models.Expert:
     row = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         },

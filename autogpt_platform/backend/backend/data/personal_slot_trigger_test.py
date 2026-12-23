@@ -243,11 +243,6 @@ async def test_other_api_keys_keep_their_scope(tenant: Tenant, scope: str):
     assert await _key_teams(key) == (None, None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Release D removes this: The alert scope guard comes with data step 4 "
-    "(data_steps/20261219160000_data_step_4).",
-)
 async def test_an_alert_names_its_executions_exact_scope(tenant: Tenant):
     """Its scope guard runs before the normalizer (uppercase names sort first),
     so an alert stays pinned to its source execution, which is normalized."""

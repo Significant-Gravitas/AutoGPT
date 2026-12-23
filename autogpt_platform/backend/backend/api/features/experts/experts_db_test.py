@@ -92,7 +92,7 @@ from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoun
 from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 # Everything below that names a catalog expert or reads its content checks a
 # rule the catalog must always meet, never the catalog's current copy: pinning
@@ -2453,6 +2453,8 @@ async def test_existing_non_private_hire_is_never_revived():
     no revive, no create."""
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
         isArchived=True,
     )
@@ -2486,6 +2488,8 @@ async def test_existing_non_private_hire_is_never_revived():
 async def test_existing_private_hire_backfills_missing_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
         isArchived=False,
         organizationId=None,
@@ -2530,6 +2534,8 @@ async def test_existing_private_hire_backfills_missing_scope():
 async def test_existing_private_hire_rejects_foreign_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
         isArchived=False,
         organizationId="other-org",
@@ -2619,6 +2625,8 @@ async def test_hire_existing_team_expert_fails_closed():
     )
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
         isArchived=False,
     )
@@ -2679,6 +2687,8 @@ async def test_hire_raced_org_expert_fails_closed():
     )
     raced = SimpleNamespace(
         id="shared-expert",
+        ownerUserId="owner-1",
+        isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.ORG,
         isArchived=False,
     )
@@ -4007,6 +4017,7 @@ async def test_archive_pauses_detaches_and_revive_reattaches(
             where={"id": wf.library_agent_id}
         )
         assert library_agent is not None
+        await join_test_org(test_user.id)
         preset = await prisma.models.AgentPreset.prisma().create(
             data={
                 "organizationId": "org-test",

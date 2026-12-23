@@ -12,7 +12,7 @@ import logging
 import uuid
 
 import prisma.models
-from prisma.enums import ResourceVisibility, ReviewStatus
+from prisma.enums import ReviewStatus
 from pydantic import BaseModel
 
 from backend.copilot import db as chat_db
@@ -23,6 +23,7 @@ from backend.copilot.constants import (
 )
 from backend.data import human_review
 from backend.data.execution import ExecutionStatus, update_graph_execution_stats
+from backend.data.expert_access import owner_access_where
 from backend.data.expert_spend import SpendWindow, get_spend, window_start
 from backend.util.settings import Settings
 
@@ -100,9 +101,7 @@ async def spend_approval_required(
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
-            "visibility": ResourceVisibility.PRIVATE,
+            **owner_access_where(user_id),
         }
     )
     return SpendApprovalNeeded(

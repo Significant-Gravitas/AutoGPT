@@ -9,7 +9,6 @@ import uuid
 from datetime import datetime, timezone
 
 import prisma.models
-from prisma.enums import ResourceVisibility
 
 from backend.api.features.experts.scheduling import (
     WEEKLY_PAUSE_REASON_PREFIX,
@@ -19,6 +18,7 @@ from backend.api.features.experts.scheduling import (
     pause_expert_schedules,
 )
 from backend.copilot import db as chat_db
+from backend.data.expert_access import owner_access_where
 from backend.data.expert_spend import (
     SpendWindow,
     get_reset_count,
@@ -70,9 +70,7 @@ async def enforce_expert_run_budget(
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
-            "visibility": ResourceVisibility.PRIVATE,
+            **owner_access_where(user_id),
         }
     )
     if expert is None:
@@ -109,10 +107,8 @@ async def enforce_expert_chat_budget(user_id: str, expert_id: str) -> None:
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
         }
     )
     if expert is None:

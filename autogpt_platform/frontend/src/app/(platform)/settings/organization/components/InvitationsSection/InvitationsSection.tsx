@@ -66,12 +66,12 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
         onSubmit={handleInvite}
         className="flex max-w-xl flex-col gap-3"
       >
-        <div className="flex items-start gap-3">
+        <div className="flex flex-wrap items-start gap-3">
           <FormField
             control={form.control}
             name="email"
             render={({ field }) => (
-              <FormItem className="flex-1">
+              <FormItem className="min-w-0 flex-1 basis-full sm:basis-0">
                 <FormControl>
                   <Input
                     {...field}
@@ -79,6 +79,7 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
                     label=""
                     hideLabel
                     placeholder="teammate@example.com"
+                    textSize="body-lg"
                     wrapperClassName="!mb-0"
                   />
                 </FormControl>
@@ -157,56 +158,67 @@ export function InvitationsSection({ orgId, isAdmin, isOwner = false }: Props) {
 
       {invitations.length > 0 ? (
         <ul className="flex flex-col divide-y divide-separator">
-          {invitations.map((invitation) => (
-            <li
-              key={invitation.id}
-              className="flex items-center gap-3 py-3"
-              data-testid="org-invitation-row"
-            >
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <span className="truncate text-body font-medium">
-                  {invitation.email}
-                </span>
-                {invitation.team_ids.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1">
-                    {assignedTeamLabels(invitation.team_ids, teamNameById).map(
-                      (label) => (
+          {invitations.map((invitation) => {
+            const role = flagsToRole(invitation);
+            // An invitation that hands out a role is its owner's to manage.
+            const canManage = isOwner || role === "member";
+            return (
+              <li
+                key={invitation.id}
+                className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
+                data-testid="org-invitation-row"
+              >
+                <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
+                  <span className="truncate text-body font-medium">
+                    {invitation.email}
+                  </span>
+                  {invitation.team_ids.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {assignedTeamLabels(
+                        invitation.team_ids,
+                        teamNameById,
+                      ).map((label) => (
                         <Badge key={label} variant="info">
                           {label}
                         </Badge>
-                      ),
-                    )}
-                  </div>
-                ) : null}
-                <span className="truncate text-caption text-foreground-tertiary">
-                  Expires {new Date(invitation.expires_at).toLocaleDateString()}
-                </span>
-              </div>
-              {flagsToRole(invitation) !== "member" ? (
-                <Badge variant="info">
-                  {roleLabel(flagsToRole(invitation))}
-                </Badge>
-              ) : null}
-              <Button
-                variant="ghost"
-                size="small"
-                loading={resendingId === invitation.id}
-                disabled={revokingId !== null}
-                onClick={() => handleResend(invitation)}
-              >
-                Resend
-              </Button>
-              <Button
-                variant="ghost"
-                size="small"
-                loading={revokingId === invitation.id}
-                disabled={resendingId !== null}
-                onClick={() => handleRevoke(invitation)}
-              >
-                Revoke
-              </Button>
-            </li>
-          ))}
+                      ))}
+                    </div>
+                  ) : null}
+                  <span className="truncate text-caption text-foreground-tertiary">
+                    Expires{" "}
+                    {new Date(invitation.expires_at).toLocaleDateString()}
+                  </span>
+                </div>
+                <div className="ml-auto flex items-center gap-3 empty:hidden">
+                  {role !== "member" ? (
+                    <Badge variant="info">{roleLabel(role)}</Badge>
+                  ) : null}
+                  {canManage ? (
+                    <>
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        loading={resendingId === invitation.id}
+                        disabled={revokingId !== null}
+                        onClick={() => handleResend(invitation)}
+                      >
+                        Resend
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        loading={revokingId === invitation.id}
+                        disabled={resendingId !== null}
+                        onClick={() => handleRevoke(invitation)}
+                      >
+                        Revoke
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <Text variant="small" className="text-foreground-tertiary">

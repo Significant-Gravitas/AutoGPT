@@ -15,7 +15,7 @@ import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
 } from "@/components/contextual/TeamPicker/helpers";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export const useMainAgentPage = ({
   params,
@@ -26,7 +26,7 @@ export const useMainAgentPage = ({
   const { user } = useAuth();
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isOrgTeamLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const isOrgTeamLoaded = useOrgTeamStore(isWorkspaceOpen);
   const {
     data: agent,
     isLoading: isAgentLoading,

@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 
 import prisma.models
 import prisma.types
-from prisma.enums import ResourceVisibility
 
 from backend.api.features.experts import routine_jobs
 from backend.api.features.experts.errors import (
@@ -23,6 +22,7 @@ from backend.api.features.experts.errors import (
 from backend.api.features.experts.models import ExpertDetachPreview
 from backend.copilot.dream.registry import sync_expert_scope
 from backend.data.db_accessors import experts_db as expert_data
+from backend.data.expert_access import owned_rows_where, owner_access_where
 from backend.data.expert_spend import reset_weekly_spend
 from backend.data.model import CredentialsMetaInput
 from backend.data.tenancy import agent_graph_attachment_barrier
@@ -236,7 +236,7 @@ async def create_pending_workflow_schedules(user_id: str, expert_id: str) -> int
         where={
             "expertId": expert_id,
             "scheduleId": None,
-            "Expert": {"is": {"ownerUserId": user_id}},
+            "Expert": {"is": owned_rows_where(user_id)},
         },
         include={"LibraryAgent": True, "StoreListingVersion": True},
     )
@@ -504,10 +504,8 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
     updated = await prisma.models.Expert.prisma().update_many(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": ResourceVisibility.PRIVATE,
             "schedulesPausedAt": None,
         },
         data={"schedulesPausedAt": datetime.now(timezone.utc)},
@@ -569,10 +567,8 @@ async def resume_expert_schedules(
     and fails soft."""
     owned: prisma.types.ExpertWhereInput = {
         "id": expert_id,
-        "ownerUserId": user_id,
-        "isTemplate": False,
+        **owner_access_where(user_id),
         "isArchived": False,
-        "visibility": ResourceVisibility.PRIVATE,
     }
     if reset_all_windows:
         # Only the owner's own expert gets its counters reset.
