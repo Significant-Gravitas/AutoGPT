@@ -125,6 +125,7 @@ from backend.copilot.onboarding_interview import (
 )
 from backend.copilot.pending_message_helpers import (
     QueuePendingMessageResponse,
+    SomeoneElsesTurnError,
     StreamRegistryUnavailable,
     already_accepted_response,
     client_message_in_progress_error,
@@ -451,11 +452,7 @@ async def _refuse_someone_elses_turn(session: ChatSessionInfo, user_id: str) -> 
     except (RedisError, RedisClusterException, ConnectionError, OSError) as exc:
         raise StreamRegistryUnavailable(str(exc)) from exc
     if active is not None and active.sender_id not in (None, user_id):
-        raise HTTPException(
-            status_code=409,
-            detail="Otto is still answering someone else in this chat. "
-            "Send this again once that reply finishes.",
-        )
+        raise SomeoneElsesTurnError()
 
 
 async def _validate_session_expert_writable_by_user(
@@ -3106,6 +3103,8 @@ async def stream_chat_post(
                     else None
                 ),
             )
+        except SomeoneElsesTurnError:
+            raise
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise
