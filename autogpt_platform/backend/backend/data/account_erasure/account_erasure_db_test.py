@@ -1907,6 +1907,79 @@ async def test_a_moved_oauth_apps_tokens_act_only_for_the_member_who_registered_
         await erase_account_rows(account)
 
 
+@pytest.mark.parametrize("first", ["the workflow's maker", "the sub-workflow's maker"])
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_kept_workflow_keeps_the_sub_workflow_another_member_made(
+    server: SpinTestServer, first: str
+):
+    """Two suspended members of an organization that goes with the account:
+    one's workflow, which someone outside uses, runs the other's as a
+    sub-workflow. Both stay their makers', each moved to the maker's own
+    personal organization and default team, whichever member's part is
+    cleared first: the sub-workflow isn't deleted from under the workflow
+    that runs it."""
+    # Memberships are taken in ID order.
+    first_id, second_id = sorted([await _account(), await _account()])
+    runner, maker = (
+        (first_id, second_id)
+        if first == "the workflow's maker"
+        else (second_id, first_id)
+    )
+    user_id, outsider = await _account(), await _account()
+    org = await _org(user_id, (runner, "ACTIVE"), (maker, "ACTIVE"))
+    team = await _team(org, user_id, runner, maker)
+    sub = await _agent(maker, org, team)
+    top = await prisma.models.AgentGraph.prisma().create(
+        data={
+            "userId": runner,
+            "organizationId": org,
+            "teamId": team,
+            "name": "Runs another member's workflow",
+            "Nodes": {
+                "create": [
+                    {
+                        "agentBlockId": AgentExecutorBlock().id,
+                        "constantInput": SafeJson(
+                            {"graph_id": sub.id, "graph_version": sub.version}
+                        ),
+                    }
+                ]
+            },
+        }
+    )
+    outsider_org, outsider_team = await tenancy_for_new_row(outsider, None)
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": outsider,
+            "organizationId": outsider_org,
+            "teamId": outsider_team,
+            "agentGraphId": top.id,
+            "agentGraphVersion": top.version,
+        }
+    )
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": {"in": [runner, maker]}},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+
+    report = await clear_other_members(await load_subject(user_id), dry_run=False)
+
+    assert report.counts["agents_handed_over"] == 2
+    for graph, owner in ((top, runner), (sub, maker)):
+        home, home_team = await tenancy_for_new_row(owner, None)
+        kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+            where={"id": graph.id}
+        )
+        assert (kept.userId, kept.organizationId, kept.teamId) == (
+            owner,
+            home,
+            home_team,
+        )
+    # The outsider's entry first: it holds the workflow (RESTRICT).
+    for account in (outsider, user_id, runner, maker):
+        await erase_account_rows(account)
+
+
 # Where a member suspended when the erasure loaded the account is active
 # again, in the order the step that clears the other members' parts gets
 # there.

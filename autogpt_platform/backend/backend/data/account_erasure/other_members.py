@@ -16,7 +16,10 @@ What others use leaves the organization, still theirs, to their own personal
 org: a workflow, to its default team, with their listings of it and the
 grants that open it to someone outside the organization
 (`shared_agents.hand_over_from_leaving_org`), and an OAuth app another
-account holds a live grant to. A removal gives these to someone in the
+account holds a live grant to. A workflow that one of those runs as a
+sub-workflow is used outside too, another member's included: so every
+member's hand-over comes before any member's part goes, again until nothing
+more goes over (`_hand_over_all`). A removal gives these to someone in the
 organization (`hand_over_in_org`, and the owner for an app), but here the one
 active there is the account itself; the "deleted user" account takes only the
 erased account's own. The clean-up migration
@@ -211,27 +214,40 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
         )
         await stop_member_runs(membership["organization_id"], membership["user_id"])
     counts.update(await _delete_holders(subject))
+    counts["agents_handed_over"] = await _hand_over_all(memberships, hold)
     for membership in memberships:
         user_id, organization_id = membership["user_id"], membership["organization_id"]
-        handed_over = await hand_over_from_leaving_org(
-            user_id, organization_id, hold=hold
-        )
         kept_apps = await _keep_apps_others_use(user_id, organization_id, hold)
         # Before their memory and stored files go, which no transaction holds.
         await check_sole_orgs(subject)
         deleted = await delete_org_segment(user_id, organization_id, hold=hold)
-        for label, count in (
-            ("agents_handed_over", len(handed_over.graph_ids)),
-            ("oauth_apps_kept", kept_apps),
-            *deleted.items(),
-        ):
+        for label, count in (("oauth_apps_kept", kept_apps), *deleted.items()):
             counts[label] = counts.get(label, 0) + count
-    if counts.get("agents_handed_over"):
+    if counts["agents_handed_over"]:
         clear_store_caches_quietly()
     plan = await plan_transfer(subject.user_id, leaving=subject.sole_org_ids)
     subject.shared_graph_ids = plan.graph_ids
     subject.kept_listing_ids = plan.listing_ids
     return StepReport(name="other_members", status=StepStatus.DONE, counts=counts)
+
+
+async def _hand_over_all(memberships: list[dict], hold: SoleOrgsHold) -> int:
+    """Every member's hand-over (`hand_over_from_leaving_org`), before any
+    member's part goes, gone through again while one hands over something new:
+    a workflow that has left the organization can run another member's as a
+    sub-workflow, which then counts as used outside too, whichever of them
+    came first. Returns how many workflows went over."""
+    handed_over: set[str] = set()
+    while True:
+        new: set[str] = set()
+        for membership in memberships:
+            plan = await hand_over_from_leaving_org(
+                membership["user_id"], membership["organization_id"], hold=hold
+            )
+            new |= set(plan.graph_ids) - handed_over
+        if not new:
+            return len(handed_over)
+        handed_over |= new
 
 
 async def _delete_holders(subject: Subject) -> dict[str, int]:

@@ -146,7 +146,10 @@ _SHARED_GRAPHS = """
 # the account or the orgs' own teams. They leave with the account's own
 # (`graph.move_graphs_out_of_orgs`) rather than go with the orgs, with every
 # workflow of the orgs' they run. $2 = the block that runs a sub-workflow,
-# $3 = the account.
+# $3 = the account. Unlike a leaving member's rule below, a workflow outside
+# that runs one of these as a sub-workflow doesn't count, so a sub-workflow
+# link between one of these and a member's workflow is kept in neither
+# direction: one is deleted from under the other that runs it.
 _SOLE_ORG_GRAPHS_OTHERS_USE = """
     WITH RECURSIVE shared("id") AS (
         SELECT g."id"
@@ -195,11 +198,18 @@ _SOLE_ORG_GRAPHS_OTHERS_USE = """
 """
 # The workflows a member ($1) has in an organization that goes with another
 # account ($2), that something outside it uses: a library entry, preset or run
-# in another organization, a listing or an expert of someone else's, or a grant
+# in another organization, a listing or an expert of someone else's, a grant
 # to someone outside it (neither the member, one of its members nor one of its
-# teams); with every workflow of theirs there they run. What is inside that
-# organization goes with it, so nothing there counts. $3 = the block that runs
-# a sub-workflow.
+# teams), or a workflow outside it that runs it as a sub-workflow (another
+# member's that was handed over before, say); with every workflow of theirs
+# there they run. What is inside that organization goes with it, so nothing
+# there counts. $3 = the block that runs a sub-workflow.
+#
+# The same rule has two more copies, each broader where its comment says: the
+# clean-up migration's (20261222120000_fill_rows_the_rollout_left,
+# gone_workflow_in_use) and the read-only check's (sections A2 and D of
+# scripts/check_before_tenancy_keys.sql). `outside_use_rule_test` checks that
+# all three read the same kinds of use.
 _LEAVING_MEMBER_GRAPHS_OTHERS_USE = """
     WITH RECURSIVE shared("id") AS (
         SELECT g."id"
@@ -238,6 +248,13 @@ _LEAVING_MEMBER_GRAPHS_OTHERS_USE = """
                                     AND gr."principalId" IN (
                                       SELECT t."id" FROM {schema_prefix}"Team" t
                                        WHERE t."orgId" = $2)))
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentNode" n
+                          JOIN {schema_prefix}"AgentGraph" parent
+                            ON parent."id" = n."agentGraphId"
+                           AND parent."version" = n."agentGraphVersion"
+                         WHERE n."agentBlockId" = $3
+                           AND n."constantInput"->>'graph_id' = g."id"
+                           AND parent."organizationId" IS DISTINCT FROM $2)
            )
         UNION
         SELECT sub."id"
@@ -503,11 +520,14 @@ async def hand_over_from_leaving_org(
     (`hand_over_in_org`): the one active there is the account it goes with.
     The clean-up migration 20261222120000_fill_rows_the_rollout_left moves
     what an earlier erasure left to the same place, by a broader rule: any
-    store listing version or grant still on a workflow keeps it. Returns what
-    went over; the caller clears the store caches once it has handed over
-    everyone's (`clear_store_caches_quietly`). *hold* runs first in the
-    move's transaction: erasure's check that the organization still goes
-    with the account."""
+    store listing version or grant still on a workflow keeps it. A workflow
+    another member's runs as a sub-workflow counts as used outside once that
+    one has left, so the caller hands over everyone's until nothing more goes
+    (`other_members._hand_over_all`). Returns what went over; the caller
+    clears the store caches once it has handed over everyone's
+    (`clear_store_caches_quietly`). *hold* runs first in the move's
+    transaction: erasure's check that the organization still goes with the
+    account."""
     rows = await query_raw_with_schema(
         _LEAVING_MEMBER_GRAPHS_OTHERS_USE,
         user_id,
