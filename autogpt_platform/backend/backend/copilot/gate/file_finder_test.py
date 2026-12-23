@@ -253,7 +253,10 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "bash -s <<'EOF'\necho hi\nEOF",
         "which nvm; id; ls ~/.nvm 2>&1 | head -2; python3 --version",
         "hash -r; hash pip 2>/dev/null",
-        "set +H; shopt -s extglob; ls",
+        # Turned off, they change nothing.
+        "set +o posix +eo physical; shopt -u extglob; shopt -uo posix; ls",
+        "set -H; ls",
+        "mapfile -t a < list; jobs -p; compgen -c | head -3",
         # A heredoc inside `"$(...)"` is still one: its body is data.
         'git commit -m "$(cat <<\'EOF\'\nFits a 5" screen.\n./deploy.sh is fixed\nEOF\n)"',
         "node --test tests/ 2>&1 | tail -5",
@@ -285,6 +288,12 @@ def test_other_commands_name_nothing(command):
         # A pattern with groups, one of which starts it.
         "shopt -s extglob\nbash ./x@(1|2).sh",
         "shopt -s extglob\n!(q)/x.sh",
+        "bash -O extglob -c '!(echo)'",
+        # Builtins that run a command they are given.
+        "jobs -x ./x.sh 1",
+        "compgen -C ./x.sh a",
+        "mapfile -tC ./x.sh -c 1 < list",
+        "readarray -C ./x.sh < list",
         # Root's home folder is another, as may be one the command sets.
         "sudo bash -c 'cd && ./x.sh'",
         "HOME=/srv; bash ~/x.sh",
@@ -412,10 +421,15 @@ def test_an_unclear_run_is_named_as_written(command, unclear):
         "set -o posix; PATH=/srv true; ls",
         "set -k; ls PATH=/srv",
         "POSIXLY_CORRECT=1 bash -c ls",
-        # A `!` then runs an earlier command again, here in `a`.
+        # `!(echo)` then stands for the names of the other files: `bash x.sh`, perhaps.
+        "shopt -s extglob\n!(echo)",
+        # An earlier command can run again, here in `a`.
         "set -o history -H\n./x.sh\ncd a\n!./x",
-        "set -o history -o histexpand; ls",
+        "shopt -so history; ls",
+        "history -s ./x.sh; fc -s ./x",
         # Such an option may be spelled in another way.
+        "shopt -so physical; cd l/..; ./x.sh",
+        "shopt -s -o posix; PATH=/srv true; ls",
         "set $o; cd l/..; ./x.sh",
         "shopt -s $o; true | cd a; ./x.sh",
         "shopt -s last{pipe,}; true | cd a; ./x.sh",

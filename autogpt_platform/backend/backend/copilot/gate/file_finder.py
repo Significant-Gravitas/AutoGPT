@@ -3,13 +3,13 @@
 than by the line that starts it. A run whose file cannot be told for certain is
 reported as unclear, never guessed.
 
-Not found is one through ``make``, a test runner's own search, ``eval`` or ``trap``, a
-wrapper not listed here or another script; a program run by its name alone (``deploy``);
-and code an interpreter reads from a pipe, a heredoc, a substitution or a redirect
-outside its command, or loads as a module, by its name (``python3 -m x``), or for a
-variable (``BASH_ENV``, ``PS4``). Code for ``sh`` is read as bash reads it, so what only
-``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a
-value comes out empty (``env -u $X A ./x.sh``).
+Not found is one through ``make``, a test runner's own search, ``eval``, ``trap`` or a
+quoted subscript (``let 'a[$(./x.sh)]'``), a wrapper not listed here or another script; a
+program run by its name alone (``deploy``); and code an interpreter reads from a pipe, a
+heredoc, a substitution or a redirect outside its command, or loads as a module, by its
+name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``). Code for ``sh`` is
+read as bash reads it, so what only ``sh`` runs (``sh -c '((./x.sh))'``) is not found
+either. Nor is one that runs because a value comes out empty (``env -u $X A ./x.sh``).
 """
 
 import asyncio
@@ -48,8 +48,12 @@ _MAX_ON_PATH = 32
 _BY_NAME = BY_NAME | CDS | {"exit"}
 # Options of the shell that change where commands run, or which: these of ``shopt`` and
 # of ``set``, and the variables a shell takes them from, or the file a name runs.
-_SHOPTS = frozenset({"lastpipe", "expand_aliases", "cdable_vars"})
-_SET_OPTIONS = re.compile(r"physical|posix|keyword|histexpand|-[A-Za-z]*[PkH][A-Za-z]*")
+_SHOPTS = frozenset({"lastpipe", "expand_aliases", "cdable_vars", "extglob"})
+_SET_OPTIONS = re.compile(r"physical|posix|keyword|history|-[A-Za-z]*[Pk][A-Za-z]*")
+# The option with which a builtin runs a command it is given, or has a name run one.
+_RUN_WITH = {"compgen": "C", "mapfile": "C", "readarray": "C", "hash": "p", "jobs": "x"}
+# The next word is an option that `set` turns off.
+_OFF = re.compile(r"\+[A-Za-z]*o[A-Za-z]*")
 _OPTION_VARIABLES = re.compile(
     r"(BASHOPTS|SHELLOPTS|POSIXLY_CORRECT)=|BASH_CMDS(\[|\+?=)"
 )
@@ -170,14 +174,21 @@ def _switches(words: list[str]) -> bool:
     name, *args = own(words)
     if name == "alias":  # `sh` takes it for what it stands for, as bash can.
         return any("=" in word for word in args)
-    if name == "hash":  # After `hash -p ./x.sh ls`, `ls` runs that.
-        return any(word.startswith("-") and "p" in word for word in args)
-    if name == "shopt":
-        return any(word in _SHOPTS or FILLED_IN.search(word) for word in args)
+    if name == "fc":  # It runs an earlier command again.
+        return True
+    if letter := _RUN_WITH.get(name):
+        return any(word.startswith("-") and letter in word for word in args)
+    if name == "shopt":  # With `-o`, it takes the options of `set`.
+        off = any(word.startswith("-") and "u" in word for word in args)
+        on = [w for w in args if w in _SHOPTS or _SET_OPTIONS.fullmatch(w)]
+        return bool(on and not off) or any(map(FILLED_IN.search, args))
     if name != "set":
         return False
     options = args[: args.index("--")] if "--" in args else args
-    return any(_SET_OPTIONS.fullmatch(w) or FILLED_IN.search(w) for w in options)
+    return any(
+        FILLED_IN.search(word) or _SET_OPTIONS.fullmatch(word) and not _OFF.match(last)
+        for last, word in zip(["", *options], options)
+    )
 
 
 def _on_path(assigned: list[str], shell: Shell) -> tuple[str, ...] | None:
