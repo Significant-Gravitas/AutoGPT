@@ -8,7 +8,8 @@ wrapper not listed here or another script; a program run by its name alone (``de
 and code an interpreter reads from a pipe, a heredoc, a substitution or a redirect
 outside its command, or loads as a module, by its name (``python3 -m x``), or for a
 variable (``BASH_ENV``). Code for ``sh`` is read as bash reads it, so what only ``sh``
-runs (``sh -c '((./x.sh))'``) is not found either.
+runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a value
+comes out empty (``env -u $X A ./x.sh``).
 """
 
 import asyncio

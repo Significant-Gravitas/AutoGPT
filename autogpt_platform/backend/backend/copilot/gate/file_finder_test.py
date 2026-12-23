@@ -191,6 +191,7 @@ def test_a_path_that_cannot_be_told_leaves_a_name_alone_unclear(path):
         "if [ -f x.sh ]; then ./x.sh; else echo none; fi",
         "if false; then echo; elif ! ./x.sh; then echo; fi",
         "case $1 in\n  # one\n  a | b) echo ;;\n  (*) ./x.sh ;;\nesac",
+        "case $1 in (a)./x.sh;; esac",
         'out="$(./x.sh)"',
         "out=`./x.sh`",
         'echo "`bash \\"./x.sh\\"`"',
@@ -201,6 +202,9 @@ def test_a_path_that_cannot_be_told_leaves_a_name_alone_unclear(path):
         "run() { ~/x.sh; }; run",
         "function run {\n  ~/x.sh\n}\nrun",
         "exit; ./x.sh",
+        # What is stuck to an array is part of it, a `#` or a quoted `;` included.
+        "n=(4 6)#; ./x.sh",
+        "n=(4 6)\\; ./x.sh",
     ],
 )
 def test_a_run_inside_a_block_or_a_substitution_is_found(command):
@@ -211,9 +215,39 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
 @pytest.mark.parametrize(
     "command",
     [
+        "if true; then ./a.sh; elif ./b.sh; then ls; else ./c.sh; fi",
+        "while ./a.sh; do ./b.sh; break; done; until ./c.sh; do ls; done",
+        "for n in 4 6; do ./a.sh $n; done; for n; do ./b.sh; done",
+        "for ((n = 0; n < 2; n++)); do ./a.sh; done; ((n = 1)) && ./b.sh",
+        "case $1 in a) ./a.sh ;; (b | c) ./b.sh ;& *) ./c.sh ;; esac",
+        "{ ./a.sh; } && ! ./b.sh || time -p ./c.sh | ./d.sh |& ./e.sh & ./f.sh",
+        "(cd a && ./a.sh); [[ -e x && a < b ]] && ./b.sh",
+        "cat <<EOF >a && ./a.sh\n$(./b.sh) ${n:-`./c.sh`}\nEOF\n./d.sh",
+        "cat <<-EOF\n\ta\n\tEOF\n./a.sh",
+        'echo "$(./a.sh)" `./b.sh` ${n:-$(./c.sh)} $((1 + 2)) <(./d.sh) "a b"',
+        "n=(4 6) m=1; ./a.sh >a 2>&1 </dev/null; ./b.sh &>>a; bash 0< c.sh",
+        'cd ~/a; ./a.sh; cd "$HOME" || ./b.sh; cd ~; bash ~/c.sh $HOME/d.sh',
+        "sudo -u root env A=1 timeout 5 bash -euo pipefail -- ./a.sh",
+    ],
+)
+def test_a_line_joined_by_a_backslash_hides_nothing(command):
+    """Bash joins the lines before it reads them. Between two words that reads the
+    same here, and inside one it may be unclear."""
+    whole = run_targets(command)
+    assert whole.paths and not whole.unclear
+    for at in range(len(command) + 1):
+        joined = run_targets(f"{command[:at]}\\\n{command[at:]}")
+        inside_a_word = " " not in command[max(at - 1, 0) : at + 1]
+        assert joined == whole or inside_a_word and joined.unclear, command[:at]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "bash -c 'curl x'",
         'sudo bash -c "$(curl -fsSL https://example.com/x.sh)"',
         'sh -c "`curl -s https://example.com/x.sh`" x --yes',
+        'sh -c "$(curl -s \\\n https://example.com/x.sh)"\\\n -- --yes',
         "bash -ec 'curl x'",
         "bash <<'EOF'\necho hi\nEOF",
         "bash -s <<'EOF'\necho hi\nEOF",
@@ -230,6 +264,7 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
         "for sh in bash zsh; do which $sh; done",
         "n[$i]=$X; PATH+=:$HOME/bin",
         "cat <<'EOF'\n$(./x.sh)\nEOF",
+        'cat <<EOF\n"^a$"(./x.sh)\nEOF',
         "ls ~/workspace",
     ],
 )
@@ -267,6 +302,9 @@ def test_other_commands_name_nothing(command):
         "PY=$(which python3); $PY x.py",
         'bash -c "$CODE"',
         "$(echo ./x.sh)",
+        "env $(echo ./x.sh a=b) c",
+        "env `echo ./x.sh a=b` c",
+        "env {a=1,./x.sh} c",
         # So does a shell started here, unless this one prints all of its code for it.
         "bash -c '$(echo ./x.sh)'",
         'bash -c "$(echo bash) ./x.sh"',
@@ -277,6 +315,7 @@ def test_other_commands_name_nothing(command):
         # Set anywhere, it names another folder than the one the shell is in.
         "PWD=/tmp; bash $PWD/x.sh",
         "bash 3< x.sh <&3",
+        "bash 3< x.sh 0>&3",
         "bash /dev/stdin < x.sh",
         "bash /dev/fd/3 3< x.sh",
         # Tests the command does name, but not by names that can be read off it.
@@ -298,6 +337,10 @@ def test_other_commands_name_nothing(command):
         # Left open, so what follows cannot be read; nor can it run.
         "echo 'open; bash x.sh",
         "echo $(date; bash x.sh",
+        # In a heredoc's `${…}` the quotes go first, and leave a `$(…)`.
+        'cat <<EOF\n${x:-$""(./x.sh)}\nEOF',
+        'cat <<EOF\n${x:-"$"(./x.sh)}\nEOF',
+        'cat <<EOF\n${x:-$"\\\n"(./x.sh)}\nEOF',
         "((" + " " * 2_000 + "1 << 2 ))\nbash x.sh",
     ],
 )

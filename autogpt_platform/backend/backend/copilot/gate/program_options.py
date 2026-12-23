@@ -238,6 +238,8 @@ def read_options(
 def _options_in(word: str, program: ProgramOptions) -> list[Option]:
     """The options in one word, each with the value attached to it: ``-uWignore`` is
     ``-u``, and ``-W`` with ``ignore``."""
+    if program.shell and f"-{word}" in program.kinds:
+        word = f"-{word}"  # `bash -norc` is `bash --norc`.
     name, attached, value = word.partition("=")
     kind = program.kinds.get(name)
     if kind is None and attached and word.startswith("--") and name not in _ELSEWHERE:

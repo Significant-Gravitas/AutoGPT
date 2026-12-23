@@ -31,6 +31,7 @@ _PLACES = [
     ("export X={1,2} ${Y:-Z}=3; cd a && pwd >&2; cd ~/b && pwd >&2", ["a", "b"]),
     # Quoted, a `~` is a folder of that name.
     ("mkdir '~'; cd '~' && pwd >&2; cd ~/a && pwd >&2", ["~", "a"]),
+    ("cd ~/a && cd ~\\\n && pwd >&2", ["."]),
     # What runs in a shell of its own keeps its `cd` to itself: a subshell, a
     # substitution, a part of a pipeline.
     ("(cd a && pwd >&2); pwd >&2", ["a", "."]),
@@ -172,6 +173,7 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
         # One to a folder that a CDPATH may have elsewhere, or a new home folder.
         "CDPATH=~/b; cd a && pwd",
         "CDPATH=~/b cd a/b && pwd",
+        "CDPATH=~/b cd '~/a' && pwd",
         "HOME=~/a; cd && pwd",
         "HOME+=/a; cd ~ && pwd",
         "HOME[0]=~/a; cd && pwd",
@@ -190,6 +192,7 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
         "for ((HOME = 1; 0; )); do :; done; cd && pwd",
         "echo $((x = 1, CDPATH = 1)); cd a && pwd",
         "((!CDPATH++)); cd a && pwd",
+        "((HO\\\nME = 1)); cd && pwd",
         "let 'x = 1, HOME = 1'; cd && pwd",
         "for HOME in ~/a; do :; done; cd && pwd",
         "cat <<E; for HOME in ~/a\n$(date)\nE\ndo :; done; cd && pwd",

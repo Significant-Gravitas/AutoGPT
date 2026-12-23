@@ -28,11 +28,17 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
             ["a", "./~/b", "./~/c", "./~", "./~/d", "~/e f", "~g"],
         ),
         (
-            "a '$HOME/b' \\${HOME} \"$HOME/c\"",
-            ["a", "./$HOME/b", "./${HOME}", "$HOME/c"],
+            "a '$HOME/b' \\${HOME} \"$\"HOME/c",
+            ["a", "./$HOME/b", "./${HOME}", "./$HOME/c"],
+        ),
+        # It is, however it is written or split over two lines.
+        (
+            'a ~\\\n/b ~\\\n "$HOME/c" "${HOME}"\'/d\' $HO\\\nME',
+            ["a", "~/b", "~", "$HOME/c", "${HOME}/d", "$HOME"],
         ),
         # A redirect is no word, nor is the descriptor it names.
         ("a >b 2>&1 c &>>d e3 <f", ["a", "c", "e3"]),
+        ("a >\\\n b c", ["a", "c"]),
     ],
 )
 def test_the_words_of_a_command_are_unquoted(text, words):
@@ -82,10 +88,20 @@ def test_what_feeds_the_stdin_of_a_command(text, stdin):
         "a <<E\nit's ( {\nE\nlast",
         "a <<'E' <<-\"F\"\n$(x\nE\n\t`\n\tF\nlast",
         "a <<E | b &&\nE x\nE\nlast",
+        # A `\\` joins two lines of a body, unless its tag is quoted or it is escaped.
+        "a <<EOF\nEO\\\nF\nlast",
+        "a <<E\nb \\\nE\n( {\nE\nlast",
+        "a <<E\nb \\\\\nE\nlast",
+        "a <<'E'\nb \\\nE\nlast",
+        "(a <<'E'; )\nit's (\nE\nlast",
+        # One opened in a substitution ends with it.
+        "a <<'E' $(b <<F; )\n$(\nE\nlast",
+        "a <(b <<E)\nlast",
         "a $(b <<E\n)\nE\n) && last",
         # In quotes, a comment or arithmetic, `<<` opens nothing.
         "a '<<E' \"<<E\" # <<E\nlast",
         "((1 << E)); a $((2 << E))\nlast",
+        "((1 << E)\\\n); a $((2 << E)\\\n\\\n)\nlast",
         'a $(( $(b ")" \')\') + ${c:-")"} << E ))\nlast',
         "((a $'b\\'c (') ); a $((b <<E\n)\nE\n) ) && last",
         # Nor does a quote in `${…}` end it, or open what it holds.
@@ -183,12 +199,24 @@ def test_a_heredoc_without_its_end_takes_the_rest():
         "coproc (a)",
         'a "$(coproc { case b in c) d ;; esac; })"',
         "a >",
-        # An operator split over two lines, and the old arithmetic.
+        # An operator or its like split over two lines, and the old arithmetic.
         "a &\\\n& b",
-        "a |\\\n| b",
+        "a |\\\n\\\n| b",
+        "case a in a) b;\\\n; esac",
+        "a 2\\\n>b c",
+        "a >\\\n>b",
+        "a <\\\n<E\nb\nE",
+        "a <<\\\n-E\nb\n\tE",
+        "[[ -e <\\\n(b) ]]",
+        "a ${b:->\\\n(c)}",
+        'a "$\\\n(b)"',
+        "a <<E\n$\\\n(b)\nE",
+        "(\\\n(1 << 2))\nb",
         "a $[1 << 2]\nb",
-        # Bash loses the heredoc's body here, and runs its lines.
+        # Bash loses the heredoc's body here, and runs its lines, or takes the rest of the
+        # command for the body.
         "((a <<E\nb\nE\n) )",
+        "{ a <<E; }; b \\\n c\nd\nE",
         # Too long to tell a sum's `<<` from a heredoc's.
         "((" + " " * 2_000 + "1 << 2 ))\nb",
         "a $((" + " " * 2_000 + "1 << 2 ))\nb",

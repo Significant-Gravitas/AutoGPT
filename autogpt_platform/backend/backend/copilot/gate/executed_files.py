@@ -3,6 +3,7 @@
 
 import posixpath
 import re
+from itertools import dropwhile
 
 from pydantic import BaseModel
 
@@ -34,6 +35,13 @@ _IN_SUM = re.compile(r"(?<![\w$#{])(?<!\{!)[A-Za-z_]\w*")
 _READ_OTHERWISE = frozenset("-k -P -O +O --posix keyword physical posix".split())
 # Where `env` and its like live, so `/usr/bin/env` is `env`.
 _BIN = re.compile(r"^/(usr/)?bin/")
+# These set a variable of any name for what they run; sudo runs one that is a path.
+_SET_ANY_NAME = {
+    "env": re.compile(r"[^=$`{]*="),
+    "sudo": re.compile(r"(?![/~])[^=$`{]*="),
+}
+# A value of a prefix, never the name of a program.
+_NUMBER = re.compile(r"\d[\d.]*[smhd]?")
 # What the shell fills in or makes other words of, so the word is not the name that
 # runs. A `[` alone is a test.
 FILLED_IN = re.compile(r"[$`{*?]|\[.")
@@ -79,8 +87,9 @@ def run_of(command: SimpleCommand) -> Run:
     program = INTERPRETERS.get(known_as(posixpath.basename(words[0])))
     if program is not None:
         return _interpreted(words[1:], program, command)
-    # Sudo takes more options after a variable it sets.
-    if words[0].startswith("-"):
+    # Sudo takes more options after a variable it sets, and in `timeout $OPTIONS 5 x`
+    # a variable stands where the number should.
+    if words[0].startswith("-") or _NUMBER.fullmatch(words[0]):
         raise Unclear(words[0])
     # A program named by path is itself the file that runs. One the shell works out
     # (``$PY x.py``) could be anything.
@@ -136,6 +145,8 @@ def _strip_prefixes(words: list[str]) -> list[str]:
             return []
         if prefix == "timeout":
             words = words[1:]  # the duration
+        if prefix in _SET_ANY_NAME:
+            words = [*dropwhile(_SET_ANY_NAME[prefix].match, words)]
     return words
 
 

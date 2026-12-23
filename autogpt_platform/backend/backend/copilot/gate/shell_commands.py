@@ -41,8 +41,9 @@ _NEW_HOME = re.compile(
     rf"HOME(\[[^\]]*\])?(\+=|=(?!(\$HOME|\$\{{HOME\}}|~|{E2B_WORKDIR})/?$))"
 )
 _CDPATH = re.compile(r"CDPATH(\[[^\]]*\])?\+?=")
-# What a ``cd`` finds without looking through CDPATH.
-_NOT_IN_CDPATH = re.compile(r"/|~|\$HOME\b|\$\{HOME\}|\.\.?(/|$)")
+# What a ``cd`` finds without looking through CDPATH. A quoted ``~``, which is ``./~``
+# here, it does look for.
+_NOT_IN_CDPATH = re.compile(r"/|~|\$HOME\b|\$\{HOME\}|\.\.?(/(?!~)|$)")
 # A pattern, a brace expansion, a descriptor, or what the shell fills in.
 _NOT_LITERAL = re.compile(r"[$`*?\[{<>]|^/(dev/(stdin|fd/)|proc/)")
 _OWN_SHELL = frozenset({"subshell", "substitution", "function"})

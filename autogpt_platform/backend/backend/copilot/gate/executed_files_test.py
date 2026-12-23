@@ -49,6 +49,9 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
             ["setup", "b.js", "c.mjs"],
         ),
         ("bash --rcfile rc -i ./x.sh", ["rc", "./x.sh"]),
+        # A shell takes its long options with one dash too.
+        ("bash -noprofile -norc ./x.sh", ["./x.sh"]),
+        ("bash -rcfile rc -i ./x.sh", ["rc", "./x.sh"]),
         ("node --snapshot-blob=app.blob x.js", ["app.blob", "x.js"]),
         # Options go on after the code, up to an argument.
         ("node -r ./hook.js -e 'x()'", ["./hook.js"]),
@@ -86,6 +89,15 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("timeout -k5 30 python x.py", ["x.py"]),
         ("FOO=1 env -u BAR nice -n 5 node app.js", ["app.js"]),
         ("env - A=1 ./x.sh", ["./x.sh"]),
+        # `env` and `sudo` take any name for a variable's, where a shell does not.
+        ("env a.b=1 'c d=2' ./x.sh", ["./x.sh"]),
+        ("sudo ./a=1 ./x.sh", ["./x.sh"]),
+        ("sudo /a=1/x.sh ./y.sh", ["/a=1/x.sh"]),
+        ("sudo ~/a=1/x.sh ./y.sh", ["~/a=1/x.sh"]),
+        ("nice ./a=1/x.sh ./y.sh", ["./a=1/x.sh"]),
+        # A value the shell works out is taken to be there.
+        ("nice -n$N ./x.sh", ["./x.sh"]),
+        ("timeout $T ./x.sh", ["./x.sh"]),
         ("/usr/bin/env python x.py", ["x.py"]),
         ("/usr/bin/time -v ./y.sh", ["./y.sh"]),
         # `--` ends the options of either, and a lone `-` a shell's.
@@ -93,6 +105,8 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("bash - ./x.sh", ["./x.sh"]),
         # Code on stdin is the file that runs, and the words after are its arguments.
         ("bash < x.sh", ["x.sh"]),
+        ("bash 00< x.sh", ["x.sh"]),
+        ("bash < x.sh >&2 3>&1", ["x.sh"]),
         ("bash -s prod < x.sh", ["x.sh"]),
         ("sh -es < x.sh", ["x.sh"]),
         ("python -u - data.csv < x.py", ["x.py"]),
@@ -160,6 +174,7 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         # What follows a module's name is for the module.
         "python -mjson.tool --indent 2 x.json",
         "command -v jq",
+        "7z x a.zip ./x.sh",
         "bash -s",
         # A version or help print runs no file, one named after it included.
         "python3 --version",
@@ -169,6 +184,8 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "tsx --version",
         "bash --help x.sh",
         "ruby --version x.rb",
+        # Ruby reads letters, and `-e` takes the rest of them.
+        "ruby -verbose x.rb",
         # Node looks for the tests itself, as `npm test` does.
         "node --test",
         "node --test tests/",
@@ -205,6 +222,7 @@ def test_other_commands_run_no_file(command):
         "bash -eo physical -c 'cd l/..; ./x.sh'",
         "bash -O lastpipe -c 'true | cd a; ./x.sh'",
         "bash --posix -c ./x.sh",
+        "bash -posix -c ./x.sh",
         "zsh -c ./x.sh",
         "ts-node --cwd /srv x.ts",
         "ts-node --cwd=/srv x.ts",
@@ -212,6 +230,9 @@ def test_other_commands_run_no_file(command):
         "php -d auto_prepend_file=./y.php x.php",
         # Sudo takes more options after a variable.
         "sudo A=1 -u root ./x.sh",
+        # A number is no program, so a variable stands where it should.
+        "timeout $OPTIONS 0.5m ./x.sh",
+        "nice -n$N 5 ./x.sh",
         # With `-c` and `-s`, some shells run what feeds stdin as well.
         "sh -cs 'date' < x.sh",
         "sh -s -c 'date' < x.sh",

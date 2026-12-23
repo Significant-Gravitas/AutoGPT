@@ -41,8 +41,11 @@ Mark = Literal[
     "|",
 ]
 
-# After the file descriptor it names. `<(` and `>(` are substitutions.
-_REDIRECT = re.compile(r"(\d*)(<<<|<<-?|<>|<&|<(?!\()|>>|>&|>\||>(?!\()|&>>?)")
+# After the file descriptor it names, and with the blanks before its target. `<(` and
+# `>(` are substitutions.
+_REDIRECT = re.compile(
+    r"(\d*)(<<<|<<-?|<>|<&|<(?!\()|>>|>&|>\||>(?!\()|&>>?)(?:[ \t]|\\\n)*"
+)
 _OPERATOR = re.compile(r";;&|;;|;&|;|&&|&(?!>)|\|\||\|&|\||\n")
 _JOINS: dict[str, Mark] = {"&&": "&&", "||": "||", "|": "|", "|&": "|"}
 _BRANCH_ENDS: dict[str, Mark] = {";;": ";;", ";&": ";&", ";;&": ";&"}
@@ -56,13 +59,22 @@ _PLAIN_IN_QUOTES = re.compile(r"[^\"\\$`]+|.", re.DOTALL)
 _ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]++|\\.)*+)'", re.DOTALL)
 _SINGLE_QUOTED = re.compile(r"\$'(?:[^'\\]++|\\.)*+'|'[^']*'", re.DOTALL)
 _BACKTICKS = re.compile(r"`((?:[^`\\]++|\\.)*+)`", re.DOTALL)
+# A line, with the ones that a `\` at its end joins to it.
+_JOINED_LINES = re.compile(r"(?:\\.|[^\\\n])*+\n", re.DOTALL)
 # What opens, closes or quotes in a sum, and what each opens up to.
 _NESTING = re.compile(r"\\.|\$?\(|\$\{|\$?'|[)}\"`]", re.DOTALL)
 _CLOSERS = {"(": ")", "$(": ")", "${": "}", '"': '"'}
+# In a body's `${…}` the quotes go first, and leave a `$(`.
+_QUOTED_APART = re.compile(r'\$(?:"|\\\n)++\(')
 # How far past a `((` its end is looked for, as a run of them looks at each one.
 _MAX_ARITHMETIC_CHARS = 2_000
-# An operator that goes on after a `\` and a newline, as `&&` can.
-_SPLIT_OPERATOR = re.compile(r"[&|]\\\n[&|>]")
+# What a `\` can split over two lines: the `))` of a sum, and any other operator or its
+# like (`&&`, `2>`, `$(`), which is not read then.
+_LAST_BRACKET = re.compile(r"(?:\\\n)*\)")
+_SPLIT_TOKEN = re.compile(
+    r"&(?:\\\n)+[&>]|\|(?:\\\n)+[|&]|;(?:\\\n)+[;&]|<(?:\\\n)+-|[<>(](?:\\\n)+\("
+    r"|\$(?:\\\n)+[({\['\"]|\d(?:\\\n)+[<>]"
+)
 # What each keyword opens, and the word that closes it.
 _BLOCKS: dict[str, tuple[Mark, str]] = {
     "{": ("group", "}"),
@@ -85,7 +97,9 @@ _ONLY_IN: dict[str, str | None] = {
 _TIME = frozenset({"time", "-p", "--"})
 # What comes before the bracket of a pattern, as in `ls !(a|b)`.
 _PATTERN_MARKS = "!@+?*"
+# What a shell takes for the home folder, unquoted, and how that is written.
 HOME_FOLDER = re.compile(r"(~|\$HOME|\$\{HOME\})(?=/|$)")
+_WRITTEN_HOME = re.compile(r'~(/|$)|"*(\$HOME|\$\{HOME\})')
 
 
 class SimpleCommand(BaseModel):
@@ -181,6 +195,8 @@ class _Reader:
 
     def read(self, opener: str = "", closer: str = "") -> None:
         """Every command up to ``closer``, or to the end of the text."""
+        if not closer and _SPLIT_TOKEN.search(self.text):
+            raise _Unfinished
         level = _Level(
             closer=closer,
             skip_to=")" if opener == "case" else "",
@@ -192,6 +208,9 @@ class _Reader:
             closed = self._skip(level) if level.skip_to else self._step(level)
         if not closed and (closer or level.skip_to):
             raise _Unfinished
+        rest = self.text[self.at : self._line_end()] if closer and self.heredocs else ""
+        if rest.endswith("\\"):
+            raise _Unfinished  # Bash takes the next line for the body, and not to go on.
         self._end_command(level)
 
     def _step(self, level: _Level) -> bool:
@@ -200,8 +219,6 @@ class _Reader:
         if text[at] in " \t":
             self.at += 1
         elif text.startswith("\\\n", at):
-            if _SPLIT_OPERATOR.match(text, at - 1):
-                raise _Unfinished
             self.at += 2
         elif text[at] == "#":
             self.at = self._line_end()
@@ -261,6 +278,8 @@ class _Reader:
             self.at += 1
             if char == level.skip_to:
                 level.skip_to = ""
+                if level.words:
+                    self._word()  # What is stuck to an array's end is part of it.
             elif char == "\n":
                 self._skip_heredocs()
         elif level.skip_to == "]]":
@@ -272,8 +291,9 @@ class _Reader:
     def _read_word(self, level: _Level) -> bool:
         start = self.at
         word = self._word()
+        written = self._written_since(start)
         # A keyword is one only unquoted.
-        if word == self.text[start : self.at] and level.at_command:
+        if word == written and level.at_command:
             if word == level.closer:
                 return True
             if _ONLY_IN.get(word, level.closer) != level.closer:
@@ -286,7 +306,6 @@ class _Reader:
             self._end_command(level)  # `for x do`, which goes over the arguments.
             return False
         level.start = start if level.start is None else level.start
-        written = self.text[start : self.at]
         is_printed = written.strip('"') == self.substitution
         level.as_code.append(None if is_printed else word)
         level.words.append(_as_path(word, written))
@@ -341,18 +360,19 @@ class _Reader:
 
     def _subshell(self, mark: Mark = "subshell") -> None:
         """Commands in a shell of their own, up to its ``)``."""
+        pending = len(self.heredocs)
         self._mark(mark)
         self.read(closer=")")
         self._mark("end")
+        if mark == "substitution":
+            del self.heredocs[pending:]  # Without a body, they end with it.
 
     def _redirect(self, level: _Level, match: re.Match[str]) -> None:
         descriptor, operator = match.groups()
         level.start = self.at if level.start is None else level.start
-        self.at = match.end()
-        while self.text.startswith((" ", "\t"), self.at):
-            self.at += 1
-        start = self.at
+        self.at = start = match.end()
         target = self._word()
+        written = self._written_since(start)
         level.end = self.at
         if self.at == start:
             raise _Unfinished
@@ -363,13 +383,15 @@ class _Reader:
                 _Heredoc(
                     tag=target,
                     strip_tabs=operator == "<<-",
-                    literal=target != self.text[start : self.at],
+                    literal=target != written,
                     steps_before=len(self.steps),
                 )
             )
-        if operator.startswith("<") and descriptor in ("", "0"):
-            path = _as_path(target, self.text[start : self.at])
-            fed_by = {"<": path, "<>": path, "<&": f"<&{target}"}
+        # `0>&3` does what `0<&3` does.
+        feeds = operator.startswith("<") or operator == ">&" and descriptor
+        if feeds and not descriptor.strip("0"):
+            path, other = _as_path(target, written), f"<&{target}"
+            fed_by = {"<": path, "<>": path, "<&": other, ">&": other}
             level.stdin.append(fed_by.get(operator))
 
     def _skip_heredocs(self) -> None:
@@ -379,8 +401,8 @@ class _Reader:
         for heredoc in heredocs:
             start = end = self.at
             while self.at < len(self.text):
-                stop = self._line_end()
-                line = self.text[self.at : stop]
+                stop = self._line_end(joined=not heredoc.literal)
+                line = self.text[self.at : stop].replace("\\\n", "")
                 self.at = min(stop + 1, len(self.text))
                 if (line.lstrip("\t") if heredoc.strip_tabs else line) == heredoc.tag:
                     break
@@ -391,9 +413,16 @@ class _Reader:
                 self.steps[before:before] = steps
                 added += len(steps)
 
-    def _line_end(self) -> int:
+    def _line_end(self, joined: bool = False) -> int:
+        if joined:
+            lines = _JOINED_LINES.match(self.text, self.at)
+            return lines.end() - 1 if lines else len(self.text)
         end = self.text.find("\n", self.at)
         return len(self.text) if end < 0 else end
+
+    def _written_since(self, start: int) -> str:
+        """The text from there on, with the lines joined that end in a ``\\``."""
+        return self.text[start : self.at].replace("\\\n", "")
 
     def _word(self) -> str:
         """One word, unquoted, with what the shell fills in as written."""
@@ -469,10 +498,9 @@ class _Reader:
                 self._subshell("substitution")
         else:
             self.at += 1
-        written = self.text[start : self.at]
-        if written.startswith(("$(", "`")):
-            self.substitution = written
-        return written
+        if self.text.startswith(("$(", "`"), start):
+            self.substitution = self._written_since(start)
+        return self.text[start : self.at]
 
     def _backticks(self, in_quotes: bool) -> None:
         match = _BACKTICKS.match(self.text, self.at)
@@ -515,11 +543,12 @@ class _Reader:
         """Past the ``((…))`` here, where ``<<`` and ``#`` are the sum's. False, still
         in place, when its brackets close apart, as two subshells' do."""
         end = self._end_of_bracket(self.at + 2)
-        if not self.text.startswith(")", end):
+        last = _LAST_BRACKET.match(self.text, end)
+        if last is None:
             return False
-        total = self.text[self.at : end]
+        total = self.text[self.at : end].replace("\\\n", "")
         self.steps += [*_filling_in(total), Step(mark="check", total=total)]
-        self.at = end + 1
+        self.at = last.end()
         return True
 
     def _end_of_bracket(self, at: int) -> int:
@@ -544,15 +573,16 @@ class _Reader:
 
 
 def _as_path(word: str, written: str) -> str:
-    """``word``, with a ``./`` where its quotes keep it from being in the home folder: any
-    before its first slash for a ``~``, but not double ones for a ``$HOME``."""
-    quotes = "'\\" if word.startswith("$") else "'\\\""
-    quoted = not set(quotes).isdisjoint(written.partition("/")[0])
-    return f"./{word}" if quoted and HOME_FOLDER.match(word) else word
+    """``word``, with a ``./`` if its quotes make it only look like the home folder."""
+    if HOME_FOLDER.match(word) and not _WRITTEN_HOME.match(written):
+        return f"./{word}"
+    return word
 
 
 def _filling_in(body: str) -> list[Step]:
     """The commands the shell runs to fill in a heredoc's body, or the like of it."""
+    if "${" in body and _QUOTED_APART.search(body):
+        raise _Unfinished
     reader = _Reader(body)
     reader._quoted("")  # Nothing closes it but its end.
     return reader.steps
