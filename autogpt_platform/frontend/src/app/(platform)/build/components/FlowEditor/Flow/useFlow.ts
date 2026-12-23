@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGetV2GetSpecificBlocks } from "@/app/api/__generated__/endpoints/default/default";
 import {
   getGetV1GetExecutionDetailsQueryKey,
@@ -51,6 +51,13 @@ const POLL_INTERVAL_MS = 1_000;
 // deliver (e.g. a dropped pub/sub message), as the 1 s poll used to.
 const RECONCILE_INTERVAL_MS = 10_000;
 
+function rememberSavedCanvas() {
+  useGraphStore.getState().setSavedCanvas({
+    nodes: useNodeStore.getState().nodes,
+    edges: useEdgeStore.getState().edges,
+  });
+}
+
 export const useFlow = () => {
   const { isReadOnly } = useIsReadOnlyGraph();
   const { toast } = useToast();
@@ -74,6 +81,21 @@ export const useFlow = () => {
     useShallow((state) => state.setAvailableSubGraphs),
   );
   const setLoadedGraph = useGraphStore((state) => state.setLoadedGraph);
+  const isCanvasSettling = useRef(false);
+  // Blocks fill in their defaults as they appear, which are no edits: the
+  // canvas counts as loaded once they have, or at the user's first input.
+  const settleCanvas = useCallback(() => {
+    if (isCanvasSettling.current) rememberSavedCanvas();
+    isCanvasSettling.current = false;
+  }, []);
+  useEffect(() => {
+    window.addEventListener("pointerdown", settleCanvas, true);
+    window.addEventListener("keydown", settleCanvas, true);
+    return () => {
+      window.removeEventListener("pointerdown", settleCanvas, true);
+      window.removeEventListener("keydown", settleCanvas, true);
+    };
+  }, [settleCanvas]);
   const requestLoad = useGraphStore((state) => state.requestLoad);
   const resolveLatestVersion = useGraphStore(
     (state) => state.resolveLatestVersion,
@@ -226,9 +248,8 @@ export const useFlow = () => {
   // load graph schemas
   useEffect(() => {
     if (graph) {
-      setQueryStates({
-        flowVersion: graph.version ?? 1,
-      });
+      const version = graph.version ?? 1;
+      if (version !== flowVersion) setQueryStates({ flowVersion: version });
       setGraphSchemas(
         graph.input_schema as Record<string, any> | null,
         graph.credentials_input_schema as Record<string, any> | null,
@@ -271,6 +292,8 @@ export const useFlow = () => {
     addNodes(customNodes);
     useEdgeStore.getState().setEdges([]);
     addLinks(graph.links ?? []);
+    rememberSavedCanvas();
+    isCanvasSettling.current = true;
   }, [customNodes, graph, addNodes, addLinks]);
 
   // Saves wait for this (waitForLoadedGraph), so it runs after the fill. A
@@ -286,6 +309,7 @@ export const useFlow = () => {
       useNodeStore.getState().setNodes([]);
       useNodeStore.getState().clearResolutionState();
       useEdgeStore.getState().setEdges([]);
+      rememberSavedCanvas();
       useHistoryStore.getState().initializeHistory();
     }
     setLoadedGraph(graph);
@@ -340,6 +364,7 @@ export const useFlow = () => {
     if (customNodes.length > 0 && graph?.links) {
       const timer = setTimeout(() => {
         useHistoryStore.getState().initializeHistory();
+        settleCanvas();
         // Mark initial load as complete after history is initialized
         setIsInitialLoadComplete(true);
       }, 100);
@@ -347,15 +372,17 @@ export const useFlow = () => {
     }
   }, [customNodes, graph?.links]);
 
-  // Also mark as complete for new flows (no flowID) after a short delay
+  // Also mark as complete for new flows (no flowID), and saved ones with no
+  // blocks to wait for, after a short delay
+  const isBlank = !flowID || (!!graph && !graph.nodes?.length);
   useEffect(() => {
-    if (!flowID && !isGraphLoading && !isBlocksLoading) {
+    if (isBlank && !isGraphLoading && !isBlocksLoading) {
       const timer = setTimeout(() => {
         setIsInitialLoadComplete(true);
       }, 200);
       return () => clearTimeout(timer);
     }
-  }, [flowID, isGraphLoading, isBlocksLoading]);
+  }, [isBlank, flowID, flowVersion, isGraphLoading, isBlocksLoading]);
 
   useEffect(() => {
     return () => {

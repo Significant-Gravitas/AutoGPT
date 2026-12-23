@@ -477,7 +477,16 @@ async def tenancy_for_new_row(
 
 
 async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
-    """A user's ACTIVE teams in an organization, whatever their roles there.
+    """A user's ACTIVE teams in an organization, whatever their roles there
+    (`get_user_team_memberships`)."""
+    memberships = await get_user_team_memberships(user_id, organization_id)
+    return [membership.teamId for membership in memberships]
+
+
+async def get_user_team_memberships(
+    user_id: str, organization_id: str
+) -> list[TeamMember]:
+    """A user's ACTIVE memberships of an organization's live teams.
 
     Their org membership comes from what the request verified when the org's
     home takes no locks (`_unlocked_context`): a personal org's owner's, which
@@ -498,14 +507,13 @@ async def get_user_team_ids(user_id: str, organization_id: str) -> list[str]:
         if org_member is None:
             return []
 
-    memberships = await prisma.teammember.find_many(
+    return await prisma.teammember.find_many(
         where={
             "userId": user_id,
             "status": "ACTIVE",
             "Team": {"is": {"orgId": organization_id, "archivedAt": None}},
         }
     )
-    return [membership.teamId for membership in memberships]
 
 
 async def live_team_memberships(user_id: str, organization_id: str) -> list[TeamMember]:
@@ -1190,6 +1198,23 @@ def _checked_read(
     return checked_context(*scope)
 
 
+def roles_already_read(
+    user_id: str, organization_id: str, team_id: str | None
+) -> RequestContext | None:
+    """The caller's live roles in the scope, if this request or a barrier
+    around this call has read them, else None; never a read of its own. For
+    telling a view what its reader may do, never for allowing a write, which
+    takes a barrier."""
+    scope = (user_id, organization_id, team_id)
+    unlocked = _unlocked_context(*scope)
+    if unlocked is not None:
+        return unlocked
+    held = _held_read(_active_live_scopes.get(), scope)
+    if held is not None:
+        return held.ctx
+    return _checked_read(scope, for_view=True)
+
+
 @contextmanager
 def _relying_on_the_request() -> Iterator[None]:
     """For a barrier that reuses locks a barrier around it took instead of
@@ -1401,6 +1426,28 @@ def _require_role(
         raise NotAuthorizedError(ORG_ROLE_REFUSAL)
     if team_action is not None and not check_team_permission(ctx, team_action):
         raise NotAuthorizedError(TEAM_ROLE_REFUSAL)
+
+
+@asynccontextmanager
+async def live_resource_delete_barrier(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> AsyncIterator[None]:
+    """A delete of a workflow's run, folder or preset where it lives, by the
+    role the web app deletes with there (`OrgAction.CREATE_RESOURCES`,
+    `TeamAction.DELETE_AGENTS`), checked under that scope's locks and held
+    until the delete is done (`live_resource_permission_barrier`): a
+    membership change waits for it, and once the caller's place there is gone
+    the delete is refused with `NotAuthorizedError`."""
+    async with live_resource_permission_barrier(
+        user_id,
+        organization_id,
+        team_id,
+        OrgAction.CREATE_RESOURCES,
+        TeamAction.DELETE_AGENTS,
+    ) as allowed:
+        if not allowed:
+            raise NotAuthorizedError("Resource scope is inactive")
+        yield
 
 
 @asynccontextmanager

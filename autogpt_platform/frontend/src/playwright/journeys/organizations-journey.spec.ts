@@ -317,6 +317,31 @@ test.describe("organizations journey: switching", () => {
     );
   });
 
+  test("a switch still opens Home when the page it leaves writes to its URL first, which cancels the navigation", async ({
+    page,
+    journeyUser: _user,
+    teamOrgs,
+  }) => {
+    const { team } = await twoOrganizations(page, teamOrgs);
+    // Home can't open until the write has been made, as on a slow connection.
+    const releaseHome = await holdHome(page);
+    await openLibrary(page);
+    const menu = await openOrgMenu(page);
+    await orgRow(menu, team).click();
+    await expect
+      .poll(() =>
+        page.evaluate((key) => localStorage.getItem(key), Key.ACTIVE_ORG),
+      )
+      .toBe(team.id);
+    await page.evaluate(() => {
+      window.history.replaceState(null, "", window.location.href);
+    });
+    releaseHome();
+
+    await expect(page).toHaveURL(/\/home(\?|$)/);
+    await expectMarkedActive(await openOrgMenu(page), [team], team);
+  });
+
   test("while the team organization is active the personal one's workflows never show, not for a moment after the switch nor while a reload paints, and every list the Library gets is the team organization's", async ({
     page,
     journeyUser: _user,
@@ -1066,6 +1091,20 @@ function isRunStart(graphID: string) {
     new URL(response.url()).pathname.includes(
       `/api/graphs/${graphID}/execute/`,
     );
+}
+
+/** Holds the app's requests for Home, prefetches included, until the function
+ * it returns is called. */
+async function holdHome(page: Page) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(/\/home\?(.*&)?_rsc=/, async (route) => {
+    await released;
+    await route.continue().catch(() => {});
+  });
+  return release;
 }
 
 async function twoOrganizations(page: Page, teamOrgs: TeamOrgs) {

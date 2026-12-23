@@ -62,7 +62,6 @@ from backend.copilot.tools.skills import (
     store_user_skill,
 )
 from backend.data.entitlement import enforce_payment_paywall
-from backend.data.skill_capacity import SkillNameTakenError
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +256,7 @@ async def _store_uploaded_skill(
             summary="Uploaded by owner",
             organization_id=organization_id,
         )
-    except (SkillLimitError, SkillNameTakenError) as exc:
+    except SkillLimitError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except (VirusDetectedError, VirusScanError) as exc:
         logger.warning(f"[skills] virus scan rejected an uploaded skill: {exc}")

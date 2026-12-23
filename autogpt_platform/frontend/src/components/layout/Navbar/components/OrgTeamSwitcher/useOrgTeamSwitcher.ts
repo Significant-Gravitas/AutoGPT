@@ -9,7 +9,7 @@ export function useOrgTeamSwitcher() {
 
   function switchOrg(orgID: string) {
     if (orgID === activeOrgID) return;
-    openOrganization(orgID);
+    void openOrganization(orgID);
   }
 
   return {

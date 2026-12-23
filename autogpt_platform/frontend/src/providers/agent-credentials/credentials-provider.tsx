@@ -1,4 +1,4 @@
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useToastOnFail } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaResponse as GeneratedCredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import {
@@ -200,7 +200,7 @@ function ScopedCredentialsProvider({
   const { isLoggedIn, isUserLoading } = useAuth();
   // Credentials belong to a workspace, so a signed-in user's are read once it
   // has loaded: read earlier, an organization would show personal ones first.
-  const isWorkspaceLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const isWorkspaceLoaded = useOrgTeamStore(isWorkspaceOpen);
   const api = useBackendAPI({ organizationId: organizationID, teamId: null });
   const onFailToast = useToastOnFail();
   const queryClient = useQueryClient();

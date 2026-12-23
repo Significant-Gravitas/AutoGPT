@@ -202,6 +202,7 @@ const baseProps = {
   sessionId: "session-123",
   isLoadingSession: false,
   isSessionError: false,
+  isSessionLoaded: true,
   isCreatingSession: false,
   isReconnecting: false,
   isRestoringActiveSession: false,

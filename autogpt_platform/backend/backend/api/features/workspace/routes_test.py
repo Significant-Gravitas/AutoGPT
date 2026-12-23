@@ -510,6 +510,10 @@ def test_upload_strips_path_components(mocker):
 
 def test_download_file_not_found(mocker):
     mocker.patch(
+        "backend.api.features.workspace.routes.get_workspace_file_scopes",
+        new=mocker.AsyncMock(return_value={}),
+    )
+    mocker.patch(
         "backend.api.features.workspace.routes.get_workspace",
         return_value=_make_workspace(),
     )
@@ -1074,13 +1078,17 @@ def test_get_storage_usage_returns_tier_based_limit(mocker):
     assert data["internal_bytes"] == 3 * 1024 * 1024
     # Both read only the caller's organization and team.
     scope_files.assert_awaited_once_with(
-        "ws-001", organization_id="test-org", team_id="test-team"
+        "ws-001",
+        organization_id="test-org",
+        team_id="test-team",
+        with_team_ids=None,
     )
     # The count is of the files the user sees, not Otto's working files.
     assert count.call_args.kwargs == {
         "organization_id": "test-org",
         "team_id": "test-team",
         "include_internal": False,
+        "with_team_ids": None,
     }
 
 
@@ -1723,6 +1731,7 @@ def test_list_files_attributes_each_file_to_its_expert(
         ["sess-a", "sess-p"],
         organization_id="test-org",
         team_id="test-team",
+        with_team_ids=None,
     )
 
 
@@ -1820,7 +1829,11 @@ def test_rename_file_success(
         "f1", "ws-001", "plan.md", organization_id="test-org", team_id="test-team"
     )
     mock_expert_ids.assert_awaited_once_with(
-        test_user_id, ["sess-a"], organization_id="test-org", team_id="test-team"
+        test_user_id,
+        ["sess-a"],
+        organization_id="test-org",
+        team_id="test-team",
+        with_team_ids=None,
     )
 
 

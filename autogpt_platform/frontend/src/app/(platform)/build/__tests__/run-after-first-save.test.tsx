@@ -88,6 +88,13 @@ vi.mock("@/lib/dexie/db", () => {
       },
     },
     cleanupExpiredDrafts: async () => 0,
+    deleteDraftIf: async (
+      id: string,
+      condition: (draft: { id: string }) => boolean,
+    ) => {
+      const draft = drafts.get(id);
+      return draft && condition(draft) && drafts.delete(id) ? 1 : 0;
+    },
   };
 });
 
