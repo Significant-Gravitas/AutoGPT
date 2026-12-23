@@ -25,6 +25,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `posthog.png`     | [PostHog brand logomark](https://github.com/PostHog/posthog.com/blob/master/static/brand/posthog-logomark%402x.png)                                                              |
 | `quickbooks.png`  | [Intuit QuickBooks for Business app icon](https://apps.apple.com/app/id584606479), 256x256 from the App Store                                                                    |
 | `rmfg.png`        | [RMFG app icon](https://rmfg.com/apple-icon.png)                                                                                                                                 |
+| `serply.png`      | [Serply app icon](https://serply.io/favicon/apple-touch-icon.png), linked from [serply.io](https://serply.io)                                                                    |
 | `stripe_link.png` | [Link app icon](https://images.stripeassets.com/fzn2n1nzq965/35yClx6UuTze6h851WsJqW/18da88ac03bd96140d16bdac62b94578/app-icon.png), linked from [link.com](https://www.link.com) |
 | `typesafe.png`    | [TypeSafe app icon](https://framerusercontent.com/images/kcuF2BEp5XaVfkmFB634IPRKQH0.png), linked from [typesafe.ai](https://typesafe.ai)                                        |
 | `zendesk.png`     | [Zendesk app icon](https://d1eipm3vz40hy0.cloudfront.net/images/logos/favicons/zendesk-icon-152.png), linked from [zendesk.com](https://www.zendesk.com)                         |
