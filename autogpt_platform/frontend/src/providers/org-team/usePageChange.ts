@@ -1,7 +1,7 @@
 "use client";
 
+import { dropPendingOpen } from "@/services/org-team/pending-open";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { dropPendingOpen } from "@/services/org-team/useOrganizationNavigation";
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 
