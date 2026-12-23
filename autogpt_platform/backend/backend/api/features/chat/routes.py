@@ -2781,7 +2781,8 @@ async def _stop_running_turn(
     # Before the turn is told to stop: a subtask of its own could otherwise
     # finish as it ends and wake the chat the user just stopped.
     await cancel_background_subtasks(user_id, session_id, active_session.turn_id)
-    await enqueue_cancel_task(session_id)
+    # Named, so a Stop that arrives late can't end the chat's next reply.
+    await enqueue_cancel_task(session_id, active_session.turn_id)
     logger.info(f"[CANCEL] Published cancel for session ...{session_id[-8:]}")
 
     # Poll until the executor confirms the task is no longer running.
