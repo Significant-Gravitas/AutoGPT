@@ -1,6 +1,7 @@
 import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { OutputMedia } from "../../components/OutputMedia";
 import type { OutputRenderer } from "../../types";
 import { audioRenderer } from "../AudioRenderer";
 import { imageRenderer } from "../ImageRenderer";
@@ -64,6 +65,32 @@ it("a picture inside a link in text is its name on a shared page", () => {
   expect(container.querySelector("button")).toBeNull();
   expect(container.querySelector("a")?.textContent).toBe("a");
 });
+
+it("a video with no name inside a link in text is called one", () => {
+  const container = show(
+    markdownRenderer,
+    "[![](https://media.example/a.mp4)](https://site.example/)",
+    true,
+  );
+  expect(container.querySelector("a")?.textContent).toBe("Video");
+});
+
+it.each(["\t", "\n", "\r"])(
+  "an address that only looks like a path here asks first too: %j",
+  (dropped) => {
+    const src = `/${dropped}/media.example/a.mp3`;
+    render(
+      <KnownPicturesOnly>
+        <OutputMedia src={src} kind="audio">
+          <audio src={src} />
+        </OutputMedia>
+      </KnownPicturesOnly>,
+    );
+    const link = screen.getByRole("button", { name: "Audio" });
+    expect(link.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(screen.queryByRole("link")).toBeNull();
+  },
+);
 
 it("a workspace file's address holds nothing but its id", () => {
   const container = show(

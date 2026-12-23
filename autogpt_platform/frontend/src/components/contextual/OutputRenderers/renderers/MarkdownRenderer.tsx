@@ -89,7 +89,7 @@ interface MarkdownVideoImageProps {
 // anchor.
 function MarkdownVideoImage({ src, alt }: MarkdownVideoImageProps) {
   const insideLink = React.useContext(InsideLinkContext);
-  if (insideLink) return <>{alt || src}</>;
+  if (insideLink) return <>{alt || "Video"}</>;
   if (isVideoUrl(src)) return renderVideoEmbed(src);
   // Written without a scheme, the link would resolve against this site.
   return renderPlainLink(getYouTubeWatchUrl(src) ?? src, alt || src);
