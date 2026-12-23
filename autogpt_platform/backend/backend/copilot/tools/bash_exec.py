@@ -44,7 +44,7 @@ from backend.copilot.context import (
     sdk_tool_result_redirect_hint,
 )
 from backend.copilot.credential_selection import selected_credentials
-from backend.copilot.gate.executed_files import run_targets
+from backend.copilot.gate.executed_files import RunFiles, run_targets
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
@@ -213,9 +213,9 @@ class BashExecTool(BaseTool):
             return None
         return Subject(key="write_workspace_file", name=target, effect=Effect.WORKSPACE)
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
-        """What the scripts this command runs contain, and the login files changed
-        since the sandbox was made; None where one could not be read or told."""
+    async def gate_context(self, args: dict[str, Any]) -> RunFiles | None:
+        """The scripts this command runs, and the login files changed since the
+        sandbox was made."""
         command = args.get("command")
         sandbox = get_current_sandbox()
         # The probes below run commands on the box; on a Local PC that box is
@@ -231,14 +231,14 @@ class BashExecTool(BaseTool):
             *(read_capped(sandbox, path) for path in targets.paths),
             return_exceptions=True,
         )
-        scripts: dict[str, str | None] = {run: None for run in targets.unclear}
+        # `bash -l` runs these before the command itself.
+        texts = await changed_login_files(sandbox)
         for path, raw in zip(targets.paths, reads):
             if isinstance(raw, BaseException):
-                scripts[path] = None
+                texts[path] = None
             elif raw is not None:  # Absent: made by this command, or it fails.
-                scripts[path] = judged_text(raw)
-        # `bash -l` runs these before the command itself.
-        return {**await changed_login_files(sandbox), **scripts}
+                texts[path] = judged_text(raw)
+        return RunFiles(texts=texts, unclear=targets.unclear)
 
     @property
     def is_available(self) -> bool:

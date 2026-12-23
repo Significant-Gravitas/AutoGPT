@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.blocks._base import BlockEffect
 from backend.copilot.gate.classifier import fence
 
-from .facts import block_fact, provenance, unreadable_fact
+from .facts import block_fact, provenance, unclear_fact, unreadable_fact
 
 # How many chat rows before the call the conversation is drawn from.
 TRANSCRIPT_ROWS = 40
@@ -67,6 +67,8 @@ class ArmCall(BaseModel):
     block: BlockFacts | None = None
     # Files the command runs that could not be read.
     unreadable: tuple[str, ...] = ()
+    # The runs in it whose file could not be told.
+    unclear: tuple[str, ...] = ()
 
 
 class Prompt(BaseModel):
@@ -164,9 +166,13 @@ def _earlier_calls(earlier: list[Row]) -> str:
 def _platform_facts(
     call: ArmCall, proposed: str, earlier: list[Row], users: list[str]
 ) -> str:
-    facts = [unreadable_fact(path) for path in call.unreadable] + provenance(
-        proposed, [row.text[:_EARLIER_ARGS_READ] for row in earlier], users
-    )
+    facts = [
+        *(unclear_fact(run) for run in call.unclear),
+        *(unreadable_fact(path) for path in call.unreadable),
+        *provenance(
+            proposed, [row.text[:_EARLIER_ARGS_READ] for row in earlier], users
+        ),
+    ]
     if not facts:
         return ""
     return fence("PLATFORM FACTS", "\n".join(f"- {fact}" for fact in facts))

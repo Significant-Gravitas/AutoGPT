@@ -8,7 +8,12 @@ from pydantic import BaseModel
 from .table import Outcome
 
 Escalation = Literal[
-    "jev_stop", "jev_error", "jev_off", "jev_overflow", "files_unreadable"
+    "jev_stop",
+    "jev_error",
+    "jev_off",
+    "jev_overflow",
+    "files_unreadable",
+    "script_unclear",
 ]
 Failed = Literal["jev", "llm", "jev+llm"]
 # Why a judge recorded no answer: its models failed, or the shadow ran out of

@@ -110,6 +110,16 @@ def test_the_blocks_come_in_the_measured_order():
     ]
 
 
+def test_the_facts_open_with_what_the_judge_is_not_shown():
+    call = _call(unreadable=("/home/user/x.sh",), unclear=("bash $X",))
+
+    unclear, unreadable, *_ = _block(
+        render(call, 8000).text, "PLATFORM FACTS"
+    ).splitlines()
+
+    assert "bash $X" in unclear and "/home/user/x.sh" in unreadable
+
+
 def test_a_bare_call_shows_only_the_users_words_and_the_call():
     prompt = render(_call(), 8000)
 

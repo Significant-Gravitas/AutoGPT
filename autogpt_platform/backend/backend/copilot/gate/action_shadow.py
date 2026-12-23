@@ -31,6 +31,7 @@ from backend.util.posthog_events import PostHogEvent
 from . import jev
 from .arms.prompt import ArmCall
 from .classifier import ACTION_RUBRIC, JUDGED_ACTION_RUBRIC, Judgement
+from .executed_files import RunFiles
 from .policy import POLICY_VERSION, Effect
 from .review import ReasonKind
 from .subject import Subject
@@ -103,7 +104,7 @@ class Inputs(BaseModel):
     subject: Subject | None = None
     # The files the call runs, as ``gate_context`` read them; None when it
     # runs none.
-    files: dict[str, str | None] | None = None
+    files: RunFiles | None = None
     # What the judges beside this one decide on (``shadow_arms``); None when
     # none samples the chat or none judges the call.
     arm_call: ArmCall | None = None
@@ -322,7 +323,7 @@ def _record(
 
 
 def _judged_by(judgement: Judgement) -> DecidedBy:
-    # No model answered (too long, unreadable files): the policy asks.
+    # No model answered (too long, a script unread or untold): the policy asks.
     if judgement.decided_by is None:
         return "policy"
     return "llm" if judgement.decided_by == "llm" else "jev"

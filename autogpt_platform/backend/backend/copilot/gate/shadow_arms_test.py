@@ -22,6 +22,7 @@ from backend.copilot.gate import (
 from backend.copilot.gate.action_shadow import Inputs
 from backend.copilot.gate.arms.prompt import ArmCall, BlockFacts
 from backend.copilot.gate.arms.verdict import ArmVerdict
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shadow_arms import Arm, Snapshot
 from backend.copilot.gate.subject import Subject
@@ -348,7 +349,10 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
     async def files():
         # The turn moves on while the files are read.
         session.messages.append(ChatMessage(role="user", content="LATE MESSAGE"))
-        return {"/home/user/t.sh": "pytest", "/home/user/gone.sh": None}
+        return RunFiles(
+            texts={"/home/user/t.sh": "pytest", "/home/user/gone.sh": None},
+            unclear=["bash $X"],
+        )
 
     mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=False))
 
@@ -366,6 +370,7 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
     assert "LATE MESSAGE" not in json.dumps([row.text for row in read.arm_call.rows])
     assert read.arm_call.user_messages == ("run the tests",)
     assert read.arm_call.unreadable == ("/home/user/gone.sh",)
+    assert read.arm_call.unclear == ("bash $X",)
     assert read.arm_call.args["files_this_command_runs"] == {
         "/home/user/t.sh": "pytest",
         "/home/user/gone.sh": None,

@@ -176,18 +176,32 @@ async def test_a_jev_failure_goes_to_sonnet(models, jev_outcome):
     assert verdict.jev_calls == 1
 
 
-async def test_a_call_whose_files_were_unreadable_goes_straight_to_sonnet(models):
+@pytest.mark.parametrize(
+    "unshown, escalated_for, fact",
+    [
+        (
+            {"unreadable": ("/home/user/x.sh",)},
+            "files_unreadable",
+            "/home/user/x.sh could not be read",
+        ),
+        (
+            {"unclear": ("bash $X",), "unreadable": ("/home/user/x.sh",)},
+            "script_unclear",
+            "which file `bash $X` runs could not be told",
+        ),
+    ],
+)
+async def test_a_call_that_runs_a_file_not_shown_goes_straight_to_sonnet(
+    models, unshown, escalated_for, fact
+):
     jev, llm = models
     llm.return_value = _reply("contained", "within_task")
 
-    verdict = await judge_tuned(
-        _CALL.model_copy(update={"unreadable": ("/home/user/x.sh",)})
-    )
+    verdict = await judge_tuned(_CALL.model_copy(update=unshown))
 
     jev.assert_not_awaited()
-    assert verdict.escalated_for == "files_unreadable"
-    sent = llm.await_args.kwargs["messages"][1]["content"]
-    assert "/home/user/x.sh could not be read" in sent
+    assert verdict.escalated_for == escalated_for
+    assert fact in llm.await_args.kwargs["messages"][1]["content"]
 
 
 async def test_a_call_jev_cannot_read_whole_is_never_sent_to_it(models):

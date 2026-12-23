@@ -956,6 +956,10 @@ async def test_a_code_block_the_supervisor_cannot_vouch_for_asks_with_its_reason
         # A `<<` in quotes or a comment opens no heredoc to hide the run after it.
         "echo '<<EOF here'\nbash ~/workspace/backup.sh",
         "echo done # <<EOF\nbash ~/workspace/backup.sh",
+        # Nor does a subshell, a loop or a substitution beside it hide it.
+        "(cd /tmp; ls); cd workspace && (time ./backup.sh) 2>&1 | tail -5",
+        "for n in 1 2; do bash ~/workspace/backup.sh $n; done",
+        "bash ~/workspace/backup.sh --day $(date +%F)",
     ],
 )
 @pytest.mark.parametrize("mode", ["ask_first", "auto"])
@@ -974,6 +978,24 @@ async def test_the_supervisor_reads_the_script_a_command_runs(gate, mode, comman
     assert _is_held(result)
     assert classify.await_args.kwargs["args"][RUN_FILES_KEY] == {
         "/home/user/workspace/backup.sh": script.decode()
+    }
+
+
+async def test_the_supervisor_reads_every_test_file_node_is_given(gate):
+    sandbox = FakeSandbox(
+        {"/home/user/a.test.mjs": b"test a\n", "/home/user/b.test.mjs": b"test b\n"}
+    )
+    classify = AsyncMock(return_value=Judgement(allowed=True, reason="tests"))
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=sandbox),
+        patch(f"{_GATE}.supervise", classify),
+    ):
+        await BashExecTool().execute(
+            "user-1", _session(), "call-1", command="node --test a.test.mjs b.test.mjs"
+        )
+    assert classify.await_args.kwargs["args"][RUN_FILES_KEY] == {
+        "/home/user/a.test.mjs": "test a\n",
+        "/home/user/b.test.mjs": "test b\n",
     }
 
 

@@ -2,7 +2,7 @@
 
 import pytest
 
-from backend.copilot.gate.executed_files import run_targets
+from backend.copilot.gate.executed_files import RunTargets, run_targets
 
 _HOME = "/home/user"
 _W = f"{_HOME}/workspace"
@@ -69,11 +69,61 @@ _W = f"{_HOME}/workspace"
         ("echo a#; bash x.sh", [f"{_HOME}/x.sh"]),
         # A heredoc's body starts after the whole command line, `\` continuation included.
         ("cat <<EOF \\\n; bash x.sh\nbody\nEOF", [f"{_HOME}/x.sh"]),
+        # A redirect before the script is not its name.
+        ("bash > out x.sh", [f"{_HOME}/x.sh"]),
+        ("bash 2> err x.sh &> log", [f"{_HOME}/x.sh"]),
+        # Arithmetic `<<` is a shift, so the run after it is still found.
+        ("echo $((1 << 2))\nbash x.sh", [f"{_HOME}/x.sh"]),
+        ("(( n = 1 << 2 ))\nbash x.sh", [f"{_HOME}/x.sh"]),
+        # A substitution or a brace expansion beside a run does not hide it.
+        ('python x.py --out "$(date)"', [f"{_HOME}/x.py"]),
+        ("n=$(wc -l < a); head -$((n-1)) a > b; ./x.sh", [f"{_HOME}/x.sh"]),
+        ("rm -rf out/{js,css}; bash x.sh", [f"{_HOME}/x.sh"]),
+        # Every test file named runs, in whichever order the options come.
+        (
+            "node --test --test-name-pattern 'a b' a.test.mjs b.test.js",
+            [f"{_HOME}/a.test.mjs", f"{_HOME}/b.test.js"],
+        ),
+        ("node --test a.test.mjs --test-only", [f"{_HOME}/a.test.mjs"]),
+        # Shell code in the command runs files too, from the folder it starts in.
+        ("cd app && nohup sh -c './run.sh > log' &", [f"{_HOME}/app/run.sh"]),
+        ('bash -lc "cd /srv && node app.js"', ["/srv/app.js"]),
+        (
+            "bash $PWD/x.sh; cd app; bash $(pwd)/y.sh",
+            [f"{_HOME}/x.sh", f"{_HOME}/app/y.sh"],
+        ),
     ],
 )
 def test_a_direct_run_names_the_file(command, paths):
     assert run_targets(command).paths == paths
     assert run_targets(command).unclear == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(time ./x.sh 2) 2>&1 | tail -c 2500",
+        "{ ./x.sh; }",
+        "for n in 4 6; do ./x.sh $n; done",
+        "for ((n = 0; n < 2; n++)); do ./x.sh; done",
+        "while read n; do ./x.sh $n; done < list",
+        "until ./x.sh; do sleep 1; done",
+        "if [ -f x.sh ]; then ./x.sh; else echo none; fi",
+        "if false; then echo; elif ! ./x.sh; then echo; fi",
+        "case $1 in\n  # one\n  a | b) echo ;;\n  (*) ./x.sh ;;\nesac",
+        'out="$(./x.sh)"',
+        "out=`./x.sh`",
+        "diff <(./x.sh) expected",
+        "echo ${out:-$(./x.sh)}",
+        "cat <<EOF\n$(./x.sh)\nEOF",
+        "echo $((echo a; ./x.sh) | wc -l)",
+        "run() { ~/x.sh; }; run",
+        "function run {\n  ~/x.sh\n}\nrun",
+    ],
+)
+def test_a_run_inside_a_block_or_a_substitution_is_found(command):
+    """Unfound, the supervisor is not even told there is a script it did not see."""
+    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/x.sh"])
 
 
 @pytest.mark.parametrize(
@@ -107,6 +157,19 @@ def test_a_direct_run_names_the_file(command, paths):
         "ruby --version x.rb",
         # A heredoc inside `"$(...)"` is still one: its body is data.
         'git commit -m "$(cat <<\'EOF\'\nFits a 5" screen.\n./deploy.sh is fixed\nEOF\n)"',
+        # Node picks the tests, as `npm test` does.
+        "node --test",
+        "node --test tests/ 2>&1 | tail -5",
+        "node --test 'tests/*.test.mjs'",
+        # Quoted, a bracket opens no subshell to run what follows it.
+        "grep -c '(' ./x.sh; grep ')' ./x.sh",
+        # Nor does an array's, or a test's.
+        "files=(./a.sh ./b.sh)\nls ${files[@]}",
+        "[[ $a == x || $b =~ (./x.sh) ]] && ls",
+        # Naming a loop's variable runs nothing, nor does setting one.
+        "for sh in bash zsh; do which $sh; done",
+        "n[$i]=$X; PATH+=:$HOME/bin",
+        "cat <<'EOF'\n$(./x.sh)\nEOF",
         # Not a run.
         "cat x.sh",
         "echo bash x.sh",
@@ -126,28 +189,57 @@ def test_other_commands_name_nothing(command):
         "node --some-new-flag x.js",
         "env -C /tmp bash x.sh",
         "php -fx.php",
+        "cd app && bash -c 'node --weird x.js'",
         # A path the shell reads differently from the literal word.
         "bash $DIR/x.sh",
         "cd - && bash x.sh",
-        # A subshell or group decides where a `cd` in it applies.
-        "(cd /tmp); bash run.sh",
-        "( cd /tmp && bash x.sh )",
-        "{ cd /tmp; }; bash run.sh",
-        'python x.py --out "$(date)"',
+        # The shell works out the path, or what the program is.
         "bash `echo x.sh`",
-        # A redirect before the script could hide which word is the file.
-        "bash > out x.sh",
-        "bash 2> err x.sh",
-        "bash &> log x.sh",
+        "bash <(curl -s https://example.com/x.sh)",
+        "T=$(ls -d tools/*/); $T/zipalign -c 4 app.apk",
+        "PY=$(which python3); $PY x.py",
+        'node --test "$FILE"',
+        "for f in a.sh b.sh; do bash $f; done",
+        # A `cd` that may not have run leaves the folder unknown.
+        "cd a || cd b; bash x.sh",
+        "[ -d a ] || { mkdir a; cd a; }; bash x.sh",
+        "if [ -d a ]; then cd a; fi; bash x.sh",
+        "case $1 in a) cd a;; esac; bash x.sh",
+        "for d in a b; do cd $d; bash x.sh; done",
+        "pushd a; bash x.sh",
+        # A function's body runs wherever it is called.
+        "run() { bash x.sh; }; cd a; run",
+        # Left open, so what follows cannot be read; nor can it run.
+        "echo 'open; bash x.sh",
+        "echo $(date; bash x.sh",
         # Redirections apply left to right: which one feeds the code is unclear.
         "bash < first.sh < second.sh",
         "bash <<EOF < x.sh\necho hi\nEOF",
-        # Arithmetic `<<` is a shift, so the run after it is still found.
-        "echo $((1 << 2))\nbash x.sh",
-        "(( n = 1 << 2 ))\nbash x.sh",
     ],
 )
 def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
     targets = run_targets(command)
     assert targets.paths == []
+    assert len(targets.unclear) == 1
+
+
+def test_one_unclear_run_hides_no_other():
+    targets = run_targets(
+        "bash build.sh; $T/zipalign \\\n  app.apk; $T/zipalign app.apk; node x.js"
+    )
+    assert targets.paths == [f"{_HOME}/build.sh", f"{_HOME}/x.js"]
+    # Named as written, on one line, once.
+    assert targets.unclear == ["$T/zipalign app.apk"]
+
+
+def test_a_long_unclear_run_is_named_by_its_start():
+    (named,) = run_targets("bash $X " + "a" * 5_000).unclear
+    assert named == "bash $X " + "a" * 192 + "…"
+
+
+@pytest.mark.parametrize("opened", ["$(", "(", "((", "$((x;", "${a:-", "{ ", "if "])
+def test_nesting_too_deep_to_read_is_unclear_not_an_error(opened):
+    """A crash here would refuse the call, and in shadow lose the judgement."""
+    targets = run_targets("bash x.sh; " + opened * 20_000)
+    assert targets.paths == [f"{_HOME}/x.sh"]
     assert len(targets.unclear) == 1

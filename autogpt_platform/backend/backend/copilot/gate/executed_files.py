@@ -1,28 +1,46 @@
 """The files a shell command runs directly (``bash x.sh``, ``python3 -W ignore x.py``,
 ``source x``, ``./x``), so the supervisor judges a script by what it does rather
 than by the line that starts it. A run whose file cannot be told for certain is
-reported as unclear, never guessed, and so is every run in a command with a
-subshell, a ``{ }`` group or a command substitution, whose ``cd`` this does not
-track. One through ``make``, a pipe, ``eval``, a wrapper not listed here or
-another script is not found.
+reported as unclear, never guessed. One through ``make``, a test runner's own
+search, a pipe, ``eval``, a wrapper not listed here or another script is not found.
 """
 
 import posixpath
 import re
-import shlex
 from typing import Literal
 
 from pydantic import BaseModel
 
 from backend.copilot.context import E2B_WORKDIR
 
-OptionKind = Literal["flag", "attached", "valued", "inline", "stdin", "script"]
+from .shell_commands import read_commands, resolve_path
+from .shell_syntax import SimpleCommand
+
+OptionKind = Literal[
+    "flag", "attached", "valued", "inline", "code", "stdin", "script", "tests"
+]
+# As much of a run as is quoted to say it could not be followed.
+_SHOWN_CHARS = 200
 
 
 class RunTargets(BaseModel):
     paths: list[str] = []
-    # Runs whose file could not be told: an unknown option or an unresolvable path.
+    # Runs whose file could not be told, as written: an unknown option, a path or
+    # folder the shell works out, or a command that could not be read whole.
     unclear: list[str] = []
+
+
+class RunFiles(BaseModel):
+    """What the supervisor is given of the files a call runs, read before it does."""
+
+    # Each file's text by path, None for one that is there but could not be read.
+    texts: dict[str, str | None] = {}
+    # ``RunTargets.unclear``.
+    unclear: list[str] = []
+
+    @property
+    def unreadable(self) -> list[str]:
+        return [path for path, text in self.texts.items() if text is None]
 
 
 class _Options(BaseModel):
@@ -32,10 +50,14 @@ class _Options(BaseModel):
     # No file on disk runs: the code is in the command itself, or the option
     # prints a version or help and exits.
     inline: frozenset[str] = frozenset()
+    # The first word after the options is shell code, which may run files.
+    code: frozenset[str] = frozenset()
     # Read the code from stdin, so the words after the options are its arguments.
     stdin: frozenset[str] = frozenset()
     # Name the file that runs as their value (``php -f x.php``).
     script: frozenset[str] = frozenset()
+    # Every file named after the options runs, as a test.
+    tests: frozenset[str] = frozenset()
     # Words before the file that are not it (``tsx watch x.ts``).
     subcommands: frozenset[str] = frozenset()
 
@@ -44,16 +66,20 @@ def _opts(
     flags: str = "",
     valued: str = "",
     inline: str = "",
+    code: str = "",
     stdin: str = "",
     script: str = "",
+    tests: str = "",
     subcommands: str = "",
 ) -> _Options:
     return _Options(
         flags=frozenset(flags.split()),
         valued=frozenset(valued.split()),
         inline=frozenset(inline.split()),
+        code=frozenset(code.split()),
         stdin=frozenset(stdin.split()),
         script=frozenset(script.split()),
+        tests=frozenset(tests.split()),
         subcommands=frozenset(subcommands.split()),
     )
 
@@ -62,19 +88,26 @@ _SHELL = _opts(
     flags="-a -b -e -f -h -i -k -l -m -n -p -r -t -u -v -x -B -C -E -H -P -T "
     "--login --norc --noprofile --posix --restricted --verbose --noediting",
     valued="-o +o -O +O --rcfile --init-file",
-    inline="-c --version --help",
+    inline="--version --help",
+    code="-c",
     stdin="-s",
 )
 _NODE = _opts(
     flags="--inspect --inspect-brk --no-warnings --no-deprecation --enable-source-maps "
     "--trace-warnings --trace-uncaught --throw-deprecation --preserve-symlinks "
     "--expose-gc --abort-on-uncaught-exception --watch --no-addons --check -c "
+    "--test-only --test-force-exit --test-update-snapshots "
+    "--experimental-test-coverage --experimental-test-module-mocks "
+    "--experimental-strip-types --experimental-vm-modules "
     "--transpile-only -T --files --swc --esm --skip-project --no-cache",
     valued="-r --require --import --loader --experimental-loader --inspect-port "
     "--title --env-file --conditions -C --input-type --tsconfig -P --project -O "
-    "--compiler-options --dir --cwd",
+    "--compiler-options --dir --cwd --test-name-pattern --test-skip-pattern "
+    "--test-reporter --test-reporter-destination --test-concurrency "
+    "--test-timeout --test-shard --disable-warning",
     inline="-e --eval -p --print -i --interactive -v --version -h --help",
     stdin="-",
+    tests="--test",
 )
 _INTERPRETERS = {
     **dict.fromkeys(("bash", "sh", "zsh", "dash", "ksh"), _SHELL),
@@ -128,273 +161,126 @@ _PREFIXES = {
     ),
 }
 _PYTHON_NAME = re.compile(r"python(\d+(\.\d+)*)?")
-_PUNCTUATION = set("();<>|&")
-_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-# Where a word ends, so a `#` after one starts a comment.
-_BOUNDARY = set(" \t;&|()<>")
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
+# A test file by name. A folder or a pattern leaves the choice to the runner, as
+# naming nothing does.
+_TEST_FILE = re.compile(r"[^*?\[{]+\.[cm]?[jt]sx?")
+# What the shell fills in, so the word is not the name that runs.
+_FILLED_IN = re.compile(r"[$`]")
 
 
 class _Unclear(Exception):
     pass
 
 
+class _Run(BaseModel):
+    files: list[str] = []
+    # Shell code given in the command, read for the files it runs in turn.
+    code: str | None = None
+
+
 def run_targets(command: str) -> RunTargets:
     """The absolute paths of the files ``command`` runs directly, and the runs it
     could not resolve."""
-    targets = RunTargets()
-    cwd: str | None = E2B_WORKDIR
-    scan = _scan(command)
-    for words in _simple_commands(scan.lines):
-        if words[0] == "cd":
-            cwd = _resolve(cwd, words[1]) if len(words) > 1 else E2B_WORKDIR
-            continue
-        try:
-            path = _run_target(words)
-        except _Unclear:
-            targets.unclear.append(shlex.join(words))
-            continue
-        if path is None:
-            continue
-        resolved = _resolve(cwd, path)
-        if resolved is None:
-            targets.unclear.append(shlex.join(words))
-        elif resolved not in targets.paths:
-            targets.paths.append(resolved)
-    if targets.paths and scan.grouped:
-        return RunTargets(unclear=targets.unclear + targets.paths)
-    return targets
-
-
-class _Frame(BaseModel):
-    """An open ``$(``, ``$((`` or ``((``, inside which quoting starts afresh."""
-
-    quote: str | None
-    arithmetic: bool
-    depth: int = 0
-
-
-class _Scan(BaseModel):
-    # The command lines, each joined across quotes and `\` continuations, with
-    # comments and heredoc bodies removed.
-    lines: list[str] = []
-    # An unquoted subshell, `{ }` group or command substitution.
-    grouped: bool = False
-    # Where the shell is at the end of the row read so far.
-    quote: str | None = None
-    frames: list[_Frame] = []
-    heredocs: list[tuple[str, bool]] = []
-    word_start: bool = True
-
-
-def _scan(command: str) -> _Scan:
-    """Reads the command as the shell does: a ``<<`` in quotes, a comment or
-    arithmetic opens no heredoc, and a body starts after the line that ends the
-    command it is opened in."""
-    scan, rows = _Scan(), command.split("\n")
-    line, row = "", 0
-    while row < len(rows):
-        kept, continued = _scan_row(scan, rows[row])
-        line, row = line + kept, row + 1
-        if continued:
-            continue
-        if scan.quote is not None:
-            line += "\n"
-            continue
-        row = _past_bodies(rows, row, scan.heredocs)
-        scan.heredocs, scan.word_start = [], True
-        scan.lines.append(line)
-        line = ""
-    if line:
-        scan.lines.append(line)
-    return scan
-
-
-def _scan_row(scan: _Scan, text: str) -> tuple[str, bool]:
-    """The part of a row the shell reads as command text, and whether a ``\\``
-    joins the next row to it."""
-    index = 0
-    while index < len(text):
-        char, boundary = text[index], False
-        if scan.quote in ("'", "$'"):
-            if char == "\\" and scan.quote == "$'":
-                index += 1
-            elif char == "'":
-                scan.quote = None
-        elif char == "\\":
-            if index == len(text) - 1:
-                return text[:index], True
-            index += 1
-        elif text.startswith("$((", index) or (
-            scan.quote is None and scan.word_start and text.startswith("((", index)
-        ):
-            scan.grouped = True
-            scan.frames.append(_Frame(quote=scan.quote, arithmetic=True))
-            scan.quote = None
-            index += 2 if char == "$" else 1
-        elif text.startswith("$(", index):
-            scan.grouped, boundary = True, True
-            scan.frames.append(_Frame(quote=scan.quote, arithmetic=False))
-            scan.quote = None
-            index += 1
-        elif char == "`":
-            scan.grouped = True
-        elif text.startswith("${", index):
-            # A parameter expansion, not a group.
-            close = text.find("}", index)
-            index = len(text) if close < 0 else close
-        elif scan.quote == '"':
-            scan.quote = None if char == '"' else scan.quote
-        elif text.startswith("$'", index):
-            scan.quote = "$'"
-            index += 1
-        elif char in "'\"":
-            scan.quote = char
-        elif char == "#" and scan.word_start:
-            return text[:index], False
-        elif text.startswith("<<<", index):
-            index += 2
-        elif text.startswith("<<", index):
-            if not (scan.frames and scan.frames[-1].arithmetic):
-                if tag := _heredoc_tag(text[index + 2 :]):
-                    scan.heredocs.append(tag)
-            index += 1
-        elif char == ")" and scan.frames:
-            frame = scan.frames[-1]
-            if frame.depth:
-                frame.depth -= 1
-            else:
-                scan.quote = scan.frames.pop().quote
-                if frame.arithmetic and text.startswith("))", index):
-                    index += 1
-        elif char in "(){}":
-            scan.grouped = True
-            if char == "(" and scan.frames:
-                scan.frames[-1].depth += 1
-        scan.word_start = boundary or (scan.quote is None and char in _BOUNDARY)
-        index += 1
-    return text, False
-
-
-def _heredoc_tag(rest: str) -> tuple[str, bool] | None:
-    """The delimiter after a ``<<``, unquoted, and whether ``<<-`` strips tabs; None
-    where it is not a word, so no body is skipped on a guess."""
-    strip_tabs = rest.startswith("-")
-    lexer = shlex.shlex(
-        rest[1:] if strip_tabs else rest, posix=True, punctuation_chars=True
+    found = _runs_in(command, E2B_WORKDIR)
+    return RunTargets(
+        paths=list(dict.fromkeys(found.paths)),
+        unclear=list(dict.fromkeys(found.unclear)),
     )
-    lexer.whitespace_split, lexer.commenters = True, ""
-    try:
-        tag = lexer.get_token()
-    except ValueError:
-        return None
-    if not tag or set(tag) <= _PUNCTUATION:
-        return None
-    return tag, strip_tabs
 
 
-def _past_bodies(rows: list[str], row: int, heredocs: list[tuple[str, bool]]) -> int:
-    """The row after the bodies of ``heredocs``, which start at ``row``."""
-    for tag, strip_tabs in heredocs:
-        while (
-            row < len(rows)
-            and (rows[row].lstrip("\t") if strip_tabs else rows[row]) != tag
-        ):
-            row += 1
-        row += 1
-    return row
-
-
-def _simple_commands(lines: list[str]) -> list[list[str]]:
-    commands: list[list[str]] = []
-    for line in lines:
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-        # The scan removed the comments; shlex would also cut at a `#` inside a word.
-        lexer.whitespace_split, lexer.commenters = True, ""
+def _runs_in(code: str, cwd: str | None) -> RunTargets:
+    found = RunTargets()
+    shell = read_commands(code, cwd)
+    for placed in shell.commands:
         try:
-            tokens = list(lexer)
-        except ValueError:
-            # An unbalanced quote: words are enough.
-            tokens = line.split()
-        current: list[str] = []
-        for token in tokens:
-            if _is_separator(token):
-                commands.append(current)
-                current = []
-            else:
-                current.append(token)
-        commands.append(current)
-    return [words for words in commands if words]
+            run = _run_of(placed.command)
+            found.paths += [_resolved(placed.cwd, file) for file in run.files]
+        except _Unclear:
+            found.unclear.append(_shown(placed.command.text))
+            continue
+        if run.code is not None:
+            inside = _runs_in(run.code, placed.cwd)
+            found.paths += inside.paths
+            found.unclear += inside.unclear
+    if shell.unfinished:
+        found.unclear.append(_shown(code))
+    return found
 
 
-def _is_separator(token: str) -> bool:
-    # shlex fuses adjacent punctuation (`);`, `)&&`), so match any such run; a
-    # redirect such as `&>` or `>&` is not one.
-    if not token or not set(token) <= _PUNCTUATION or _is_redirect(token):
-        return False
-    return bool(set(token) & set(";()|")) or token in ("&", "&&")
+def _resolved(cwd: str | None, file: str) -> str:
+    path = resolve_path(cwd, file)
+    if path is None:
+        raise _Unclear(file)
+    return path
 
 
-def _is_redirect(token: str) -> bool:
-    return set(token) <= _PUNCTUATION and bool(set(token) & set("<>"))
+def _shown(run: str) -> str:
+    line = " ".join(run.replace("\\\n", " ").split())
+    return line if len(line) <= _SHOWN_CHARS else line[:_SHOWN_CHARS] + "…"
 
 
-def _run_target(words: list[str]) -> str | None:
-    """The script a simple command runs, None when it runs none from disk; raises
-    ``_Unclear`` when its options or redirects leave that uncertain."""
-    words = _strip_prefixes(words)
+def _run_of(command: SimpleCommand) -> _Run:
+    """What a simple command runs; raises ``_Unclear`` when its options leave that
+    uncertain."""
+    words = _strip_prefixes(command.words)
     if not words:
-        return None
+        return _Run()
     program = posixpath.basename(words[0])
     key = "python" if _PYTHON_NAME.fullmatch(program) else program
     options = _INTERPRETERS.get(key)
     if options is None:
-        # A program named by path is itself the file that runs.
-        return words[0] if "/" in words[0] else None
-    return _script_word(words[1:], options)
+        # A program named by path is itself the file that runs. One the shell works
+        # out (``$PY x.py``) could be anything.
+        by_path = "/" in words[0] or _FILLED_IN.search(words[0])
+        return _Run(files=words[:1] if by_path else [])
+    return _interpreted(words[1:], options, command.stdin)
 
 
-def _script_word(args: list[str], options: _Options) -> str | None:
-    """The file an interpreter runs: the one it names, else what feeds its stdin."""
-    # None for a heredoc or here-string: that code is in the command itself.
-    stdin: list[str | None] = []
-    from_stdin = False
+def _interpreted(args: list[str], options: _Options, stdin: list[str | None]) -> _Run:
+    """What an interpreter runs: what it is given, else what feeds its stdin."""
+    seen: set[OptionKind] = set()
     index = 0
     while index < len(args):
         word, following = args[index], args[index + 1 : index + 2]
-        if word in ("<", "<<", "<<<"):
-            stdin.append(following[0] if word == "<" and following else None)
-            index += 2
-            continue
-        if _is_redirect(word) or (
-            word.isdigit() and following and _is_redirect(following[0])
-        ):
-            raise _Unclear(word)
-        if from_stdin:
-            index += 1  # An argument to the code on stdin.
-            continue
         if word == "--":
-            return following[0] if following else None
-        if word in options.subcommands:
+            index += 1
+            break
+        if word in options.stdin:
+            return _from_stdin(stdin)
+        if word in options.subcommands or word == "-":
             index += 1
             continue
-        if word == "-" or not word.startswith(("-", "+")):
-            if word in options.stdin:
-                from_stdin = True
-            elif word != "-":
-                return word
-            index += 1
-            continue
+        if not word.startswith(("-", "+")):
+            break
         kind = _option_kind(word, options)
         if kind == "inline":
-            return None
+            return _Run()
         if kind == "script":
-            return following[0] if following else None
-        from_stdin = kind == "stdin"
+            return _Run(files=following)
+        if kind == "stdin":
+            return _from_stdin(stdin)
+        seen.add(kind)
         index += 2 if kind == "valued" else 1
+    given = args[index:]
+    if "code" in seen:
+        return _Run(code=given[0] if given else None)
+    if "tests" in seen:
+        return _Run(
+            files=[
+                word
+                for word in given
+                if _TEST_FILE.fullmatch(word) or _FILLED_IN.search(word)
+            ]
+        )
+    return _Run(files=given[:1]) if given else _from_stdin(stdin)
+
+
+def _from_stdin(stdin: list[str | None]) -> _Run:
     # Redirections apply left to right, so two feeding stdin leave it unclear.
     if len(stdin) > 1:
         raise _Unclear("<")
-    return stdin[0] if stdin else None
+    return _Run(files=[file for file in stdin if file is not None])
 
 
 def _strip_prefixes(words: list[str]) -> list[str]:
@@ -423,6 +309,10 @@ def _option_kind(word: str, options: _Options) -> OptionKind:
     name, attached = word.split("=", 1)[0], "=" in word
     if name in options.inline:
         return "inline"
+    if name in options.code:
+        return "code"
+    if name in options.tests:
+        return "tests"
     if name in options.stdin:
         return "stdin"
     if name in options.script:
@@ -450,23 +340,13 @@ def _cluster_kind(word: str, options: _Options) -> OptionKind:
         short = word[0] + letter
         if short in options.inline:
             return "inline"
-        if short in options.stdin:
-            kind = "stdin"
+        if short in options.stdin or short in options.code:
+            kind = "code" if short in options.code or kind == "code" else "stdin"
         elif short in options.valued or short in options.script:
-            # One kind cannot carry both `-s` and a value.
-            if index != len(word) - 1 or kind == "stdin":
+            # One kind cannot carry both `-s` or `-c` and a value.
+            if index != len(word) - 1 or kind in ("stdin", "code"):
                 raise _Unclear(word)
             return "script" if short in options.script else "valued"
         elif short not in options.flags:
             raise _Unclear(word)
     return kind
-
-
-def _resolve(cwd: str | None, word: str) -> str | None:
-    """None where the shell would read the word differently than a literal path."""
-    word = re.sub(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)", E2B_WORKDIR, word)
-    if re.search(r"[$`*?\[{]", word) or word.startswith(("~", "-")):
-        return None
-    if not word.startswith("/") and cwd is None:
-        return None
-    return posixpath.normpath(posixpath.join(cwd or "/", word))
