@@ -28,13 +28,14 @@ import logging
 import weakref
 from collections.abc import Awaitable, Callable
 from time import monotonic
-from typing import Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 import openai
 
 from backend.util.clients import OPENROUTER_BASE_URL
 
 from .config import graphiti_config
+from .models import is_luna_model
 
 logger = logging.getLogger(__name__)
 
@@ -297,8 +298,7 @@ async def probe_embedder(*, force: bool = False) -> ProbeResult:
             return cached
         if _remaining(deadline) <= 0:
             return _probe_timed_out(
-                "The embeddings service did not answer a test request "
-                "(TimeoutError)."
+                "The embeddings service did not answer a test request (TimeoutError)."
             )
         result = await _run_embedder_probe(monotonic(), deadline)
         result.checked_at = monotonic()
@@ -327,8 +327,7 @@ async def probe_llm(*, force: bool = False) -> ProbeResult:
             return cached
         if _remaining(deadline) <= 0:
             return _probe_timed_out(
-                "The extraction service did not answer a test request "
-                "(TimeoutError)."
+                "The extraction service did not answer a test request (TimeoutError)."
             )
         result = await _run_llm_probe(monotonic(), deadline)
         result.checked_at = monotonic()
@@ -383,12 +382,19 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
             timeout=max(_remaining(deadline), 0.001),
             max_retries=0,
         )
+        model = graphiti_config.llm_model
+        # The request fields the extraction client (`llm_client._create_completion`)
+        # sends this model: a provider that does not know the Luna ones answers 400.
+        params: dict[str, Any] = (
+            {"max_completion_tokens": 16, "extra_body": {"reasoning_effort": "none"}}
+            if is_luna_model(model)
+            else {"max_tokens": 16}
+        )
         await _await_before(
             client.chat.completions.create(
-                model=graphiti_config.llm_model,
+                model=model,
                 messages=[{"role": "user", "content": "memory health check"}],
-                max_completion_tokens=16,
-                extra_body={"reasoning_effort": "none"},
+                **params,
             ),
             deadline,
         )

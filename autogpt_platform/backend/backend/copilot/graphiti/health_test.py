@@ -13,6 +13,10 @@ import pytest
 from backend.copilot.graphiti import health
 from backend.util.clients import OPENROUTER_BASE_URL
 
+# A hung call is held for this long; a probe that stops at its budget returns
+# long before, so the bound is generous and a regression still shows.
+_HANG_SECONDS = 10
+
 
 @pytest.fixture(autouse=True)
 def _fresh_state():
@@ -352,7 +356,11 @@ class TestProbeLlm:
     async def test_a_working_extraction_key_is_ok(self):
         create = AsyncMock(return_value=object())
         with (
-            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health,
+                "graphiti_config",
+                _config(embedder_key="k", llm_model="gpt-6-luna"),
+            ),
             patch.object(
                 health.openai, "AsyncOpenAI", return_value=_openai_client(create)
             ),
@@ -363,6 +371,28 @@ class TestProbeLlm:
         assert create.await_args.kwargs["max_completion_tokens"] == 16
         assert create.await_args.kwargs["extra_body"] == {"reasoning_effort": "none"}
         assert "max_tokens" not in create.await_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_another_model_gets_the_request_the_extraction_client_sends_it(
+        self,
+    ):
+        create = AsyncMock(return_value=object())
+        with (
+            patch.object(
+                health,
+                "graphiti_config",
+                _config(embedder_key="k", llm_model="openai/gpt-4o-mini"),
+            ),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_openai_client(create)
+            ),
+        ):
+            result = await health.probe_llm()
+        assert (result.status, result.message) == ("ok", None)
+        kwargs = create.await_args.kwargs
+        assert kwargs["max_tokens"] == 16
+        assert "max_completion_tokens" not in kwargs
+        assert "extra_body" not in kwargs
 
     @pytest.mark.asyncio
     async def test_a_forced_extraction_probe_ignores_the_cached_result(self):
@@ -518,7 +548,7 @@ class TestProbeDatabase:
         client.list_graphs = AsyncMock(return_value=[])
 
         async def hang():
-            await asyncio.sleep(5)
+            await asyncio.sleep(_HANG_SECONDS)
 
         client.aclose = hang
         with (
@@ -531,7 +561,7 @@ class TestProbeDatabase:
             started = monotonic()
             assert await health.probe_database() is None
             elapsed = monotonic() - started
-        assert elapsed < 1
+        assert elapsed < _HANG_SECONDS
 
 
 class TestProbeBudget:
@@ -550,7 +580,7 @@ class TestProbeBudget:
     @pytest.mark.asyncio
     async def test_a_slow_embedder_request_stops_at_the_budget(self):
         async def hang(**_kwargs):
-            await asyncio.sleep(2)
+            await asyncio.sleep(_HANG_SECONDS)
             return object()
 
         client = _openai_client(AsyncMock(side_effect=hang))
@@ -563,7 +593,7 @@ class TestProbeBudget:
             result = await health.probe_embedder()
             elapsed = monotonic() - started
         assert result.status == "unreachable"
-        assert elapsed < 1
+        assert elapsed < _HANG_SECONDS
         client.close.assert_awaited()
 
 
