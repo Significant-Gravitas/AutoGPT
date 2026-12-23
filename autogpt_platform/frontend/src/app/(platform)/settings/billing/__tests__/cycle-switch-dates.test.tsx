@@ -135,6 +135,13 @@ const PAYS_TODAY =
   "You pay today, less credit for any paid time you have left. If Checkout opens, it shows the exact amount first.";
 const ONLY_IF_CERTAIN = /prorated|No charge today|\$0\.00/;
 
+it("doesn't show a paid plan as free when its price couldn't be read", async () => {
+  openOn(new Date(2026, 11, 23, 12), { monthly_cost: 0 });
+
+  expect(await screen.findByText(/^Price unavailable/)).toBeDefined();
+  expect(screen.queryByText(/\$0\.00 \/ month/)).toBeNull();
+});
+
 async function pressButton(name: string) {
   fireEvent.click(await screen.findByRole("button", { name }));
   return within(await screen.findByRole("dialog"));
@@ -142,6 +149,11 @@ async function pressButton(name: string) {
 
 it.each([
   ["the price known", {}, "$3,264.00/year on Dec 23, 2027."],
+  [
+    "no prices at all",
+    { tier_costs: {}, tier_costs_yearly: {} },
+    "Renews on Dec 23, 2027.",
+  ],
   ["no yearly price", { tier_costs_yearly: {} }, "Renews on Dec 23, 2027."],
   [
     "a yearly price that couldn't be read",

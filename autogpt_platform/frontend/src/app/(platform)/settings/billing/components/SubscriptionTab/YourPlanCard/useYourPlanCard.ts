@@ -141,9 +141,8 @@ export function useYourPlanCard() {
   // fire the mutation after the SwitchTierDialog confirms.
   const [pendingTierUpgrade, setPendingTierUpgrade] =
     useState<SubscriptionTierRequestTier | null>(null);
-  // Downgrade is end-of-period (no charge today) so the risk is lower than
-  // upgrade, but we still gate behind a confirm dialog so the user gets
-  // explicit feedback that the action took effect.
+  // Downgrade is end-of-period (no charge today), unless there is no
+  // subscription and the server opens Checkout. The confirm dialog says which.
   const [pendingTierDowngrade, setPendingTierDowngrade] =
     useState<SubscriptionTierRequestTier | null>(null);
   const upgradeReview = useTierUpgradePreview(
@@ -343,6 +342,7 @@ export function useYourPlanCard() {
     // End-of-period downgrade: backend's modify_stripe_subscription_for_tier
     // schedules a phase change at current_period_end. No proration today —
     // user keeps higher tier until period end, then drops to lower price.
+    // Without a subscription the server returns a Checkout link instead.
     if (!plan?.isPaidPlan) return;
     const targetLabel = PLAN_LABEL[targetTier] ?? targetTier;
     // Preserve the user's current cycle on downgrade — without forwarding
