@@ -120,6 +120,21 @@ describe("a chat's requests", () => {
     },
   );
 
+  it("hold a follow-up while the message ahead of it is on its way", async () => {
+    const stop = pressStop();
+    let isTaken: boolean | undefined;
+    void heldMessageIsTaken(chat).then((taken) => (isTaken = taken));
+    await flush();
+    replyStatus = 429;
+    void sendMessage("correction");
+    await flush();
+    expect(isTaken).toBeUndefined();
+
+    stop.answer();
+    await flush();
+    expect(isTaken).toBe(false);
+  });
+
   it("wait for a Stop that hangs only once", async () => {
     const stop = pressStop();
     void sendMessage("correction");
