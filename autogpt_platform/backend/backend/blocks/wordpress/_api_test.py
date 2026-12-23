@@ -22,6 +22,10 @@ SITE = "saoirse-stitch.wordpress.com"
         (f"http://{SITE}/", SITE),
         ("123456789", "123456789"),
         ("  123456789  ", "123456789"),
+        ("123456789/", "123456789"),
+        ("https://123456789/", "123456789"),
+        ("HTTP://123456789/posts?p=1#top", "123456789"),
+        ("//123456789/", "123456789"),
         (f"  https://{SITE}/  ", SITE),
         (f"{SITE}/", SITE),
         # Uppercase / mixed-case schemes (RFC 3986 §3.1)
@@ -61,10 +65,15 @@ def test_normalize_site_accepts_valid_inputs(raw_site: str, expected: str):
         "mailto:user@example.com",
         f"https://user:pass@{SITE}/",
         f"https://{SITE}:8080/",
+        f"https://{SITE}:/",
         f"{SITE}:8080",
         "http://[invalid",
         "not a valid site",
         "not-a-domain",
+        "foo\nbar.com",
+        "https://exam\tple.com/",
+        "https://exam\rple.com/",
+        f"https://{SITE}/\x7fpath",
     ],
 )
 def test_normalize_site_rejects_invalid_inputs(raw_site: str):
@@ -72,6 +81,16 @@ def test_normalize_site_rejects_invalid_inputs(raw_site: str):
         ValueError, match="Expected a site domain, URL, or numeric site ID"
     ):
         normalize_site(raw_site)
+
+
+def test_normalize_site_error_does_not_echo_raw_input():
+    secret = "super-secret-password"
+    with pytest.raises(ValueError) as exc_info:
+        normalize_site(f"https://user:{secret}@{SITE}/")
+    message = str(exc_info.value)
+    assert "Expected a site domain, URL, or numeric site ID" in message
+    assert secret not in message
+    assert "user:" not in message
 
 
 class _RecordingResponse:

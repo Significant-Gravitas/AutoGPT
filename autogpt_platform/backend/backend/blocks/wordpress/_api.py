@@ -604,20 +604,15 @@ def normalize_site(site: str) -> str:
         ValueError: If the input is empty or not a valid site domain, URL, or numeric ID.
     """
     raw = site.strip()
-    if not raw:
-        raise ValueError(f"Invalid WordPress site {site!r}. {_INVALID_SITE_MESSAGE}")
-
-    if raw.isascii() and raw.isdigit():
-        return raw
+    if not raw or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(_INVALID_SITE_MESSAGE)
 
     if raw.startswith("//"):
         candidate = f"https:{raw}"
     elif _SCHEME_RE.match(raw):
         scheme_end = raw.index(":")
         if not raw[scheme_end:].startswith("://"):
-            raise ValueError(
-                f"Invalid WordPress site {site!r}. {_INVALID_SITE_MESSAGE}"
-            )
+            raise ValueError(_INVALID_SITE_MESSAGE)
         candidate = raw
     else:
         candidate = f"https://{raw}"
@@ -627,18 +622,18 @@ def normalize_site(site: str) -> str:
         host = parsed.hostname or ""
         port = parsed.port
     except ValueError as exc:
-        raise ValueError(
-            f"Invalid WordPress site {site!r}. {_INVALID_SITE_MESSAGE}"
-        ) from exc
+        raise ValueError(_INVALID_SITE_MESSAGE) from exc
 
+    is_numeric_id = host.isascii() and host.isdigit()
     if (
         parsed.scheme.lower() not in ("http", "https")
         or parsed.username is not None
         or parsed.password is not None
         or port is not None
-        or not _SITE_HOST_RE.fullmatch(host)
+        or parsed.netloc.lower() != host
+        or not (is_numeric_id or _SITE_HOST_RE.fullmatch(host))
     ):
-        raise ValueError(f"Invalid WordPress site {site!r}. {_INVALID_SITE_MESSAGE}")
+        raise ValueError(_INVALID_SITE_MESSAGE)
 
     return host
 
