@@ -360,10 +360,14 @@ test.describe("marketing consent on the PostHog person", () => {
       await installCookiebot(admin.page.context(), baseURL!);
       await admin.page.goto(`/admin/users?user=${userID}`);
       await admin.page.getByRole("button", { name: "Impersonate" }).click();
+      // The page says it is impersonating, and then reloads: a step taken
+      // before the reload is over is cut off by it.
+      const reloaded = admin.page.waitForEvent("load");
       await admin.page
         .getByRole("dialog")
         .getByRole("button", { name: "Impersonate" })
         .click();
+      await reloaded;
       await expect(
         admin.page.getByRole("button", { name: "Stop impersonating" }),
       ).toBeVisible();

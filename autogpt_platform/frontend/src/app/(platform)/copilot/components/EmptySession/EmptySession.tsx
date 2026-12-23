@@ -10,6 +10,7 @@ import { motion } from "framer-motion";
 import { useEffect, type ComponentProps, type ReactNode } from "react";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useCopilotUIStore } from "../../store";
+import { CLEAR_OF_BAND_CLASS } from "../../helpers/floatingControlsBand";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
 import { ConnectionPicker } from "../ChatInput/components/ConnectionPicker/ConnectionPicker";
 import { RecipientChip } from "../ChatInput/components/RecipientChip";
@@ -158,6 +159,7 @@ export function EmptySession({
       recipient={recipient}
       options={options}
       isLoading={isLoadingRecipient}
+      isDisabled={isCreatingSession}
       onSelect={selectRecipient}
     />
   );
@@ -176,6 +178,7 @@ export function EmptySession({
     onSelect: onCreateTeamChange,
     composerID: COMPOSER_ID,
     canChange: canSelectCreateTeam && !isForExpert,
+    isCreating: isCreatingSession,
     isLoading: !isTeamContextReady && !isForExpert,
     hasSentence: !intro.isVisible,
   });
@@ -195,7 +198,12 @@ export function EmptySession({
   }
 
   return (
-    <div className="relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 md:px-6 md:py-10">
+    <div
+      className={cn(
+        "relative flex h-full flex-1 items-start justify-center overflow-y-auto px-0 py-5 md:px-6 md:py-10",
+        CLEAR_OF_BAND_CLASS,
+      )}
+    >
       {/* Which connection the new chat runs on, kept out of the composer and
           in the page corner, level with the inset header's controls. */}
       <div className="absolute top-3 right-3 z-floating empty:hidden">
@@ -207,7 +215,14 @@ export function EmptySession({
         animate={{ opacity: 1 }}
         transition={{ duration: duration.slow }}
       >
-        <div className="mx-auto max-w-[52rem] pt-6">
+        <div
+          className={cn(
+            "mx-auto max-w-[52rem] pt-6",
+            // Clear of a phone's floating controls. The regular hero has its
+            // own room above it.
+            intro.isVisible && "max-md:pt-14",
+          )}
+        >
           {intro.isVisible ? (
             <OnboardingIntroCard
               name={greetingName}
@@ -244,13 +259,13 @@ export function EmptySession({
                 {...tourTarget("composer")}
                 className={cn(
                   "text-left transition-colors duration-300 ease-out",
-                  // The greeting's prompt card bleeds 1.25rem past the text
-                  // (-mx-5); the composer stretches the same amount so their
-                  // edges line up. No chrome of its own: the composer card is
-                  // the only outline on screen. The regular hero keeps it
-                  // centered.
+                  // From md up the composer bleeds 1.25rem past the greeting's
+                  // text; a phone has no margin to bleed into, so there it
+                  // keeps to the text's edges. No chrome of its own: the
+                  // composer card is the only outline on screen. The regular
+                  // hero keeps it centered.
                   intro.isVisible
-                    ? "-mx-5 max-w-[50.5rem]"
+                    ? "max-w-[50.5rem] md:-mx-5"
                     : "mx-auto w-full max-w-[42rem]",
                 )}
               >
