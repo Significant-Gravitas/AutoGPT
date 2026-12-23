@@ -1,5 +1,5 @@
 import userEvent from "@testing-library/user-event";
-import { delay } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { expect, test } from "vitest";
 import {
   getGetV2GetFolderTreeMockHandler,
@@ -12,8 +12,9 @@ import {
   getGetV2ListLibraryAgentsResponseMock,
 } from "@/app/api/__generated__/endpoints/library/library.msw";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
-import { render, screen } from "@/tests/integrations/test-utils";
+import { render, screen, within } from "@/tests/integrations/test-utils";
 import LibraryPage from "../page";
 
 const PAGE = { total_pages: 1, current_page: 1, page_size: 20 };
@@ -73,6 +74,40 @@ test("a member who can't delete the team's workflow isn't offered Delete", async
   render(<LibraryPage />);
 
   expect(await menuItems()).not.toContain("Delete workflow");
+});
+
+test("with the role not checked, Delete is offered, and a refusal says why", async () => {
+  serveWorkflow({ owner_type: "TEAM", can_delete: null });
+  server.use(
+    http.delete("*/api/library/agents/lib-billing", () =>
+      HttpResponse.json(
+        { detail: "Your role in this workspace doesn't allow this." },
+        { status: 403 },
+      ),
+    ),
+  );
+  render(
+    <>
+      <LibraryPage />
+      <Toaster />
+    </>,
+  );
+
+  expect(await menuItems()).toContain("Delete workflow");
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Delete workflow" }),
+  );
+  await userEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Delete Workflow",
+    }),
+  );
+
+  expect(await screen.findByText("Failed to delete workflow")).toBeDefined();
+  expect(
+    screen.getByText("Your role in this workspace doesn't allow this."),
+  ).toBeDefined();
+  expect(screen.queryByText("Workflow deleted")).toBeNull();
 });
 
 test("a person's own workflow keeps Move to folder and Delete", async () => {
