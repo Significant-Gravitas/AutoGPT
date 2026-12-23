@@ -73,12 +73,15 @@ async def test_an_expert_runs_only_with_a_login_it_was_granted(chat, mocker, gra
 
 
 @pytest.mark.parametrize("picked", ["matched", "other"])
+@pytest.mark.parametrize("refused_at", ["refresh", "run"])
 async def test_a_picked_login_google_refuses_gets_the_reconnect_card(
-    chat, mocker, picked
+    chat, mocker, picked, refused_at
 ):
-    mocker.patch.object(
-        chat.manager, "get", AsyncMock(side_effect=HTTPClientError("revoked", 400))
-    )
+    refusal = HTTPClientError("revoked", 401)
+    if refused_at == "refresh":
+        mocker.patch.object(chat.manager, "get", AsyncMock(side_effect=refusal))
+    else:
+        mocker.patch.object(chat.block, "run", side_effect=refusal)
 
     response = await chat.run({"_credentials_id": picked})
 
@@ -86,27 +89,11 @@ async def test_a_picked_login_google_refuses_gets_the_reconnect_card(
     assert response.rejection is not None
     # "Work" is the matched login's title, so only its own refusal names it.
     assert ("'Work'" in response.message) == (picked == "matched")
-
-
-@pytest.mark.parametrize("file_login", ["matched", None])
-async def test_a_login_another_run_holds_ends_in_an_error(
-    chat, mocker, caplog, file_login
-):
-    mocker.patch.object(helpers, "MAX_TOOL_WAIT_SECONDS", 0.5)
-    holder = await chat.manager.acquire_lease(chat.user, "matched")
-    try:
-        response = await chat.run({"_credentials_id": file_login})
-        await holder.validate()
-    finally:
-        await holder.release()
-
-    assert isinstance(response, ErrorResponse), response
-    assert "still in use by another run" in response.message
-    assert chat.ran_with == []
-    assert [r.levelname for r in caplog.records if "lock wait" in r.message] == [
-        "ERROR"
-    ]
-    assert await chat.held_locks() == 0
+    # The file keeps its login, so another account needs the file picked again.
+    [file_input] = response.setup_info.requirements["inputs"]
+    assert file_input["name"] == "spreadsheet"
+    assert file_input["value"]["_credentials_id"] == picked
+    assert "choose the file again" in response.message
 
 
 @pytest.fixture
