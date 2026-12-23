@@ -1,19 +1,5 @@
 import type { Org, Team } from "@/services/org-team/store";
-
-/** Somewhere a new chat can start: a team, or the organization with no team. */
-export interface ChatPlace {
-  /** Null is the organization's home. */
-  teamID: string | null;
-  name: string;
-  kind: "organization" | "general" | "private" | "open";
-}
-
-/** Everywhere in an organization a chat can start, one of them selected. */
-export interface ChatPlaces {
-  organization: ChatPlace;
-  teams: ChatPlace[];
-  selected: ChatPlace;
-}
+import type { ChatPlace, ChatPlaces } from "../../chatPlace";
 
 /** More teams than this get a search field and a shorter first list. */
 const MOST_TEAMS_LISTED = 7;

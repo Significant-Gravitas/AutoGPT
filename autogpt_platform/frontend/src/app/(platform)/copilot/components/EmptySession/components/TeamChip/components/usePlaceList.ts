@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { isKey } from "@/lib/keyboard";
-import { getVisibleTeams, type ChatPlaces } from "../helpers";
+import type { ChatPlaces } from "../../../chatPlace";
+import { getVisibleTeams } from "../helpers";
 
 interface Args {
   places: ChatPlaces;

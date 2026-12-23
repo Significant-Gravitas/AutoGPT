@@ -1,5 +1,6 @@
 import type { User } from "@/lib/auth/types";
-import type { ChatPlace } from "./components/TeamChip/helpers";
+import { SEND_AT_RESET_PLACEHOLDER } from "../SendAtReset/helpers";
+import type { ChatPlace } from "./chatPlace";
 import { getExpertRoleLabel as getExpertDisplayRoleLabel } from "@/services/experts/expert-role-label";
 
 export const AUTOPILOT_INTRO =
@@ -79,10 +80,36 @@ export function getTeamLineTemplate(place: ChatPlace) {
 
 const LONGEST_NAME_IN_PLACEHOLDER = 20;
 
-export function getTeamPlaceholder(placeName: string | null) {
+function getTeamPlaceholder(placeName: string | null) {
   return placeName && [...placeName].length <= LONGEST_NAME_IN_PLACEHOLDER
     ? `What should ${placeName} work on?`
     : "What should we work on?";
+}
+
+interface ComposerPlaceholderArgs {
+  readOnlyReason: string | null;
+  isAtReset: boolean;
+  expertName: string | null;
+  isInOrganization: boolean;
+  /** The place the greeting names, when it names one. */
+  placeName: string | null;
+  defaultPlaceholder: string;
+}
+
+/** What the message field asks for: why it takes nothing comes first. */
+export function getComposerPlaceholder({
+  readOnlyReason,
+  isAtReset,
+  expertName,
+  isInOrganization,
+  placeName,
+  defaultPlaceholder,
+}: ComposerPlaceholderArgs) {
+  if (readOnlyReason !== null) return readOnlyReason;
+  if (isAtReset) return SEND_AT_RESET_PLACEHOLDER;
+  if (expertName !== null) return getExpertInputPlaceholder(expertName);
+  if (isInOrganization) return getTeamPlaceholder(placeName);
+  return defaultPlaceholder;
 }
 
 export function getInputPlaceholder(width?: number) {

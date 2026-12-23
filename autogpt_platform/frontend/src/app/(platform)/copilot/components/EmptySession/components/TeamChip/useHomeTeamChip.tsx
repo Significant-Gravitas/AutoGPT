@@ -4,7 +4,8 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "../../../../useIsMobile";
 import { CHIP_CLASS } from "../../../ChatInput/helpers";
 import { TeamChip } from "./TeamChip";
-import { useChatPlaces, type ChatDestination } from "./useChatPlaces";
+import type { ChatDestination } from "../../chatPlace";
+import { useChatPlaces } from "./useChatPlaces";
 import { useIsOffScreen } from "./useIsOffScreen";
 
 interface Args {

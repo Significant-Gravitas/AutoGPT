@@ -1,7 +1,7 @@
 import { getTeamInitial } from "@/components/atoms/TeamTile/helpers";
 import { TeamTile } from "@/components/atoms/TeamTile/TeamTile";
 import { Text } from "@/components/atoms/Text/Text";
-import type { ChatPlace } from "../helpers";
+import type { ChatPlace } from "../../../chatPlace";
 
 interface Props {
   place: ChatPlace;

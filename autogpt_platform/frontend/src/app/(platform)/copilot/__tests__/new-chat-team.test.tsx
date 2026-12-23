@@ -227,7 +227,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     renderHost({ newChat: true });
     const list = await openMenu("Acme");
     expect(rowNames(list)).toEqual(["General", "Research", "Finance", "Acme"]);
-    fireEvent.click(within(list).getByRole("radio", { name: /Research/ }));
+    fireEvent.click(within(list).getByRole("radio", { name: /^Research/ }));
 
     expect(
       await screen.findByRole("button", startingIn("Research")),
@@ -258,7 +258,9 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
     renderHost({ newChat: true });
     const list = await openMenu("Research");
-    fireEvent.click(within(list).getByRole("radio", { name: /Acme.*No team/ }));
+    fireEvent.click(
+      within(list).getByRole("radio", { name: /^Acme.*No team/ }),
+    );
     await screen.findByRole("button", startingIn("Acme"));
     await typeAndSend("plan the launch");
 
@@ -274,7 +276,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     await user.keyboard("{Enter}");
     const list = await screen.findByRole("radiogroup");
     const [general, , finance, acme] = within(list).getAllByRole("radio");
-    expect(document.activeElement).toBe(acme);
+    await waitFor(() => expect(document.activeElement).toBe(acme));
     expect(acme.getAttribute("aria-checked")).toBe("true");
 
     await user.keyboard("{ArrowDown}");
@@ -295,15 +297,25 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
   async function pickMaria(saved: ResponseResolver) {
     const user = userEvent.setup();
-    server.use(http.get(`*/api/experts/${MARIA.id}`, saved));
+    let answered = 0;
+    server.use(
+      http.get(`*/api/experts/${MARIA.id}`, (info) => {
+        answered += 1;
+        return saved(info);
+      }),
+    );
     // What the page has picked for Otto must not be said of the expert.
     setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
     renderHost({ newChat: true });
     await screen.findByRole("button", startingIn("Research"));
     await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
-    await user.click(await screen.findByRole("menuitem", { name: /Maria/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Maria/ }));
     await screen.findByRole("button", { name: /^Sending to Maria/ });
     expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
+    await waitFor(() => expect(answered).toBe(1));
+    // The line reads the same while the answer is on its way as when it names
+    // no place, so give the page time to show the answer.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
   }
 
   function ownerLine() {
@@ -442,7 +454,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     await user.type(search, "zzz");
     expect(screen.getByText("No team matches that search.")).toBeDefined();
     expect(rowNames(list)).toEqual(["Acme"]);
-    expect(within(list).getByRole("radio", { name: /Acme/ }).tabIndex).toBe(0);
+    expect(within(list).getByRole("radio", { name: /^Acme/ }).tabIndex).toBe(0);
     await user.clear(search);
 
     await user.click(screen.getByRole("button", { name: "All 12 teams" }));
@@ -464,7 +476,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     const drawer = await screen.findByRole("dialog", {
       name: "Start this chat in",
     });
-    fireEvent.click(within(drawer).getByRole("radio", { name: /Research/ }));
+    fireEvent.click(within(drawer).getByRole("radio", { name: /^Research/ }));
     expect(
       within(form).getByRole("button", {
         ...startingIn("Research"),

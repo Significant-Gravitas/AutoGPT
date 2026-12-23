@@ -2,7 +2,8 @@ import { LockIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
-import { getPlaceDetail, type ChatPlace } from "../helpers";
+import type { ChatPlace } from "../../../chatPlace";
+import { getPlaceDetail } from "../helpers";
 import { PlaceTile } from "./PlaceTile";
 
 interface Props {

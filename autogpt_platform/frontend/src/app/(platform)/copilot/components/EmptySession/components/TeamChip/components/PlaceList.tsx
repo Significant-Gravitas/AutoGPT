@@ -2,9 +2,12 @@ import { ArrowRight01Icon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
-import { hasManyTeams, type ChatPlace, type ChatPlaces } from "../helpers";
+import type { ChatPlace, ChatPlaces } from "../../../chatPlace";
+import { hasManyTeams } from "../helpers";
 import { PlaceRow } from "./PlaceRow";
 import { usePlaceList } from "./usePlaceList";
+
+const PRIVACY_NOTE = "Only you see the chat, wherever it starts.";
 
 interface Props {
   label: string;
@@ -49,7 +52,7 @@ export function PlaceList({
     <div onKeyDown={handleKeyDown}>
       {isDrawer ? (
         <Text variant="small" tone="secondary" className="mb-3">
-          Only you see the chat, wherever it starts.
+          {PRIVACY_NOTE}
         </Text>
       ) : (
         <Text variant="small" tone="secondary" className="mx-2 mt-1 mb-2">
@@ -94,7 +97,7 @@ export function PlaceList({
         <div className="mt-2 flex items-center gap-1.5 border-t border-separator px-2 pt-2 pb-1">
           <Icon icon={ViewOffSlashIcon} size={14} tone="secondary" />
           <Text variant="small" tone="secondary">
-            Only you see the chat, wherever it starts.
+            {PRIVACY_NOTE}
           </Text>
         </div>
       )}

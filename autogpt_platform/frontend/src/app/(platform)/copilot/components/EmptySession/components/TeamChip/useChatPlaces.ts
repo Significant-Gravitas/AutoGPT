@@ -1,12 +1,6 @@
 import { useOrgTeamStore } from "@/services/org-team/store";
+import type { ChatDestination } from "../../chatPlace";
 import { getChatPlaces } from "./helpers";
-
-/** Where a chat goes. `teamID` is null for the organization's home, and
- *  undefined while it isn't known. */
-export interface ChatDestination {
-  organizationID: string | null;
-  teamID: string | null | undefined;
-}
 
 // The organization a chat goes to, the places in it, and which of them the
 // chat goes to. Null outside a team organization, where there is nothing to

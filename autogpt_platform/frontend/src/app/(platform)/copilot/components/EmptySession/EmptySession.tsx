@@ -15,7 +15,6 @@ import { ConnectionPicker } from "../ChatInput/components/ConnectionPicker/Conne
 import { RecipientChip } from "../ChatInput/components/RecipientChip";
 import { OnboardingIntroCard } from "../OnboardingIntroCard/OnboardingIntroCard";
 import { useOnboardingIntroCard } from "../OnboardingIntroCard/useOnboardingIntroCard";
-import { SEND_AT_RESET_PLACEHOLDER } from "../SendAtReset/helpers";
 import { SuggestedTasksBlock } from "../SuggestedTasks/SuggestedTasksBlock";
 import { useCollapsedSuggestions } from "../SuggestedTasks/useCollapsedSuggestions";
 import { useSuggestedTasks } from "../SuggestedTasks/useSuggestedTasks";
@@ -26,10 +25,9 @@ import { ExpertKickoffLoader } from "./components/ExpertKickoffLoader/ExpertKick
 import { GreetingLoader } from "./components/GreetingLoader";
 import { useHomeTeamChip } from "./components/TeamChip/useHomeTeamChip";
 import {
-  getExpertInputPlaceholder,
+  getComposerPlaceholder,
   getGreetingName,
   getIntroLine,
-  getTeamPlaceholder,
 } from "./helpers";
 import { useChatDestination } from "./useChatDestination";
 import { useHomeComposer } from "./useHomeComposer";
@@ -272,19 +270,17 @@ export function EmptySession({
                   disabled={isComposerDisabled}
                   atReset={atReset}
                   isUploadingFiles={isUploadingFiles}
-                  placeholder={
-                    readOnlyReason ??
-                    (atReset
-                      ? SEND_AT_RESET_PLACEHOLDER
-                      : selectedExpert
-                        ? getExpertInputPlaceholder(selectedExpert.name)
-                        : teamChip.organization && !intro.isVisible
-                          ? getTeamPlaceholder(
-                              (teamChip.canChange && teamChip.place?.name) ||
-                                null,
-                            )
-                          : inputPlaceholder)
-                  }
+                  placeholder={getComposerPlaceholder({
+                    readOnlyReason,
+                    isAtReset: Boolean(atReset),
+                    expertName: selectedExpert?.name ?? null,
+                    isInOrganization:
+                      teamChip.organization !== null && !intro.isVisible,
+                    placeName: teamChip.canChange
+                      ? (teamChip.place?.name ?? null)
+                      : null,
+                    defaultPlaceholder: inputPlaceholder,
+                  })}
                   className={cn(
                     "w-full max-md:[&_[data-slot=input-group-control]]:min-h-16",
                     "[&_textarea]:min-h-[4.5rem]",

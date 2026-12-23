@@ -1,6 +1,6 @@
 import { useGetExpert } from "@/services/experts/scoped-queries";
 import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
-import type { ChatDestination } from "./components/TeamChip/useChatPlaces";
+import type { ChatDestination } from "./chatPlace";
 
 interface Args {
   /** The expert the new chat is with; null for Otto. */

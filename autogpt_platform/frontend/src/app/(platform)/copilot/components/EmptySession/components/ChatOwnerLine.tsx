@@ -3,7 +3,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { getTeamLineTemplate } from "../helpers";
 import { SlottedText } from "./SlottedText";
-import type { ChatPlace } from "./TeamChip/helpers";
+import type { ChatPlace } from "../chatPlace";
 
 interface Props {
   id: string;

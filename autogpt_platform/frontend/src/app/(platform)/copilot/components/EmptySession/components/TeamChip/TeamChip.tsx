@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import { CHIP_CLASS } from "../../../ChatInput/helpers";
 import { PlaceList } from "./components/PlaceList";
 import { PlaceTile } from "./components/PlaceTile";
-import type { ChatPlace, ChatPlaces } from "./helpers";
+import type { ChatPlace, ChatPlaces } from "../../chatPlace";
 import { useTeamChip } from "./useTeamChip";
 
 interface Props {
