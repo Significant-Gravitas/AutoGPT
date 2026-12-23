@@ -19,7 +19,7 @@
 -- "Upgrading from a release before v0.12.7").
 --
 -- It reads the schema that holds _prisma_migrations ("platform" first, if
--- more than one does), not DB_SCHEMA, and its first line names that schema:
+-- more than one does), not DB_SCHEMA, and its first env line names it:
 -- compare it with DB_SCHEMA. A database without that table prints no such
 -- line (0 rows) and isn't the platform's.
 --

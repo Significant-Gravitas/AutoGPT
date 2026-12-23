@@ -1154,7 +1154,7 @@ Before an upgrade:
        --host=/run/postgresql --dbname=postgres --set=ON_ERROR_STOP=1
    ```
 
-   Its first line names the schema it read, the one that holds Prisma's
+   Its first `env` line names the schema it read, the one that holds Prisma's
    `_prisma_migrations` table: `tables read with search_path platform, public`
    in the appliance. The check reads tables that
    `autogpt-platform-beta-v0.12.7` added, so on an older volume it stops at

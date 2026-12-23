@@ -270,9 +270,9 @@ By default the application for different services run on the following ports:
 An install from before `autogpt-platform-beta-v0.6.67` can't take the steps
 below. It has no organizations yet, so it must start
 `autogpt-platform-beta-v0.12.4` once, before any newer version or its
-migrations, and it still runs on the Supabase stack, which it must leave too.
-Keep your stack as it is and ask for help on
-[Discord](https://discord.gg/autogpt) or in a
+migrations, besides leaving the Supabase stack, which every release before
+`autogpt-platform-beta-v0.7.1` ran on. Keep your stack as it is and ask for
+help on [Discord](https://discord.gg/autogpt) or in a
 [GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues). Ask
 too if an upgrade already stopped at `20261211120100_org_tenancy_required`
 with "Rows without an organization remain", and keep the stack stopped
@@ -304,10 +304,12 @@ starting with the version you have now still running:
    backup is your only way back to it. Keep it until the second upgrade works.
    To restore it, give it back its old name and use that section's restore
    commands.
-3. Check out v0.12.12. A release's tag has no branch, so `git pull` would
-   fail on it:
+3. Note the branch you're on, which the first command prints (nothing if
+   you're on a release's tag), then check out v0.12.12. A release's tag has
+   no branch, so `git pull` would fail on it:
 
    ```bash
+   git branch --show-current
    git fetch --tags
    git checkout autogpt-platform-beta-v0.12.12
    ```
@@ -321,7 +323,8 @@ starting with the version you have now still running:
    steps 1 to 3: from v0.12.12 on, RabbitMQ keeps its container, and the data
    check takes its own backup while your first keeps its name. Where those
    sections say `git pull`, check out the branch or release you want instead,
-   and pull only a branch. For `master`, the newest:
+   such as the branch you noted in step 3, and pull only a branch. For
+   `master`, the newest:
 
    ```bash
    git checkout master
@@ -695,9 +698,9 @@ Get-Content backend/scripts/check_before_tenancy_keys.sql | docker compose exec 
 For the single container, see
 [Upgrade and rollback](single-container.md#upgrade-and-rollback).
 
-Its first line names the database schema it read: the one that holds Prisma's
-`_prisma_migrations` table, `platform` first if more than one does. The check
-doesn't read `DB_SCHEMA`, so make sure the name after
+Its first `env` line names the database schema it read: the one that holds
+Prisma's `_prisma_migrations` table, `platform` first if more than one does.
+The check doesn't read `DB_SCHEMA`, so make sure the name after
 `tables read with search_path` is your `DB_SCHEMA` (`platform` unless you set
 it). If it isn't, don't rely on the counts, and ask for help as below. If
 there is no such line (`(0 rows)`), the database has no platform tables: run
