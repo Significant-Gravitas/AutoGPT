@@ -1,6 +1,6 @@
 """The experts a team owns. Mounted under ``/api/orgs/{org_id}/workspaces``.
 
-Hiring, raising, adding a workflow and resuming need the organization's plan.
+Hiring, raising, adding a workflow, giving a connection and resuming need the organization's plan.
 Reading, changing, pausing, archiving and removing don't, so a team whose plan
 has ended can still see and stop what it has.
 
@@ -17,6 +17,7 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi import APIRouter, Depends, HTTPException, Security
 
 from backend.api.features.experts import (
+    team_expert_grants,
     team_expert_hiring,
     team_expert_workflows,
     team_experts,
@@ -32,9 +33,11 @@ from backend.api.features.experts.models import (
 )
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertWorkflowRequest,
+    GiveTeamExpertConnectionRequest,
     HireForTeamRequest,
     RaiseForTeamRequest,
     TeamExpertAvatarUpdate,
+    TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
 )
@@ -212,6 +215,51 @@ async def remove_team_expert_workflow(
 ) -> None:
     await team_expert_workflows.remove_workflow(
         user_id, org_id, ws_id, expert_id, workflow_id
+    )
+
+
+@router.get(
+    "/{expert_id}/connections",
+    summary="List a team expert's connections",
+    operation_id="list_team_expert_connections",
+)
+async def list_team_expert_connections(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> TeamExpertConnectionList:
+    return await team_expert_grants.list_connections(user_id, org_id, ws_id, expert_id)
+
+
+@router.post(
+    "/{expert_id}/connections",
+    summary="Give a team's expert a connection",
+    operation_id="give_team_expert_connection",
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def give_team_expert_connection(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: GiveTeamExpertConnectionRequest,
+    user_id: Caller,
+) -> TeamExpertConnectionList:
+    """Give it one of the team's or the organization's own connections."""
+    await team_expert_grants.grant_connection(
+        user_id, org_id, ws_id, expert_id, request.credential_id
+    )
+    return await team_expert_grants.list_connections(user_id, org_id, ws_id, expert_id)
+
+
+@router.delete(
+    "/{expert_id}/connections/{credential_id}",
+    summary="Take a connection from a team's expert",
+    operation_id="take_team_expert_connection",
+    status_code=204,
+)
+async def take_team_expert_connection(
+    org_id: str, ws_id: str, expert_id: str, credential_id: str, user_id: Caller
+) -> None:
+    await team_expert_grants.revoke_connection(
+        user_id, org_id, ws_id, expert_id, credential_id
     )
 
 

@@ -1,0 +1,66 @@
+"""What a tool answers when a team's expert has no connection to use.
+
+A setup card asks whoever is chatting to connect an account. That account would
+be theirs, and a team's expert uses only what its team gave it, so the card is
+replaced by words the expert can pass on.
+"""
+
+from backend.copilot.integration_creds import connections_kept_from_the_shell
+from backend.copilot.tools.models import (
+    ErrorResponse,
+    SetupRequirementsResponse,
+    ToolResponseBase,
+)
+from backend.integrations.credential_scope import acting_team_expert
+
+
+async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
+    """*result*, unless it is a card asking for a connection in a team's
+    expert's turn: then why there is none, and who can give it one."""
+    if acting_team_expert() is None or not isinstance(
+        result, SetupRequirementsResponse
+    ):
+        return result
+    missing = result.setup_info.user_readiness.missing_credentials
+    if not missing:
+        return result
+    names = sorted(
+        {str(e.get("provider_name") or e.get("provider")) for e in missing.values()}
+    )
+    kept = {name.lower() for name in await connections_kept_from_the_shell()}
+    if result.rejection is not None:
+        why = (
+            f"The team's connection to {_listed(names)} no longer works, so it has to "
+            "be reconnected or replaced."
+        )
+    elif kept and all(name.lower() in kept for name in names):
+        why = shell_note(names)
+    else:
+        why = (
+            f"This expert has no connection to {_listed(names)} that fits. It uses "
+            "only connections its team gave it, never anybody's own account."
+        )
+    return ErrorResponse(
+        message=(
+            f"{why} Say so plainly, and don't ask the user to connect an account of "
+            "their own. Someone who manages the team's experts can give this expert "
+            "one of the team's or the organization's connections."
+        ),
+        error="team_connection_missing",
+        session_id=result.session_id,
+    )
+
+
+def shell_note(names: list[str]) -> str:
+    """Why a command found no connection to *names*."""
+    return (
+        f"The shell can't use the team's connection to {_listed(names)} on this "
+        "installation, because it would have to hold the real key. Workflows and "
+        "blocks can still use it."
+    )
+
+
+def _listed(names: list[str]) -> str:
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"

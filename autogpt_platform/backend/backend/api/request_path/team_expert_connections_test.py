@@ -1,0 +1,850 @@
+"""A team's expert uses the connections its team gave it, and nobody's own.
+
+Each person here has GitHub and MCP connections of their own that today's choice
+between accounts would prefer to the team's: signed in, with every scope, and
+newer, in the company's organization and in their personal one. The team's and the
+organization's are plain keys. Every secret is its own marked string.
+
+Every place that reads a connection is asked, as each person, for what the
+expert may use. It must answer with what was granted or nothing, and it must never
+open a person's store: `opened` counts each time one is.
+"""
+
+import asyncio
+import hashlib
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+import pytest_asyncio
+from prisma.enums import CredentialOwnerType, OwnerType, ResourceVisibility
+from pydantic import BaseModel, SecretStr
+
+from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks.mcp.helpers import (
+    auto_lookup_mcp_credential,
+    invalidate_mcp_credential,
+)
+from backend.copilot import integration_creds, swap_credentials
+from backend.copilot.capabilities.resolve import load_connection_state
+from backend.copilot.gate import references
+from backend.copilot.tools import ayrshare_managed, bash_exec
+from backend.copilot.tools._test_data import make_session
+from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.bash_exec_test import _make_sandbox
+from backend.copilot.tools.connect_integration import ConnectIntegrationTool
+from backend.copilot.tools.e2b_sandbox import SandboxOwner
+from backend.copilot.tools.models import BashExecResponse, ErrorResponse
+from backend.copilot.tools.utils import get_user_credentials
+from backend.data import shared_credential_access
+from backend.data import user as user_db
+from backend.data.db import prisma
+from backend.data.model import APIKeyCredentials, Credentials, OAuth2Credentials
+from backend.executor import manager as executor_manager
+from backend.executor import utils as executor_utils
+from backend.executor.run_credentials import read_run_credentials
+from backend.integrations import expert_connections
+from backend.integrations.credential_scope import (
+    PersonalConnectionsClosedError,
+    TeamExpertActor,
+    acting_as,
+    acting_team_expert,
+    credential_scope,
+)
+from backend.integrations.credentials_store import is_system_credential
+from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import (
+    team_expert_actor,
+)
+from backend.util.exceptions import ExpertNotFoundError
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+SERVER = "https://mcp.example.com/mcp"
+SCOPES = frozenset({"repo", "workflow"})
+BOX = "box-0123456789abcdef"
+
+
+class Scene(BaseModel):
+    """Squad's admin and member; the organization's owner, who isn't in Squad."""
+
+    owner: Account
+    lead: Account
+    member: Account
+    org_id: str
+    general: str
+    squad: str
+    expert_id: str
+    # The team's, the organization's, and another team's.
+    github: str
+    mcp: str
+    org_github: str
+    elsewhere: str
+
+    def path(self, rest: str = "") -> str:
+        return (
+            f"/api/orgs/{self.org_id}/workspaces/{self.squad}"
+            f"/experts/{self.expert_id}{rest}"
+        )
+
+    def headers(self, person: Account) -> dict[str, str]:
+        return person.headers(self.org_id, self.general)
+
+    async def actor(self, person: Account | None = None) -> TeamExpertActor:
+        actor = await team_expert_actor((person or self.member).user_id, self.expert_id)
+        assert actor is not None
+        return actor
+
+
+class Opened(BaseModel):
+    """How many times a person's own store was read or written."""
+
+    times: int = 0
+
+
+@pytest.fixture(autouse=True)
+def organizations_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> None:
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    # What a test cached isn't another's.
+    integration_creds._invalidate_all_provider_caches()
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> Opened:
+    count = Opened()
+    for name in ("get_user_credentials", "set_user_credentials"):
+        real = getattr(user_db, name)
+
+        async def counted(*args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            count.times += 1
+            return await _real(*args, **kwargs)
+
+        monkeypatch.setattr(user_db, name, counted)
+    return count
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def scene(accounts: Accounts) -> AsyncIterator[Scene]:
+    owner, lead, member = [await accounts.personal() for _ in range(3)]
+    org_id, general = await accounts.team_org(owner)
+    for person in (lead, member):
+        await accounts.join(person, org_id, general)
+    squad = await accounts.team(org_id, member)
+    other = await accounts.team(org_id, member)
+    for team in (squad, other):
+        await prisma.teammember.create(
+            data={"teamId": team, "userId": lead.user_id, "isAdmin": True}
+        )
+    for person in (owner, lead, member):
+        for place in (org_id, person.org_id, None):
+            manager = IntegrationCredentialsManager().scoped(place)
+            for credential in (_signed_in(person), _mcp(f"OWN-{person.user_id}")):
+                await manager.create(person.user_id, credential)
+    expert = await prisma.expert.create(
+        data={
+            "name": "Ada",
+            "role": "",
+            "identity": "You are Ada.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "organizationId": org_id,
+            "teamId": squad,
+        }
+    )
+
+    async def shared(credential: Credentials, team_id: str | None) -> str:
+        added = await shared_credential_access.add_shared_credential(
+            credential,
+            user_id=lead.user_id if team_id else owner.user_id,
+            organization_id=org_id,
+            team_id=team_id,
+        )
+        return added.credentials.id
+
+    try:
+        yield Scene(
+            owner=owner,
+            lead=lead,
+            member=member,
+            org_id=org_id,
+            general=general,
+            squad=squad,
+            expert_id=expert.id,
+            github=await shared(_key("TEAM"), squad),
+            mcp=await shared(_mcp("TEAM-MCP", manual=False), squad),
+            org_github=await shared(_key("ORG"), None),
+            elsewhere=await shared(_key("ELSEWHERE"), other),
+        )
+    finally:
+        await prisma.expert.delete_many(where={"organizationId": org_id})
+        await prisma.integrationcredential.delete_many(where={"organizationId": org_id})
+
+
+# ------------------------------------------------------------------ giving
+
+
+async def test_whoever_manages_the_experts_gives_them_the_teams_connections(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    lead, member = scene.headers(scene.lead), scene.headers(scene.member)
+    give = {"credential_id": scene.github}
+
+    refused = await api.post(scene.path("/connections"), json=give, headers=member)
+    outside = await api.post(
+        scene.path("/connections"), json=give, headers=scene.headers(scene.owner)
+    )
+    given = await api.post(scene.path("/connections"), json=give, headers=lead)
+    again = await api.post(scene.path("/connections"), json=give, headers=lead)
+    of_org = await api.post(
+        scene.path("/connections"),
+        json={"credential_id": scene.org_github},
+        headers=lead,
+    )
+
+    assert (refused.status_code, outside.status_code) == (403, 403)
+    assert given.status_code == 200, given.text
+    assert given.json() == again.json()
+    assert [
+        (c["id"], c["owner"], c["provider"], c["title"])
+        for c in of_org.json()["connections"]
+    ] == [
+        (scene.github, "team", "github", "TEAM"),
+        (scene.org_github, "organization", "github", "ORG"),
+    ]
+    assert "SECRET" not in of_org.text
+    # Someone who only looks at the team sees the service, not whose account.
+    seen = await api.get(scene.path("/connections"), headers=scene.headers(scene.owner))
+    assert [(c["id"], c["title"]) for c in seen.json()["connections"]] == [
+        (None, None)
+    ] * 2
+    listed = await api.get(scene.path(), headers=member)
+    assert listed.json()["expert"]["connected_providers"] == ["github"]
+
+    taken = await api.delete(scene.path(f"/connections/{scene.github}"), headers=lead)
+    twice = await api.delete(scene.path(f"/connections/{scene.github}"), headers=lead)
+    assert (taken.status_code, twice.status_code) == (204, 404)
+    rows = await prisma.auditlog.find_many(
+        where={"entityId": scene.expert_id}, order={"createdAt": "asc"}
+    )
+    assert [(row.action, row.actorUserId) for row in rows] == [
+        ("TEAM_EXPERT_CONNECTION_GRANTED", scene.lead.user_id),
+        ("TEAM_EXPERT_CONNECTION_GRANTED", scene.lead.user_id),
+        ("TEAM_EXPERT_CONNECTION_REVOKED", scene.lead.user_id),
+    ]
+
+
+async def test_nobodys_own_and_no_other_teams_connection_can_be_given(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    ids = await _own_ids(scene.lead) + [scene.elsewhere, str(uuid.uuid4())]
+    for credential_id in ids:
+        answer = await api.post(
+            scene.path("/connections"),
+            json={"credential_id": credential_id},
+            headers=scene.headers(scene.lead),
+        )
+        assert answer.status_code == 404, answer.text
+    assert not await prisma.expertcredential.count(where={"expertId": scene.expert_id})
+
+
+# --------------------------------------------------------- every place that reads
+
+
+async def _matched(scene: Scene, person: Account) -> object:
+    return await get_user_credentials(person.user_id, scene.expert_id)
+
+
+async def _token(scene: Scene, person: Account) -> object:
+    allowed = await integration_creds.expert_allowed_ids(
+        person.user_id, scene.expert_id
+    )
+    return await integration_creds.get_provider_token(
+        person.user_id, "github", SCOPES, allowed_ids=allowed
+    )
+
+
+async def _token_unasked(scene: Scene, person: Account) -> object:
+    """A caller that forgets the expert's grants."""
+    return await integration_creds.get_provider_token(
+        person.user_id, "github", SCOPES, allowed_ids=None
+    )
+
+
+async def _placeholders(scene: Scene, person: Account) -> object:
+    allowed = await integration_creds.expert_allowed_ids(
+        person.user_id, scene.expert_id
+    )
+    return await integration_creds.placeholder_grants(
+        person.user_id, allowed_ids=allowed
+    )
+
+
+async def _shell_keys(scene: Scene, person: Account) -> object:
+    allowed = await integration_creds.expert_allowed_ids(
+        person.user_id, scene.expert_id
+    )
+    async with integration_creds.leased_integration_env_vars(
+        person.user_id, allowed_ids=allowed
+    ) as env:
+        return env
+
+
+async def _mcp_lookup(scene: Scene, person: Account) -> object:
+    found = await auto_lookup_mcp_credential(person.user_id, SERVER)
+    return found and found.access_token.get_secret_value()
+
+
+async def _connected(scene: Scene, person: Account) -> object:
+    state = await load_connection_state(person.user_id, scene.expert_id)
+    return sorted({"github", "mcp"} & set(state.providers)), state.ungranted
+
+
+async def _run_validates(scene: Scene, person: Account) -> object:
+    run = executor_utils._run_credentials(person.user_id, scene.org_id)
+    asked = [*(await _shared_ids(scene)), *(await _own_ids(person))]
+    return [found for id in asked if (found := await run.get(id))]
+
+
+async def _node_reads(scene: Scene, person: Account) -> object:
+    read = []
+    for id in [*(await _shared_ids(scene)), *(await _own_ids(person))]:
+        try:
+            found, key = await read_run_credentials(
+                lambda manager, key, id=id: executor_manager._get_reference(
+                    manager, key, id
+                ),
+                IntegrationCredentialsManager(),
+                user_id=person.user_id,
+                organization_id=scene.org_id,
+                credentials_id=id,
+            )
+        except ValueError:
+            continue
+        assert key != person.user_id
+        read.append(found)
+    return read
+
+
+async def _leased(scene: Scene, person: Account) -> object:
+    leased = []
+    manager = expert_connections.turn_connections().scoped(scene.org_id)
+    for id in [*(await _shared_ids(scene)), *(await _own_ids(person))]:
+        try:
+            lease = await manager.acquire_lease(person.user_id, id)
+        except ValueError:
+            continue
+        leased.append(lease.credentials)
+        await lease.release()
+    return leased
+
+
+# Each place, and what it finds once GitHub and the MCP server are granted.
+Place = Callable[[Scene, Account], Awaitable[object]]
+PLACES: dict[str, tuple[Place, Callable[[Scene], object]]] = {
+    "matching a block's connection": (_matched, lambda s: ["TEAM", "TEAM-MCP"]),
+    "a provider's token": (_token, lambda s: "SECRET-TEAM"),
+    "a token, the grants forgotten": (_token_unasked, lambda s: "SECRET-TEAM"),
+    "the shell's placeholders": (_placeholders, lambda s: {"github": s.github}),
+    "the shell's keys": (_shell_keys, lambda s: {}),
+    "an MCP server": (_mcp_lookup, lambda s: "SECRET-TEAM-MCP"),
+    "what counts as connected": (_connected, lambda s: (["github", "mcp"], None)),
+    "a run's validation": (_run_validates, lambda s: ["TEAM", "TEAM-MCP"]),
+    "a step's connection": (_node_reads, lambda s: ["TEAM", "TEAM-MCP"]),
+    "a lease": (_leased, lambda s: ["TEAM", "TEAM-MCP"]),
+}
+
+
+@pytest.mark.parametrize("place", PLACES)
+async def test_each_place_reads_what_the_expert_was_given_and_no_persons(
+    scene: Scene, opened: Opened, place: str
+) -> None:
+    ask, expected = PLACES[place]
+    for person in (scene.lead, scene.member):
+        await _own_chat_caches(person, scene)
+        before = opened.times
+        with _acting(await scene.actor(person), scene):
+            nothing = _said(await ask(scene, person))
+        assert "OWN" not in repr(nothing) and "TEAM" not in repr(nothing), nothing
+        assert opened.times == before
+
+    await _grant(scene, scene.github, scene.mcp)
+    # Forged: each names a real connection that isn't theirs to use.
+    await _grant(
+        scene,
+        scene.elsewhere,
+        *await _own_ids(scene.lead),
+        *await _own_ids(scene.member),
+    )
+
+    for person in (scene.lead, scene.member):
+        await _own_chat_caches(person, scene)
+        before = opened.times
+        with _acting(await scene.actor(person), scene):
+            found = _said(await ask(scene, person))
+        assert found == _said(expected(scene)), place
+        assert opened.times == before
+
+
+@pytest.mark.parametrize("end", ["revoked", "removed", "moved", "left", "archived"])
+async def test_a_connection_is_gone_at_the_next_call_of_a_turn(
+    scene: Scene, opened: Opened, end: str
+) -> None:
+    """The turn began with it, and has used it: nothing it kept outlives it."""
+    await _grant(scene, scene.github, scene.mcp)
+    person = scene.member
+    reads = [PLACES[name][0] for name in PLACES if name != "the shell's keys"]
+    with _acting(await scene.actor(person), scene):
+        for read in reads:
+            assert "TEAM" in repr(_said(await read(scene, person))) or (
+                scene.github in repr(await read(scene, person))
+                or "github" in repr(await read(scene, person))
+            )
+        await _end(scene, end)
+
+        for read in reads:
+            try:
+                left = repr(_said(await read(scene, person)))
+            except ExpertNotFoundError:
+                assert end in ("left", "archived")
+                continue
+            assert "TEAM" not in left and scene.github not in left, (read, left)
+            assert "OWN" not in left
+    assert opened.times == 0
+
+
+async def test_a_grant_taken_while_a_lease_waits_gives_nothing(scene: Scene) -> None:
+    await _grant(scene, scene.github)
+    owners = IntegrationCredentialsManager().shared(scene.org_id)
+    held = await owners.acquire_lease(f"team:{scene.squad}", scene.github)
+    with _acting(await scene.actor(), scene):
+        waiting = asyncio.create_task(
+            expert_connections.turn_connections().acquire_lease("", scene.github)
+        )
+        await asyncio.sleep(0.2)
+        await _end(scene, "revoked")
+        await held.release()
+        with pytest.raises(ValueError, match="not found"):
+            async with asyncio.timeout(30):
+                await waiting
+
+
+# ------------------------------------------------------- the store stays closed
+
+
+async def test_a_persons_store_refuses_while_a_teams_expert_acts(
+    scene: Scene, opened: Opened
+) -> None:
+    person, [own, *_] = scene.member, await _own_ids(scene.member)
+    manager = IntegrationCredentialsManager()
+    before = opened.times
+    calls: dict[str, Callable[[], Awaitable[object]]] = {
+        "list": lambda: manager.store.get_all_creds(person.user_id),
+        "one": lambda: manager.get(person.user_id, own),
+        "another scope": lambda: manager.scoped(None).get(person.user_id, own),
+        "lease": lambda: manager.acquire_lease(person.user_id, own),
+        "add": lambda: manager.create(person.user_id, _key("NEW")),
+        "delete": lambda: manager.delete(person.user_id, own),
+        "sign-ins": lambda: manager.store.get_user_integrations(person.user_id),
+    }
+    with _acting(await scene.actor(), scene):
+        for name, call in calls.items():
+            with pytest.raises(PersonalConnectionsClosedError):
+                await call()
+                pytest.fail(name)
+        # Nothing a turn enters inside opens it again.
+        with credential_scope(person.org_id), acting_as(None):
+            with pytest.raises(PersonalConnectionsClosedError):
+                await manager.store.get_all_creds(person.user_id)
+        theirs = expert_connections.turn_connections()
+        with pytest.raises(PersonalConnectionsClosedError):
+            theirs.scoped(person.org_id)
+        with pytest.raises(PersonalConnectionsClosedError):
+            theirs.shared(scene.org_id)
+        with pytest.raises(PersonalConnectionsClosedError):
+            await theirs.delete(person.user_id, scene.github)
+    assert opened.times == before
+    # And the person's own work is as it was.
+    assert await manager.scoped(scene.org_id).get(person.user_id, own) is not None
+
+
+async def test_only_someone_in_the_team_starts_work_with_its_expert(
+    scene: Scene, accounts: Accounts
+) -> None:
+    stranger = await accounts.personal()
+    for person in (scene.owner, stranger):
+        with pytest.raises(ExpertNotFoundError):
+            await team_expert_actor(person.user_id, scene.expert_id)
+    assert (await scene.actor(scene.lead)).team_id == scene.squad
+
+    mine = await prisma.expert.create(
+        data={
+            "ownerUserId": scene.member.user_id,
+            "organizationId": scene.org_id,
+            "teamId": scene.general,
+            "name": "Mine",
+            "role": "",
+            "identity": "x",
+        }
+    )
+    assert await team_expert_actor(scene.member.user_id, mine.id) is None
+    assert await team_expert_actor(scene.member.user_id, None) is None
+
+
+class _Probe(BaseTool):
+    """A tool that says as whom it runs, and goes to the person's store."""
+
+    seen: list[TeamExpertActor | None] = []
+
+    @property
+    def name(self) -> str:
+        return "connection_probe"
+
+    @property
+    def description(self) -> str:
+        return ""
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {}}
+
+    async def _execute(self, user_id: str | None, session: Any, **kwargs: Any) -> Any:
+        self.seen.append(acting_team_expert())
+        try:
+            await IntegrationCredentialsManager().store.get_all_creds(user_id or "")
+            message = "opened"
+        except PersonalConnectionsClosedError:
+            message = "closed"
+        return ErrorResponse(message=message, session_id=session.session_id)
+
+
+async def test_a_tool_and_a_step_run_as_the_teams_expert(scene: Scene) -> None:
+    session = make_session(
+        scene.member.user_id,
+        expert_id=scene.expert_id,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+    )
+    answered = await _Probe().execute(scene.member.user_id, session, "call-1")
+    assert "closed" in str(answered.output)
+    assert _Probe.seen == [await scene.actor()]
+
+    seen: list[TeamExpertActor | None] = []
+
+    async def step(*_args: Any) -> AsyncIterator[tuple[str, str]]:
+        seen.append(acting_team_expert())
+        yield "output", "done"
+
+    entry = MagicMock(user_id=scene.member.user_id)
+    entry.execution_context.expert_id = scene.expert_id
+    entry.execution_context.organization_id = scene.org_id
+    with patch.object(executor_manager, "_execute_node_authorized", step):
+        outputs = [
+            output
+            async for output in executor_manager.execute_node(
+                MagicMock(), entry, MagicMock()
+            )
+        ]
+    assert (outputs, seen) == ([("output", "done")], [await scene.actor()])
+
+
+async def test_a_run_is_checked_as_the_teams_expert(scene: Scene) -> None:
+    seen: list[TeamExpertActor | None] = []
+
+    async def added(**_kwargs: Any) -> str:
+        seen.append(acting_team_expert())
+        return "run"
+
+    with patch.object(executor_utils, "_add_graph_execution", added):
+        await executor_utils.add_graph_execution(
+            "graph", scene.member.user_id, expert_id=scene.expert_id
+        )
+        with pytest.raises(ExpertNotFoundError):
+            await executor_utils.add_graph_execution(
+                "graph", scene.owner.user_id, expert_id=scene.expert_id
+            )
+    assert seen == [await scene.actor()]
+
+
+# ------------------------------------------------------------------- the shell
+
+
+@pytest.mark.parametrize("proxy", [None, ("proxy", 8080)], ids=["no proxy", "proxy"])
+async def test_the_shell_never_holds_a_teams_key(
+    scene: Scene, opened: Opened, proxy: tuple[str, int] | None
+) -> None:
+    await _grant(scene, scene.github)
+    sandbox = _make_sandbox(exit_code=4)
+    sandbox.sandbox_id = "sb-1"
+    before = opened.times
+    with (
+        _acting(await scene.actor(), scene),
+        patch.object(bash_exec, "proxy_address", return_value=proxy),
+        patch.object(integration_creds, "proxy_address", return_value=proxy),
+        patch.object(bash_exec, "selected_credentials", AsyncMock(return_value={})),
+        patch.object(bash_exec, "grant_to_box", AsyncMock()) as to_box,
+        patch.object(bash_exec, "keep_sandbox_running", AsyncMock()),
+        patch.object(
+            bash_exec, "get_github_user_git_identity", AsyncMock(return_value=None)
+        ) as identity,
+    ):
+        ran = await bash_exec.BashExecTool()._execute_on_e2b(
+            sandbox,
+            "gh repo list",
+            10,
+            "session",
+            scene.member.user_id,
+            owner=SandboxOwner(kind="expert", id=scene.expert_id),
+        )
+    envs = sandbox.commands.run.await_args.kwargs["envs"]
+    assert isinstance(ran, BashExecResponse)
+    assert "SECRET" not in repr(envs) and opened.times == before
+    if proxy:
+        assert envs["GH_TOKEN"] == f"hsurr:github:{scene.github}"
+        to_box.assert_awaited_once_with("sb-1", {"github": scene.github})
+        assert "can't use" not in ran.message
+    else:
+        assert "GH_TOKEN" not in envs
+        to_box.assert_not_awaited()
+        identity.assert_not_awaited()
+        assert "The shell can't use the team's connection to GitHub" in ran.message
+
+
+async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
+    scene: Scene, opened: Opened
+) -> None:
+    own = await _own_ids(scene.member)
+    before = opened.times
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+
+    async def swapped() -> dict[str, str]:
+        with (
+            patch.object(
+                swap_credentials, "credential_record", AsyncMock(return_value=record)
+            ),
+            # The box was handed the member's own as well.
+            patch.object(
+                swap_credentials,
+                "granted_to_box",
+                AsyncMock(return_value={scene.github, *own}),
+            ),
+        ):
+            found = await swap_credentials.resolve_swap_credential(
+                scene.member.user_id, "github", "api.github.com", BOX
+            )
+        return found.values if found else {}
+
+    assert await swapped() == {}
+    await _grant(scene, scene.github)
+    assert await swapped() == {scene.github: "SECRET-TEAM"}
+    await _end(scene, "removed")
+    assert await swapped() == {}
+    assert opened.times == before
+
+
+# ------------------------------------------------------------ what people read
+
+
+async def test_an_approval_card_names_the_teams_connection(scene: Scene) -> None:
+    await _grant(scene, scene.github, scene.org_github)
+    session = make_session(
+        scene.member.user_id,
+        expert_id=scene.expert_id,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+    )
+    call = references._Call(user_id=scene.member.user_id, session=session, args={})
+
+    # Named outside the turn too, as when the card is drawn again.
+    teams = await references._credential(scene.github, call)
+    orgs = await references._credential(scene.org_github, call)
+    own = [
+        await references._credential(id, call) for id in await _own_ids(scene.member)
+    ]
+
+    assert teams and (teams.kind, teams.name) == ("Team connection", "TEAM")
+    assert orgs and (orgs.kind, orgs.name) == ("Organization connection", "ORG")
+    assert set(own) == {None}
+
+
+@pytest.mark.parametrize("granted", [False, True], ids=["not given", "given"])
+async def test_a_missing_connection_is_said_plainly_with_no_card(
+    scene: Scene, granted: bool
+) -> None:
+    if granted:
+        await _grant(scene, scene.github)
+    session = make_session(
+        scene.member.user_id,
+        expert_id=scene.expert_id,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+    )
+    with patch.object(integration_creds, "proxy_address", return_value=None):
+        answered = await ConnectIntegrationTool().execute(
+            scene.member.user_id, session, "call-1", provider="github"
+        )
+    said = str(answered.output)
+    assert "team_connection_missing" in said and "setup_requirements" not in said
+    assert "don't ask the user to connect an account of their own" in said
+    expected = (
+        "The shell can't use the team's connection to GitHub"
+        if granted
+        else "This expert has no connection to GitHub"
+    )
+    assert expected in said
+
+
+async def test_what_belongs_to_one_person_stays_out_of_a_teams_expert(
+    scene: Scene,
+) -> None:
+    """A posting profile is made for the person, and their files may hold keys.
+    A server that refuses the team's connection doesn't remove it either."""
+    await _grant(scene, scene.mcp)
+    user_id = scene.member.user_id
+    from backend.copilot.computer import mounts_for
+
+    with (
+        _acting(await scene.actor(), scene),
+        patch.object(ayrshare_managed, "provision_profile", AsyncMock()) as made,
+    ):
+        refused = await ayrshare_managed.ensure_profile(user_id)
+        mounts = mounts_for(user_id, scene.expert_id)
+        await invalidate_mcp_credential(user_id, scene.mcp)
+
+    assert refused and refused.error == "ayrshare_not_for_team_experts"
+    made.assert_not_awaited()
+    assert len(mounts) == 1
+    assert len(mounts_for(user_id, "an expert of their own")) == 2
+    assert await prisma.integrationcredential.count(
+        where={"id": scene.mcp, "status": "active"}
+    )
+
+
+# ---------------------------------------------------------------------- helpers
+
+
+class _acting:
+    """The scope a turn runs in."""
+
+    def __init__(self, actor: TeamExpertActor, scene: Scene) -> None:
+        self._scopes = (credential_scope(scene.org_id), acting_as(actor))
+
+    def __enter__(self) -> None:
+        for scope in self._scopes:
+            scope.__enter__()
+
+    def __exit__(self, *error: Any) -> None:
+        for scope in reversed(self._scopes):
+            scope.__exit__(*error)
+
+
+def _said(found: object) -> object:
+    """Credentials by their titles, the platform's own keys left out."""
+    if isinstance(found, list):
+        return (
+            sorted(
+                c.title for c in found if not is_system_credential(getattr(c, "id", ""))
+            )
+            if found and not isinstance(found[0], str)
+            else found
+        )
+    return found
+
+
+async def _own_chat_caches(person: Account, scene: Scene) -> None:
+    """The person has just used their own GitHub in a chat with Otto here, so
+    this process holds its token."""
+    with credential_scope(scene.org_id):
+        token = await integration_creds.get_provider_token(
+            person.user_id, "github", SCOPES, allowed_ids=None
+        )
+    assert token == f"SECRET-OWN-{person.user_id}"
+
+
+async def _grant(scene: Scene, *credential_ids: str) -> None:
+    await prisma.expertcredential.create_many(
+        data=[
+            {"expertId": scene.expert_id, "credentialId": id, "provider": "github"}
+            for id in credential_ids
+        ],
+        skip_duplicates=True,
+    )
+
+
+async def _end(scene: Scene, how: str) -> None:
+    both = {"in": [scene.github, scene.mcp]}
+    if how == "revoked":
+        await prisma.expertcredential.delete_many(where={"expertId": scene.expert_id})
+    elif how == "removed":
+        for id in (scene.github, scene.mcp):
+            await shared_credential_access.remove_shared_credential(
+                id, user_id=scene.lead.user_id, organization_id=scene.org_id
+            )
+    elif how == "moved":
+        # To another team: nothing in the app does this today.
+        other = await prisma.integrationcredential.find_unique_or_raise(
+            where={"id": scene.elsewhere}
+        )
+        await prisma.integrationcredential.update_many(
+            where={"id": both, "ownerType": CredentialOwnerType.TEAM},
+            data={"ownerId": other.ownerId, "teamId": other.teamId},
+        )
+    elif how == "left":
+        await prisma.teammember.delete_many(
+            where={"teamId": scene.squad, "userId": scene.member.user_id}
+        )
+    else:
+        await prisma.expert.update(
+            where={"id": scene.expert_id}, data={"isArchived": True}
+        )
+
+
+async def _shared_ids(scene: Scene) -> list[str]:
+    return [scene.github, scene.mcp, scene.org_github, scene.elsewhere]
+
+
+async def _own_ids(person: Account) -> list[str]:
+    rows = await prisma.integrationcredential.find_many(
+        where={"ownerType": CredentialOwnerType.USER, "ownerId": person.user_id},
+        order=[{"provider": "asc"}, {"id": "asc"}],
+    )
+    assert len(rows) == 4
+    return [row.id for row in rows]
+
+
+def _key(name: str) -> APIKeyCredentials:
+    return APIKeyCredentials(
+        provider="github", title=name, api_key=SecretStr(f"SECRET-{name}")
+    )
+
+
+def _signed_in(person: Account) -> OAuth2Credentials:
+    return OAuth2Credentials(
+        provider="github",
+        title=f"OWN-{person.user_id}",
+        access_token=SecretStr(f"SECRET-OWN-{person.user_id}"),
+        scopes=sorted(SCOPES),
+    )
+
+
+def _mcp(name: str, manual: bool = True) -> OAuth2Credentials:
+    return OAuth2Credentials(
+        provider="mcp",
+        title=name,
+        access_token=SecretStr(f"SECRET-{name}"),
+        access_token_expires_at=int(time.time()) + (90_000 if manual else 9_000),
+        scopes=[],
+        metadata={
+            "mcp_server_url": SERVER,
+            "note": hashlib.sha256(name.encode()).hexdigest()[:8],
+        },
+    )

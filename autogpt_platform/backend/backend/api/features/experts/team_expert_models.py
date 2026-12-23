@@ -14,6 +14,11 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
 )
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
+from backend.data.shared_credentials import SharedCredential
+from backend.integrations.service_identity import (
+    credential_display_name,
+    service_for_credential,
+)
 
 
 def _builtin(url: str | None) -> str | None:
@@ -84,6 +89,9 @@ class TeamExpert(BaseModel):
     weekly_budget: int | None = Field(description="Credits; null means no limit.")
     daily_budget: int | None
     five_hour_budget: int | None
+    connected_providers: list[str] = Field(
+        description="Services it may use now, for their logos; each once."
+    )
     paused_at: datetime | None
     setup_status: ExpertSetupStatus
     setup_failures: list[str] = Field(
@@ -91,7 +99,7 @@ class TeamExpert(BaseModel):
     )
 
     @staticmethod
-    def of(row: prisma.models.Expert) -> "TeamExpert":
+    def of(row: prisma.models.Expert, connected_providers: list[str]) -> "TeamExpert":
         """*row*, a team's, with its workflows included."""
         if row.organizationId is None or row.teamId is None:
             raise ValueError(f"Expert #{row.id} is not a team's")
@@ -118,6 +126,7 @@ class TeamExpert(BaseModel):
             weekly_budget=expert.weekly_budget,
             daily_budget=expert.daily_budget,
             five_hour_budget=expert.five_hour_budget,
+            connected_providers=connected_providers,
             paused_at=expert.schedules_paused_at,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,
@@ -132,6 +141,45 @@ class TeamExpertDetail(BaseModel):
 class TeamExpertList(BaseModel):
     experts: list[TeamExpert]
     permissions: TeamExpertPermissions
+
+
+class TeamExpertConnection(BaseModel):
+    """A connection a team's expert may use, never with its secret."""
+
+    id: str | None = Field(
+        description="Null, as its title is, for someone outside the team."
+    )
+    title: str | None
+    provider: str
+    type: str
+    service: str
+    service_name: str | None
+    service_icon: str | None
+    owner: Literal["team", "organization"]
+
+    @staticmethod
+    def of(shared: SharedCredential, *, named: bool) -> "TeamExpertConnection":
+        credential = shared.credentials
+        identity = service_for_credential(credential)
+        return TeamExpertConnection(
+            id=credential.id if named else None,
+            title=credential_display_name(credential) if named else None,
+            provider=str(credential.provider),
+            type=str(credential.type),
+            service=identity.service,
+            service_name=identity.name,
+            service_icon=identity.icon,
+            owner="team" if shared.team_id else "organization",
+        )
+
+
+class TeamExpertConnectionList(BaseModel):
+    connections: list[TeamExpertConnection]
+    permissions: TeamExpertPermissions
+
+
+class GiveTeamExpertConnectionRequest(BaseModel):
+    credential_id: str = Field(min_length=1, max_length=128)
 
 
 class HireForTeamRequest(BaseModel):

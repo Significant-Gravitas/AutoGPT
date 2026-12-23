@@ -1,0 +1,204 @@
+"""Where a turn or a run gets its connections from.
+
+As a person, or as an expert of theirs, it reads the person's own store
+(`IntegrationCredentialsManager`). As an expert a team owns it reads only what
+that expert was granted (`backend.data.team_expert_connections`), and the
+person's store stays closed: while `acting_as` holds a team's expert,
+`IntegrationCredentialsStore` refuses to read or write anybody's own connections
+(`PersonalConnectionsClosedError`). So code that goes to the person's store
+without asking here fails; it doesn't lend the expert a member's connection.
+
+`turn_connections` is that question. Its manager takes a ``user_id`` where the
+ordinary one does, so callers read, lease and refresh the same way for both.
+"""
+
+import logging
+from typing import NoReturn
+
+from backend.data.db_accessors import team_expert_connections_db
+from backend.data.model import Credentials, OAuth2Credentials
+from backend.data.shared_credentials import SharedCredential
+from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credential_scope import (
+    PersonalConnectionsClosedError,
+    TeamExpertActor,
+    acting_team_expert,
+)
+from backend.integrations.credentials_store import IntegrationCredentialsStore
+from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.shared_credentials_store import SharedCredentialsStore
+from backend.util.cache import cached
+from backend.util.service import MissingRouteError
+
+logger = logging.getLogger(__name__)
+
+# An expert's owner type never changes, so this only bounds the memory.
+_OWNER_TYPE_CACHE_SECONDS = 300
+
+
+def turn_connections() -> IntegrationCredentialsManager:
+    """The manager to read, lease and refresh this turn's or run's connections
+    through: the person's own, or a team's expert's."""
+    actor = acting_team_expert()
+    if actor is None:
+        return IntegrationCredentialsManager()
+    return TeamExpertConnections(actor)
+
+
+async def team_expert_actor(
+    user_id: str | None, expert_id: str | None
+) -> TeamExpertActor | None:
+    """What to pass `acting_as` where work for *expert_id* starts: the team's
+    expert, or None for a person's own, whose checks ask for its owner and so
+    find no team's.
+
+    Raises:
+        ExpertNotFoundError: a team owns it and *user_id* may not start work
+            with it.
+    """
+    if user_id is None or expert_id is None or not await _is_teams(expert_id):
+        return None
+    return await team_expert_connections_db().team_expert_actor(user_id, expert_id)
+
+
+async def _is_teams(expert_id: str) -> bool:
+    try:
+        return bool(await _is_team_expert(expert_id))
+    except MissingRouteError:
+        # A database manager from before team experts had connections. It finds
+        # an expert only by its person, so it refuses a team's by itself.
+        return False
+
+
+@cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
+async def _is_team_expert(expert_id: str) -> bool | None:
+    # One attempt, so an older database manager's missing route answers at once.
+    return await team_expert_connections_db(should_retry=False).is_team_expert(
+        expert_id
+    )
+
+
+class TeamExpertConnectionsStore(SharedCredentialsStore):
+    """The connections one team's expert was granted, with the platform's own
+    keys, as a person's store lists them with theirs. Read afresh each time.
+    Like the store it extends, it refuses every change to the list."""
+
+    def __init__(self, actor: TeamExpertActor) -> None:
+        super().__init__()
+        self._actor = actor
+        self._organization_id = actor.organization_id
+        self._scope_bound = True
+
+    async def _get_persisted_user_creds_unlocked(
+        self, user_id: str
+    ) -> list[Credentials]:
+        granted = await team_expert_connections_db().list_team_expert_connections(
+            self._actor.user_id, self._actor.expert_id
+        )
+        return [shared.credentials for shared in granted]
+
+    async def get_all_creds(self, user_id: str) -> list[Credentials]:
+        return await IntegrationCredentialsStore.get_all_creds(self, user_id)
+
+    async def get_creds_by_id(
+        self, user_id: str, credentials_id: str
+    ) -> Credentials | None:
+        return await IntegrationCredentialsStore.get_creds_by_id(
+            self, user_id, credentials_id
+        )
+
+    async def _store_updated_creds(
+        self, user_id: str, persisted: list[Credentials], updated: Credentials
+    ) -> None:
+        # A refresh writes through the owner's own store (`TeamExpertConnections`).
+        _refuse()
+
+
+class TeamExpertConnections(IntegrationCredentialsManager):
+    """`IntegrationCredentialsManager` for a team's expert. The ``user_id`` its
+    methods take is ignored: each finds the connection's owner, the team or the
+    organization, and reads, leases and refreshes it under that owner's locks, as
+    every other user of the connection does. It adds, changes and deletes none."""
+
+    def __init__(self, actor: TeamExpertActor) -> None:
+        self._actor = actor
+        self.store = TeamExpertConnectionsStore(actor)
+
+    def scoped(self, organization_id: str | None) -> IntegrationCredentialsManager:
+        if organization_id != self._actor.organization_id:
+            raise PersonalConnectionsClosedError()
+        return self
+
+    def shared(self, organization_id: str) -> IntegrationCredentialsManager:
+        # Every connection of the team's, granted to the expert or not.
+        _refuse()
+
+    async def get(
+        self,
+        user_id: str,
+        credentials_id: str,
+        lock: bool = True,
+        allow_sdk_default: bool = False,
+    ) -> Credentials | None:
+        granted = await self.granted(credentials_id)
+        if granted is None:
+            # One of the platform's keys, or nothing.
+            return await super().get(user_id, credentials_id, lock, allow_sdk_default)
+        return await self._owners().get(granted.owner_key, credentials_id, lock)
+
+    async def acquire_lease(
+        self,
+        user_id: str,
+        credentials_id: str,
+        allow_sdk_default: bool = False,
+        *,
+        refresh: bool = True,
+    ) -> CredentialLease:
+        granted = await self.granted(credentials_id)
+        if granted is None:
+            return await super().acquire_lease(
+                user_id, credentials_id, allow_sdk_default, refresh=refresh
+            )
+        lease = await self._owners().acquire_lease(
+            granted.owner_key, credentials_id, refresh=refresh
+        )
+        try:
+            # The wait for the lease can outlast the grant.
+            if await self.granted(credentials_id) is None:
+                raise ValueError(f"Credentials #{credentials_id} not found")
+        except BaseException:
+            await lease.release()
+            raise
+        return lease
+
+    async def refresh_if_needed(
+        self, user_id: str, credentials: OAuth2Credentials, lock: bool = True
+    ) -> OAuth2Credentials:
+        granted = await self.granted(credentials.id)
+        if granted is None:
+            raise ValueError("Credentials are unavailable in this organization")
+        return await self._owners().refresh_if_needed(
+            granted.owner_key, credentials, lock
+        )
+
+    async def create(self, user_id: str, credentials: Credentials) -> None:
+        _refuse()
+
+    async def update(self, user_id: str, updated: Credentials) -> None:
+        _refuse()
+
+    async def delete(self, user_id: str, credentials_id: str) -> None:
+        _refuse()
+
+    async def granted(self, credentials_id: str) -> SharedCredential | None:
+        """The connection and who owns it, if the expert was granted it."""
+        return await team_expert_connections_db().get_team_expert_connection(
+            self._actor.user_id, self._actor.expert_id, credentials_id
+        )
+
+    def _owners(self) -> IntegrationCredentialsManager:
+        return IntegrationCredentialsManager().shared(self._actor.organization_id)
+
+
+def _refuse() -> NoReturn:
+    raise PersonalConnectionsClosedError()

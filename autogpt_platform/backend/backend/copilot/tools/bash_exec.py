@@ -49,6 +49,7 @@ from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
 from backend.copilot.integration_creds import (
+    connections_kept_from_the_shell,
     expert_allowed_ids,
     get_github_user_git_identity,
     grant_to_box,
@@ -59,6 +60,7 @@ from backend.copilot.integration_creds import (
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import allowed_providers
 from backend.copilot.sdk.env import config as chat_config
+from backend.copilot.tools.team_expert_answers import shell_note
 from backend.integrations.credential_lease import (
     CredentialLease,
     run_with_credential_lease_guard,
@@ -493,7 +495,9 @@ class BashExecTool(BaseTool):
                 # profile so commits made in the sandbox are attributed
                 # correctly; not for a run whose ceiling leaves GitHub out,
                 # which may not use it.
-                if providers is None or "github" in providers:
+                # Nor for a team's expert whose shell gets no connection.
+                kept = await connections_kept_from_the_shell()
+                if (providers is None or "github" in providers) and not kept:
                     git_identity = await get_github_user_git_identity(
                         user_id,
                         selected.get("github"),
@@ -536,7 +540,12 @@ class BashExecTool(BaseTool):
                     error="e2b_execution_error",
                     session_id=session_id,
                 ).from_outside(str(exc))
-            return _run_response(run, timeout, secret_values, session_id)
+            response = _run_response(run, timeout, secret_values, session_id)
+            if response.exit_code and (kept := await connections_kept_from_the_shell()):
+                response.message += (
+                    f". {shell_note(kept)} If the command needed it, say so plainly."
+                )
+            return response
 
 
 class _E2BRun(BaseModel):

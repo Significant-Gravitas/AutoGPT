@@ -17,6 +17,10 @@ from backend.data.db_accessors import experts_db, library_db, store_db
 from backend.data.redis_client import get_redis_async
 from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import (
+    TeamExpertConnections,
+    team_expert_actor,
+)
 from backend.util.clients import get_scheduler_client
 
 logger = logging.getLogger(__name__)
@@ -308,6 +312,9 @@ async def _expert_workflow(workflow_id: str, call: _Call) -> _Found | None:
 
 
 async def _credential(credential_id: str, call: _Call) -> _Found | None:
+    actor = await team_expert_actor(call.user_id, call.session.expert_id)
+    if actor is not None:
+        return await _team_connection(TeamExpertConnections(actor), credential_id)
     creds = await IntegrationCredentialsManager().store.get_creds_by_id(
         call.user_id, credential_id
     )
@@ -317,6 +324,23 @@ async def _credential(credential_id: str, call: _Call) -> _Found | None:
         kind="Credential",
         name=creds.title or str(creds.provider),
         href="/settings/integrations",
+        meta=[str(creds.provider), creds.type.replace("_", " ")],
+    )
+
+
+async def _team_connection(
+    connections: TeamExpertConnections, credential_id: str
+) -> _Found | None:
+    """The team's or the organization's, said as theirs: whoever approves the
+    call isn't lending an account of their own."""
+    shared = await connections.granted(credential_id)
+    if shared is None:
+        return None
+    creds = shared.credentials
+    owner = "Team" if shared.team_id else "Organization"
+    return _Found(
+        kind=f"{owner} connection",
+        name=creds.title or str(creds.provider),
         meta=[str(creds.provider), creds.type.replace("_", " ")],
     )
 

@@ -35,15 +35,20 @@ from backend.data.db_accessors import experts_db
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.redis_client import get_redis_async
 from backend.integrations.credential_lease import CredentialLease
-from backend.integrations.credential_scope import credential_organization_id
+from backend.integrations.credential_scope import (
+    acting_team_expert,
+    credential_organization_id,
+)
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.creds_events import listen_creds_changed
 from backend.integrations.creds_manager import (
     IntegrationCredentialsManager,
     register_creds_changed_hook,
 )
+from backend.integrations.expert_connections import turn_connections
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import canonical_provider
+from backend.util.e2b_network import proxy_address
 from backend.util.request import Requests
 from backend.util.retry import continuous_retry
 
@@ -123,13 +128,13 @@ class _LockedTTLCache(TTLCache):
                 super().pop(key, None)
 
 
-# (user_id, provider, organization_id, required_scopes, credential_id,
-# allowed_ids) → token string.  The organization is the credential scope the
-# lookup ran in: the same user has different connections in each of their
-# organizations.  TTLCache handles expiry + eviction.
-_CacheKey = tuple[
-    str, str, str | None, frozenset[str], str | None, frozenset[str] | None
-]
+# (user_id, provider, scope, required_scopes, credential_id, allowed_ids) →
+# token string.  The scope is the one the lookup ran in: the organization, as the
+# same user has different connections in each of theirs, and the team's expert
+# it acted as, so that no token of the user's own is ever served to one.
+# TTLCache handles expiry + eviction.
+_Scope = tuple[str | None, str | None]
+_CacheKey = tuple[str, str, _Scope, frozenset[str], str | None, frozenset[str] | None]
 _token_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
@@ -143,13 +148,13 @@ _credential_id_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
 
-# GitHub user identity caches, keyed (user_id, organization_id, credential_id,
+# GitHub user identity caches, keyed (user_id, scope, credential_id,
 # allowed_ids): a user with two GitHub accounts has two identities, and a chat
 # that picked one must not be served the other's. credential_id is None when
 # no account was picked, allowed_ids None outside an expert.
 # Declared here so invalidate_user_provider_cache() can reference them.
 _GH_IDENTITY_CACHE_TTL = 600.0  # 10 min — profile data rarely changes
-_IdentityKey = tuple[str, str | None, str | None, frozenset[str] | None]
+_IdentityKey = tuple[str, _Scope, str | None, frozenset[str] | None]
 _gh_identity_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
@@ -197,10 +202,6 @@ except RuntimeError:
     # Hook already registered (e.g. module re-import in tests).
     pass
 
-# Module-level singleton to avoid re-instantiating IntegrationCredentialsManager
-# on every cache-miss call to get_provider_token().
-_manager = IntegrationCredentialsManager()
-
 
 def _cache_key(
     user_id: str,
@@ -212,11 +213,16 @@ def _cache_key(
     return (
         user_id,
         provider,
-        credential_organization_id(),
+        _scope(),
         required,
         credential_id,
         allowed_ids,
     )
+
+
+def _scope() -> _Scope:
+    actor = acting_team_expert()
+    return credential_organization_id(), actor.expert_id if actor else None
 
 
 async def expert_allowed_ids(
@@ -277,7 +283,7 @@ async def get_provider_token(
     if cached := _token_cache.get(cache_key):
         return cached
 
-    manager = _manager
+    manager = turn_connections()
     try:
         creds_list = await manager.store.get_creds_by_provider(user_id, provider)
     except Exception as e:
@@ -626,6 +632,24 @@ async def get_integration_env_vars(
     return env
 
 
+async def connections_kept_from_the_shell() -> list[str]:
+    """The services a team's expert is connected to that its shell gets nothing
+    for, because there is no swap proxy to keep the key out of it. Empty for
+    everyone else."""
+    actor = acting_team_expert()
+    if actor is None or proxy_address() is not None:
+        return []
+    usable = await turn_connections().store.get_all_creds(actor.user_id)
+    providers = {
+        canonical_provider(c.provider) for c in usable if not is_system_credential(c.id)
+    }
+    return [
+        entry["name"]
+        for slug, entry in SUPPORTED_PROVIDERS.items()
+        if slug in providers
+    ]
+
+
 @asynccontextmanager
 async def leased_integration_env_vars(
     user_id: str,
@@ -642,12 +666,20 @@ async def leased_integration_env_vars(
     The same candidates as ``get_integration_env_vars``: the chat's pick when
     there is one, only an expert's grants (*allowed_ids*, system credentials
     never filtered), and no provider outside the run's ceiling *providers*.
+
+    Nothing for a team's expert: these are the real tokens, and whoever chats
+    with it could have it print one. Behind the swap proxy its shell gets
+    placeholders instead (`placeholder_grants`); without it, no connection.
     """
+    if acting_team_expert() is not None:
+        yield {}
+        return
     leases = []
     env: dict[str, str] = {}
     try:
         for provider, var_names in _permitted(providers):
-            credentials = await _manager.store.get_creds_by_provider(user_id, provider)
+            manager = IntegrationCredentialsManager()
+            credentials = await manager.store.get_creds_by_provider(user_id, provider)
             selected_id = (selected or {}).get(provider)
             if selected_id is not None:
                 credentials = [c for c in credentials if c.id == selected_id]
@@ -679,7 +711,7 @@ async def leased_integration_env_vars(
             lease = None
             for candidate in candidates:
                 try:
-                    lease = await _manager.acquire_lease(user_id, candidate.id)
+                    lease = await manager.acquire_lease(user_id, candidate.id)
                     break
                 except ValueError:
                     continue
@@ -731,7 +763,7 @@ async def get_github_user_git_identity(
     """
     key: _IdentityKey = (
         user_id,
-        credential_organization_id(),
+        _scope(),
         credential_id,
         allowed_ids,
     )

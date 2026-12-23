@@ -28,6 +28,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
+from backend.copilot.tools.team_expert_answers import answer_for_team_expert
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
 from backend.data.acting_for import access_to_act_for, acting_for
@@ -41,7 +42,8 @@ from backend.data.db_accessors import (
 )
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
-from backend.integrations.credential_scope import credential_scope
+from backend.integrations.credential_scope import acting_as, credential_scope
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util import tracing
 from backend.util.truncate import truncate
 
@@ -613,8 +615,10 @@ class BaseTool:
             Pydantic response object
 
         """
+        actor = await team_expert_actor(user_id, session.expert_id)
         with (
             credential_scope(session.organization_id),
+            acting_as(actor),
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
@@ -787,7 +791,9 @@ class BaseTool:
         # the tool returned Google data still redacts what the judge traces.
         google_data = False
         try:
-            result = await self._execute(user_id, session, **run_kwargs)
+            result = await answer_for_team_expert(
+                await self._execute(user_id, session, **run_kwargs)
+            )
             google_data, outside = result.holds_google_data, result.outside
             if result.type == ResponseType.ERROR:
                 mark_tool_failed(result.failure_reason())
