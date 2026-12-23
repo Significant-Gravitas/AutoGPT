@@ -2443,7 +2443,8 @@ async def stream_chat_completion_baseline(
             await active_mode(user_id, session),
             interactive=not is_unattended_turn(),
         )
-        experts_enabled = bool(user_id)
+        # A team's expert works alone: it neither has nor builds a team.
+        experts_enabled = bool(user_id) and not session.metadata.team_expert
         delegation_supplement = get_delegation_supplement() if experts_enabled else ""
         oversight_supplement = get_expert_oversight_supplement(
             experts_enabled=experts_enabled, expert_id=session.expert_id

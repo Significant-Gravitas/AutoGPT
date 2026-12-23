@@ -17,7 +17,12 @@ from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import db as chat_db
 from backend.copilot import tools
 from backend.copilot.executor import processor
-from backend.copilot.expert_context import ExpertSessionUnavailableError
+from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
+from backend.copilot.expert_context import (
+    ExpertSessionUnavailableError,
+    build_expert_context,
+    build_expert_identity_suffix,
+)
 from backend.copilot.model import ChatSession, create_chat_session, get_chat_session
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.session_permissions import (
@@ -26,7 +31,10 @@ from backend.copilot.session_permissions import (
 )
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.models import ErrorResponse
+from backend.copilot.tools.skills import skills_context_block
 from backend.data.db import prisma
+from backend.integrations.credential_scope import acting_as
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util.exceptions import ExpertNotFoundError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -311,6 +319,37 @@ async def test_only_the_tools_on_its_list_run_however_they_are_called(
     hidden = resolve_session_permissions(chat)
     assert hidden is not None and not hidden.tools_exclude
     assert "memory_search" not in hidden.tools
+
+
+async def test_the_model_is_told_only_what_is_true_in_this_chat(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chat = await _chat(api, scene)
+    check = await processor._read_expert_check(chat, scene.expert_id)
+    place = {"organization_id": scene.org_id, "team_id": scene.squad}
+    actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
+    monkeypatch.setenv("CHAT_USE_E2B_SANDBOX", "true")
+    monkeypatch.setenv("CHAT_E2B_API_KEY", "key")
+
+    with acting_as(actor), sharing_expert_checks():
+        remember_expert_check(scene.member.user_id, scene.expert_id, check)
+        who = await build_expert_identity_suffix(
+            scene.member.user_id, scene.expert_id, **place
+        )
+        context = await build_expert_context(
+            scene.member.user_id, scene.expert_id, **place
+        )
+        skills = await skills_context_block(
+            scene.member.user_id, scene.expert_id, organization_id=scene.org_id
+        )
+
+    assert "you are Ada — Analyst, an expert that belongs to the user's team" in who
+    assert "You are Ada." in who
+    assert [block.tag for block in context] == ["expert_computer"]
+    assert skills is None
+    told = who + context[0].head
+    for promise in ("list_routines", "delegate_to_expert", "stays", "shared folder"):
+        assert promise not in told
 
 
 async def test_it_neither_reads_nor_feeds_anybodys_memory(

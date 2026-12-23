@@ -108,6 +108,7 @@ from backend.data.workspace_scope import (
     expert_skills_folder,
 )
 from backend.executor.cluster_lock import AsyncClusterLock
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.exceptions import ConflictError
 from backend.util.settings import Config
 from backend.util.workspace import SkillPackageFile, WorkspaceManager
@@ -3495,8 +3496,11 @@ async def skills_context_block(
     sessions with no skill state don't pay the tag overhead.
 
     ``expert_id`` is the session's persisted expert attribution; the index
-    then holds platform defaults plus that expert's own skills.
+    then holds platform defaults plus that expert's own skills. None for a
+    team's expert: a skill is kept in one person's files.
     """
+    if acting_team_expert() is not None:
+        return None
     if user_id:
         organization_id = (
             await skill_learning_db().resolve_skill_registry_scope(
