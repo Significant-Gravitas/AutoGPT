@@ -71,7 +71,6 @@ _PERSONS_ONLY = {
     "data/user.py",
     "executor/scheduler.py",
     # The stores themselves.
-    "integrations/credentials_store.py",
     "integrations/creds_manager.py",
     "integrations/expert_connections.py",
     "integrations/shared_credentials_store.py",
