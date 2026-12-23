@@ -316,7 +316,16 @@ def get_allowed_dirs(sandbox: ExecutorSandbox | None) -> tuple[str, ...]:
     machine.
     """
     if is_local_pc_executor(sandbox) and sandbox.allowed_root:
-        return (sandbox.allowed_root,)
+        # The chat's other folders are allowed too; each one's own session on
+        # the computer still jails its paths to that folder alone.
+        return (
+            sandbox.allowed_root,
+            *(
+                folder.allowed_root
+                for folder in sandbox.folder_shims.values()
+                if folder.allowed_root
+            ),
+        )
     return E2B_ALLOWED_DIRS
 
 
@@ -387,6 +396,10 @@ def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
     workdir = get_workdir(sandbox)
     allowed = get_allowed_dirs(sandbox)
     windows = is_local_pc_executor(sandbox) and sandbox.platform.lower() == "windows"
+    macos = is_local_pc_executor(sandbox) and sandbox.platform.lower() in (
+        "darwin",
+        "macos",
+    )
     path_module = ntpath if windows else posixpath
     candidate = path if path_module.isabs(path) else path_module.join(workdir, path)
     normalized = path_module.normpath(candidate)
@@ -401,6 +414,26 @@ def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
                 return normalized
         elif common == normalized_root:
             return normalized
+    # A case-insensitive macOS volume can name the same folder with a
+    # different case. Accept that alias for the unique deepest matching
+    # root. Two roots of that depth that differ only by case stay distinct.
+    # Linux stays case-sensitive.
+    if macos:
+        folded = normalized.casefold()
+        matches: list[tuple[int, str]] = []
+        for root in allowed:
+            folded_root = path_module.normpath(root).casefold()
+            if folded == folded_root or folded.startswith(
+                folded_root.rstrip("/") + "/"
+            ):
+                matches.append((len(folded_root), root))
+        if matches:
+            deepest = max(length for length, _root in matches)
+            winners = [root for length, root in matches if length == deepest]
+            # One deepest root is the folder that holds the path. Two roots
+            # of that depth that differ only by case stay distinct.
+            if len(winners) == 1:
+                return normalized
     raise ValueError(
         f"Path must be within {' or '.join(allowed)}: {path_module.basename(path)}"
     )

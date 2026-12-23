@@ -1546,6 +1546,105 @@ class _RpcAttemptFailed(Exception):
         self.timed_out = timed_out
 
 
+def _path_key(path: str, platform: str | None) -> str:
+    """*path* as a prefix-comparable string: no trailing separator, and on
+    Windows one separator and no case. POSIX paths keep both: a backslash is a
+    legal file name character there, and a volume may be case-sensitive, so two
+    roots differing only by case stay distinct."""
+    windows = platform in ("windows", "win32")
+    if windows:
+        path = path.replace("\\", "/")
+    key = path.rstrip("/") or "/"
+    return key.casefold() if windows else key
+
+
+def _under(path_key: str, root_key: str) -> bool:
+    return path_key == root_key or path_key.startswith(root_key.rstrip("/") + "/")
+
+
+def _deepest_folder(
+    shim: "LocalPCShim", path_key: str, *, fold_case: bool
+) -> "LocalPCShim | None":
+    """The deepest folder whose root holds *path_key*, or None.
+
+    When *fold_case* is set, a match counts only if a single folder holds the
+    path at that depth.
+    """
+    best: LocalPCShim | None = None
+    best_len = -1
+    tied = False
+    for candidate in (shim, *shim.folder_shims.values()):
+        root = candidate.allowed_root
+        if not root:
+            continue
+        root_key = _path_key(root, candidate.platform)
+        if fold_case:
+            root_key = root_key.casefold()
+        if not _under(path_key, root_key):
+            continue
+        if len(root_key) > best_len:
+            best, best_len, tied = candidate, len(root_key), False
+        elif len(root_key) == best_len:
+            tied = True
+    if best is None or (fold_case and tied):
+        return None
+    return best
+
+
+class _RoutedFiles:
+    """The file surface of a chat with more than one folder.
+
+    Each folder is a shim of its own, jailed to its own root by the computer,
+    so a path goes to the shim whose folder holds it and a path in no folder
+    goes to the first, which refuses it. Nothing here widens a jail.
+    """
+
+    def __init__(self, shim: "LocalPCShim") -> None:
+        self._shim = shim
+
+    def _target(self, path: str) -> _FilesProxy:
+        return self._shim.shim_for_path(path)._own_files
+
+    async def read(self, path: str, **kwargs: Any) -> str | bytes:
+        return await self._target(path).read(path, **kwargs)
+
+    async def read_capped(self, path: str, max_bytes: int) -> bytes:
+        return await self._target(path).read_capped(path, max_bytes)
+
+    async def write(self, path: str, content: str | bytes) -> None:
+        await self._target(path).write(path, content)
+
+    async def stat(self, path: str, **kwargs: Any) -> dict:
+        return await self._target(path).stat(path, **kwargs)
+
+    async def list(self, path: str, **kwargs: Any) -> dict:
+        return await self._target(path).list(path, **kwargs)
+
+    async def delete(self, path: str, **kwargs: Any) -> None:
+        await self._target(path).delete(path, **kwargs)
+
+    async def move(self, src: str, dst: str, **kwargs: Any) -> None:
+        if self._shim.shim_for_path(src) is not self._shim.shim_for_path(dst):
+            raise OSError(
+                "Cannot move a file from one folder to another. Write it in "
+                "the other folder, then delete the original."
+            )
+        await self._target(src).move(src, dst, **kwargs)
+
+
+class _RoutedCommands:
+    """Runs a command in the folder its working directory is in; with none,
+    in the chat's first folder."""
+
+    def __init__(self, shim: "LocalPCShim") -> None:
+        self._shim = shim
+
+    async def run(self, command: str = "", **kwargs: Any) -> Any:
+        cwd = kwargs.get("cwd")
+        target = self._shim.shim_for_path(cwd) if cwd else self._shim
+        return await target._own_commands.run(command, **kwargs)
+
+
 class LocalPCShim(LocalPCExecutorMarker):
     """
     Drop-in replacement for E2B AsyncSandbox that routes execution to the
@@ -1613,8 +1712,10 @@ class LocalPCShim(LocalPCExecutorMarker):
         self._pending_capacity: int | None = None
         self._capacity_available = asyncio.Event()
         self._capacity_available.set()  # default: assume open until told otherwise
-        self.files = _FilesProxy(self)
-        self.commands = _CommandsProxy(self)
+        self._own_files = _FilesProxy(self)
+        self._own_commands = _CommandsProxy(self)
+        self.files: Any = self._own_files
+        self.commands: Any = self._own_commands
         self.computer = _ComputerProxy(self)
         self.local_llm = _LocalLLMProxy(self)
         self.recording = _RecordingProxy(self)
@@ -1659,6 +1760,42 @@ class LocalPCShim(LocalPCExecutorMarker):
         self.recording_channels = list(hello.recording_channels)
         self.recording_routes = list(hello.recording_routes)
         self.protocol_version = hello.protocol_version
+
+    @property
+    def folder_shims(self) -> dict[str, "LocalPCShim"]:
+        """The chat's other folders, by folder id. Made on first use so a shim
+        built without ``__init__`` (a test double) has an empty set."""
+        return self.__dict__.setdefault("_folder_shims", {})
+
+    @property
+    def unavailable_folder_roots(self) -> list[str]:
+        """Roots of the chat's other folders that could not be reached this
+        turn, so the turn can say so instead of leaving them out silently."""
+        return self.__dict__.setdefault("_unavailable_folder_roots", [])
+
+    def add_folder_shim(self, folder_id: str, folder_shim: "LocalPCShim") -> None:
+        """Serve *folder_shim*'s folder from this chat's file and command
+        tools."""
+        self.folder_shims[folder_id] = folder_shim
+        if not isinstance(self.files, _RoutedFiles):
+            self.files = _RoutedFiles(self)
+            self.commands = _RoutedCommands(self)
+
+    def shim_for_path(self, path: str) -> "LocalPCShim":
+        """The shim whose folder holds *path*: the deepest one when folders
+        nest, and this chat's first folder for a path no folder holds."""
+        key = _path_key(path, self.platform)
+        best = _deepest_folder(self, key, fold_case=False)
+        if best is not None:
+            return best
+        # A case-insensitive macOS volume can name the same folder with a
+        # different case. Use that alias only when exactly one root matches,
+        # so two POSIX folders that differ only by case stay distinct.
+        if self.platform in ("darwin", "macos"):
+            aliased = _deepest_folder(self, key.casefold(), fold_case=True)
+            if aliased is not None:
+                return aliased
+        return self
 
     def capture_connection_guard(self) -> ShimConnectionGuard:
         return ShimConnectionGuard(
@@ -2267,6 +2404,9 @@ class LocalPCShim(LocalPCExecutorMarker):
         pass  # no billing on local machine
 
     async def kill(self) -> None:
+        for folder_shim in list(self.folder_shims.values()):
+            await folder_shim.kill()
+        self.folder_shims.clear()
         try:
             await self._ws.close()
         except Exception:

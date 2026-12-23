@@ -29,6 +29,7 @@ from backend.api.features.local_executor.models import (
     ExecutorsResponse,
     ExecutorStatus,
     MachineID,
+    ProjectID,
     RecordingID,
     RecordingReviewRequest,
     RecordingStartRequest,
@@ -40,6 +41,16 @@ from backend.api.features.local_executor.models import (
 from backend.api.features.local_executor.state import mark_recording_reviewed
 from backend.api.features.local_executor.websocket import router as websocket_router
 from backend.copilot.config import ChatConfig
+from backend.copilot.local_projects import (
+    LocalProject,
+    LocalProjectInput,
+    TooManyProjectsError,
+    create_project,
+    delete_project,
+    get_project,
+    list_projects,
+    update_project,
+)
 from backend.copilot.model import (
     CHAT_STATUS_RUNNING,
     ChatSessionInfo,
@@ -355,6 +366,95 @@ async def review_session_recording(
     register_recording_reviewed(shim, recording_id, applied)
     await _release_reviewed_local_shim(session_id, user_id, shim)
     return applied
+
+
+@router.get(
+    "/api/copilot/local-projects",
+    response_model=list[LocalProject],
+    tags=["copilot"],
+)
+async def list_local_projects(
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> list[LocalProject]:
+    """This user's saved projects."""
+    await _require_local_executor_enabled(user_id)
+    return await list_projects(user_id)
+
+
+@router.post(
+    "/api/copilot/local-projects",
+    response_model=LocalProject,
+    status_code=status.HTTP_201_CREATED,
+    tags=["copilot"],
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def create_local_project(
+    body: LocalProjectInput,
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> LocalProject:
+    """Save folders and environments to pick when starting a conversation."""
+    await _require_local_executor_enabled(user_id)
+    try:
+        return await create_project(user_id, body)
+    except TooManyProjectsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+
+
+@router.get(
+    "/api/copilot/local-projects/{project_id}",
+    response_model=LocalProject,
+    tags=["copilot"],
+)
+async def get_local_project(
+    project_id: ProjectID,
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> LocalProject:
+    await _require_local_executor_enabled(user_id)
+    return _found(await get_project(user_id, project_id))
+
+
+@router.put(
+    "/api/copilot/local-projects/{project_id}",
+    response_model=LocalProject,
+    tags=["copilot"],
+    dependencies=[Depends(enforce_payment_paywall)],
+)
+async def update_local_project(
+    project_id: ProjectID,
+    body: LocalProjectInput,
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> LocalProject:
+    """Change a project. Conversations already running keep what they had."""
+    await _require_local_executor_enabled(user_id)
+    return _found(await update_project(user_id, project_id, body))
+
+
+@router.delete(
+    "/api/copilot/local-projects/{project_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["copilot"],
+)
+async def delete_local_project(
+    project_id: ProjectID,
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> None:
+    await _require_local_executor_enabled(user_id)
+    if not await delete_project(user_id, project_id):
+        raise _project_not_found()
+
+
+def _project_not_found() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND, detail="Project not found"
+    )
+
+
+def _found(project: LocalProject | None) -> LocalProject:
+    if project is None:
+        raise _project_not_found()
+    return project
 
 
 async def _require_owned_session(session_id: str, user_id: str) -> ChatSessionInfo:

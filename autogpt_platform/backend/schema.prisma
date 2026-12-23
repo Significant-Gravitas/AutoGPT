@@ -215,6 +215,8 @@ model User {
   defaultChatAuthProvider String?
   defaultChatCredentialId String?
 
+  LocalProjects LocalProject[]
+
   subscriptionTier  SubscriptionTier   @default(NO_TIER)
   // When the tier last dropped from a plan or trial to NO_TIER, through
   // set_subscription_tier or the trial reconcile, which clear it when they set
@@ -4472,4 +4474,25 @@ model MemoryScopeRegistry {
 
   @@index([userId])
   @@index([organizationId])
+}
+
+// A saved setup for chats on the user's own computer: the folders the expert
+// may use there and where the project's tools live. It names folders by path
+// only. A grant is still made on the computer, each time a chat starts from it.
+model LocalProject {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name      String
+  machineId String
+  // [{"path": "/Users/ada/app", "name": "app"}], validated by the API.
+  folders      Json @default("[]")
+  // [{"label": "...", "kind": "...", ...}], guidance for the expert only.
+  environments Json @default("[]")
+
+  @@index([userId])
 }

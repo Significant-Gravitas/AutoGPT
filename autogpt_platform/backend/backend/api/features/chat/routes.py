@@ -3,7 +3,7 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -12,7 +12,9 @@ from uuid import UUID, uuid4
 from autogpt_libs import auth
 from fastapi import (
     APIRouter,
+    Depends,
     HTTPException,
+    Path,
     Query,
     Request,
     Response,
@@ -88,14 +90,32 @@ from backend.copilot.expert_kickoff import (
 from backend.copilot.gate.card_approval import record_card_decisions
 from backend.copilot.limit_tracking import track_limit_exceeded, track_turn_cap
 from backend.copilot.llm_attribution import is_impersonated_request
+from backend.copilot.local_folders import (
+    folder_session_id,
+    local_folders,
+    looks_like_folder_session_id,
+    next_folder_id,
+)
+from backend.copilot.local_projects import (
+    MISSING_FOLDER_CODES,
+    FoundFolder,
+    LocalProject,
+    find_project_folders,
+    get_project,
+)
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_RUNNING,
+    MAX_LOCAL_FOLDERS,
+    PRIMARY_FOLDER_ID,
     AutopilotMode,
     ChatSession,
     ChatSessionInfo,
+    ChatSessionMetadata,
     LocalExecutionTargetMetadata,
+    LocalFolderGrant,
     PublicChatSessionMetadata,
+    PublicLocalFolder,
     SessionIdConflictError,
     create_chat_session,
     delete_chat_session,
@@ -108,6 +128,7 @@ from backend.copilot.model import (
     get_user_sessions,
     update_session_autopilot_mode,
     update_session_llm_route,
+    update_session_local_folders,
     update_session_pinned,
     update_session_title,
 )
@@ -258,7 +279,7 @@ from backend.data.db_accessors import (
     credit_db,
     require_exact_chat_session_scope,
 )
-from backend.data.entitlement import is_user_paywalled
+from backend.data.entitlement import enforce_payment_paywall, is_user_paywalled
 from backend.data.entitlement_limits import (
     check_rate_limit,
     get_global_rate_limits,
@@ -757,6 +778,14 @@ class CloudExecutionTargetRequest(BaseModel):
     kind: Literal["cloud"] = "cloud"
 
 
+class ExtraDirectoryRequest(BaseModel):
+    """A folder picked in its own browse, as the folder picker opens a new
+    browse each time."""
+
+    browse_id: str = Field(min_length=1, max_length=256)
+    directory_ref: str = Field(min_length=1, max_length=256)
+
+
 class LocalExecutionTargetRequest(BaseModel):
     kind: Literal["local"] = "local"
     machine_id: str = Field(
@@ -765,8 +794,34 @@ class LocalExecutionTargetRequest(BaseModel):
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$",
     )
     expected_connection_id: str = Field(min_length=1, max_length=128)
-    browse_id: str = Field(min_length=1, max_length=256)
-    directory_ref: str = Field(min_length=1, max_length=256)
+    browse_id: str | None = Field(default=None, min_length=1, max_length=256)
+    directory_ref: str | None = Field(default=None, min_length=1, max_length=256)
+    extra_directories: list[ExtraDirectoryRequest] = Field(
+        default_factory=list,
+        max_length=MAX_LOCAL_FOLDERS - 1,
+        description=(
+            "More folders to start the chat with. directory_ref stays the "
+            "chat's first folder."
+        ),
+    )
+    project_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            "Start from one of the user's saved projects instead of picking "
+            "folders: the project's folders are found on the computer."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _folders_or_project(self) -> "LocalExecutionTargetRequest":
+        if self.project_id is not None:
+            if self.browse_id or self.directory_ref or self.extra_directories:
+                raise ValueError("A project names the folders; do not send folders")
+        elif self.browse_id is None or self.directory_ref is None:
+            raise ValueError("Pick a folder or a project")
+        return self
 
 
 ExecutionTargetRequest = Annotated[
@@ -982,6 +1037,17 @@ async def _best_effort_detach_local_session(
         )
 
 
+async def _best_effort_close_folder_channel(folder_session_id_: str) -> None:
+    try:
+        await get_shim_manager().close_existing_session(folder_session_id_)
+    except Exception:
+        logger.warning(
+            "[LocalPC] Failed to close data channel of folder session %s",
+            folder_session_id_[:12],
+            exc_info=True,
+        )
+
+
 async def _compensate_local_session_creation(
     presence: RelayPresence,
     session_id: str,
@@ -990,12 +1056,16 @@ async def _compensate_local_session_creation(
     organization_id: str | None,
     attach_to_undo: bool,
     inserted_target: LocalExecutionTargetMetadata | None,
+    extra_session_ids: Sequence[str] = (),
 ) -> None:
     """Undo only what this request may have done: detach an attach it made
-    or may have made, and delete the row only if it is the one this request
-    inserted, bound to exactly ``inserted_target``."""
+    or may have made (the chat's extra folders too), and delete the row only
+    if it is the one this request inserted, bound to exactly
+    ``inserted_target``."""
     if attach_to_undo:
         await _best_effort_detach_local_session(presence, session_id)
+    for extra_session_id in extra_session_ids:
+        await _best_effort_detach_local_session(presence, extra_session_id)
     if inserted_target is None:
         return
     try:
@@ -1016,6 +1086,146 @@ async def _compensate_local_session_creation(
             "[LocalPC] Failed to delete compensated session %s",
             session_id[:12],
         )
+
+
+async def _attach_one_folder(
+    presence: RelayPresence,
+    *,
+    session_id: str,
+    folder_id: str,
+    browse_id: str,
+    directory_ref: str,
+) -> LocalFolderGrant:
+    """Attach one folder as a session of its own on the computer."""
+    binding = await attach_machine_session(
+        presence,
+        session_id=session_id,
+        browse_id=browse_id,
+        directory_ref=directory_ref,
+    )
+    if binding.session_id != session_id or binding.revision != 1:
+        raise MachineControlError(
+            "INVALID_SESSION_BINDING",
+            "The Local PC executor returned an invalid session binding",
+        )
+    return LocalFolderGrant(
+        folder_id=folder_id,
+        directory_ref=directory_ref,
+        allowed_root=binding.allowed_root,
+        root_fingerprint=binding.fingerprint,
+        root_grant=binding.root_grant,
+        revision=binding.revision,
+    )
+
+
+async def _undo_extra_folder_attach(
+    presence: RelayPresence, session_ids: Sequence[str]
+) -> None:
+    for extra_session_id in session_ids:
+        await _best_effort_detach_local_session(presence, extra_session_id)
+
+
+async def _attach_extra_folders(
+    presence: RelayPresence,
+    *,
+    chat_id: str,
+    directories: Sequence[ExtraDirectoryRequest],
+    taken_roots: list[str],
+    attempted_session_ids: list[str],
+    skipped: list[ExtraDirectoryRequest] | None = None,
+) -> list[LocalFolderGrant]:
+    """Attach each extra folder as a session of its own on the computer.
+
+    With ``skipped`` given, a folder the computer refuses as unavailable (gone,
+    or listable but not shareable) is added to it and left out instead of
+    failing the whole start.
+
+    ``attempted_session_ids`` gets every id before its attach is sent, so a
+    request that fails midway can undo an attach it never saw answered.
+    ``taken_roots`` holds the roots already in the chat; a folder already there
+    is refused rather than held twice.
+    """
+    grants: list[LocalFolderGrant] = []
+    for index, directory in enumerate(directories, start=1):
+        folder_id = f"f{index}"
+        extra_session_id = folder_session_id(chat_id, folder_id)
+        attempted_session_ids.append(extra_session_id)
+        try:
+            grant = await _attach_one_folder(
+                presence,
+                session_id=extra_session_id,
+                folder_id=folder_id,
+                browse_id=directory.browse_id,
+                directory_ref=directory.directory_ref,
+            )
+        except MachineControlError as exc:
+            if (
+                skipped is None
+                or not exc.refused
+                or exc.code not in MISSING_FOLDER_CODES
+            ):
+                raise
+            skipped.append(directory)
+            continue
+        if grant.allowed_root in taken_roots:
+            raise MachineControlError(
+                "DIRECTORY_ALREADY_ADDED",
+                "That folder is already part of this conversation",
+            )
+        taken_roots.append(grant.allowed_root)
+        grants.append(grant)
+    return grants
+
+
+async def _resolve_project_start(
+    presence: RelayPresence,
+    user_id: str,
+    target: LocalExecutionTargetRequest,
+) -> tuple[LocalProject, list[FoundFolder], list[str]]:
+    """The user's project and the folders of it the computer can open.
+
+    The project is looked up for this user only. Each saved folder is found
+    in the computer's own browser; one that is not there is named in the
+    chat's project note, so the chat starts with the rest.
+    """
+    assert target.project_id is not None
+    project = await get_project(user_id, target.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if project.machine_id != target.machine_id:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This project is set up for another computer. "
+                "Pick that computer to use it."
+            ),
+        )
+    try:
+        found, missing = await find_project_folders(presence, project.folders)
+    except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except MachineControlError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="The Local PC executor could not open the project's folders",
+        ) from exc
+    if not found:
+        raise _project_folders_missing(missing)
+    return project, found, missing
+
+
+def _project_folders_missing(missing: list[str]) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "PROJECT_FOLDERS_MISSING",
+            "message": (
+                "None of this project's folders could be opened on your "
+                "computer. Check that they still exist."
+            ),
+            "missing_folders": missing,
+        },
+    )
 
 
 async def _create_local_chat_session(
@@ -1049,6 +1259,7 @@ async def _create_local_chat_session(
             expert_id=expert_id,
             machine_id=target.machine_id,
             directory_ref=target.directory_ref,
+            project_id=target.project_id,
         )
         if existing is not None:
             return existing
@@ -1067,6 +1278,21 @@ async def _create_local_chat_session(
     except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    # A project names its folders by path: each is found through the
+    # computer's own folder browser, and the chat starts with the ones found.
+    project: LocalProject | None = None
+    project_found: list[FoundFolder] = []
+    project_missing: list[str] = []
+    first_browse_id, first_directory_ref = target.browse_id, target.directory_ref
+    extra_directories = list(target.extra_directories)
+    if target.project_id is not None:
+        project, project_found, project_missing = await _resolve_project_start(
+            presence, user_id, target
+        )
+        first_browse_id = project_found[0].browse_id
+        first_directory_ref = project_found[0].directory_ref
+    assert first_browse_id is not None and first_directory_ref is not None
+
     # The machine refuses a second attach of a live session id, so a request
     # whose attach succeeded owns that id, including a row its create may have
     # committed before a cancellation. One the machine refused owns nothing.
@@ -1075,37 +1301,85 @@ async def _create_local_chat_session(
     # other attempt that could hold the id.
     attached: MachineSessionBinding | None = None
     attach_unconfirmed = False
+    extra_session_ids: list[str] = []
     # create_chat_session resolves a private expert's tenancy again, so undo
     # under the tenancy the row was saved with once it exists.
     saved_organization_id = organization_id
     inserted_target: LocalExecutionTargetMetadata | None = None
     try:
-        try:
-            attached = await attach_machine_session(
-                presence,
-                session_id=session_id,
-                browse_id=target.browse_id,
-                directory_ref=target.directory_ref,
-            )
-        except MachineControlError as exc:
-            attach_unconfirmed = not exc.refused
-            raise
-        except BaseException:
-            attach_unconfirmed = True
-            raise
+        # A project's folder the computer lists but refuses to share (a
+        # read-only one, say) is left out like a missing one, and the chat
+        # starts from the next saved folder.
+        candidates = [
+            (found.browse_id, found.directory_ref, found.path)
+            for found in project_found
+        ] or [(first_browse_id, first_directory_ref, "")]
+        for position, (browse_id, directory_ref, path) in enumerate(candidates):
+            first_browse_id, first_directory_ref = browse_id, directory_ref
+            try:
+                attached = await attach_machine_session(
+                    presence,
+                    session_id=session_id,
+                    browse_id=browse_id,
+                    directory_ref=directory_ref,
+                )
+                break
+            except MachineControlError as exc:
+                if (
+                    project is not None
+                    and exc.refused
+                    and exc.code in MISSING_FOLDER_CODES
+                ):
+                    project_missing.append(path)
+                    if position == len(candidates) - 1:
+                        raise _project_folders_missing(project_missing) from exc
+                    continue
+                attach_unconfirmed = not exc.refused
+                raise
+            except BaseException:
+                attach_unconfirmed = True
+                raise
+        assert attached is not None
         if attached.session_id != session_id or attached.revision != 1:
             raise MachineControlError(
                 "INVALID_SESSION_BINDING",
                 "The Local PC executor returned an invalid session binding",
             )
 
+        if project is not None:
+            extra_directories = [
+                ExtraDirectoryRequest(
+                    browse_id=found.browse_id, directory_ref=found.directory_ref
+                )
+                for found in project_found
+                if found.directory_ref != first_directory_ref
+                and found.path not in project_missing
+            ]
+        skipped_extras: list[ExtraDirectoryRequest] = []
+        extra_grants = await _attach_extra_folders(
+            presence,
+            chat_id=session_id,
+            directories=extra_directories,
+            taken_roots=[attached.allowed_root],
+            attempted_session_ids=extra_session_ids,
+            skipped=skipped_extras if project is not None else None,
+        )
+        if project is not None:
+            project_missing.extend(
+                found.path
+                for found in project_found
+                if any(
+                    found.directory_ref == one.directory_ref for one in skipped_extras
+                )
+            )
         execution_target = LocalExecutionTargetMetadata(
             machine_id=target.machine_id,
-            directory_ref=target.directory_ref,
+            directory_ref=first_directory_ref,
             allowed_root=attached.allowed_root,
             root_fingerprint=attached.fingerprint,
             root_grant=attached.root_grant,
             revision=attached.revision,
+            project=project.snapshot(project_missing) if project else None,
         )
         inserted_target = execution_target
         session = await create_chat_session(
@@ -1121,6 +1395,16 @@ async def _create_local_chat_session(
             autopilot_mode=autopilot_mode,
         )
         saved_organization_id = session.organization_id
+        if extra_grants:
+            stored_folders = await update_session_local_folders(
+                session_id, user_id, lambda _current: extra_grants
+            )
+            if stored_folders is None:
+                raise MachineControlError(
+                    "SESSION_BINDING_LOST",
+                    "The conversation's folders could not be saved",
+                )
+            session.metadata.local_folders = stored_folders
         activated = await activate_machine_session(presence, attached)
         if attached != activated:
             raise MachineControlError(
@@ -1154,6 +1438,7 @@ async def _create_local_chat_session(
                 organization_id=saved_organization_id,
                 attach_to_undo=attached is not None or attach_unconfirmed,
                 inserted_target=inserted_target,
+                extra_session_ids=extra_session_ids,
             )
         )
         try:
@@ -1176,6 +1461,7 @@ async def _create_local_chat_session(
                     "DIRECTORY_UNAVAILABLE",
                     "SESSION_ALREADY_ACTIVE",
                     "SESSION_REVISION_MISMATCH",
+                    "DIRECTORY_ALREADY_ADDED",
                 }
                 else 503
             )
@@ -1183,6 +1469,8 @@ async def _create_local_chat_session(
         raise
 
     await _best_effort_detach_local_session(presence, session_id)
+    for extra_session_id in extra_session_ids:
+        await _best_effort_detach_local_session(presence, extra_session_id)
     return session
 
 
@@ -1637,6 +1925,10 @@ async def create_session(
             status_code=422,
             detail="session_id cannot be combined with builder_graph_id or expert_kickoff",
         )
+    if client_session_id and looks_like_folder_session_id(client_session_id):
+        # A folder's session on the computer is named <chat id>-f<n>; a chat
+        # id of that shape could be taken for one.
+        raise HTTPException(status_code=422, detail="Invalid session_id")
 
     if expert_kickoff and expert_id is None:
         raise HTTPException(
@@ -1873,6 +2165,357 @@ async def start_session_desktop(
     return stream
 
 
+class AddLocalFolderRequest(BaseModel):
+    expected_connection_id: str = Field(min_length=1, max_length=128)
+    browse_id: str = Field(min_length=1, max_length=256)
+    directory_ref: str = Field(min_length=1, max_length=256)
+
+
+class LocalFoldersResponse(BaseModel):
+    """Every folder of a Local PC chat, the first one first."""
+
+    folders: list[PublicLocalFolder]
+
+
+class _FolderChangeRefused(Exception):
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+def _public_folders(
+    session_id: str, metadata: ChatSessionMetadata
+) -> LocalFoldersResponse:
+    return LocalFoldersResponse(
+        folders=[
+            PublicLocalFolder(
+                folder_id=folder.folder_id, allowed_root=folder.allowed_root
+            )
+            for folder in local_folders(session_id, metadata)
+            if not folder.removing
+        ]
+    )
+
+
+@router.post(
+    "/sessions/{session_id}/folders",
+    dependencies=[
+        Security(auth.requires_user),
+        Depends(enforce_payment_paywall),
+    ],
+    responses={
+        404: {"description": "Session not found or not a Local PC session"},
+        409: {"description": "The folder cannot be added"},
+    },
+)
+async def add_local_folder(
+    session_id: str,
+    request: AddLocalFolderRequest,
+    user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(_execute_resource_context)],
+) -> LocalFoldersResponse:
+    """Add a folder on the chat's computer; the expert can use it from the
+    chat's next message."""
+    session = await _validate_and_get_writable_session(session_id, user_id, ctx)
+    session = await _recover_removing_folders(session, user_id, ctx)
+    target = session.metadata.execution_target
+    if target.kind != "local" or not await is_local_executor_enabled(user_id):
+        raise HTTPException(status_code=404, detail="Not a Local PC session")
+    if len(local_folders(session_id, session.metadata)) >= MAX_LOCAL_FOLDERS:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A conversation holds at most {MAX_LOCAL_FOLDERS} folders",
+        )
+    try:
+        presence = await get_machine_presence(
+            user_id,
+            ChatConfig().local_pc_executor_oauth_client_id,
+            target.machine_id,
+            expected_connection_id=request.expected_connection_id,
+        )
+    except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    folder_id = next_folder_id(session.metadata)
+    extra_session_id = folder_session_id(session_id, folder_id)
+    attached_session_ids: list[str] = [extra_session_id]
+    try:
+        try:
+            grant = await _attach_one_folder(
+                presence,
+                session_id=extra_session_id,
+                folder_id=folder_id,
+                browse_id=request.browse_id,
+                directory_ref=request.directory_ref,
+            )
+        except MachineControlError as attach_exc:
+            # A refusal proves the attach changed nothing, and the session id
+            # may belong to a live session (SESSION_ALREADY_ACTIVE): detaching
+            # it would break that one. Any other failure may have reached the
+            # machine first, so it is still undone.
+            if attach_exc.refused:
+                attached_session_ids.clear()
+            raise
+
+        def add(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
+            roots = {target.allowed_root, *(f.allowed_root for f in current)}
+            if len(current) + 2 > MAX_LOCAL_FOLDERS:
+                raise _FolderChangeRefused(
+                    f"A conversation holds at most {MAX_LOCAL_FOLDERS} folders"
+                )
+            if grant.allowed_root in roots:
+                raise _FolderChangeRefused(
+                    "That folder is already part of this conversation"
+                )
+            if any(f.folder_id == folder_id for f in current):
+                raise _FolderChangeRefused("Another folder was just added; try again")
+            return [*current, grant]
+
+        # Detach before the grant is stored. A turn that starts after the
+        # write restores this folder, and a later detach would stop that child.
+        await _best_effort_detach_local_session(presence, extra_session_id)
+        # Detached: a failure below must not detach this id again, because by
+        # then it may belong to another add's folder that a turn just restored.
+        attached_session_ids.clear()
+        stored = await update_session_local_folders(session_id, user_id, add)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+    except BaseException as exc:
+        cleanup = asyncio.create_task(
+            _undo_extra_folder_attach(presence, attached_session_ids)
+        )
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
+        if isinstance(exc, _FolderChangeRefused):
+            raise HTTPException(status_code=409, detail=exc.detail) from exc
+        if isinstance(exc, MachineControlError):
+            refusal = exc.code in {
+                "DIRECTORY_REFERENCE_INVALID",
+                "DIRECTORY_UNAVAILABLE",
+                "SESSION_ALREADY_ACTIVE",
+                "DIRECTORY_ALREADY_ADDED",
+            }
+            raise HTTPException(
+                status_code=409 if refusal else 503, detail=str(exc)
+            ) from exc
+        raise
+    return LocalFoldersResponse(
+        folders=[
+            *_public_folders(session_id, session.metadata).folders[:1],
+            *(
+                PublicLocalFolder(folder_id=f.folder_id, allowed_root=f.allowed_root)
+                for f in stored
+            ),
+        ]
+    )
+
+
+@router.delete(
+    "/sessions/{session_id}/folders/{folder_id}",
+    dependencies=[Security(auth.requires_user)],
+    responses={
+        404: {"description": "Session or folder not found"},
+        409: {"description": "The first folder cannot be removed"},
+    },
+)
+async def remove_local_folder(
+    session_id: str,
+    folder_id: Annotated[str, Path(pattern=r"^f[0-9]{1,3}$")],
+    user_id: Annotated[str, Security(auth.get_user_id)],
+    expected_root: Annotated[str, Query(min_length=1, max_length=32_767)],
+    ctx: Annotated[auth.RequestContext, Security(_execute_resource_context)],
+) -> LocalFoldersResponse:
+    """Remove a folder added after the first. A command still running in it
+    is stopped; the chat's other folders are untouched."""
+    session = await _validate_and_get_writable_session(session_id, user_id, ctx)
+    held = next(
+        (f for f in session.metadata.local_folders if f.folder_id == folder_id),
+        None,
+    )
+    retrying = held is not None and held.removing and held.allowed_root == expected_root
+    session = await _recover_removing_folders(session, user_id, ctx)
+    target = session.metadata.execution_target
+    if target.kind != "local":
+        raise HTTPException(status_code=404, detail="Not a Local PC session")
+    if folder_id == PRIMARY_FOLDER_ID:
+        raise HTTPException(
+            status_code=409, detail="The first folder of a conversation stays"
+        )
+    if retrying and not any(
+        f.folder_id == folder_id for f in session.metadata.local_folders
+    ):
+        return _public_folders(session_id, session.metadata)
+
+    def same_folder(folder: LocalFolderGrant) -> bool:
+        return folder.folder_id == folder_id and folder.allowed_root == expected_root
+
+    def mark_removing(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
+        held = next((f for f in current if f.folder_id == folder_id), None)
+        if held is None or not same_folder(held):
+            raise _FolderChangeRefused("Folder not found")
+        return [
+            f.model_copy(update={"removing": True}) if f.folder_id == folder_id else f
+            for f in current
+        ]
+
+    def drop(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
+        held = next((f for f in current if f.folder_id == folder_id), None)
+        if held is None:
+            return current
+        if not same_folder(held):
+            raise _FolderChangeRefused("Folder not found")
+        if not held.removing:
+            # The id was freed and given to a new folder with the same root.
+            return current
+        return [f for f in current if f.folder_id != folder_id]
+
+    if not any(same_folder(f) for f in session.metadata.local_folders):
+        raise HTTPException(status_code=404, detail="Folder not found")
+
+    # Mark the grant before cleanup so a new turn cannot restore it, and keep
+    # the id reserved until the computer has let go.
+    try:
+        marked = await update_session_local_folders(session_id, user_id, mark_removing)
+    except _FolderChangeRefused as exc:
+        raise HTTPException(status_code=404, detail=exc.detail) from exc
+    if marked is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    extra_session_id = folder_session_id(session_id, folder_id)
+    cleanup = asyncio.create_task(
+        _finish_removing_folder(
+            session_id,
+            user_id,
+            target.machine_id,
+            extra_session_id,
+            drop,
+            folder_id=folder_id,
+        )
+    )
+    try:
+        stored = await asyncio.shield(cleanup)
+    except asyncio.CancelledError:
+        stored = await cleanup
+        raise
+    return LocalFoldersResponse(
+        folders=[
+            *_public_folders(session_id, session.metadata).folders[:1],
+            *(
+                PublicLocalFolder(folder_id=f.folder_id, allowed_root=f.allowed_root)
+                for f in stored
+                if not f.removing
+            ),
+        ]
+    )
+
+
+# Folders this server is detaching right now, as (chat id, folder id). Recovery
+# leaves these to the request that started them.
+_REMOVING_NOW: set[tuple[str, str]] = set()
+
+
+async def _recover_removing_folders(
+    session: ChatSessionInfo, user_id: str, ctx: auth.RequestContext
+) -> ChatSessionInfo:
+    """Finish grants left marked removing after an interrupted cleanup.
+
+    Those grants are hidden from the folder list, so the next add or remove
+    is the retry. The id stays reserved until the drop persists.
+    """
+    target = session.metadata.execution_target
+    if target.kind != "local":
+        return session
+    pending = [folder for folder in session.metadata.local_folders if folder.removing]
+    if not pending:
+        return session
+    for folder in pending:
+        folder_id = folder.folder_id
+        if (session.session_id, folder_id) in _REMOVING_NOW:
+            # Another request on this server is finishing this one.
+            continue
+
+        def drop(
+            current: list[LocalFolderGrant],
+            folder_id: str = folder_id,
+            root: str = folder.allowed_root,
+        ) -> list[LocalFolderGrant]:
+            # Only the grant that was left removing: the id may already belong
+            # to a new folder.
+            return [
+                item
+                for item in current
+                if not (
+                    item.folder_id == folder_id
+                    and item.removing
+                    and item.allowed_root == root
+                )
+            ]
+
+        await _finish_removing_folder(
+            session.session_id,
+            user_id,
+            target.machine_id,
+            folder_session_id(session.session_id, folder_id),
+            drop,
+            folder_id=folder_id,
+        )
+    return await _validate_and_get_writable_session(session.session_id, user_id, ctx)
+
+
+async def _finish_removing_folder(
+    session_id: str,
+    user_id: str,
+    machine_id: str,
+    extra_session_id: str,
+    drop: Callable[[list[LocalFolderGrant]], list[LocalFolderGrant]],
+    *,
+    folder_id: str,
+) -> list[LocalFolderGrant]:
+    """Detach the folder and drop its grant. The id stays reserved until this
+    finishes, so a cancelled request cannot leave a hidden grant behind."""
+    key = (session_id, folder_id)
+    _REMOVING_NOW.add(key)
+    try:
+        return await _detach_and_drop_folder(
+            session_id, user_id, machine_id, extra_session_id, drop
+        )
+    finally:
+        _REMOVING_NOW.discard(key)
+
+
+async def _detach_and_drop_folder(
+    session_id: str,
+    user_id: str,
+    machine_id: str,
+    extra_session_id: str,
+    drop: Callable[[list[LocalFolderGrant]], list[LocalFolderGrant]],
+) -> list[LocalFolderGrant]:
+    try:
+        presence = await get_machine_presence(
+            user_id,
+            ChatConfig().local_pc_executor_oauth_client_id,
+            machine_id,
+        )
+        await _best_effort_detach_local_session(presence, extra_session_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] Failed to reach the machine to detach folder %s",
+            extra_session_id[:12],
+            exc_info=True,
+        )
+    await _best_effort_close_folder_channel(extra_session_id)
+
+    try:
+        stored = await update_session_local_folders(session_id, user_id, drop)
+    except _FolderChangeRefused as exc:
+        raise HTTPException(status_code=404, detail=exc.detail) from exc
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return stored
+
+
 @router.delete(
     "/sessions/{session_id}",
     dependencies=[Security(auth.requires_user)],
@@ -1931,6 +2574,7 @@ async def delete_session(
 
     execution_target = session.metadata.execution_target
     if execution_target.kind == "local":
+        presence: RelayPresence | None
         try:
             config = ChatConfig()
             presence = await get_machine_presence(
@@ -1938,21 +2582,17 @@ async def delete_session(
                 config.local_pc_executor_oauth_client_id,
                 execution_target.machine_id,
             )
-            await detach_machine_session(presence, session_id)
         except Exception:
+            presence = None
             logger.warning(
-                "[LocalPC] Failed to detach deleted session %s",
+                "[LocalPC] Failed to reach the machine of deleted session %s",
                 session_id[:12],
                 exc_info=True,
             )
-        try:
-            await get_shim_manager().close_existing_session(session_id)
-        except Exception:
-            logger.warning(
-                "[LocalPC] Failed to close deleted session data channel %s",
-                session_id[:12],
-                exc_info=True,
-            )
+        for folder in local_folders(session_id, session.metadata):
+            if presence is not None:
+                await _best_effort_detach_local_session(presence, folder.session_id)
+            await _best_effort_close_folder_channel(folder.session_id)
 
     # Best-effort cleanup of the E2B sandbox (if any), after the response.
     # sandbox_id is in Redis; kill_sandbox() fetches it from there.

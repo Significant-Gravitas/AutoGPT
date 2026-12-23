@@ -39,6 +39,7 @@ import {
   retryLostCreateResponse,
 } from "./helpers";
 import { isPaywallError } from "@/components/contextual/PaywallToast/helpers";
+import { missingFoldersText } from "./components/Projects/helpers";
 import { getSessionSentFrom } from "./sentFrom";
 import {
   getAvailableLLMTransports,
@@ -531,20 +532,39 @@ export function useChatSession({
     } catch (error) {
       if (!(error instanceof TypeError)) pendingCreateRef.current = null;
       if (isLocalTargetConflict(error) && executionTarget?.kind === "local") {
-        const message =
-          "The selected computer or folder changed. Reconnect it and choose the folder again.";
-        setNewChatExecutionTarget({
-          ...executionTarget,
-          connectionID: null,
-          browseID: null,
-          directoryRef: null,
-          displayPath: null,
-        });
+        const missing = projectFoldersMissing(error);
+        const message = missing
+          ? [
+              "None of this project's folders could be found on the computer. Edit the project or pick a folder instead.",
+              missingFoldersText(missing.folders),
+            ]
+              .filter(Boolean)
+              .join(" ")
+          : "The selected computer or folder changed. Reconnect it and choose the folder again.";
+        // A project whose folders are all gone stays chosen, so it can be
+        // fixed; any other conflict means the connection itself changed.
+        setNewChatExecutionTarget(
+          missing
+            ? { ...executionTarget }
+            : {
+                ...executionTarget,
+                connectionID: null,
+                browseID: null,
+                directoryRef: null,
+                displayPath: null,
+                extraFolders: undefined,
+                projectID: null,
+                projectName: null,
+              },
+        );
         setExecutionTargetError(message);
         setExecutionTargetPickerOpen(true);
         toast({
           variant: "destructive",
-          title: "Local PC connection changed",
+          // The connection is fine when a project's folders are gone.
+          title: missing
+            ? "Project folders not found"
+            : "Local PC connection changed",
           description: message,
         });
         throw new ReportedSendError(message);
@@ -750,6 +770,14 @@ function sessionExecutionTargetRequest(
 ): ExecutionTargetRequest | null {
   if (!target) return null;
   if (target.kind === "cloud") return { kind: "cloud" };
+  if (target.machineID && target.connectionID && target.projectID) {
+    return {
+      kind: "local",
+      machine_id: target.machineID,
+      expected_connection_id: target.connectionID,
+      project_id: target.projectID,
+    };
+  }
   if (
     !target.machineID ||
     !target.connectionID ||
@@ -764,6 +792,15 @@ function sessionExecutionTargetRequest(
     expected_connection_id: target.connectionID,
     browse_id: target.browseID,
     directory_ref: target.directoryRef,
+    // Left out when there are none, so a one-folder chat asks as before.
+    ...(target.extraFolders?.length
+      ? {
+          extra_directories: target.extraFolders.map((folder) => ({
+            browse_id: folder.browseID,
+            directory_ref: folder.directoryRef,
+          })),
+        }
+      : {}),
   };
 }
 
@@ -775,6 +812,13 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
     kind: "local" as const,
     machine_id: target.machine_id,
     allowed_root: target.allowed_root,
+    // The first folder first. A chat from before folders were added has no
+    // list, and reads as a list of one.
+    folders: target.folders?.length
+      ? target.folders
+      : [{ folder_id: "f0", allowed_root: target.allowed_root }],
+    // The saved project the chat started from, with what it could not find.
+    project: target.project ?? null,
   };
 }
 
@@ -788,6 +832,26 @@ function isLocalTargetConflict(error: unknown) {
     error.status === 409 &&
     error.message !== SESSION_ID_IN_USE
   );
+}
+
+// The paths the computer could not open, when the conflict is a project whose
+// folders are all gone; null for any other conflict.
+function projectFoldersMissing(error: unknown): { folders: string[] } | null {
+  if (!(error instanceof ApiError)) return null;
+  const detail = (error.response as { detail?: unknown } | undefined)?.detail;
+  if (
+    typeof detail !== "object" ||
+    detail === null ||
+    (detail as { code?: unknown }).code !== "PROJECT_FOLDERS_MISSING"
+  ) {
+    return null;
+  }
+  const folders = (detail as { missing_folders?: unknown }).missing_folders;
+  return {
+    folders: Array.isArray(folders)
+      ? folders.filter((path): path is string => typeof path === "string")
+      : [],
+  };
 }
 
 function isDefinitiveSessionFailure(error: unknown) {

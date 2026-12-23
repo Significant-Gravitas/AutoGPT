@@ -2,8 +2,13 @@
 
 import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
-import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import {
+  MAX_CHAT_FOLDERS,
+  useCopilotUIStore,
+} from "@/app/(platform)/copilot/store";
 import { useEffect, useState } from "react";
+import { projectsForMachine } from "../../../Projects/helpers";
+import { useLocalProjects } from "../../../Projects/useLocalProjects";
 
 // Asked for only while the person is looking at the list (the menu, the
 // folder dialog or the setup steps), where a computer that connects or goes
@@ -29,13 +34,18 @@ function invalidateDirectorySelection(message: string) {
   const target = state.newChatExecutionTarget;
   if (
     target.kind === "local" &&
-    (target.browseID || target.directoryRef || target.displayPath)
+    (target.browseID ||
+      target.directoryRef ||
+      target.displayPath ||
+      target.projectID)
   ) {
     state.setNewChatExecutionTarget({
       ...target,
       browseID: null,
       directoryRef: null,
       displayPath: null,
+      extraFolders: undefined,
+      ...(target.projectID ? { projectID: null, projectName: null } : {}),
     });
   }
   state.setExecutionTargetError(message);
@@ -67,6 +77,15 @@ export function useExecutionTargetPicker() {
     },
   });
 
+  // Asked for only when the person opens the project menu, so a chat that
+  // never uses projects never asks for them.
+  const [isProjectMenuOpen, setProjectMenuOpen] = useState(false);
+  const savedProjects = useLocalProjects(isLocal && isProjectMenuOpen);
+  const projects = projectsForMachine(
+    savedProjects.projects,
+    target.kind === "local" ? target.machineID : null,
+  );
+
   const machines =
     machinesQuery.data?.status === 200
       ? machinesQuery.data.data.executors
@@ -90,6 +109,8 @@ export function useExecutionTargetPicker() {
             browseID: null,
             directoryRef: null,
             displayPath: null,
+            extraFolders: undefined,
+            ...(target.projectID ? { projectID: null, projectName: null } : {}),
           });
           setError(
             `${target.machineLabel ?? "The chosen computer"} is offline. Reconnect it, or choose another computer under Run on.`,
@@ -123,7 +144,7 @@ export function useExecutionTargetPicker() {
       target.kind === "local" &&
       target.machineID === machine.machine_id &&
       target.connectionID === machine.connection_id;
-    if (isSame && target.directoryRef) return;
+    if (isSame && (target.directoryRef || target.projectID)) return;
     if (!isSame) setTarget(localTargetForMachine(machine));
     setError(null);
     setOpen(true);
@@ -135,6 +156,14 @@ export function useExecutionTargetPicker() {
     directoryRef: string,
     displayPath: string,
   ) {
+    // Folders already picked on this computer stay, unless one is the folder
+    // just chosen as the first.
+    const keptExtras =
+      target.kind === "local" && target.machineID === machine.machine_id
+        ? (target.extraFolders ?? []).filter(
+            (folder) => folder.displayPath !== displayPath,
+          )
+        : [];
     setTarget({
       kind: "local",
       machineID: machine.machine_id,
@@ -143,9 +172,72 @@ export function useExecutionTargetPicker() {
       browseID,
       directoryRef,
       displayPath,
+      extraFolders: keptExtras.length ? keptExtras : undefined,
     });
     setError(null);
     setOpen(false);
+  }
+
+  // Another folder for the new chat, up to the most a chat can use. The
+  // same folder twice is kept once.
+  function addExtraFolder(
+    machine: ExecutorMachine,
+    browseID: string,
+    directoryRef: string,
+    displayPath: string,
+  ) {
+    if (target.kind !== "local" || target.machineID !== machine.machine_id) {
+      return;
+    }
+    const extras = target.extraFolders ?? [];
+    const taken = [target.displayPath, ...extras.map((f) => f.displayPath)];
+    if (taken.includes(displayPath)) {
+      setError("That folder is already part of this chat.");
+      setOpen(false);
+      return;
+    }
+    if (extras.length + 1 >= MAX_CHAT_FOLDERS) {
+      setError(`A chat can use up to ${MAX_CHAT_FOLDERS} folders.`);
+      setOpen(false);
+      return;
+    }
+    setTarget({
+      ...target,
+      extraFolders: [...extras, { browseID, directoryRef, displayPath }],
+    });
+    setError(null);
+    setOpen(false);
+  }
+
+  // A saved project stands in for the folders: choosing one drops any folder
+  // picked by hand, and picking a folder by hand drops the project.
+  function selectProject(project: { id: string; name: string }) {
+    if (target.kind !== "local" || !target.machineID) return;
+    setTarget({
+      ...target,
+      browseID: null,
+      directoryRef: null,
+      displayPath: null,
+      extraFolders: undefined,
+      projectID: project.id,
+      projectName: project.name,
+    });
+    setError(null);
+  }
+
+  function clearProject() {
+    if (target.kind !== "local") return;
+    setTarget({ ...target, projectID: null, projectName: null });
+  }
+
+  function removeExtraFolder(directoryRef: string) {
+    if (target.kind !== "local") return;
+    setTarget({
+      ...target,
+      extraFolders: (target.extraFolders ?? []).filter(
+        (folder) => folder.directoryRef !== directoryRef,
+      ),
+    });
   }
 
   return {
@@ -167,5 +259,14 @@ export function useExecutionTargetPicker() {
     selectCloud,
     selectMachine,
     selectDirectory,
+    addExtraFolder,
+    removeExtraFolder,
+    selectProject,
+    clearProject,
+    projects,
+    setProjectMenuOpen,
+    isLoadingProjects: savedProjects.isLoading,
+    isProjectsError: savedProjects.isError,
+    retryProjects: savedProjects.retry,
   };
 }

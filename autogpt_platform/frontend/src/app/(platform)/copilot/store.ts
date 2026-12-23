@@ -126,6 +126,17 @@ export interface ContextPanelExpert {
   name: string;
 }
 
+/** A folder picked after the first one. Each is picked in a browse of its
+ *  own, since the folder picker starts a new browse every time it opens. */
+export interface ExtraFolder {
+  browseID: string;
+  directoryRef: string;
+  displayPath: string;
+}
+
+/** The most folders one chat can use, the first included. */
+export const MAX_CHAT_FOLDERS = 4;
+
 export type NewChatExecutionTarget =
   | { kind: "cloud" }
   | {
@@ -136,6 +147,11 @@ export type NewChatExecutionTarget =
       browseID: string | null;
       directoryRef: string | null;
       displayPath: string | null;
+      extraFolders?: ExtraFolder[];
+      // A saved project chosen instead of folders. The folders are found on
+      // the computer when the chat starts, so none is picked here.
+      projectID?: string | null;
+      projectName?: string | null;
     };
 
 const isClient = typeof window !== "undefined";

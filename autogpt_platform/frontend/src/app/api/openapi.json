@@ -6256,6 +6256,121 @@
         }
       }
     },
+    "/api/chat/sessions/{session_id}/folders": {
+      "post": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Add Local Folder",
+        "description": "Add a folder on the chat's computer; the expert can use it from the\nchat's next message.",
+        "operationId": "postV2AddLocalFolder",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AddLocalFolderRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Session not found or not a Local PC session"
+          },
+          "409": { "description": "The folder cannot be added" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/folders/{folder_id}": {
+      "delete": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Remove Local Folder",
+        "description": "Remove a folder added after the first. A command still running in it\nis stopped; the chat's other folders are untouched.",
+        "operationId": "deleteV2RemoveLocalFolder",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          },
+          {
+            "name": "folder_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^f[0-9]{1,3}$",
+              "title": "Folder Id"
+            }
+          },
+          {
+            "name": "expected_root",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32767,
+              "title": "Expected Root"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Session or folder not found" },
+          "409": { "description": "The first folder cannot be removed" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/chat/sessions/{session_id}/messages/pending": {
       "get": {
         "tags": ["v2", "chat", "chat"],
@@ -7228,6 +7343,195 @@
                 "schema": {
                   "$ref": "#/components/schemas/DirectoryListResponse"
                 }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/copilot/local-projects": {
+      "get": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "List Local Projects",
+        "description": "This user's saved projects.",
+        "operationId": "getExperimentalListLocalProjects",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": { "$ref": "#/components/schemas/LocalProject" },
+                  "type": "array",
+                  "title": "Response Getexperimentallistlocalprojects"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Create Local Project",
+        "description": "Save folders and environments to pick when starting a conversation.",
+        "operationId": "postExperimentalCreateLocalProject",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LocalProjectInput" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LocalProject" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/copilot/local-projects/{project_id}": {
+      "delete": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Delete Local Project",
+        "operationId": "deleteExperimentalDeleteLocalProject",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Get Local Project",
+        "operationId": "getExperimentalGetLocalProject",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LocalProject" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Update Local Project",
+        "description": "Change a project. Conversations already running keep what they had.",
+        "operationId": "putExperimentalUpdateLocalProject",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LocalProjectInput" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LocalProject" }
               }
             }
           },
@@ -24245,6 +24549,31 @@
         "title": "ActiveStreamInfo",
         "description": "Information about an active stream for reconnection."
       },
+      "AddLocalFolderRequest": {
+        "properties": {
+          "expected_connection_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Connection Id"
+          },
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": ["expected_connection_id", "browse_id", "directory_ref"],
+        "title": "AddLocalFolderRequest"
+      },
       "AddOrgCreditsRequest": {
         "properties": {
           "amount": {
@@ -32277,6 +32606,26 @@
         ],
         "title": "ExpertWorkflowRef"
       },
+      "ExtraDirectoryRequest": {
+        "properties": {
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": ["browse_id", "directory_ref"],
+        "title": "ExtraDirectoryRequest",
+        "description": "A folder picked in its own browse, as the folder picker opens a new\nbrowse each time."
+      },
       "FactListResponse": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
@@ -36197,25 +36546,37 @@
             "title": "Expected Connection Id"
           },
           "browse_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
+            "anyOf": [
+              { "type": "string", "maxLength": 256, "minLength": 1 },
+              { "type": "null" }
+            ],
             "title": "Browse Id"
           },
           "directory_ref": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
+            "anyOf": [
+              { "type": "string", "maxLength": 256, "minLength": 1 },
+              { "type": "null" }
+            ],
             "title": "Directory Ref"
+          },
+          "extra_directories": {
+            "items": { "$ref": "#/components/schemas/ExtraDirectoryRequest" },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Extra Directories",
+            "description": "More folders to start the chat with. directory_ref stays the chat's first folder."
+          },
+          "project_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Project Id",
+            "description": "Start from one of the user's saved projects instead of picking folders: the project's folders are found on the computer."
           }
         },
         "type": "object",
-        "required": [
-          "machine_id",
-          "expected_connection_id",
-          "browse_id",
-          "directory_ref"
-        ],
+        "required": ["machine_id", "expected_connection_id"],
         "title": "LocalExecutionTargetRequest"
       },
       "LocalExecutorRegistration": {
@@ -36254,6 +36615,121 @@
         "type": "object",
         "required": ["client_id", "registered", "outcome"],
         "title": "LocalExecutorRegistration"
+      },
+      "LocalFoldersResponse": {
+        "properties": {
+          "folders": {
+            "items": { "$ref": "#/components/schemas/PublicLocalFolder" },
+            "type": "array",
+            "title": "Folders"
+          }
+        },
+        "type": "object",
+        "required": ["folders"],
+        "title": "LocalFoldersResponse",
+        "description": "Every folder of a Local PC chat, the first one first."
+      },
+      "LocalProject": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "machine_id": { "type": "string", "title": "Machine Id" },
+          "folders": {
+            "items": { "$ref": "#/components/schemas/ProjectFolder" },
+            "type": "array",
+            "title": "Folders"
+          },
+          "environments": {
+            "items": { "$ref": "#/components/schemas/ProjectEnvironment" },
+            "type": "array",
+            "title": "Environments"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "machine_id",
+          "folders",
+          "environments",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "LocalProject"
+      },
+      "LocalProjectInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "machine_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Machine Id"
+          },
+          "folders": {
+            "items": { "$ref": "#/components/schemas/ProjectFolder" },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Folders"
+          },
+          "environments": {
+            "items": { "$ref": "#/components/schemas/ProjectEnvironment" },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Environments"
+          }
+        },
+        "type": "object",
+        "required": ["name", "machine_id", "folders"],
+        "title": "LocalProjectInput",
+        "description": "The body of a create or an update."
+      },
+      "LocalProjectSnapshot": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "environments": {
+            "items": { "$ref": "#/components/schemas/ProjectEnvironment" },
+            "type": "array",
+            "title": "Environments"
+          },
+          "missing_folders": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Missing Folders"
+          }
+        },
+        "type": "object",
+        "required": ["project_id", "name"],
+        "title": "LocalProjectSnapshot",
+        "description": "What a chat keeps of the project it started from.\n\nCopied when the chat starts, so editing the project later changes the next\nchat and leaves this one alone."
       },
       "LoginResponse": {
         "properties": {
@@ -40028,6 +40504,80 @@
         "title": "ProfileUpdateRequest",
         "description": "Marketplace user profile (only attributes that the user can update)"
       },
+      "ProjectEnvironment": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["python_venv", "package_manager", "note"],
+            "title": "Kind",
+            "default": "note"
+          },
+          "folder": {
+            "anyOf": [
+              { "type": "string", "maxLength": 32767 },
+              { "type": "null" }
+            ],
+            "title": "Folder"
+          },
+          "path": {
+            "anyOf": [
+              { "type": "string", "maxLength": 32767 },
+              { "type": "null" }
+            ],
+            "title": "Path"
+          },
+          "command": {
+            "anyOf": [
+              { "type": "string", "maxLength": 300 },
+              { "type": "null" }
+            ],
+            "title": "Command"
+          },
+          "flags": {
+            "anyOf": [
+              { "type": "string", "maxLength": 300 },
+              { "type": "null" }
+            ],
+            "title": "Flags"
+          },
+          "variables": {
+            "additionalProperties": { "type": "string" },
+            "type": "object",
+            "title": "Variables"
+          },
+          "note": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": ["label"],
+        "title": "ProjectEnvironment",
+        "description": "Where a tool of the project lives and how to use it."
+      },
+      "ProjectFolder": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 32767,
+            "minLength": 1,
+            "title": "Path"
+          }
+        },
+        "type": "object",
+        "required": ["path"],
+        "title": "ProjectFolder",
+        "description": "A folder of a project, by the path the computer reported for it."
+      },
       "ProposedFinding": {
         "properties": {
           "content": {
@@ -40592,11 +41142,32 @@
           "kind": { "type": "string", "const": "local", "title": "Kind" },
           "machine_id": { "type": "string", "title": "Machine Id" },
           "allowed_root": { "type": "string", "title": "Allowed Root" },
-          "revision": { "type": "integer", "title": "Revision" }
+          "revision": { "type": "integer", "title": "Revision" },
+          "folders": {
+            "items": { "$ref": "#/components/schemas/PublicLocalFolder" },
+            "type": "array",
+            "title": "Folders"
+          },
+          "project": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/LocalProjectSnapshot" },
+              { "type": "null" }
+            ]
+          }
         },
         "type": "object",
         "required": ["kind", "machine_id", "allowed_root", "revision"],
         "title": "PublicLocalExecutionTargetMetadata"
+      },
+      "PublicLocalFolder": {
+        "properties": {
+          "folder_id": { "type": "string", "title": "Folder Id" },
+          "allowed_root": { "type": "string", "title": "Allowed Root" }
+        },
+        "type": "object",
+        "required": ["folder_id", "allowed_root"],
+        "title": "PublicLocalFolder",
+        "description": "What a client sees of a folder: never the grant."
       },
       "PushSubscribeRequest": {
         "properties": {

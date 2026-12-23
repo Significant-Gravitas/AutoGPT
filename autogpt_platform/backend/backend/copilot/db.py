@@ -745,6 +745,47 @@ async def update_chat_session_autopilot_mode(
     return result > 0
 
 
+async def update_chat_session_local_folders(
+    session_id: str, user_id: str, folders: list[dict[str, Any]]
+) -> bool:
+    """Replace only the folders-after-the-first key of stored metadata, scoped
+    to the owner."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('local_folders', $3::jsonb), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(folders),
+    )
+    return result > 0
+
+
+async def update_chat_session_folder_notice(
+    session_id: str,
+    user_id: str,
+    roots: list[str],
+    unavailable: list[str],
+) -> bool:
+    """Remember the folder state last named in a folder-update notice."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object("
+        "'folder_notice_roots', $3::jsonb, "
+        "'folder_notice_unavailable', $4::jsonb), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(roots),
+        dumps(unavailable),
+    )
+    return result > 0
+
+
 # The stored stage's place in ``INTERVIEW_STAGES``: 0 for none yet, and past
 # the end for a value this code does not know, which it then never moves. Built
 # from our own constants, never from input.
@@ -2214,6 +2255,17 @@ async def list_recent_chat_sessions(
         skip=skip,
     )
     return [ChatSessionInfo.from_db(r) for r in rows]
+
+
+async def get_first_user_message_in_session(
+    session_id: str,
+) -> ChatMessage | None:
+    """The earliest user message, even when the loaded window starts later."""
+    row = await PrismaChatMessage.prisma().find_first(
+        where={"sessionId": session_id, "role": "user"},
+        order={"sequence": "asc"},
+    )
+    return ChatMessage.from_db(row) if row else None
 
 
 async def get_latest_user_message_in_session(

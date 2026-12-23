@@ -123,6 +123,36 @@ class TestResolveExecutorPath:
         with pytest.raises(ValueError, match="must be within"):
             resolve_executor_path(r"D:\workspace\secret.txt", shim)
 
+    def test_a_macos_case_alias_is_accepted_for_the_only_matching_root(self):
+        shim = _shim(allowed_root="/Users/test/Repo", platform="darwin")
+        assert (
+            resolve_executor_path("/Users/test/repo/file.txt", shim)
+            == "/Users/test/repo/file.txt"
+        )
+
+    def test_a_linux_path_does_not_follow_a_case_alias(self):
+        shim = _shim(allowed_root="/Users/test/Repo", platform="linux")
+        with pytest.raises(ValueError, match="must be within"):
+            resolve_executor_path("/Users/test/repo/file.txt", shim)
+
+    def test_macos_roots_that_differ_only_by_case_stay_distinct(self):
+        shim = _shim(allowed_root="/Users/test/Repo", platform="darwin")
+        shim.folder_shims["f1"] = _shim(
+            allowed_root="/Users/test/repo", platform="darwin"
+        )
+        with pytest.raises(ValueError, match="must be within"):
+            resolve_executor_path("/Users/test/REPO/file.txt", shim)
+
+    def test_a_macos_alias_uses_the_unique_deepest_root(self):
+        shim = _shim(allowed_root="/work/Repo", platform="darwin")
+        shim.folder_shims["f1"] = _shim(
+            allowed_root="/work/Repo/pkg", platform="darwin"
+        )
+        assert (
+            resolve_executor_path("/work/repo/pkg/a.txt", shim)
+            == "/work/repo/pkg/a.txt"
+        )
+
     def test_e2b_fallback_when_no_sandbox(self):
         """resolve_executor_path(path, None) preserves E2B_WORKDIR semantics."""
         assert resolve_executor_path("file.txt", None) == "/home/user/file.txt"
@@ -717,3 +747,20 @@ class TestLocalPCReadsThroughALimit:
                 "length": 5,
             },
         )
+
+    @pytest.mark.asyncio
+    async def test_read_file_via_shim_accepts_a_macos_case_alias(self):
+        shim = _shim(allowed_root="/Users/test/Repo", platform="darwin")
+        shim._rpc = AsyncMock(return_value=_contents(b"ok"))
+
+        assert await read_file_via_shim(shim, "/Users/test/repo/a.txt", 16) == b"ok"
+        assert shim._rpc.await_args.args[1]["path"] == "/Users/test/repo/a.txt"
+
+    @pytest.mark.asyncio
+    async def test_read_file_via_shim_rejects_a_linux_case_alias(self):
+        shim = _shim(allowed_root="/Users/test/Repo", platform="linux")
+        shim._rpc = AsyncMock(return_value=_contents(b"ok"))
+
+        with pytest.raises(ValueError, match="must be within"):
+            await read_file_via_shim(shim, "/Users/test/repo/a.txt", 16)
+        shim._rpc.assert_not_awaited()

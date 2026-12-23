@@ -1108,6 +1108,8 @@ class DatabaseManager(AppService):
     update_chat_session_title = _(chat_db.update_chat_session_title)
     update_chat_session_llm_route = _(chat_db.update_chat_session_llm_route)
     update_chat_session_autopilot_mode = _(chat_db.update_chat_session_autopilot_mode)
+    update_chat_session_local_folders = _(chat_db.update_chat_session_local_folders)
+    update_chat_session_folder_notice = _(chat_db.update_chat_session_folder_notice)
     update_chat_session_interview_stage = _(chat_db.update_chat_session_interview_stage)
     update_chat_session_interview_ending = _(
         chat_db.update_chat_session_interview_ending
@@ -1125,6 +1127,7 @@ class DatabaseManager(AppService):
     get_queued_chat_message = _(chat_db.get_queued_chat_message)
     record_chat_session_turn = _(chat_db.record_chat_session_turn)
     get_chat_session_status = _(chat_db.get_chat_session_status)
+    get_first_user_message_in_session = _(chat_db.get_first_user_message_in_session)
     get_latest_user_message_in_session = _(chat_db.get_latest_user_message_in_session)
 
     # ============ Dream Passes ============ #
@@ -1787,6 +1790,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_chat_session_title = d.update_chat_session_title
     update_chat_session_llm_route = d.update_chat_session_llm_route
     update_chat_session_autopilot_mode = d.update_chat_session_autopilot_mode
+    update_chat_session_local_folders = d.update_chat_session_local_folders
+    update_chat_session_folder_notice = d.update_chat_session_folder_notice
     update_chat_session_interview_stage = d.update_chat_session_interview_stage
     update_chat_session_interview_ending = d.update_chat_session_interview_ending
     update_chat_session_pinned = d.update_chat_session_pinned
@@ -1800,6 +1805,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_queued_chat_message = d.get_queued_chat_message
     record_chat_session_turn = d.record_chat_session_turn
     get_chat_session_status = d.get_chat_session_status
+    get_first_user_message_in_session = d.get_first_user_message_in_session
     get_latest_user_message_in_session = d.get_latest_user_message_in_session
     add_chat_message = d.add_chat_message
 

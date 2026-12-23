@@ -201,6 +201,11 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "Billing: a self-hosted stack without payments answers it with the not-found page (useBillingStatus)",
     hostedOnly: true,
   },
+  "/settings/projects": {
+    reason:
+      "Projects: only a person with Local PC on has the page, and anyone else gets the not-found page. The crawl's people have the flag off.",
+    onlyWithFlag: "local-pc-executor",
+  },
   "/settings/organization": {
     reason:
       "Organizations: only a person with them on has the page, and anyone else gets the not-found page. The crawl's people have them off: hosted-flags.json leaves SHOW_ORG_SETTINGS out, because CI also hands that file to the backend as FORCE_FLAG_ overrides, and one for this flag would switch every admin's grant off",

@@ -19,7 +19,13 @@ import sys
 import time
 import uuid
 from asyncio import sleep
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Sequence,
+)
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -46,7 +52,11 @@ from pydantic import BaseModel
 
 from backend.api.features.local_executor.consent import is_computer_use_approved
 from backend.api.features.local_executor.gating import is_computer_use_enabled
-from backend.copilot.local_executor import build_local_pc_env_context
+from backend.copilot.local_executor import (
+    build_folder_update_notice,
+    folder_roots_from_first_message,
+    build_local_pc_env_context,
+)
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
@@ -155,7 +165,9 @@ from ..model import (
     LocalExecutionTargetMetadata,
     clear_pending_question,
     get_chat_session,
+    get_chat_session_metadata,
     maybe_append_user_message,
+    record_folder_notice,
     upsert_chat_session,
 )
 from ..onboarding_interview import (
@@ -257,6 +269,7 @@ from ..tools.e2b_sandbox import (
     get_or_create_sandbox,
     pause_sandbox_direct,
 )
+from ..local_folders import LocalFolder, folder_target, local_folders
 from ..tools.local_pc_machine import (
     MachineRootGrantRefusedError,
     MachineSessionBinding,
@@ -1683,6 +1696,8 @@ class _StreamContext:
     tool_display: SDKToolDisplayBridge | None = None
     # Index in ``session.messages`` of the stream's first row, for checkpoints.
     turn_start: int = 0
+    sandbox: Any | None = None
+    user_id: str | None = None
 
 
 # Per-retry token budgets for the no-transcript (use_resume=False) path.
@@ -4537,6 +4552,9 @@ async def _run_stream_attempt(
                 {"type": "text", "text": cli_text},
             ]
             await send_user_blocks(client, content_blocks, ctx.session_id)
+            await _commit_folder_notice(
+                ctx.session, ctx.sandbox, ctx.user_id, state.query_message
+            )
             state.transcript_builder.append_user(
                 content=[
                     *ctx.attachments.image_blocks,
@@ -4545,6 +4563,9 @@ async def _run_stream_attempt(
             )
         else:
             await send_user_text(client, state.query_message, ctx.session_id)
+            await _commit_folder_notice(
+                ctx.session, ctx.sandbox, ctx.user_id, state.query_message
+            )
             state.transcript_builder.append_user(content=ctx.current_message)
 
         async for ev in _consume_sdk_until_done(client, ctx, state, acc, loop_state):
@@ -4981,7 +5002,7 @@ _LOCAL_PC_FOLDER_CHANGED = (
 )
 
 
-async def _setup_local_pc_executor(
+async def _setup_local_folder_executor(
     session_id: str,
     user_id: str | None,
     chat_config: ChatConfig,
@@ -5094,6 +5115,149 @@ async def _setup_local_pc_executor(
     return None
 
 
+async def _folder_is_being_removed(
+    chat_id: str, user_id: str | None, folder_id: str
+) -> bool:
+    """Whether the stored grant for *folder_id* is gone or marked removing."""
+    try:
+        stored = await get_chat_session_metadata(chat_id, user_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not re-read folder %s before attaching it",
+            chat_id[:12],
+            folder_id,
+            exc_info=True,
+        )
+        return True
+    if stored is None:
+        return True
+    held = next(
+        (
+            grant
+            for grant in stored.metadata.local_folders
+            if grant.folder_id == folder_id
+        ),
+        None,
+    )
+    return held is None or held.removing
+
+
+async def _setup_local_pc_executor(
+    session_id: str,
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+    extra_folders: Sequence[LocalFolder] = (),
+) -> LocalPCShim | None:
+    """Connect the turn to the chat's first folder, then to the others.
+
+    The first folder is the chat's: without it there is no executor and the
+    turn fails. A folder added later that cannot be reached (the computer
+    refuses its grant, or it never connects) is left out of this turn, logged
+    and recorded on the shim so the turn tells the model, so one missing
+    folder does not take the chat's others down.
+    """
+    shim = await _setup_local_folder_executor(
+        session_id, user_id, chat_config, execution_target
+    )
+    if shim is None:
+        return None
+    try:
+        for folder in extra_folders:
+            if folder.removing:
+                continue
+            try:
+                folder_shim = await _setup_local_folder_executor(
+                    folder.session_id,
+                    user_id,
+                    chat_config,
+                    folder_target(execution_target, folder),
+                )
+            except MachineRootGrantRefusedError:
+                folder_shim = None
+            if folder_shim is None:
+                logger.warning(
+                    "[LocalPC] [%s] Folder %s is unavailable this turn",
+                    session_id[:12],
+                    folder.folder_id,
+                )
+                shim.unavailable_folder_roots.append(folder.allowed_root)
+                continue
+            if await _folder_is_being_removed(session_id, user_id, folder.folder_id):
+                try:
+                    await detach_machine_session(
+                        await get_machine_presence(
+                            user_id or "",
+                            chat_config.local_pc_executor_oauth_client_id,
+                            execution_target.machine_id,
+                        ),
+                        folder.session_id,
+                    )
+                except Exception:
+                    logger.warning(
+                        "[LocalPC] [%s] Failed to detach folder %s after removal started",
+                        session_id[:12],
+                        folder.folder_id,
+                        exc_info=True,
+                    )
+                await folder_shim.kill()
+                continue
+            shim.add_folder_shim(folder.folder_id, folder_shim)
+    except BaseException:
+        # The caller has no shim yet, so its own cleanup cannot release the
+        # sessions connected so far: this is the only place that can.
+        cleanup = asyncio.create_task(
+            _release_partial_local_setup(
+                shim,
+                [session_id, *(folder.session_id for folder in extra_folders)],
+                user_id,
+                chat_config,
+                execution_target,
+            )
+        )
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
+        raise
+    return shim
+
+
+async def _release_partial_local_setup(
+    shim: LocalPCShim,
+    session_ids: Sequence[str],
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+) -> None:
+    """Detach the computer's sessions and stop the shim of a setup that ended
+    before it was handed over."""
+    try:
+        if user_id:
+            presence = await get_machine_presence(
+                user_id,
+                chat_config.local_pc_executor_oauth_client_id,
+                execution_target.machine_id,
+            )
+            for attached_session_id in session_ids:
+                try:
+                    await detach_machine_session(presence, attached_session_id)
+                except Exception:
+                    logger.warning(
+                        "[LocalPC] [%s] Failed to detach a folder after an aborted setup",
+                        attached_session_id[:12],
+                        exc_info=True,
+                    )
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Failed to reach the machine after an aborted setup",
+            session_ids[0][:12],
+            exc_info=True,
+        )
+    finally:
+        await shim.kill()
+
+
 async def _detach_turn_local_executor(
     shim: LocalPCShim,
     session: ChatSession,
@@ -5115,6 +5279,33 @@ async def _detach_turn_local_executor(
         raise
 
 
+async def _refresh_local_folders(session: ChatSession, user_id: str | None) -> None:
+    """Replace ``session``'s folder grants with the stored ones.
+
+    Folders are added and removed outside a running turn. A turn handed an
+    existing ``session`` (an automatic continuation) would otherwise set up
+    the executor with the list from before. Keeps the rest of the session
+    as it is. A read failure raises so this turn does not restore a folder
+    that was removed after the session was loaded.
+    """
+    try:
+        stored = await get_chat_session_metadata(session.session_id, user_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not refresh the folder grants",
+            session.session_id[:12],
+            exc_info=True,
+        )
+        raise
+    if stored is None:
+        raise RuntimeError("Could not refresh the folder grants")
+    session.metadata.local_folders = stored.metadata.local_folders
+    session.metadata.folder_notice_roots = stored.metadata.folder_notice_roots
+    session.metadata.folder_notice_unavailable = (
+        stored.metadata.folder_notice_unavailable
+    )
+
+
 async def _detach_turn_local_executor_unshielded(
     shim: LocalPCShim,
     session: ChatSession,
@@ -5131,13 +5322,29 @@ async def _detach_turn_local_executor_unshielded(
             chat_config.local_pc_executor_oauth_client_id,
             target.machine_id,
         )
-        await detach_machine_session(presence, session.session_id)
     except Exception:
         logger.warning(
             "[LocalPC] [%s] Failed to detach idle session",
             session.session_id[:12],
             exc_info=True,
         )
+        await shim.kill()
+        return
+    try:
+        for folder in local_folders(session.session_id, session.metadata):
+            if not (folder.is_primary or folder.folder_id in shim.folder_shims):
+                continue
+            # One folder failing to detach must not leave the others attached
+            # on the computer: the relay transport's close does not release them.
+            try:
+                await detach_machine_session(presence, folder.session_id)
+            except Exception:
+                logger.warning(
+                    "[LocalPC] [%s] Failed to detach folder %s",
+                    session.session_id[:12],
+                    folder.folder_id,
+                    exc_info=True,
+                )
     finally:
         await shim.kill()
 
@@ -5363,6 +5570,108 @@ def _maybe_prepend_seen_capabilities(
         return query_message
     notice = build_seen_capabilities_notice(session)
     return notice + query_message if notice else query_message
+
+
+async def _maybe_prepend_folder_update(
+    session: ChatSession,
+    is_user_message: bool,
+    sandbox: Any | None,
+    query_message: str,
+    user_id: str | None = None,
+    *,
+    force: bool = False,
+) -> str:
+    """Prepend the per-turn ``<folder_update>`` notice, if any.
+
+    Only a Local PC turn has folders. The first message's ``<env_context>``
+    names the ones granted when the chat started; a follow-up after a folder
+    was added, removed, or became reachable again is told the current list.
+    Query-only: never persisted, re-derived every turn. The checkpoint is
+    written only after the query is delivered. ``force`` puts the current
+    list on a rebuilt query even when the last delivered notice named it.
+    """
+    del user_id
+    if not is_user_message or not isinstance(sandbox, LocalPCShim):
+        return query_message
+    if query_message.startswith("<folder_update>"):
+        return query_message
+    baseline = await _folder_baseline_message(session)
+    if baseline is None:
+        return query_message
+    current = [
+        folder.allowed_root
+        for folder in sandbox.folder_shims.values()
+        if folder.allowed_root
+    ]
+    unavailable = list(sandbox.unavailable_folder_roots)
+    notice = build_folder_update_notice(
+        baseline,
+        current,
+        unavailable,
+        session.metadata.folder_notice_roots,
+        session.metadata.folder_notice_unavailable,
+        force=force,
+    )
+    return notice + query_message
+
+
+async def _folder_baseline_message(session: ChatSession) -> str | None:
+    """The chat's first user message, which carries the starting folders.
+
+    A long chat loads only its latest messages, so the first user row in
+    that window is not the message whose ``<env_context>`` named them.
+    """
+    first_user = next((m for m in session.messages if m.role == "user"), None)
+    if (
+        first_user is not None
+        and folder_roots_from_first_message(first_user.content) is not None
+    ):
+        return first_user.content
+    try:
+        stored = await chat_db().get_first_user_message_in_session(session.session_id)
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not read the first message for the folder notice",
+            session.session_id[:12],
+            exc_info=True,
+        )
+        return first_user.content if first_user is not None else None
+    if stored is not None:
+        return stored.content
+    return first_user.content if first_user is not None else None
+
+
+async def _commit_folder_notice(
+    session: ChatSession,
+    sandbox: Any | None,
+    user_id: str | None,
+    query_message: str,
+) -> None:
+    """Record the folder state a delivered query just named."""
+    if (
+        not user_id
+        or not isinstance(sandbox, LocalPCShim)
+        or "<folder_update>" not in query_message
+    ):
+        return
+    current = [
+        folder.allowed_root
+        for folder in sandbox.folder_shims.values()
+        if folder.allowed_root
+    ]
+    unavailable = list(sandbox.unavailable_folder_roots)
+    session.metadata.folder_notice_roots = list(current)
+    session.metadata.folder_notice_unavailable = unavailable
+    try:
+        await record_folder_notice(
+            session.session_id, user_id, list(current), unavailable
+        )
+    except Exception:
+        logger.warning(
+            "[LocalPC] [%s] Could not record the folder-update notice",
+            session.session_id[:12],
+            exc_info=True,
+        )
 
 
 async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues]
@@ -5713,6 +6022,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # here, but that narrowing does not carry into nested functions.
         owner_expert_id = session.expert_id
         execution_target = session.metadata.execution_target
+        turn_session = session
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
 
@@ -5721,9 +6031,20 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
             nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
             if execution_target.kind == "local":
+                await _refresh_local_folders(turn_session, user_id)
                 try:
                     e2b_sandbox = await _setup_local_pc_executor(
-                        session_id, user_id, config, execution_target
+                        session_id,
+                        user_id,
+                        config,
+                        execution_target,
+                        [
+                            folder
+                            for folder in local_folders(
+                                session_id, turn_session.metadata
+                            )
+                            if not folder.is_primary and not folder.removing
+                        ],
                     )
                 except MachineRootGrantRefusedError:
                     local_pc_folder_refused = True
@@ -6186,6 +6507,16 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 platform=e2b_sandbox.platform,
                 arch=e2b_sandbox.arch,
                 allowed_root=e2b_sandbox.allowed_root,
+                extra_roots=[
+                    folder.allowed_root
+                    for folder in e2b_sandbox.folder_shims.values()
+                    if folder.allowed_root
+                ],
+                project=(
+                    execution_target.project
+                    if isinstance(execution_target, LocalExecutionTargetMetadata)
+                    else None
+                ),
             )
         elif not use_e2b and sdk_cwd:
             env_ctx_content = f"working_dir: {sdk_cwd}"
@@ -6695,6 +7026,18 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         query_message = _maybe_prepend_seen_capabilities(
             session, is_user_message, query_message
         )
+        # Folder changes since the first message — same query-only contract.
+        # The notice is never stored, so a follow-up that does not resume the
+        # CLI session (history rebuilt from the database) gets it again even
+        # when the checkpoint already names the current folders.
+        query_message = await _maybe_prepend_folder_update(
+            session,
+            is_user_message,
+            e2b_sandbox,
+            query_message,
+            user_id,
+            force=has_history and not use_resume,
+        )
 
         # SECRT-2378: warm context goes into the query only, marked, on every
         # turn (see ``_append_warm_context``): the block the first turn's
@@ -6749,6 +7092,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             codex_gateway=codex_gateway,
             tool_display=tool_display_bridge,
             turn_start=turn_start,
+            sandbox=e2b_sandbox,
+            user_id=user_id,
         )
 
         # ---------------------------------------------------------------
@@ -6929,6 +7274,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 )
                 state.query_message = _maybe_prepend_seen_capabilities(
                     session, is_user_message, state.query_message
+                )
+                state.query_message = await _maybe_prepend_folder_update(
+                    session,
+                    is_user_message,
+                    e2b_sandbox,
+                    state.query_message,
+                    user_id,
+                    force=True,
                 )
                 state.warm_context_base = state.query_message
                 await _resend_with_fresh_warm_context(state, append_warm_context)

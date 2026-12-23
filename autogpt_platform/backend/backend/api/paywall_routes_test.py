@@ -272,6 +272,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/chat/transports",
     "GET /api/chat/usage",
     "GET /api/copilot/executors",
+    "GET /api/copilot/local-projects",
+    "GET /api/copilot/local-projects/{project_id}",
     "GET /api/copilot/sessions/{session_id}/executor",
     "GET /api/desktop-preview",
     "GET /api/desktop-preview/stream",
@@ -346,6 +348,8 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/workspace/storage/usage",
     # Stopping, deleting or revoking.
     "DELETE /api/chat/sessions/{session_id}",
+    "DELETE /api/chat/sessions/{session_id}/folders/{folder_id}",
+    "DELETE /api/copilot/local-projects/{project_id}",
     "DELETE /api/chat/sessions/{session_id}/at-reset/{kind}",
     "POST /api/chat/sessions/{session_id}/cancel",
     "DELETE /api/chat/sessions/{session_id}/share",
