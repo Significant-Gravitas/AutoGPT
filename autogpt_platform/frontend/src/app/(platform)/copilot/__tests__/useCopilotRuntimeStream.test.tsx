@@ -13,6 +13,8 @@ import {
 import { useCopilotRuntimeStream } from "../useCopilotRuntimeStream";
 
 const SESSION_ID = "session-refused-send";
+// The chat streams once it knows the organization and team it is in.
+const SESSION_SCOPE = { organizationId: "org-1", teamId: null };
 const FIRST = "Draft this week's report";
 const SECOND = "And the monthly one";
 
@@ -67,6 +69,7 @@ function renderStream() {
     () =>
       useCopilotRuntimeStream({
         sessionId: SESSION_ID,
+        sessionTenantScope: SESSION_SCOPE,
         sessionView: null,
         hydratedMessages: [],
         refetchSession: async () => ({ data: undefined, isError: false }),

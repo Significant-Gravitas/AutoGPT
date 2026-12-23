@@ -185,6 +185,13 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [JSON Encoder](block-integrations/data.md#json-encoder) | Encodes any value or data structure into a JSON string |
 | [Keyword Suggestion Extractor](block-integrations/dataforseo/keyword_suggestions.md#keyword-suggestion-extractor) | Extract individual fields from a KeywordSuggestion object |
 | [Persist Information](block-integrations/data.md#persist-information) | Persists a key-value pair for use across multiple runs of an agent |
+| [Quick Books Create Invoice](block-integrations/quickbooks/invoices.md#quick-books-create-invoice) | Create a QuickBooks Online invoice for a customer from product or service lines, in the customer's currency |
+| [Quick Books Find Bills](block-integrations/quickbooks/bills.md#quick-books-find-bills) | Find QuickBooks Online bills from suppliers that are unpaid, overdue or paid, for one vendor, by number or by due date |
+| [Quick Books Find Invoices](block-integrations/quickbooks/invoices.md#quick-books-find-invoices) | Find QuickBooks Online invoices that are unpaid, overdue or paid, for one customer, by number or by due date |
+| [Quick Books Find Items](block-integrations/quickbooks/lookups.md#quick-books-find-items) | Find QuickBooks Online products and services by name, with the id and price an invoice line needs |
+| [Quick Books Find Payments](block-integrations/quickbooks/payments.md#quick-books-find-payments) | Find payments QuickBooks Online received from customers, by customer or date, with the invoices each one paid |
+| [Quick Books Get Bill](block-integrations/quickbooks/bills.md#quick-books-get-bill) | Get one QuickBooks Online bill, with its lines, expense accounts and what is still owed |
+| [Quick Books Get Invoice](block-integrations/quickbooks/invoices.md#quick-books-get-invoice) | Get one QuickBooks Online invoice, with its lines and what is still owed |
 | [RMFG Analyze Design](block-integrations/rmfg/designs.md#rmfg-analyze-design) | Uploads a STEP file to RMFG, a manufacturer that makes and ships real sheet-metal and tube-laser parts, and returns its analyzed parts: the first step before a live quote, cart or order |
 | [RMFG Create Cart](block-integrations/rmfg/carts.md#rmfg-create-cart) | Creates an RMFG cart with a website checkout link for one or more configured designs, priced live with shipping and tax once an address is set |
 | [RMFG Create DFM Report](block-integrations/rmfg/dfm.md#rmfg-create-dfm-report) | Runs an RMFG manufacturability (DFM) check on a configured design |
@@ -576,6 +583,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
+| [Quick Books Send Invoice](block-integrations/quickbooks/invoices.md#quick-books-send-invoice) | Email a QuickBooks Online invoice to the customer, with QuickBooks' link to view and pay it |
 | [Send Email To Me](block-integrations/communication.md#send-email-to-me) | Email yourself: sends a message to your own inbox, at your account's email address, from the platform, with no email account to sign in to |
 | [Zendesk Add Internal Note](block-integrations/zendesk/comments.md#zendesk-add-internal-note) | Add an internal note to a Zendesk ticket: Zendesk agents see it, the requester does not |
 | [Zendesk Create Ticket](block-integrations/zendesk/tickets.md#zendesk-create-ticket) | Create a Zendesk ticket with a subject and first message, for a requester by email, whom the account's triggers may email |
@@ -801,6 +809,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Hub Spot Search Deals](block-integrations/hubspot/deal.md#hub-spot-search-deals) | Searches HubSpot deals by text, pipeline, stage or any deal property; HubSpot's search trails writes by a few seconds, so a deal created or changed just before may not be found yet |
 | [People Search](block-integrations/dataforb2b/search.md#people-search) | Search people and B2B leads by structured filters — job title, company, location, industry, seniority, skills — using DataForB2B's database |
 | [Profile Enrichment](block-integrations/dataforb2b/enrich.md#profile-enrichment) | Look up and enrich a professional profile from a LinkedIn URL using DataForB2B's B2B database — returns the full profile (current role, experience and skills) plus work email, personal email and GitHub |
+| [Quick Books Find Customers](block-integrations/quickbooks/lookups.md#quick-books-find-customers) | Find QuickBooks Online customers by name or email, with the id the invoice and payment blocks need and what each one owes |
+| [Quick Books Find Vendors](block-integrations/quickbooks/lookups.md#quick-books-find-vendors) | Find QuickBooks Online vendors (suppliers) by name or email, with the id Find QuickBooks Bills needs and what is owed to each |
 | [Save Campaign Sequences](block-integrations/smartlead/campaign.md#save-campaign-sequences) | Save sequences within a campaign |
 | [Treg Enrich Company](block-integrations/treg/companies.md#treg-enrich-company) | Look up a company (what it does, size, industry, founding year, headquarters and LinkedIn) from its domain, name, LinkedIn page or an employee's email, through Treg |
 | [Treg Enrich Person](block-integrations/treg/people.md#treg-enrich-person) | Look up a person (name, job title, company, LinkedIn and location) from an email, a LinkedIn URL, or a name and company domain, through Treg |

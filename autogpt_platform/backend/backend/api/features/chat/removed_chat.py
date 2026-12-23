@@ -13,6 +13,7 @@ from fastapi import HTTPException, status
 from pydantic import BaseModel
 
 from backend.copilot.model import ChatSessionInfo
+from backend.data.expert_access import owned_rows_where
 
 
 class ChatRemovedDetail(BaseModel):
@@ -46,7 +47,7 @@ async def chat_removed_error(session: ChatSessionInfo) -> HTTPException:
     expert_id = None
     if session.expert_id is not None:
         expert = await prisma.models.Expert.prisma().find_first(
-            where={"id": session.expert_id, "ownerUserId": session.user_id}
+            where={"id": session.expert_id, **owned_rows_where(session.user_id)}
         )
         if expert is not None:
             name = expert.name

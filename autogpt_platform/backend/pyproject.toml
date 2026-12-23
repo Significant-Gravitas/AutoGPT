@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "autogpt-platform-backend"
-version = "0.12.3"
+version = "0.12.12"
 description = "A platform for building AI-powered agentic workflows"
 authors = ["AutoGPT <info@agpt.co>"]
 readme = "README.md"
@@ -20,7 +20,7 @@ autogpt-libs = { path = "../autogpt_libs", develop = true }
 bcrypt = "^5.0.0"
 bleach = { extras = ["css"], version = "^6.2.0" }
 cachetools = "^5.5.0"
-claude-agent-sdk = "^0.2.190"  # Bundled CLI 2.1.337. 2.1.288+ and 2.1.300+ fix --resume losing context that a compaction restored or kept; 2.1.323+ tells compaction hooks which subagent compacted; 2.1.284+ is required for claude-sonnet-5-5 (2.1.280+ for claude-opus-5-5). 2.1.98+ fixes the --resume + excludeDynamicSections crash that used to force a per-turn 33K cache write. CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 strips the context-management beta, which OpenRouter rejects. See sdk_compat_test.py.
+claude-agent-sdk = "^0.2.201"  # Bundled CLI 2.1.354. 2.1.288+ and 2.1.300+ fix --resume losing context that a compaction restored or kept; 2.1.323+ tells compaction hooks which subagent compacted; 2.1.354+ is required for claude-opus-5-6 and claude-sonnet-5-6: older CLIs run them but misprice them and cap output at 32K. 2.1.98+ fixes the --resume + excludeDynamicSections crash that used to force a per-turn 33K cache write. CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 strips the context-management beta, which OpenRouter rejects. See sdk_compat_test.py.
 click = "^8.2.0"
 cryptography = ">=46,<51"
 discord-py = "^2.5.2"
@@ -84,7 +84,7 @@ sentry-sdk = {extras = ["anthropic", "fastapi", "openai", "sqlalchemy"], version
 slack-sdk = "^3.41.0"
 sqlalchemy = "^2.0.40"
 strenum = "^0.4.9"
-stripe = "^11.5.0"
+stripe = "^17.1.0"
 tenacity = "^9.1.4"
 todoist-api-python = "^4.0.0"
 tweepy = "^4.16.0"
@@ -294,6 +294,7 @@ markers = [
     "slow: tests that take more than a few seconds (e.g. spin up an isolated docker stack)",
     "real_login_chain: checks a sandbox's login files for real instead of reading them as unchanged",
     "real_org_access: reads admins' organization grants from the database instead of seeing none",
+    "real_seat_checks: counts organization invitations against seats and rate limits instead of skipping both",
 ]
 filterwarnings = [
     "ignore:'audioop' is deprecated:DeprecationWarning:discord.player",
