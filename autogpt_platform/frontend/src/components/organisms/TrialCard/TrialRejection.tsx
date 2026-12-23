@@ -29,7 +29,9 @@ const REJECTION_COPY: Record<
 };
 
 export function TrialRejection({ reason }: Props) {
-  const { title, detail } = REJECTION_COPY[reason];
+  // A backend deployed ahead of this page can send a reason it doesn't know.
+  const { title, detail } =
+    REJECTION_COPY[reason] ?? REJECTION_COPY.card_verification_failed;
   return (
     <div
       role="status"

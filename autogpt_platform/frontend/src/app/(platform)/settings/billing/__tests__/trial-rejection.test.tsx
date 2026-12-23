@@ -113,6 +113,19 @@ it("says a trial ended because its card is prepaid", async () => {
   ).toBeNull();
 });
 
+it("still explains a rejection whose reason this page does not know", async () => {
+  const response = {
+    ...trialResponse({ active: false, status: "canceled" }),
+    rejection_reason: "a_reason_added_later",
+  };
+  server.use(
+    http.get("*/api/credits/trial", () => HttpResponse.json(response)),
+  );
+  render(<TrialCard />);
+  await screen.findByText("We couldn’t verify your card for this trial");
+  expect(screen.getByRole("link", { name: "Contact support" })).toBeDefined();
+});
+
 it("keeps a paid-plan action and support available after rejection", async () => {
   searchParams = new URLSearchParams("trial=success");
   const response = trialResponse({

@@ -94,7 +94,8 @@ async def _reconcile_locked(
             if not fingerprint:
                 rejection_reason = TrialRejectionReason.CARD_VERIFICATION_FAILED
             elif snapshot.has_refused_prepaid_card():
-                # Before the claim, so a refused card does not use up its offer.
+                # Before the claim, so a card refused as the trial starts does
+                # not use up its offer.
                 rejection_reason = TrialRejectionReason.PREPAID_CARD
             elif not await claim_trial_identities(trial, fingerprint, tx):
                 rejection_reason = TrialRejectionReason.INTRO_OFFER_ALREADY_USED
