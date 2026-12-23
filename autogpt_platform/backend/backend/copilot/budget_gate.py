@@ -178,10 +178,8 @@ async def expert_refusal_for(
     return None
 
 
-def _message_key(message: ChatMessage) -> tuple[object, ...]:
-    if message.id:
-        return ("id", message.id)
-    return ("body", message.role, message.content, message.sequence)
+def _body_key(message: ChatMessage) -> tuple[object, ...]:
+    return (message.role, message.content, message.sequence)
 
 
 def _messages_with_unsaved(
@@ -191,10 +189,18 @@ def _messages_with_unsaved(
 
     A scheduled turn appends its request in memory before the refusal is
     recorded. The reload brings in a budget post the cached copy missed,
-    and must not drop that unsaved request.
+    and must not drop that unsaved request. A saved message can have no id
+    locally and a generated one after the reload, so a local message counts
+    as stored when its id matches or its role, text and sequence do.
     """
-    seen = {_message_key(message) for message in stored}
-    extra = [message for message in local if _message_key(message) not in seen]
+    seen_ids = {message.id for message in stored if message.id}
+    seen_bodies = {_body_key(message) for message in stored}
+    extra = [
+        message
+        for message in local
+        if not (message.id and message.id in seen_ids)
+        and _body_key(message) not in seen_bodies
+    ]
     return [*stored, *extra]
 
 

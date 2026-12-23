@@ -444,3 +444,17 @@ async def test_a_chatgpt_expert_turn_still_checks_the_expert_budget(allowance, q
     assert not gate.proceed
     assert gate.pause == pause
     limits.assert_not_awaited()
+
+
+def test_a_saved_message_with_a_new_id_is_not_added_twice() -> None:
+    from backend.copilot.budget_gate import _messages_with_unsaved
+
+    stored = [ChatMessage(id="db-id", role="user", content="hi", sequence=0)]
+    local = [
+        ChatMessage(role="user", content="hi", sequence=0),
+        ChatMessage(role="user", content="not saved yet"),
+    ]
+
+    merged = _messages_with_unsaved(stored, local)
+
+    assert [m.content for m in merged] == ["hi", "not saved yet"]
