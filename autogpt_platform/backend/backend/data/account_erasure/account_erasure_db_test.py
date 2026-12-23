@@ -47,6 +47,7 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -517,6 +518,59 @@ async def test_the_accounts_cloud_computers_end_with_it(
     assert user_id not in await request.pending_user_ids()
 
 
+@pytest.mark.asyncio
+async def test_only_what_is_tagged_as_the_accounts_is_ended(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Even if E2B lists more than was asked for: nothing brings one back."""
+    subject = Subject(user_id=str(uuid.uuid4()))
+    theirs = SandboxMetadata.for_copilot(
+        "session:one", "shell", user_id=subject.user_id
+    ).as_e2b()
+    untagged = {key: tag for key, tag in theirs.items() if key != "autogpt_user"}
+    others = {
+        "another user's": {**theirs, "autogpt_user": str(uuid.uuid4())},
+        "production's": {**theirs, "autogpt_env": "prod"},
+        "another product's": {**theirs, "service": "pr-reviewer"},
+        "nobody's": untagged,
+        "an empty user's": {**theirs, "autogpt_user": ""},
+        "untagged": {},
+    }
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.lists_everything = True
+    e2b.boxes = {
+        box: (SandboxState.PAUSED, tags)
+        for box, tags in {**others, "theirs": theirs}.items()
+    }
+
+    report = await computers.end_computers(subject, dry_run=False)
+    assert report.counts == {"computers": 1}
+    assert set(e2b.boxes) == set(others)
+
+    with pytest.raises(ValueError):
+        await computers.end_computers(Subject(user_id=""), dry_run=False)
+    assert set(e2b.boxes) == set(others)
+
+
+@pytest.mark.asyncio
+async def test_each_keys_computers_end_and_one_that_wont_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    subject = Subject(user_id=str(uuid.uuid4()))
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
+    e2b.only_under = {"a chat's": "chats", "a step's": "steps"}
+    theirs = SandboxMetadata.for_copilot("block:one", "code", user_id=subject.user_id)
+    e2b.boxes = {box: (SandboxState.RUNNING, theirs.as_e2b()) for box in e2b.only_under}
+    e2b.stuck = {"a step's"}
+
+    with pytest.raises(ConnectionError):
+        await computers.end_computers(subject, dry_run=False)
+    assert set(e2b.boxes) == {"a step's"}
+    e2b.stuck = set()
+    await computers.end_computers(subject, dry_run=False)
+    assert not e2b.boxes
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_erasure_tried_again_without_the_key_isnt_held_by_one_that_ended(
     server: SpinTestServer,
@@ -552,30 +606,49 @@ async def test_an_erasure_tried_again_without_the_key_isnt_held_by_one_that_ende
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("kind", ["session", "expert"])
 async def test_without_a_key_only_a_computer_on_record_stops_the_erasure(
     server: SpinTestServer,
     outside_services: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
+    kind: Literal["session", "expert"],
 ):
     """A stack without E2B sets nothing for this."""
     without, with_one = await _account(), await _account()
     FakeE2B.install(monkeypatch, key="")
     await _chat(without)
-    record = SandboxOwner(kind="session", id=await _chat(with_one)).key()
+    owner = await (_chat if kind == "session" else _expert)(with_one)
+    record = SandboxOwner(kind=kind, id=owner).key()
     redis = await get_redis_async()
     await redis.set(record, "a-box", ex=600)
-    for user_id in (without, with_one):
-        assert await close_account(user_id, prisma.enums.AccountDeletionSource.SETTINGS)
-        await _past_the_14_days(user_id)
+    try:
+        for user_id in (without, with_one):
+            assert await close_account(
+                user_id, prisma.enums.AccountDeletionSource.SETTINGS
+            )
+            await _past_the_14_days(user_id)
 
-    assert (await routine.erase_account(without, dry_run=False)).complete
+        assert (await routine.erase_account(without, dry_run=False)).complete
 
-    stopped = await routine.erase_account(with_one, dry_run=False)
-    assert stopped.failed and stopped.steps[-1].name == "computers"
-    assert "E2B_API_KEY" in stopped.steps[-1].note
-    assert with_one in await request.pending_user_ids()
-    await redis.delete(record)
+        stopped = await routine.erase_account(with_one, dry_run=False)
+        assert stopped.failed and stopped.steps[-1].name == "computers"
+        assert "E2B_API_KEY" in stopped.steps[-1].note
+        assert with_one in await request.pending_user_ids()
+    finally:
+        await redis.delete(record)
     assert (await routine.erase_account(with_one, dry_run=False)).complete
+
+
+async def _expert(user_id: str) -> str:
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "name": "Ada",
+            "role": "Analyst",
+            "identity": "You are Ada.",
+            "ownerUserId": user_id,
+        }
+    )
+    return expert.id
 
 
 async def _left_of(user_id: str) -> dict[str, int]:

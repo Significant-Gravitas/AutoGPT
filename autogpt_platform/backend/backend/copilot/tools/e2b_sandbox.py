@@ -588,9 +588,10 @@ return 0
 
 
 async def forget_ended_box(sandbox_id: str, metadata: Mapping[str, str]) -> None:
-    """Drop the record of a box that is gone, found by its own stamp, unless its
-    chat or expert has another box on record by now. A workflow step's box has
-    no record."""
+    """Drop what is kept about a box that is gone: its proxy credential, its place
+    among the running ones, and the record of its chat or expert, found by the
+    box's own stamp, unless that names another box by now."""
+    await forget_sandbox(sandbox_id)
     stamped = SandboxMetadata.parse(metadata)
     kind, _, owner_id = stamped.owner.partition(":") if stamped else ("", "", "")
     if kind == "session":

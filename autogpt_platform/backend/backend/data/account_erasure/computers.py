@@ -18,6 +18,7 @@ from backend.util.sandbox_metadata import (
     METADATA_PREFIX,
     SERVICE,
     SERVICE_FIELD,
+    SandboxMetadata,
     deployment_env,
 )
 from backend.util.settings import Settings
@@ -36,6 +37,8 @@ async def end_computers(subject: Subject, *, dry_run: bool) -> StepReport:
     Two installations with one E2B key and the same `APP_ENV` count as the same
     deployment here. If one runs on a copy of the other's database, erasing an
     account in either ends that person's computers in both."""
+    if not subject.user_id:
+        raise ValueError("Ending an account's computers needs its user ID")
     keys = sorted({ChatConfig().e2b_api_key or "", Settings().secrets.e2b_api_key})
     keys = [key for key in keys if key]
     if not keys:
@@ -52,7 +55,7 @@ async def end_computers(subject: Subject, *, dry_run: bool) -> StepReport:
 
 
 async def _end(computer: SandboxInfo, api_key: str) -> None:
-    # False when it is gone already.
+    # `kill` answers False for one that is gone already, which is no error.
     await asyncio.wait_for(
         AsyncSandbox.kill(computer.sandbox_id, api_key=api_key), _CALL_TIMEOUT_SECONDS
     )
@@ -60,7 +63,9 @@ async def _end(computer: SandboxInfo, api_key: str) -> None:
 
 
 async def _computers_of(user_id: str, api_key: str) -> list[SandboxInfo]:
-    """Listing never connects, so a paused one isn't woken."""
+    """Those E2B lists for the account, each checked by its own tags again: the
+    key is shared with other deployments and products, and an ended computer
+    can't be brought back. Listing never connects, so a paused one isn't woken."""
     pages = AsyncSandbox.list(
         query=SandboxQuery(
             metadata={
@@ -76,7 +81,16 @@ async def _computers_of(user_id: str, api_key: str) -> list[SandboxInfo]:
     found: list[SandboxInfo] = []
     while pages.has_next:
         found += await asyncio.wait_for(pages.next_items(), _CALL_TIMEOUT_SECONDS)
-    return found
+    return [computer for computer in found if _made_for(user_id, computer)]
+
+
+def _made_for(user_id: str, computer: SandboxInfo) -> bool:
+    stamped = SandboxMetadata.parse(computer.metadata)
+    return (
+        stamped is not None
+        and bool(stamped.env)
+        and (stamped.user, stamped.env) == (user_id, deployment_env())
+    )
 
 
 async def _without_a_key(subject: Subject, *, dry_run: bool) -> StepReport:

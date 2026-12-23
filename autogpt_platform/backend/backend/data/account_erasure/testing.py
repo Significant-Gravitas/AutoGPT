@@ -22,9 +22,15 @@ ROW_STEPS = frozenset({"other_members", "shared_agents", "marketplace", "databas
 class FakeE2B:
     """E2B's list of sandboxes, two to a page, and its kill, for the erasure."""
 
+    # Lists every computer there is, whatever it was asked for.
+    lists_everything = False
+
     def __init__(self) -> None:
         self.boxes: dict[str, tuple[SandboxState, dict[str, str]]] = {}
         self.down = False
+        # Those `kill` fails for, and those only one key's team has.
+        self.stuck: set[str] = set()
+        self.only_under: dict[str, str] = {}
 
     @classmethod
     def install(
@@ -52,10 +58,15 @@ class FakeE2B:
         return fake
 
     def list(self, *, query: SandboxQuery, api_key: str) -> "FakeE2BPages":
-        return FakeE2BPages(self, query)
+        return FakeE2BPages(self, query, api_key)
 
     async def kill(self, sandbox_id: str, *, api_key: str) -> bool:
         self.refuse_when_down()
+        if sandbox_id in self.stuck or self.only_under.get(sandbox_id) not in (
+            None,
+            api_key,
+        ):
+            raise ConnectionError(f"E2B could not end {sandbox_id}")
         return self.boxes.pop(sandbox_id, None) is not None
 
     def refuse_when_down(self) -> None:
@@ -64,14 +75,18 @@ class FakeE2B:
 
 
 class FakeE2BPages:
-    def __init__(self, e2b: FakeE2B, query: SandboxQuery) -> None:
+    def __init__(self, e2b: FakeE2B, query: SandboxQuery, api_key: str) -> None:
         wanted = (query.metadata or {}).items()
         self.has_next = True
         self._e2b = e2b
         self._left = [
             SimpleNamespace(sandbox_id=box, metadata=metadata)
             for box, (state, metadata) in e2b.boxes.items()
-            if state in (query.state or []) and wanted <= metadata.items()
+            if e2b.only_under.get(box) in (None, api_key)
+            and (
+                e2b.lists_everything
+                or (state in (query.state or []) and wanted <= metadata.items())
+            )
         ]
 
     async def next_items(self) -> list[SimpleNamespace]:
