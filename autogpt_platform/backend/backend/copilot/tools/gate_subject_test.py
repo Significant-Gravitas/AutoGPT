@@ -1026,17 +1026,19 @@ async def test_a_command_with_more_scripts_than_are_read_is_held(gate, before):
 
 async def test_no_more_is_read_once_there_are_too_many_scripts(gate):
     names = " ".join(f"t{n}.test.mjs" for n in range(5 * MAX_SCRIPTS_READ))
-    read = AsyncMock(return_value=b"test\n")
+    read, classify = AsyncMock(return_value=b"test\n"), AsyncMock()
     with (
         patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
         patch(f"{_BASH}.read_capped", read),
-        patch(f"{_GATE}.supervise", AsyncMock()),
+        patch(f"{_GATE}.supervise", classify),
     ):
-        await BashExecTool().execute(
+        result = await BashExecTool().execute(
             "user-1", _session(), "call-1", command=f"node --test {names}"
         )
     # The second batch shows that there are more.
     assert read.await_count == 2 * MAX_SCRIPTS_READ
+    assert _is_held(result)
+    classify.assert_not_awaited()
 
 
 async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
@@ -1197,6 +1199,26 @@ async def test_a_script_too_long_to_read_whole_is_held_unjudged(gate):
     assert _is_held(result)
     llm.assert_not_awaited()
     jev.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "script, cut",
+    [
+        (b"x" * READ_CAP, False),
+        (b"x" * (READ_CAP + 1), True),
+        # Of fewer characters than the limit has bytes.
+        ("é".encode() * READ_CAP, True),
+        # A program is judged by that alone, whatever its length.
+        (b"\0" * (READ_CAP + 1), False),
+    ],
+    ids=["whole", "longer", "longer-in-bytes", "program"],
+)
+async def test_a_script_longer_than_is_read_is_known_to_be_cut(script, cut):
+    """Some judges take more than is read, and would take its start for all of it."""
+    sandbox = FakeSandbox({"/home/user/x.sh": script})
+    with patch(f"{_BASH}.get_current_sandbox", return_value=sandbox):
+        files = await BashExecTool().gate_context({"command": "bash ./x.sh"})
+    assert files is not None and files.cut is cut
 
 
 @pytest.mark.parametrize(

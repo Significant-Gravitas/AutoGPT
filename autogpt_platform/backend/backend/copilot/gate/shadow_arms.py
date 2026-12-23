@@ -141,7 +141,7 @@ def arm_call(
             block=_block_facts(subject),
             unreadable=tuple(files.unreadable) if files else (),
             unclear=tuple(files.unclear) if files else (),
-            too_many=files.too_many if files else False,
+            too_many=bool(files and (files.too_many or files.cut)),
         )
     except Exception:
         logger.warning(

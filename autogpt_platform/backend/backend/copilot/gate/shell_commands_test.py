@@ -206,7 +206,7 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
         "function run { pwd; }; run",
         # Too many folders to name the script in each, or one too deep to exist.
         "cd a; cd b; cd c; cd d; cd e; pwd",
-        "cd a/b && " * 1_500 + "pwd",
+        pytest.param("cd a/b && " * 1_500 + "pwd", id="1500-cds"),
     ],
 )
 def test_a_folder_that_cannot_be_told_is_unknown(command):

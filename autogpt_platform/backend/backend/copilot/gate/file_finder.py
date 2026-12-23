@@ -47,10 +47,12 @@ _MAX_ON_PATH = 32
 # What is known by its name, unless the command makes a function of it.
 _BY_NAME = BY_NAME | CDS | {"exit"}
 # Options of the shell that change where commands run, or which: these of ``shopt`` and
-# of ``set``, and the variables a shell takes them from.
+# of ``set``, and the variables a shell takes them from, or the file a name runs.
 _SHOPTS = frozenset({"lastpipe", "expand_aliases", "cdable_vars"})
 _SET_OPTIONS = re.compile(r"physical|posix|keyword|-[A-Za-z]*[Pk][A-Za-z]*")
-_OPTION_VARIABLES = re.compile(r"(BASHOPTS|SHELLOPTS|POSIXLY_CORRECT)=")
+_OPTION_VARIABLES = re.compile(
+    r"(BASHOPTS|SHELLOPTS|POSIXLY_CORRECT)=|BASH_CMDS(\[|\+?=)"
+)
 _SETS_PATH = re.compile(r"PATH(?:\[[^\]]*\])?\+?=(.*)", re.DOTALL)
 
 
@@ -154,7 +156,8 @@ class _Finder:
 
 def _is_misread(found: ShellCommands) -> bool:
     """Whether what it runs may not be what was read: a function takes a name known here,
-    any word may be an alias, or an option of the shell changes where commands run."""
+    any word may be an alias or run another file, or an option of the shell changes where
+    commands run."""
     return (
         not _BY_NAME.isdisjoint(map(known_as, found.functions))
         or any(map(_OPTION_VARIABLES.match, found.assigned))
@@ -163,10 +166,12 @@ def _is_misread(found: ShellCommands) -> bool:
 
 
 def _switches(words: list[str]) -> bool:
-    """Whether it makes an alias, or turns on such an option, or may."""
+    """Whether it says what a name runs, or turns on such an option, or may."""
     name, *args = own(words)
     if name == "alias":  # `sh` takes it for what it stands for, as bash can.
         return any("=" in word for word in args)
+    if name == "hash":  # After `hash -p ./x.sh ls`, `ls` runs that.
+        return any(word.startswith("-") and "p" in word for word in args)
     if name == "shopt":
         return any(word in _SHOPTS or FILLED_IN.search(word) for word in args)
     if name != "set":

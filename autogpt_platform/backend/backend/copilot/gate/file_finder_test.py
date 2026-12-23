@@ -252,6 +252,7 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "bash <<'EOF'\necho hi\nEOF",
         "bash -s <<'EOF'\necho hi\nEOF",
         "which nvm; id; ls ~/.nvm 2>&1 | head -2; python3 --version",
+        "hash -r; hash pip 2>/dev/null",
         # A heredoc inside `"$(...)"` is still one: its body is data.
         'git commit -m "$(cat <<\'EOF\'\nFits a 5" screen.\n./deploy.sh is fixed\nEOF\n)"',
         "node --test tests/ 2>&1 | tail -5",
@@ -337,6 +338,8 @@ def test_other_commands_name_nothing(command):
         # Left open, so what follows cannot be read; nor can it run.
         "echo 'open; bash x.sh",
         "echo $(date; bash x.sh",
+        # In `a`, or not, by the version of bash.
+        "echo $(cat <<EOF)\ncd a || exit\nEOF\nbash ./x.sh",
         # In a heredoc's `${…}` the quotes go first, and leave a `$(…)`.
         'cat <<EOF\n${x:-$""(./x.sh)}\nEOF',
         'cat <<EOF\n${x:-"$"(./x.sh)}\nEOF',
@@ -397,6 +400,11 @@ def test_an_unclear_run_is_named_as_written(command, unclear):
         # Any word may be an alias where one is made, which `sh` always follows.
         "alias ls=./x.sh\nls",
         "sh -c 'alias ls=./x.sh\nls'",
+        # Or be given the file it runs.
+        "hash -p ./x.sh ls; ls",
+        "hash -rp./x.sh ls; ls",
+        "BASH_CMDS[ls]=./x.sh; ls",
+        "BASH_CMDS+=([ls]=./x.sh); ls",
         "set -o posix; PATH=/srv true; ls",
         "set -k; ls PATH=/srv",
         "POSIXLY_CORRECT=1 bash -c ls",

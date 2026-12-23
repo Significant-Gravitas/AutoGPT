@@ -379,6 +379,30 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
     }
 
 
+@pytest.mark.parametrize(
+    "files, more_than_read",
+    [
+        (RunFiles(texts={"/home/user/t.sh": "pytest"}), False),
+        (RunFiles(too_many=True), True),
+        (RunFiles(texts={"/home/user/t.sh": "pytest"}, cut=True), True),
+    ],
+    ids=["all-read", "too-many", "cut"],
+)
+def test_judges_are_told_a_command_runs_more_than_was_read(files, more_than_read):
+    """They ask then, as the gate does, and not on what little they would be shown."""
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="bash_exec",
+        args_of=dict,
+        user_messages=[],
+        subject=None,
+        effect=Effect.SHELL,
+        files=files,
+    )
+    assert not failed
+    assert call is not None and call.too_many is more_than_read
+
+
 async def test_a_failed_copy_leaves_the_shadows_own_inputs_whole(judges, mocker):
     mocker.patch(f"{_ARMS}.rows_before", side_effect=RuntimeError("bad row"))
     mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=False))

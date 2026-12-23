@@ -64,6 +64,8 @@ _JOINED_LINES = re.compile(r"(?:\\.|[^\\\n])*+\n", re.DOTALL)
 # What opens, closes or quotes in a sum, and what each opens up to.
 _NESTING = re.compile(r"\\.|\$?\(|\$\{|\$?'|[)}\"`]", re.DOTALL)
 _CLOSERS = {"(": ")", "$(": ")", "${": "}", '"': '"'}
+# Not read here: the old arithmetic, and `${ …; }`, whose commands bash 5.3 runs.
+_NOT_READ = re.compile(r"\$\[|\$\{(?:\\\n)*[\s|]")
 # In a body's `${…}` the quotes go first, and leave a `$(`.
 _QUOTED_APART = re.compile(r'\$(?:"|\\\n)++\(')
 # How far past a `((` its end is looked for, as a run of them looks at each one.
@@ -364,8 +366,8 @@ class _Reader:
         self._mark(mark)
         self.read(closer=")")
         self._mark("end")
-        if mark == "substitution":
-            del self.heredocs[pending:]  # Without a body, they end with it.
+        if mark == "substitution" and len(self.heredocs) > pending:
+            raise _Unfinished  # Bash 5.1 runs the next lines, and 5.2 has them in it.
 
     def _redirect(self, level: _Level, match: re.Match[str]) -> None:
         descriptor, operator = match.groups()
@@ -487,8 +489,8 @@ class _Reader:
         start = self.at
         if self.text[start] == "`":
             self._backticks(in_quotes=closer == '"')
-        elif self.text.startswith("$[", start):
-            raise _Unfinished  # The old arithmetic.
+        elif _NOT_READ.match(self.text, start):
+            raise _Unfinished
         elif self.text.startswith("${", start):
             self._parameter(closer)
         elif self.text.startswith(("$(", "<(", ">("), start):

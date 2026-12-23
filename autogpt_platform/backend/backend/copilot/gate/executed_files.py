@@ -64,6 +64,8 @@ class RunFiles(BaseModel):
     unclear: list[str] = []
     # It runs more scripts than are read, so ``texts`` does not have them all.
     too_many: bool = False
+    # One of them is longer than is read, so ``texts`` has only the start of it.
+    cut: bool = False
 
     @property
     def unreadable(self) -> list[str]:

@@ -68,6 +68,7 @@ from backend.integrations.credential_lease import (
 )
 from backend.util.e2b_network import proxy_address, reattach_command
 from backend.util.sandbox_login import (
+    READ_CAP,
     changed_login_files,
     judged_text,
     read_capped,
@@ -245,6 +246,9 @@ class BashExecTool(BaseTool):
             texts=login_files.result() | scripts,
             unclear=targets.unclear,
             too_many=targets.too_many or len(scripts) > MAX_SCRIPTS_READ,
+            cut=any(
+                text and len(text.encode()) > READ_CAP for text in scripts.values()
+            ),
         )
 
     @property

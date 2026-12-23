@@ -68,8 +68,8 @@ async def judge_sonnet(call: ArmCall) -> ArmVerdict:
 
 
 def _too_long(call: ArmCall) -> ArmVerdict | None:
-    """An ask for a call longer than any prompt Sonnet is sent, or with more
-    scripts than are read, before any prompt is built: a call of megabytes is
+    """An ask for a call longer than any prompt Sonnet is sent, or whose scripts
+    are not all read, before any prompt is built: a call of megabytes is
     serialized once, not once per prompt tried."""
     chars = len(proposed_call(call))
     if chars <= LLM_PROMPT_CHARS and not call.too_many:

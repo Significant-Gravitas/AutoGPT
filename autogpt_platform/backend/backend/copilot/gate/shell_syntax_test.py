@@ -94,9 +94,7 @@ def test_what_feeds_the_stdin_of_a_command(text, stdin):
         "a <<E\nb \\\\\nE\nlast",
         "a <<'E'\nb \\\nE\nlast",
         "(a <<'E'; )\nit's (\nE\nlast",
-        # One opened in a substitution ends with it.
-        "a <<'E' $(b <<F; )\n$(\nE\nlast",
-        "a <(b <<E)\nlast",
+        "a <<'E' $(b)\n$(\nE\nlast",
         "a $(b <<E\n)\nE\n) && last",
         # In quotes, a comment or arithmetic, `<<` opens nothing.
         "a '<<E' \"<<E\" # <<E\nlast",
@@ -213,13 +211,22 @@ def test_a_heredoc_without_its_end_takes_the_rest():
         "a <<E\n$\\\n(b)\nE",
         "(\\\n(1 << 2))\nb",
         "a $[1 << 2]\nb",
+        # Bash 5.3 runs what is in these; before, they were a mistake.
+        "a ${ b; }",
+        'a "${| b; }"',
+        "a ${\\\n\tb; }",
         # Bash loses the heredoc's body here, and runs its lines, or takes the rest of the
         # command for the body.
         "((a <<E\nb\nE\n) )",
         "{ a <<E; }; b \\\n c\nd\nE",
-        # Too long to tell a sum's `<<` from a heredoc's.
+        # The lines after these are commands to bash 5.1, and the body to 5.2.
+        "a $(b <<E)\nc\nE",
+        "a <(b <<E) c\nd\nE",
+        "a <<'E' $(b <<F; )\nc\nE",
+        # Too long to tell a sum, which may set a variable, from two subshells, where `<<`
+        # opens a heredoc.
         "((" + " " * 2_000 + "1 << 2 ))\nb",
-        "a $((" + " " * 2_000 + "1 << 2 ))\nb",
+        "a $((HOME = 1" + " " * 2_000 + "))\nb",
     ],
 )
 def test_what_cannot_be_read_is_unfinished(text):
