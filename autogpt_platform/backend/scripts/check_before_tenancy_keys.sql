@@ -11,11 +11,12 @@
 -- It reads tables that autogpt-platform-beta-v0.12.7 added (migration
 -- 20261219120000_base_keys_and_views), so it can't check an older database:
 -- there it stops at its first query, with "relation ... does not exist" on
--- one from before 20260404000000_add_org_team_tables and "column ... does
--- not exist" on one after it. Upgrade such a database to v0.12.12 first (one
--- from before the organization tables starts v0.12.4 once before that, so
--- that every account has the personal organization the later migrations
--- need), then run this check.
+-- one without 20260404000000_add_org_team_tables and "column ... does not
+-- exist" on one with it. Which of the two it has, not its newest migration,
+-- tells which (migrations don't arrive in name order). Upgrade such a
+-- database to v0.12.12 first (one without the organization tables starts
+-- v0.12.4 once before that, so that every account has the personal
+-- organization the later migrations need), then run this check.
 --
 -- It reads the schema that holds _prisma_migrations ("platform" first, if
 -- more than one does), not DB_SCHEMA, and its first line names that schema:

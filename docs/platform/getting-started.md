@@ -641,22 +641,22 @@ the check against the platform's database.
 The check reads tables that `autogpt-platform-beta-v0.12.7` added, so on an
 older install it stops at its first query, with
 `ERROR: relation ... does not exist` or `ERROR: column ... does not exist`.
-The newest migration in the schema it named tells you which release the
-install is on (put your schema in place of `platform`):
+Two migrations in the schema it named tell you which release the install is
+on (put your schema in place of `platform`). Look for these two by name: the
+newest name doesn't tell, because migrations don't arrive in name order.
 
 ```bash
-docker compose exec -T db psql -U postgres -d postgres -c 'SELECT max(migration_name) FROM platform._prisma_migrations WHERE finished_at IS NOT NULL'
+docker compose exec -T db psql -U postgres -d postgres -c "SELECT migration_name FROM platform._prisma_migrations WHERE finished_at IS NOT NULL AND migration_name IN ('20260404000000_add_org_team_tables', '20261219120000_base_keys_and_views')"
 ```
 
-A name before `20261219120000_base_keys_and_views` means an install from
-before `autogpt-platform-beta-v0.12.7`, whose data the check can't read.
-Upgrade it to `autogpt-platform-beta-v0.12.12` first, then come back to this
-version and run the check. A name before `20260404000000_add_org_team_tables`
-means an install from before `autogpt-platform-beta-v0.6.67`, which has no
-organizations yet: before that upgrade, start `autogpt-platform-beta-v0.12.4`
-once, so that its startup gives every account the personal organization that
-later releases need. Without them, an upgrade to
-`autogpt-platform-beta-v0.12.6` or later stops at
+Without `20261219120000_base_keys_and_views`, the install is from before
+`autogpt-platform-beta-v0.12.7`, whose data the check can't read. Upgrade it
+to `autogpt-platform-beta-v0.12.12` first, then come back to this version and
+run the check. Without `20260404000000_add_org_team_tables` too, it is from
+before `autogpt-platform-beta-v0.6.67` and has no organizations yet: before
+that upgrade, start `autogpt-platform-beta-v0.12.4` once, so that its startup
+gives every account the personal organization that later releases need.
+Without them, an upgrade to `autogpt-platform-beta-v0.12.6` or later stops at
 `20261211120100_org_tenancy_required`.
 
 Each line it prints is a section, a description and a count. Every line whose
