@@ -44,8 +44,11 @@ describe("a link for another account", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "You're still signed in as bob@other.test. To use the link, sign out, then open it again.",
+        "You're still signed in as bob@other.test. If you didn't ask for this link, you can ignore it.",
       ),
+    ).toBeDefined();
+    expect(
+      screen.getByText("To use it, sign out, then open the link again."),
     ).toBeDefined();
     expect(
       screen.getByRole("link", { name: "Go to AutoGPT" }).getAttribute("href"),
@@ -91,6 +94,13 @@ describe("a link for another account", () => {
       expect(mockToast).toHaveBeenCalledWith(
         expect.objectContaining({ title: "Couldn't sign you out" }),
       ),
+    );
+    await vi.waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Sign out" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
     );
     expect(
       await screen.findByRole("heading", {

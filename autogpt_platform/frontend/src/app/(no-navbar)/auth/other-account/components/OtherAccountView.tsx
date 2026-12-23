@@ -20,10 +20,10 @@ export function OtherAccountView({
           {userEmail
             ? `You're still signed in as ${userEmail}.`
             : "You're still signed in to your own account."}{" "}
-          To use the link, sign out, then open it again.
-        </Text>
-        <Text variant="small" tone="muted" className="text-center">
           If you didn&apos;t ask for this link, you can ignore it.
+        </Text>
+        <Text variant="body" tone="muted" className="text-center">
+          To use it, sign out, then open the link again.
         </Text>
         <div className="flex w-full flex-col gap-3">
           <Button as="NextLink" href="/home" className="w-full">
