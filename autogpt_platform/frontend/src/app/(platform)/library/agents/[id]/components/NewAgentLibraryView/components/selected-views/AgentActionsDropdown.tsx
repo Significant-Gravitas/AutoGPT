@@ -253,9 +253,11 @@ export function AgentActionsDropdown({
               Share with a team
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuItem onClick={() => setShowDeleteDialog(true)}>
-            Delete workflow
-          </DropdownMenuItem>
+          {agent.can_delete !== false ? (
+            <DropdownMenuItem onClick={() => setShowDeleteDialog(true)}>
+              Delete workflow
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
 

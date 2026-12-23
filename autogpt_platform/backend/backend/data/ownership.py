@@ -73,6 +73,9 @@ _ROLES: dict[SharedAction, tuple[OrgAction, TeamAction]] = {
     ),
 }
 
+# Where a row lives: its organization, and its team, or None at the org's home.
+Place = tuple[str | None, str | None]
+
 NOT_A_MEMBER = "You're not a member of the organization this belongs to."
 NOT_IN_THE_TEAM = "This belongs to a team you're not in."
 ROLE_REFUSES = "Your role where this lives doesn't allow that."
@@ -162,6 +165,60 @@ async def shared_role_refusal(
     """
     refusal, _, _ = await _decide(user_id, organization_id, team_id, action, client)
     return refusal
+
+
+def may_delete(context: RequestContext) -> bool:
+    """`shared_role_refusal` for a delete, answered from the caller's live
+    roles where the row lives, which the request has read already: at the
+    org's home, or in a live team as its member."""
+    org_action, team_action = _ROLES[SharedAction.DELETE]
+    if context.team_id is None:
+        return check_org_permission(context, org_action)
+    return (
+        check_org_permission(context, OrgAction.VIEW_RESOURCES)
+        and not context.team_view_only
+        and check_team_permission(context, team_action)
+    )
+
+
+async def deletable_places(user_id: str, places: set[Place]) -> set[Place]:
+    """Which of *places* *user_id*'s role lets them delete a row in, by the
+    rules of `shared_role_refusal`, read for all of them in one query."""
+    members = await OrgMember.prisma().find_many(
+        where={
+            "userId": user_id,
+            "orgId": {"in": list({org for org, _ in places if org is not None})},
+            "status": "ACTIVE",
+            "Org": {"is": {"deletedAt": None}},
+        },
+        include={
+            "Org": {
+                "include": {
+                    "Teams": {
+                        "where": {
+                            "id": {"in": [t for _, t in places if t is not None]}
+                        },
+                        "include": {
+                            "Members": {
+                                "where": {"userId": user_id, "status": "ACTIVE"}
+                            }
+                        },
+                    }
+                }
+            }
+        },
+    )
+    allowed: set[Place] = set()
+    for member in members:
+        context = _context(member)
+        if may_delete(context):
+            allowed.add((member.orgId, None))
+        for team in (member.Org.Teams if member.Org else None) or []:
+            team_member = team.Members[0] if team.Members else None
+            refusal, _ = decide_in_team(context, team, team_member, SharedAction.DELETE)
+            if refusal is None:
+                allowed.add((member.orgId, team.id))
+    return allowed & places
 
 
 async def shared_access(
