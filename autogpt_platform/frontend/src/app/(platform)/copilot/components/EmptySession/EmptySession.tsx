@@ -31,6 +31,7 @@ import {
   getIntroLine,
   getTeamPlaceholder,
 } from "./helpers";
+import { useChatDestination } from "./useChatDestination";
 import { useHomeComposer } from "./useHomeComposer";
 import { useRecipientPicker } from "./useRecipientPicker";
 import { usePrivateResourceScope } from "@/services/org-team/private-resource-scope";
@@ -129,10 +130,9 @@ export function EmptySession({
   // or the one a chat with Otto would be made in.
   const { organizationId } = useCopilotTenantScope();
   const rosterScope = usePrivateResourceScope();
-  const chatOrganizationID = selectedExpert
-    ? rosterScope.organizationId
-    : organizationId;
-  const { readOnlyReason } = useOrgPlanStatus(chatOrganizationID);
+  const { readOnlyReason } = useOrgPlanStatus(
+    selectedExpert ? rosterScope.organizationId : organizationId,
+  );
   const isComposerDisabled =
     isCreatingSession ||
     !!isInteractionLocked ||
@@ -164,15 +164,20 @@ export function EmptySession({
     />
   );
 
-  // An expert's chat runs where the expert was hired: there is no team to pick
-  // however they were picked, in the greeting or through a link.
+  const destination = useChatDestination({
+    expertID: selectedExpert?.id ?? null,
+    isLoadingRecipient,
+    createTeamID: createTeamId,
+    isTeamContextReady,
+  });
+  // An expert works in a team of its own, so there is none to pick, however
+  // the expert was picked: in the greeting or through a link.
   const isForExpert = Boolean(selectedExpert) || isLoadingRecipient;
   const teamChip = useHomeTeamChip({
-    organizationID: chatOrganizationID,
-    teamID: createTeamId,
+    destination,
     onSelect: onCreateTeamChange,
     composerID: COMPOSER_ID,
-    canPick: canSelectCreateTeam && !isForExpert,
+    canChange: canSelectCreateTeam && !isForExpert,
     isLoading: !isTeamContextReady && !isForExpert,
     hasSentence: !intro.isVisible,
   });
@@ -227,7 +232,7 @@ export function EmptySession({
               recipientPicker={recipientPicker}
               teamChip={teamChip.sentenceChip}
               teamChipRef={teamChip.sentenceChipRef}
-              isInOrganization={teamChip.isInOrganization}
+              isInOrganization={teamChip.organization !== null}
               isExpert={Boolean(selectedExpert)}
               expertRole={selectedExpert?.role}
             />
@@ -257,7 +262,7 @@ export function EmptySession({
                 <ChatInput
                   inputId={COMPOSER_ID}
                   describedBy={
-                    teamChip.isInOrganization ? OWNER_LINE_ID : undefined
+                    teamChip.organization ? OWNER_LINE_ID : undefined
                   }
                   draftKey={`new:${selectedExpert?.id ?? expertId ?? "default"}`}
                   stacked
@@ -273,9 +278,10 @@ export function EmptySession({
                       ? SEND_AT_RESET_PLACEHOLDER
                       : selectedExpert
                         ? getExpertInputPlaceholder(selectedExpert.name)
-                        : teamChip.isInOrganization && !intro.isVisible
+                        : teamChip.organization && !intro.isVisible
                           ? getTeamPlaceholder(
-                              teamChip.places?.selected.name ?? null,
+                              (teamChip.canChange && teamChip.place?.name) ||
+                                null,
                             )
                           : inputPlaceholder)
                   }
@@ -299,8 +305,13 @@ export function EmptySession({
                     )
                   }
                 />
-                {teamChip.isInOrganization && (
-                  <ChatOwnerLine id={OWNER_LINE_ID} places={teamChip.places} />
+                {teamChip.organization && (
+                  <ChatOwnerLine
+                    id={OWNER_LINE_ID}
+                    place={teamChip.place}
+                    organizationName={teamChip.organization.name}
+                    makerName={recipient.name}
+                  />
                 )}
                 {/* Where the chat runs, as a quiet row on the composer's own
                     edges. Not in the card's bottom row: that already holds

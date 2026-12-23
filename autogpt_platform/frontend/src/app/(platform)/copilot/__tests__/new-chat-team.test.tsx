@@ -22,13 +22,8 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, type ResponseResolver } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  FIRST_VISIT_PLACE,
-  getFirstVisitTeamID,
-  hasPickedPlace,
-} from "../helpers/firstVisitPlace";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { useCopilotUIStore } from "../store";
 import {
@@ -274,18 +269,79 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     ).toBeDefined();
   });
 
-  it("offers no team once an expert is picked in the greeting", async () => {
+  async function pickMaria(saved: ResponseResolver) {
     const user = userEvent.setup();
+    server.use(http.get(`*/api/experts/${MARIA.id}`, saved));
+    // What the page has picked for Otto must not be said of the expert.
     setLastUsedTeam("org-1", CreateSurface.Copilot, "team-b");
     renderHost({ newChat: true });
     await screen.findByRole("button", startingIn("Research"));
     await user.click(screen.getByRole("button", { name: /^Sending to Otto/ }));
     await user.click(await screen.findByRole("menuitem", { name: /Maria/ }));
-
     await screen.findByRole("button", { name: /^Sending to Maria/ });
     expect(screen.queryByRole("button", { name: /^Starting in/ })).toBeNull();
-    expect(screen.getByText("Only you see this chat.")).toBeDefined();
-    expect(screen.queryByText(/Workflows Otto makes/)).toBeNull();
+  }
+
+  function ownerLine() {
+    return document.getElementById("chat-input-empty-owner")?.textContent;
+  }
+
+  it.each([
+    [
+      "General",
+      "team-home",
+      "Only you see this chat. Workflows Maria makes belong to General, the team everyone at Acme is in.",
+    ],
+    [
+      "another team",
+      "team-c",
+      "Only you see this chat. Workflows Maria makes belong to Finance.",
+    ],
+    [
+      "no team",
+      null,
+      "Only you see this chat. Workflows Maria makes belong to all of Acme: anyone here can run and change them.",
+    ],
+  ])(
+    "says where an expert saved in %s works, and offers no team",
+    async (_, teamID, line) => {
+      await pickMaria(() =>
+        HttpResponse.json({
+          ...MARIA,
+          organization_id: "org-1",
+          team_id: teamID,
+        }),
+      );
+      await waitFor(() => expect(ownerLine()).toBe(line));
+    },
+  );
+
+  it("claims no place for an expert it can't read, or one in a team the person isn't in", async () => {
+    await pickMaria(() => HttpResponse.json({}, { status: 404 }));
+    expect(ownerLine()).toBe("Only you see this chat.");
+    cleanup();
+    await pickMaria(() =>
+      HttpResponse.json({
+        ...MARIA,
+        organization_id: "org-1",
+        team_id: "team-secret",
+      }),
+    );
+    expect(ownerLine()).toBe("Only you see this chat.");
+  });
+
+  it("says nothing of the open organization for an expert of the personal account", async () => {
+    useOrgTeamStore.setState((state) => ({
+      orgs: [...state.orgs, organization("org-me", "Ada", true)],
+    }));
+    await pickMaria(() =>
+      HttpResponse.json({
+        ...MARIA,
+        organization_id: "org-me",
+        team_id: "team-me",
+      }),
+    );
+    await waitFor(() => expect(ownerLine()).toBeUndefined());
   });
 
   it("drops a team the person was taken out of while the menu is open", async () => {
@@ -398,20 +454,5 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
         }),
       ).toBeNull(),
     );
-  });
-});
-
-describe("the place a first visit starts in", () => {
-  it("is the organization, and General once the setting says so", () => {
-    expect(FIRST_VISIT_PLACE).toBe("organization");
-    expect(getFirstVisitTeamID(TEAMS, FIRST_VISIT_PLACE)).toBeNull();
-    expect(getFirstVisitTeamID(TEAMS, "general")).toBe("team-home");
-  });
-
-  it("ends once a place is picked, the organization included", () => {
-    expect(hasPickedPlace("org-1")).toBe(false);
-    setLastUsedTeam("org-1", CreateSurface.Copilot, null);
-    expect(hasPickedPlace("org-1")).toBe(true);
-    expect(hasPickedPlace("org-2")).toBe(false);
   });
 });

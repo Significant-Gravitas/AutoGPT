@@ -60,7 +60,8 @@ import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
-import { useNewChatTeam } from "./useNewChatTeam";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { canPickCreateTeam } from "./helpers/createTeamPicker";
 
@@ -130,7 +131,7 @@ function useCopilotPageSession() {
     setTeamId: setCreateTeamId,
     hasTeams: hasCreateTeams,
     isReady: isSelectedTeamContextReady,
-  } = useNewChatTeam();
+  } = useCreateTeamSelection(CreateSurface.Copilot);
   const searchParams = useSearchParams();
   const explicitCreateScope = decodeBuilderTenantScope(
     searchParams.get("organizationId"),

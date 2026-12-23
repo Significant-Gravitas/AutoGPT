@@ -4,15 +4,16 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "../../../../useIsMobile";
 import { CHIP_CLASS } from "../../../ChatInput/helpers";
 import { TeamChip } from "./TeamChip";
-import { useChatPlaces } from "./useChatPlaces";
+import { useChatPlaces, type ChatDestination } from "./useChatPlaces";
 import { useIsOffScreen } from "./useIsOffScreen";
 
 interface Args {
-  organizationID: string | null;
-  teamID: string | null;
+  destination: ChatDestination;
   onSelect: (teamID: string | null) => void;
   composerID: string;
-  canPick: boolean;
+  /** The person may pick another place. The place itself is known, and the
+   *  line names it, either way. */
+  canChange: boolean;
   /** The organization's teams are on their way. */
   isLoading: boolean;
   /** The greeting's sentence is on screen to hold the chip. */
@@ -22,28 +23,29 @@ interface Args {
 // Home's team chip: in the greeting's sentence, and in the composer while the
 // sentence is out of sight on a phone or isn't there at all.
 export function useHomeTeamChip({
-  organizationID,
-  teamID,
+  destination,
   onSelect,
   composerID,
-  canPick,
+  canChange,
   isLoading,
   hasSentence,
 }: Args) {
-  const places = useChatPlaces(organizationID, teamID);
+  const places = useChatPlaces(destination);
   const isMobile = useIsMobile();
   const [isComposerChipOpen, setIsComposerChipOpen] = useState(false);
   const { ref, isOffScreen } = useIsOffScreen(isComposerChipOpen);
-  const pickable = canPick ? places : null;
+  const pickable =
+    canChange && places?.place ? { ...places, selected: places.place } : null;
   const isInComposer = !hasSentence || (isMobile && isOffScreen);
 
   return {
-    isInOrganization: places !== null,
-    places: pickable,
+    organization: places?.organization ?? null,
+    place: places?.place ?? null,
+    canChange: pickable !== null,
     sentenceChipRef: ref,
     sentenceChip: pickable ? (
       <TeamChip
-        key={organizationID}
+        key={destination.organizationID}
         places={pickable}
         onSelect={onSelect}
         composerID={composerID}
@@ -61,7 +63,7 @@ export function useHomeTeamChip({
     composerChip:
       pickable && isInComposer ? (
         <TeamChip
-          key={organizationID}
+          key={destination.organizationID}
           places={pickable}
           onSelect={onSelect}
           composerID={composerID}

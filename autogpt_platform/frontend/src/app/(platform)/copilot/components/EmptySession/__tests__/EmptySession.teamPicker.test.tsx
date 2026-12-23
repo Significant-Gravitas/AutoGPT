@@ -178,21 +178,22 @@ describe("EmptySession team picker", () => {
       expect(chip.getAttribute("aria-label")).toBe(
         `Starting in ${name}. Change where this chat starts`,
       );
-      expect(chip.parentElement?.parentElement?.textContent).toMatch(
-        /^Tell .*Otto.* about your work in /,
-      );
+      const sentence = screen.getByText("Tell about your work in");
+      expect(sentence.contains(chip)).toBe(true);
       const composer = screen.getByRole("textbox", { name: "Message" });
       expect(composer.getAttribute("placeholder")).toBe(placeholder);
       expect(ownerLine(composer)).toBe(line);
     },
   );
 
-  it("names no place when something else decides where the chat goes", async () => {
+  it("offers no place to pick when something else decides where the chat goes", async () => {
     renderHome(null, { canSelectCreateTeam: false });
 
     const composer = await screen.findByRole("textbox", { name: "Message" });
     expect(screen.queryByRole("button", { name: TEAM_CHIP })).toBeNull();
-    expect(ownerLine(composer)).toBe("Only you see this chat.");
+    expect(ownerLine(composer)).toBe(
+      "Only you see this chat. Workflows Otto makes belong to all of Acme: anyone here can run and change them.",
+    );
     expect(composer.getAttribute("placeholder")).toBe(
       "What should we work on?",
     );

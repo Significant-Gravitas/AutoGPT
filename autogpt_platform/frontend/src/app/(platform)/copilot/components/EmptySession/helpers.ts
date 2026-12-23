@@ -63,17 +63,17 @@ export function getGreetingTemplate(hasPlace: boolean) {
     : "Tell {recipient} about your work{ending}";
 }
 
-/** Who gets the workflows Otto makes in a chat that starts in `place`. */
+/** Who gets the workflows that Otto or an expert makes in a chat in `place`. */
 export function getTeamLineTemplate(place: ChatPlace) {
   switch (place.kind) {
     case "organization":
-      return "Workflows Otto makes belong to all of {organization}: anyone here can run and change them.";
+      return "Workflows {maker} makes belong to all of {organization}: anyone here can run and change them.";
     case "general":
-      return "Workflows Otto makes belong to {place}, the team everyone at {organization} is in.";
+      return "Workflows {maker} makes belong to {place}, the team everyone at {organization} is in.";
     case "private":
-      return "Workflows Otto makes belong to {place}, a private team.";
+      return "Workflows {maker} makes belong to {place}, a private team.";
     case "open":
-      return "Workflows Otto makes belong to {place}.";
+      return "Workflows {maker} makes belong to {place}.";
   }
 }
 

@@ -8,6 +8,7 @@ export interface ChatPlace {
   kind: "organization" | "general" | "private" | "open";
 }
 
+/** Everywhere in an organization a chat can start, one of them selected. */
 export interface ChatPlaces {
   organization: ChatPlace;
   teams: ChatPlace[];
@@ -22,8 +23,7 @@ export function getChatPlaces(
   organization: Org,
   teams: Team[],
   listedTeamIDs: string[] | null,
-  teamID: string | null,
-): ChatPlaces {
+): Omit<ChatPlaces, "selected"> {
   const home: ChatPlace = {
     teamID: null,
     name: organization.name,
@@ -33,11 +33,7 @@ export function getChatPlaces(
     teams.filter((team) => team.orgId === organization.id),
     listedTeamIDs ?? [],
   ).map(toPlace);
-  return {
-    organization: home,
-    teams: places,
-    selected: places.find((place) => place.teamID === teamID) ?? home,
-  };
+  return { organization: home, teams: places };
 }
 
 // General, the sidebar's teams in its order, then the rest by name.
