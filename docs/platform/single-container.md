@@ -1184,11 +1184,15 @@ older image against a volume already migrated by a newer image. Rollback means
 running the prior image with its matching pre-upgrade archive restored into a
 new volume.
 
-If the first start of the new image stops at one of the team-key migrations,
-`20261222120203` to `20261222120210`, a lock on a team was held for longer
-than the 2 seconds each one waits. Restore the pre-upgrade archive into a new
-volume and start the new image on it again, rather than resolving the
-migration by hand.
+If the first start of the new image stops at a migration, `docker logs autogpt`
+shows `P3018` with the migration's name and the database's error. If the
+error is `canceling statement due to lock timeout` or `deadlock detected`,
+another connection to the bundled database, such as a `psql` session left
+open, held a table that migration needed (migrations `20261222120200`,
+`20261222120202` to `20261222120212` and `20261222120400` keep trying for
+about 40 seconds first). Close that connection, restore the pre-upgrade
+archive into a new volume and start the new image on it again, rather than
+resolving the migration by hand.
 
 ## Health and troubleshooting
 

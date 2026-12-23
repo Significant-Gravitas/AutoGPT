@@ -618,10 +618,37 @@ has changed, and ask for help on [Discord](https://discord.gg/autogpt) or in a
 the check's output (it holds only counts). The other lines say what the upgrade
 will change, such as how many leftover rows the clean-up moves or deletes.
 
-If you upgraded and the migration stopped at
-`20261222120300_tenancy_keys_validate`, restore the backup you took before the
-upgrade, run the version you had, and ask for help the same way. With Docker
-Compose, stop the stack and restore it into a new, empty database:
+If a migration stops, `docker compose up -d` doesn't return: the `migrate`
+container stops and starts again, and the services that need it keep waiting,
+with nothing on screen to say why. To see why, run this in a second terminal,
+from `autogpt_platform/`:
+
+```bash
+docker compose logs migrate
+```
+
+The first run ends with `P3018`, the name of the migration that stopped and
+the database's error; each restart after it ends with `P3009` and the same
+name.
+
+If the error is `canceling statement due to lock timeout` or
+`deadlock detected`, another connection to the database, such as a `psql`
+session you left open, held a table that migration needed (migrations
+`20261222120200`, `20261222120202` to `20261222120212` and `20261222120400`
+keep trying for about 40 seconds first). The migration can run again: close
+that connection, then, in the second terminal, mark the migration rolled back
+with its full name from the log, and the waiting `docker compose up -d`
+finishes by itself:
+
+```bash
+docker compose run --rm migrate prisma migrate resolve --rolled-back <migration name>
+```
+
+If it stopped at `20261222120300_tenancy_keys_validate` with any other error,
+restore the backup you took before the upgrade, run the version you had, and
+ask for help the same way. With Docker Compose, press Ctrl+C where
+`docker compose up -d` waits, run `docker compose stop`, then restore the
+backup into a new, empty database:
 
 ```bash
 docker compose up -d --wait db
@@ -629,17 +656,6 @@ docker compose cp ~/autogpt-before-upgrade.dump db:/tmp/autogpt-before-upgrade.d
 docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0'
 docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump
 docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
-```
-
-If it stopped at one of `20261222120203` to `20261222120210` instead, each of
-which changes one team key, a transaction held a lock on a team for longer
-than the 2 seconds that migration waits, and nothing else changed. Mark it
-rolled back, with its full name from the migration log, and start the stack
-again:
-
-```bash
-docker compose run --rm migrate prisma migrate resolve --rolled-back <migration name>
-docker compose up -d
 ```
 
 ### Upgrading an existing (Supabase-based) installation
