@@ -44,8 +44,9 @@ class StoppedReply:
 
     async def save_marker(self) -> None:
         """Mark the saved reply as stopped, unless it finished or already ends
-        on a marker. Never raises: the turn still has to end. Refused, like the
-        engine's own writes, once the user's access to the workspace is gone."""
+        on a marker. Never raises: the turn still has to end, and a reply left
+        unmarked only looks finished. Refused, like the engine's own writes,
+        once the user's access to the workspace is gone."""
         if self._finished:
             return
         chat = self._session
@@ -55,7 +56,7 @@ class StoppedReply:
             ):
                 await extend_saved_session(chat.session_id, self._add_what_is_missing)
         except Exception as e:
-            logger.error(
+            logger.warning(
                 f"Failed to mark the reply in {chat.session_id} as stopped: {e}"
             )
 

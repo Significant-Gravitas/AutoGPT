@@ -1757,15 +1757,13 @@ async def extend_saved_session(
 
     The read, *extend* and the save hold the chat's lock together: *extend*
     sees every save made before it, and none made meanwhile is lost from the
-    cache.
+    cache. Without the lock nothing is saved: that could put old data back.
     """
     async with _get_session_lock(session_id) as lock_acquired:
-        # Without the lock the cached copy may be older than the database.
-        session = await (
-            get_chat_session(session_id)
-            if lock_acquired
-            else _get_session_from_db(session_id)
-        )
+        if not lock_acquired:
+            logger.warning(f"Session {session_id} not extended: no lock")
+            return
+        session = await get_chat_session(session_id)
         if session is None:
             return
         saved = len(session.messages)
@@ -1777,10 +1775,6 @@ async def extend_saved_session(
             await chat_db().get_next_sequence(session_id),
             skip_existence_check=True,
         )
-        if not lock_acquired:
-            # A save still running may hold rows this copy lacks.
-            await invalidate_session_cache(session_id)
-            return
         try:
             await cache_chat_session(session)
         except Exception as e:
