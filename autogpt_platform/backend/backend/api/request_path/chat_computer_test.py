@@ -24,10 +24,12 @@ from backend.copilot import computer, transports
 from backend.copilot.pending_messages import (
     PendingMessage,
     peek_pending_count,
+    peek_pending_messages,
     push_pending_message,
 )
 from backend.copilot.tools import e2b_sandbox
 from backend.copilot.tools.e2b_sandbox import SandboxOwner
+from backend.data.db import prisma
 from backend.data.redis_client import get_redis_async
 from backend.util.background import _background_tasks
 from backend.util.e2b_network import forget_sandbox
@@ -303,6 +305,29 @@ async def test_a_deleted_chats_waiting_messages_go_with_it(
     await _delete_chat(api, person, chat_id)
 
     assert await peek_pending_count(chat_id) == 0
+
+
+async def test_a_chat_that_stays_keeps_its_waiting_messages(
+    api: httpx.AsyncClient, accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = await accounts.personal()
+    chat_id = await _start_chat(api, person)
+    messages = [PendingMessage(content=f"message {n}") for n in range(2)]
+    for message in messages:
+        await push_pending_message(chat_id, message)
+    delete_the_row = chat_routes.delete_chat_session
+
+    async def after_a_turn_started(*args: Any, **scope: Any) -> bool:
+        await prisma.chatsession.update(
+            where={"id": chat_id}, data={"chatStatus": "running"}
+        )
+        return await delete_the_row(*args, **scope)
+
+    monkeypatch.setattr(chat_routes, "delete_chat_session", after_a_turn_started)
+    refused = await api.delete(f"{SESSIONS}/{chat_id}", headers=person.headers())
+
+    assert refused.status_code == 409, refused.text
+    assert await peek_pending_messages(chat_id) == messages
 
 
 async def test_a_person_keeps_the_computer_of_their_own_chat(

@@ -129,6 +129,7 @@ from backend.copilot.pending_message_helpers import (
     StreamRegistryUnavailable,
     already_accepted_response,
     client_message_in_progress_error,
+    drain_pending_safe,
     is_turn_in_flight,
     queue_pending_for_http,
     resolve_attachments_for_http,
@@ -140,6 +141,7 @@ from backend.copilot.pending_message_receipts import (
     PendingMessageReceiptUnavailable,
     pending_message_was_received,
 )
+from backend.copilot.pending_message_recovery import restore_pending_messages
 from backend.copilot.pending_messages import (
     accept_client_message,
     claim_client_message,
@@ -1936,7 +1938,7 @@ async def delete_session(
                 raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
         # Before the row goes: after that the id is free for another chat, whose
         # messages and computer these could be.
-        await _clear_pending_best_effort(session_id)
+        waiting = await drain_pending_safe(session_id, "[Delete]", drain_backlog=True)
         e2b_cfg = ChatConfig()
         sandbox_id = (
             await cached_chat_sandbox_id(session_id) if e2b_cfg.e2b_active else None
@@ -1950,6 +1952,8 @@ async def delete_session(
 
     if not deleted:
         current = await get_chat_session_metadata(session_id, user_id)
+        if current is not None:
+            await restore_pending_messages(session_id, waiting)
         if current is not None and current.chat_status != CHAT_STATUS_IDLE:
             raise HTTPException(status_code=409, detail=_TASK_NOT_STOPPED)
         raise HTTPException(
