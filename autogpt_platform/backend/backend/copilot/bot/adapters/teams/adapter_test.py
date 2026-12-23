@@ -1036,8 +1036,11 @@ async def _drain(adapter: TeamsAdapter) -> None:
     the TestClient builds a portal per request and tears it down when the call
     returns, taking the loop that would run the dispatch with it.
     """
-    while adapter._activity_tasks:
-        await asyncio.gather(*tuple(adapter._activity_tasks))
+    while tasks := list(adapter._activity_tasks):
+        await asyncio.gather(*tasks)
+        # Done tasks leave the set in a callback, and waiting for done tasks
+        # doesn't yield on Python 3.12 and later: let it run, or this never ends.
+        await asyncio.sleep(0)
 
 
 def test_unauthenticated_request_is_rejected_when_not_in_playground_mode(app_id):

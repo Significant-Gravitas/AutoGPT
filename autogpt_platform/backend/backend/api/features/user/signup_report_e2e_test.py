@@ -311,11 +311,11 @@ async def _settled(request):
     """*request*'s answer, once the lifecycle syncs it scheduled have sent
     theirs: they run in the background, after the request has answered."""
     answer = await request
-    while posthog_lifecycle_sync._background_tasks:
-        await asyncio.wait_for(
-            asyncio.gather(*list(posthog_lifecycle_sync._background_tasks)),
-            timeout=60,
-        )
+    while tasks := list(posthog_lifecycle_sync._background_tasks):
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=60)
+        # Done tasks leave the set in a callback, and waiting for done tasks
+        # doesn't yield on Python 3.12 and later: let it run, or this never ends.
+        await asyncio.sleep(0)
     return answer
 
 
