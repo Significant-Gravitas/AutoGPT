@@ -14,7 +14,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.sdk import OAuth2Credentials, Requests, SecretStr
-from backend.util.request import HTTPClientError, Response
+from backend.util.request import HTTPClientError, HTTPServerError, Response
 
 Environment = Literal["demo", "production"]
 HOSTS: dict[Environment, str] = {
@@ -104,7 +104,10 @@ async def get(
             f"Gusto rejected the payroll request (HTTP {response.status}). "
             "Check the dates and filters."
         )
-    raise ValueError(f"Gusto request failed (HTTP {response.status}).")
+    message = f"Gusto request failed (HTTP {response.status})."
+    if response.status >= 500:
+        raise HTTPServerError(message, response.status)
+    raise ValueError(message)
 
 
 def decode(response: Response, model: type[Model]) -> Model:

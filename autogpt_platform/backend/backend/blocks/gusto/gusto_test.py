@@ -9,9 +9,13 @@ from pytest_mock import MockerFixture
 from backend.data.execution import ExecutionContext
 from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
 from backend.sdk import Block, BlockEffect, OAuth2Credentials, Requests, SecretStr
-from backend.util.exceptions import BlockExecutionError, BlockInputError
+from backend.util.exceptions import (
+    BlockExecutionError,
+    BlockInputError,
+    BlockUnknownError,
+)
 from backend.util.json import to_dict
-from backend.util.request import Response
+from backend.util.request import HTTPServerError, Response
 from backend.util.test import execute_block_test
 
 from . import _oauth, payrolls
@@ -215,7 +219,6 @@ async def test_only_an_end_date_defaults_the_start_to_six_months_before(http):
         ({"error": "private"}, 403),
         ({"error": "private"}, 422),
         ({"error": "private"}, 429),
-        ({"error": "private"}, 502),
         ([{**PAYROLL, "company_uuid": OTHER}], 200),
         ([{**PAYROLL, "processed": "private"}], 200),
         ([{**PAYROLL, "check_date": "private"}], 200),
@@ -228,9 +231,39 @@ async def test_payroll_errors_never_return_raw_vendor_data(http, data, status):
     assert "private" not in str(err.value)
 
 
+async def test_a_gusto_outage_is_not_reported_as_the_users_to_fix(http):
+    http.return_value = response({"error": "private"}, 502)
+    with pytest.raises(BlockUnknownError, match="Gusto") as err:
+        await execute(payrolls.GustoListPayrollsBlock(), connected())
+    assert "private" not in str(err.value)
+
+
+async def test_a_token_expiry_counts_from_the_exchange_not_the_company_lookup(
+    http, monkeypatch
+):
+    clock = [1_000.0]
+    monkeypatch.setattr("backend.blocks.gusto._oauth.time", lambda: clock[0])
+    replies = [
+        response(TOKEN),
+        response(INFO),
+        response({"uuid": COMPANY, "name": "A"}),
+    ]
+
+    async def slow(*args, **kwargs):
+        reply = replies.pop(0)
+        if len(replies) < 2:
+            clock[0] += 60
+        return reply
+
+    http.side_effect = slow
+    credential = await handler().exchange_code_for_tokens("code", [], None)
+    assert credential.access_token_expires_at == 1_000 + TOKEN["expires_in"]
+
+
 @pytest.mark.parametrize(
     "inputs",
     [
+        {"end_date": "0001-01-01"},
         {"company_id": OTHER},
         {"company_id": "not-a-company"},
         {"start_date": "2026-04-01", "end_date": "2026-03-31"},
@@ -284,7 +317,7 @@ async def test_failed_company_lookup_after_sign_in_revokes_the_grant(http):
         response({"error": "private"}, 500),
         response({}),
     ]
-    with pytest.raises(ValueError, match="Gusto"):
+    with pytest.raises(HTTPServerError, match="Gusto"):
         await handler().exchange_code_for_tokens("code", [], None)
     revoke = http.await_args_list[-1]
     assert revoke.args[1:] == ("POST", f"{DEMO}/oauth/revoke")

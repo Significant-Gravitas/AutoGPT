@@ -55,7 +55,7 @@ Reads one page of regular and off-cycle payrolls (25 by default, up to 100) with
 |-------|-------------|------|----------|
 | company_id | Optional company ID from Get Gusto Company. If supplied, it must match the connection. | str | No |
 | start_date | Earliest pay period date to include (YYYY-MM-DD). Defaults to six months before the end date. | str (date) | No |
-| end_date | Latest pay period date to include (YYYY-MM-DD). Defaults to 60 days from today so upcoming payrolls are included. At most 90 days ahead and one year after the start date. | str (date) | No |
+| end_date | Latest pay period date to include (YYYY-MM-DD). Defaults to 60 days from today, so upcoming payrolls are included; at most 90 days ahead. | str (date) | No |
 | processing_status | Which payrolls to include: processed (already submitted, usually past), unprocessed (not yet submitted, usually upcoming), or all. | "all" \| "processed" \| "unprocessed" | No |
 | page | Page number to retrieve. | int | No |
 | per_page | Number of payrolls per page. | int | No |

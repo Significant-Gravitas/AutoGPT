@@ -81,6 +81,8 @@ UPCOMING_DAYS = 60
 MAX_AHEAD_DAYS = 90
 DEFAULT_LOOKBACK_DAYS = 183
 MAX_RANGE_DAYS = 365
+# Older than any payroll Gusto holds, and late enough to subtract the lookback.
+EARLIEST_END_DATE = date(2000, 1, 1)
 
 
 class PayPeriod(BaseModel):
@@ -134,7 +136,7 @@ class GustoListPayrollsBlock(Block):
         end_date: date | None = SchemaField(
             default=None,
             advanced=False,
-            description="Latest pay period date to include (YYYY-MM-DD). Defaults to 60 days from today so upcoming payrolls are included. At most 90 days ahead and one year after the start date.",
+            description="Latest pay period date to include (YYYY-MM-DD). Defaults to 60 days from today, so upcoming payrolls are included; at most 90 days ahead.",
         )
         processing_status: Literal["all", "processed", "unprocessed"] = SchemaField(
             default="all",
@@ -182,6 +184,12 @@ class GustoListPayrollsBlock(Block):
             raise BlockInputError(
                 "Gusto looks at most three months ahead. Choose an end date "
                 f"within {MAX_AHEAD_DAYS} days of today.",
+                self.name,
+                self.id,
+            )
+        if end < EARLIEST_END_DATE:
+            raise BlockInputError(
+                f"Choose an end date on or after {EARLIEST_END_DATE}.",
                 self.name,
                 self.id,
             )

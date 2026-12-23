@@ -67,15 +67,16 @@ class GustoOAuthHandler(BaseOAuthHandler):
     ) -> OAuth2Credentials:
         env = environment()
         tokens = await self._tokens(env, grant_type="authorization_code", code=code)
+        expires_at = int(time() + tokens.expires_in)
         try:
-            return await self._connect(env, tokens)
+            return await self._connect(env, tokens, expires_at)
         except Exception:
             # The code is spent and the grant is live; hand it back to Gusto.
             await self._revoke(env, tokens.access_token)
             raise
 
     async def _connect(
-        self, env: Environment, tokens: "_TokenPair"
+        self, env: Environment, tokens: "_TokenPair", expires_at: int
     ) -> OAuth2Credentials:
         info = decode(await get(env, tokens.access_token, "token_info"), _TokenInfo)
         granted = parse_granted_scopes(info.scope, fallback=[])
@@ -98,7 +99,7 @@ class GustoOAuthHandler(BaseOAuthHandler):
             scopes=granted,
             access_token=tokens.access_token,
             refresh_token=tokens.refresh_token,
-            access_token_expires_at=int(time() + tokens.expires_in),
+            access_token_expires_at=expires_at,
         )
 
     async def _refresh_tokens(
