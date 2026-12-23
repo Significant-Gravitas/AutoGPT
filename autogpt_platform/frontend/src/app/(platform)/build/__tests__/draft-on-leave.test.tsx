@@ -400,20 +400,61 @@ test("a new workflow leaves no draft behind once it is saved", async () => {
   expect(draftOf("three")).toBeUndefined();
 });
 
-test("a draft from before a newer save is not offered", async () => {
+const EARLIER = "Made on an earlier version. Saving them creates a new one.";
+
+test("a draft from before a newer save is offered as one, and saved as a new version", async () => {
   openBuilder("one");
   await shown("one");
   edit("edited");
   await press("Leave");
   expect(drafts.get("one")).toMatchObject({ flowVersion: 1 });
 
-  // Saved from another tab, say.
+  // A teammate or Otto, say.
   versions.get("one")!.push(workflow("one", 2, "saved since"));
   cleanup();
   openBuilder("one");
   await shown("one");
 
-  await expectNothingToRestore();
+  const restore = await findRestore();
+  expect(screen.getByText(EARLIER)).toBeDefined();
   expect(inputs()).toEqual(["saved since", "second"]);
-  expect(drafts.has("one")).toBe(false);
+
+  await userEvent.click(restore);
+  await waitFor(() => expect(inputs()).toEqual(["edited", "second"]));
+  await press("Save it");
+
+  await waitFor(() => expect(versions.get("one")).toHaveLength(3), WAIT);
+  expect(
+    versions.get("one")!.map((graph) => graph.nodes?.[0].input_default?.input),
+  ).toEqual(["first", "saved since", "edited"]);
+});
+
+test("a draft on the version shown says nothing of an earlier one", async () => {
+  openBuilder("one");
+  await shown("one");
+  edit("edited");
+  await press("Leave");
+  await press("Come back");
+
+  await findRestore();
+  expect(screen.queryByText(EARLIER)).toBeNull();
+});
+
+test("a restored draft still says which version it was made on after leaving again", async () => {
+  openBuilder("one");
+  await shown("one");
+  edit("edited");
+  await press("Leave");
+  versions.get("one")!.push(workflow("one", 2, "saved since"));
+  cleanup();
+  openBuilder("one");
+  await shown("one");
+  await userEvent.click(await findRestore());
+  await waitFor(() => expect(inputs()).toEqual(["edited", "second"]));
+
+  await press("Leave");
+  await press("Come back");
+
+  await findRestore();
+  expect(screen.getByText(EARLIER)).toBeDefined();
 });

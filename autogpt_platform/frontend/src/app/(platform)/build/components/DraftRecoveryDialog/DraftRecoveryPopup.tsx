@@ -61,6 +61,7 @@ export function DraftRecoveryPopup({
     nodeCount,
     edgeCount,
     diff,
+    isFromEarlierVersion,
     savedAt,
     onLoad,
     onDiscard,
@@ -119,6 +120,11 @@ export function DraftRecoveryPopup({
                   `${nodeCount} block${nodeCount !== 1 ? "s" : ""}, ${edgeCount} connection${edgeCount !== 1 ? "s" : ""}`}{" "}
                 • <RelativeTime date={savedAt} variant="short" />
               </Text>
+              {isFromEarlierVersion && (
+                <Text variant="small" tone="warning">
+                  Made on an earlier version. Saving them creates a new one.
+                </Text>
+              )}
             </div>
 
             <div className="ml-2 flex items-center gap-2">

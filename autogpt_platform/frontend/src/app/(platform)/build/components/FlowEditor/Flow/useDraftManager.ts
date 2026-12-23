@@ -31,6 +31,7 @@ interface DraftRecoveryState {
   flowId: string | null;
   draft: BuilderDraft;
   diff: DraftDiff;
+  isFromEarlierVersion: boolean;
 }
 
 /**
@@ -55,6 +56,12 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
   const { organizationId } = useBuilderTenantScope();
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const writtenIdRef = useRef<string | null>(null);
+  // The version a restored draft was made on, until the canvas is saved or
+  // loaded again.
+  const restoredRef = useRef<{
+    over: ReturnType<typeof useGraphStore.getState>["savedCanvas"];
+    version: number | undefined;
+  } | null>(null);
 
   // Writes what the canvas holds and the saved workflow doesn't, under the
   // workflow and organization of the render that made this function. The stores
@@ -76,6 +83,11 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
         if (written) await draftService.deleteDraft(written);
         return;
       }
+      const restored = restoredRef.current;
+      const madeOnVersion =
+        restored && restored.over === graph.savedCanvas
+          ? restored.version
+          : graph.loadedGraph?.version;
       const id = flowID ?? getOrCreateTempFlowId(organizationId);
       writtenIdRef.current = id;
       await draftService.saveDraft(
@@ -89,7 +101,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
             output: graph.outputSchema,
           },
           nodeCounter,
-          flowVersion: flowID ? graph.loadedGraph?.version : undefined,
+          flowVersion: flowID ? madeOnVersion : undefined,
         },
         userId,
       );
@@ -167,18 +179,6 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
       try {
         const draft = await draftService.loadDraft(id, owner);
         if (cancelled || !draft) return;
-        // Restoring it would undo what the newer version saved.
-        const shownVersion = flowID
-          ? useGraphStore.getState().loadedGraph?.version
-          : undefined;
-        if (
-          shownVersion !== undefined &&
-          draft.flowVersion !== undefined &&
-          draft.flowVersion < shownVersion
-        ) {
-          await draftService.deleteDraft(id);
-          return;
-        }
         const currentNodes = useNodeStore.getState().nodes;
         const currentEdges = useEdgeStore.getState().edges;
         const isDifferent = draftService.isDraftDifferent(
@@ -186,6 +186,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
           currentNodes,
           currentEdges,
         );
+        const shownVersion = useGraphStore.getState().loadedGraph?.version;
         if (isDifferent && (draft.nodes.length > 0 || draft.edges.length > 0)) {
           setRecovery({
             flowId: flowID,
@@ -196,6 +197,11 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
               currentNodes,
               currentEdges,
             ),
+            isFromEarlierVersion:
+              flowID !== null &&
+              shownVersion !== undefined &&
+              draft.flowVersion !== undefined &&
+              draft.flowVersion < shownVersion,
           });
         } else {
           await draftService.deleteDraft(id);
@@ -213,6 +219,10 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     if (!draft) return;
 
     try {
+      restoredRef.current = {
+        over: useGraphStore.getState().savedCanvas,
+        version: draft.flowVersion,
+      };
       useNodeStore.getState().setNodes(draft.nodes);
       useEdgeStore.getState().setEdges(draft.edges);
       draft.nodes.forEach((node) => {
@@ -262,6 +272,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     nodeCount: draft?.nodes.length ?? 0,
     edgeCount: draft?.edges.length ?? 0,
     diff: currentRecovery?.diff ?? null,
+    isFromEarlierVersion: currentRecovery?.isFromEarlierVersion ?? false,
     loadDraft,
     discardDraft,
   };

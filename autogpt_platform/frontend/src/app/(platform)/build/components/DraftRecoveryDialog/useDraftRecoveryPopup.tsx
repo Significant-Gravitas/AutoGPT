@@ -11,6 +11,7 @@ export const useDraftRecoveryPopup = (isInitialLoadComplete: boolean) => {
     nodeCount,
     edgeCount,
     diff,
+    isFromEarlierVersion,
     loadDraft: onLoad,
     discardDraft: onDiscard,
   } = useDraftManager(isInitialLoadComplete);
@@ -57,6 +58,7 @@ export const useDraftRecoveryPopup = (isInitialLoadComplete: boolean) => {
     nodeCount,
     edgeCount,
     diff,
+    isFromEarlierVersion,
     savedAt,
     onLoad,
     onDiscard,
