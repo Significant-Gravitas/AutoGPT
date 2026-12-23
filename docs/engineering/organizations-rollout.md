@@ -60,9 +60,11 @@ after the buyer signs up, and they never hold an organization without its plan:
 - **An account that created one team organization without a plan** gets
   everything on that one, when the form gives no name or that organization's.
   With another name, or when they created several, nothing is saved until the
-  admin picks: one of theirs, or a new organization with the name given. A
-  setup that names an organization never goes on one called something else,
-  also when it is applied later.
+  admin picks: one of theirs, or a new organization with the name given. The
+  setup keeps that choice, the organization's id or the new one's name, and is
+  checked against it when it is applied: if the organization has a plan by then
+  or isn't theirs, or they have one of the new one's name, it waits for an admin
+  and never goes on another.
 - **Any other organization they own is never touched:** one with a plan, ended
   or canceled ones included, or one that someone else created and handed over.
   The form refuses and points to **Team plans**, unless it names a new one.
@@ -70,7 +72,8 @@ after the buyer signs up, and they never hold an organization without its plan:
 What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
 on the page with what it waits for. An admin can change or cancel it; canceling
 takes back the access it gave, unless an admin has turned organizations on for
-the account since, so nobody can create an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
+the account since, and turns off the team organizations they own that have no
+plan, so nobody can create or use an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
 address is kept after it. The applying code locks the account, then the row
 (`backend/data/org_customer_setup.py`), then the organization's plan, which
 **Team plans** locks too: a plan set by hand meanwhile stays, and the setup waits.
@@ -93,12 +96,25 @@ address is kept after it. The applying code locks the account, then the row
 - **A name they came to use meanwhile,** for an organization the setup can't go
   on, leaves it waiting: the page says so, and an admin gives another name or
   cancels.
+- **Taking access back wins.** Turning organizations off for the account stops
+  its waiting setup, claimed or not. Turning them on by hand doesn't start it
+  again; saving the setup again does, and gives the access back.
+- **Once claimed, it stays theirs.** A setup claimed at a sign-in belongs to that
+  account, also if its address changes or loses its proof later. The proof
+  decides who may take a setup, not who keeps it.
+- **Creating it from "Your team plan is ready"** either starts the plan or
+  creates nothing, and says so (`for_team_plan` in `POST /api/orgs`). A creation
+  that rests on an admin's grant asks for the grant again as it is written.
+- **During a rollout, save no setup until every server runs this version.** An
+  older one doesn't know the table: it would erase an account without its setup,
+  or give access by hand that canceling the setup then takes back. Before going
+  back to an older version, cancel the setups that wait.
 - **A closed or banned account** gets nothing, and the page says so. Erasing a
   closed account deletes a setup it claimed or whose address it proved.
 - **With organizations forced off** (`FORCE_FLAG_SHOW_ORG_SETTINGS=false`),
   setups wait.
-- **Personal details.** The note and the payment reference are kept with the
-  organization's plan and credits, as long as the organization is, so keep names
+- **Personal details.** The note is kept with the organization's plan, and the
+  payment reference with its credits, as long as the organization is, so keep names
   and addresses out of them. The setup's own audit entries hold only what was
   sold and whether a note was given.
 

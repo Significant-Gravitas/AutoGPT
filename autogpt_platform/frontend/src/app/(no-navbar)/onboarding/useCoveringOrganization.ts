@@ -3,6 +3,9 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useState } from "react";
 import { useFrozenPerUser } from "./useFrozenPerUser";
 
+// How soon the waiting page notices that an admin changed or canceled the plan.
+const WAITING_REFRESH_MS = 15_000;
+
 const NO_COVER = {
   coveringOrgID: null,
   teamPlanWaiting: false,
@@ -46,6 +49,10 @@ export function useCoveringOrganization(
       // A read that fails lays the wizard out as for no cover, the plan step
       // included, rather than hold it through retries.
       retry: false,
+      refetchInterval: ({ state }) =>
+        state.data?.status === 200 && state.data.data.team_plan_waiting
+          ? WAITING_REFRESH_MS
+          : false,
       select: (res) =>
         res.status === 200
           ? {
@@ -57,12 +64,19 @@ export function useCoveringOrganization(
           : null,
     },
   });
+  // The waiting page isn't the wizard: it follows the plan, and once none waits
+  // the wizard is laid out from a fresh answer.
+  const [hasStoppedWaiting, setHasStoppedWaiting] = useState(false);
   const answer = useFrozenPerUser(
-    userID,
+    userID && hasStoppedWaiting ? `${userID}:plan-gone` : userID,
     hasPayment !== null &&
       (!asking || query.dataUpdatedAt >= mountedAt || query.isError),
     () => (asking ? (query.data ?? NO_COVER) : NO_COVER),
   );
+  const waiting = answer?.teamPlanWaiting ? (query.data ?? answer) : null;
+  if (waiting && !waiting.teamPlanWaiting && !hasStoppedWaiting) {
+    setHasStoppedWaiting(true);
+  }
   const coveringOrgID = answer?.coveringOrgID ?? null;
   const isOpen = !!coveringOrgID && activeOrgID === coveringOrgID;
   // Ready once it has been open, whatever opens later.
@@ -77,7 +91,7 @@ export function useCoveringOrganization(
   return {
     isReady: answer !== null && (!coveringOrgID || !!hasOpened),
     coversOpenOrg: isOpen,
-    teamPlanWaiting: answer?.teamPlanWaiting ?? false,
-    teamPlanOrganizationName: answer?.teamPlanOrganizationName ?? null,
+    teamPlanWaiting: waiting?.teamPlanWaiting ?? false,
+    teamPlanOrganizationName: waiting?.teamPlanOrganizationName ?? null,
   };
 }

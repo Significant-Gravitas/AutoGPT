@@ -190,16 +190,18 @@ def _invitation_deletions(subject: Subject) -> list[Deletion]:
 
 def _customer_setup_deletion(subject: Subject) -> Deletion:
     """A team plan an admin set up for this account that still waits for it:
-    one it claimed, or one saved under the address it proved is its own. One
-    under an address it never proved is someone else's and stays. Runs while
-    the account and its sign-in identity, which say so, are still there."""
+    one it claimed, or one nobody claimed that was saved under the address it
+    proved is its own. One under an address it never proved, or that another
+    account claimed, is someone else's and stays. Runs while the account and
+    its sign-in identity, which say so, are still there."""
     return Deletion(
         label="org_customer_setups",
         table="OrgCustomerSetup",
         condition=(
-            '"claimedByUserId" = $1 OR "email" IN (SELECT proven.email FROM ('
+            '"claimedByUserId" = $1 OR ("claimedByUserId" IS NULL '
+            'AND "email" IN (SELECT proven.email FROM ('
             + PROVEN_EMAILS
-            + ' AND account."id" = $1) proven)'
+            + ' AND account."id" = $1) proven))'
         ),
         args=[subject.user_id],
     )

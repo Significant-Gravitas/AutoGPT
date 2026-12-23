@@ -4428,8 +4428,10 @@ model OrgCustomerSetup {
   credits         Int?
   creditReference String?
 
-  // Create the organization for them under this name; null waits for them to
-  // create it.
+  // Where it goes, as the admin chose: this organization of theirs (its id, no
+  // foreign key, as one deleted meanwhile leaves the setup waiting), or a new
+  // one of this name. With neither, the one they create.
+  organizationId   String?
   organizationName String?
 
   // The admin who saved it last; kept when that account goes away.
@@ -4439,6 +4441,9 @@ model OrgCustomerSetup {
   claimedByUserId String?
   // That access came from this setup, so canceling it takes it back.
   gaveAccess      Boolean @default(false)
+  // An admin took back the account's organization access while this waited: it
+  // is applied only after an admin saves it again.
+  accessRevoked   Boolean @default(false)
 
   @@index([claimedByUserId])
 }

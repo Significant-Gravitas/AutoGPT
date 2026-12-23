@@ -31,7 +31,9 @@ const SETUP = {
   note: "Annual plan" as string | null,
   credits: 50_000 as number | null,
   credit_reference: "INV-1042" as string | null,
+  organization_id: null as string | null,
   organization_name: null as string | null,
+  gave_access: false,
   created_at: "2026-12-22T10:00:00Z",
 };
 
@@ -136,6 +138,7 @@ describe("Set up a customer", () => {
           credits: 50_000,
           credit_reference: "INV-1042",
           organization_name: null,
+          organization_id: null,
         },
       ]),
     );
@@ -222,7 +225,11 @@ describe("Set up a customer", () => {
     );
     renderPage();
     const row = await screen.findByTestId("customer-setup");
-    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: `Change the setup for ${EMAIL}`,
+      }),
+    );
     const dialog = within(await screen.findByRole("dialog"));
     fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
 
@@ -282,7 +289,11 @@ describe("Set up a customer", () => {
     );
     renderPage();
     const row = await screen.findByTestId("customer-setup");
-    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: `Change the setup for ${EMAIL}`,
+      }),
+    );
     const dialog = within(
       await screen.findByRole("dialog", { name: `Setup for ${EMAIL}` }),
     );
@@ -299,6 +310,7 @@ describe("Set up a customer", () => {
           credits: 50_000,
           credit_reference: "INV-1042",
           organization_name: null,
+          organization_id: null,
         },
       ]),
     );
@@ -308,7 +320,10 @@ describe("Set up a customer", () => {
 
   it("cancels a waiting setup after saying what the customer loses", async () => {
     let canceled = false;
-    waiting(() => (canceled ? [] : [{ ...SETUP, state: "organization" }]));
+    // It ended, and still holds the access it gave.
+    waiting(() =>
+      canceled ? [] : [{ ...SETUP, state: "ended", gave_access: true }],
+    );
     server.use(
       http.delete(`${SETUPS}/setup-1`, () => {
         canceled = true;
@@ -317,10 +332,10 @@ describe("Set up a customer", () => {
     );
     renderPage();
     const row = await screen.findByTestId("customer-setup");
-    expect(
-      within(row).getByText("Waiting for their organization"),
-    ).toBeDefined();
-    fireEvent.click(within(row).getByRole("button", { name: "Cancel setup" }));
+    expect(within(row).getByText("Last day passed")).toBeDefined();
+    fireEvent.click(
+      within(row).getByRole("button", { name: `Cancel setup for ${EMAIL}` }),
+    );
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getByText(/organizations turn off for them/)).toBeDefined();
     fireEvent.click(dialog.getByRole("button", { name: "Cancel setup" }));
@@ -373,24 +388,32 @@ describe("Set up a customer", () => {
       const body: Record<string, unknown> = await request.json();
       saved.push(body);
       const isPlain =
-        body.organization_name === "Acme" || body.create_another === true;
+        body.organization_id === "org-acme" || body.create_another === true;
       return HttpResponse.json(
         isPlain
           ? { organization: ORGANIZATION, organization_created: false }
           : {
               organization: null,
               pending: null,
-              choice: { without_plan: ["Acme"], named: "Acme Inc" },
+              choice: {
+                without_plan: [{ id: "org-acme", name: "Acme" }],
+                named: "Acme Inc",
+                email_verified: false,
+              },
             },
       );
     };
   }
 
   it.each([
-    ["Use Acme", { organization_name: "Acme" }],
+    ["Use Acme", { organization_id: "org-acme", organization_name: null }],
     [
       "Create Acme Inc",
-      { organization_name: "Acme Inc", create_another: true },
+      {
+        organization_id: null,
+        organization_name: "Acme Inc",
+        create_another: true,
+      },
     ],
   ])(
     "asks which organization is meant when they created another: %s",
@@ -405,7 +428,7 @@ describe("Set up a customer", () => {
 
       expect(
         await screen.findByText(
-          "They already created Acme, which has no plan. Is this for that one, or for a new organization called Acme Inc? Nothing is saved yet.",
+          "They already created Acme, which has no plan. This account hasn't verified the email yet, so make sure it is theirs. Is this for that one, or for a new organization called Acme Inc? Nothing is saved yet.",
         ),
       ).toBeDefined();
       expect(mockToast).not.toHaveBeenCalled();
@@ -428,7 +451,11 @@ describe("Set up a customer", () => {
     server.use(http.put(`${SETUPS}/setup-1`, askFirst(saved)));
     renderPage();
     const row = await screen.findByTestId("customer-setup");
-    fireEvent.click(within(row).getByRole("button", { name: "Change" }));
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: `Change the setup for ${EMAIL}`,
+      }),
+    );
     const dialog = within(await screen.findByRole("dialog"));
     fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
     expect(
@@ -440,7 +467,115 @@ describe("Set up a customer", () => {
     fireEvent.click(await dialog.findByRole("button", { name: "Use Acme" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(saved[2]).toMatchObject({ organization_name: "Acme", seats: 12 });
+    expect(saved[2]).toMatchObject({ organization_id: "org-acme", seats: 12 });
+  });
+
+  it("keeps the organization that was chosen until the admin chooses again", async () => {
+    const saved: Record<string, unknown>[] = [];
+    waiting(() => [
+      {
+        ...SETUP,
+        state: "organization_unavailable",
+        organization_id: "org-acme",
+        organization_name: "Acme",
+      },
+    ]);
+    server.use(
+      http.put(`${SETUPS}/setup-1`, async ({ request }) => {
+        saved.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ pending: SETUP });
+      }),
+    );
+    renderPage();
+    const row = await screen.findByTestId("customer-setup");
+    expect(within(row).getByText("Organization not available")).toBeDefined();
+    expect(within(row).getByText(/ for Acme · /)).toBeDefined();
+
+    async function change(edit: (dialog: ReturnType<typeof within>) => void) {
+      fireEvent.click(
+        within(row).getByRole("button", {
+          name: `Change the setup for ${EMAIL}`,
+        }),
+      );
+      const dialog = within(await screen.findByRole("dialog"));
+      expect(dialog.getByLabelText("Their organization")).toHaveProperty(
+        "value",
+        "Acme",
+      );
+      edit(dialog);
+      fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+    await change((dialog) => type(dialog, "Seats", "12"));
+    await change((dialog) => {
+      fireEvent.click(dialog.getByRole("button", { name: "Choose again" }));
+      type(dialog, "Organization name", "Acme Labs");
+    });
+
+    expect(saved).toMatchObject([
+      { seats: 12, organization_id: "org-acme", organization_name: null },
+      { organization_id: null, organization_name: "Acme Labs" },
+    ]);
+  });
+
+  it("drops an answer to a form that has changed since", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const asked: Record<string, unknown>[] = [];
+    waiting(() => []);
+    server.use(
+      http.post(SETUPS, async (info) => {
+        const response = await askFirst(asked)(info);
+        await held;
+        return response;
+      }),
+    );
+    renderPage();
+    await fillIn();
+    type(form(), "Organization name", "Acme Inc");
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(asked).toHaveLength(1));
+    type(form(), "Organization name", "Globex");
+    answer();
+
+    await waitFor(() =>
+      expect(submitButton().getAttribute("aria-busy")).not.toBe("true"),
+    );
+    await waitFor(() =>
+      expect(submitButton()).toHaveProperty("disabled", false),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Create Acme Inc" }),
+    ).toBeNull();
+    expect(form().getByLabelText("Organization name")).toHaveProperty(
+      "value",
+      "Globex",
+    );
+  });
+
+  it.each([
+    ["access_revoked", "Access taken back"],
+    ["tier_unknown", "Tier not known yet"],
+  ])("says what a setup that is %s waits for", async (state, label) => {
+    waiting(() => [{ ...SETUP, state }]);
+    renderPage();
+
+    const row = await screen.findByTestId("customer-setup");
+    expect(within(row).getByText(label)).toBeDefined();
+  });
+
+  it("shows the last day as the same day in every time zone", async () => {
+    vi.stubEnv("TZ", "Pacific/Kiritimati");
+    try {
+      waiting(() => [SETUP]);
+      renderPage();
+      const row = await screen.findByTestId("customer-setup");
+      expect(within(row).getByText(/through 31 Jan 2027/)).toBeDefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("pages the setups that are waiting, and leaves a page that emptied", async () => {
@@ -462,7 +597,11 @@ describe("Set up a customer", () => {
       }),
     );
     const last = screen.getAllByTestId("customer-setup")[1];
-    fireEvent.click(within(last).getByRole("button", { name: "Cancel setup" }));
+    fireEvent.click(
+      within(last).getByRole("button", {
+        name: "Cancel setup for buyer-26@acme.test",
+      }),
+    );
     const dialog = within(await screen.findByRole("dialog"));
     fireEvent.click(dialog.getByRole("button", { name: "Cancel setup" }));
 

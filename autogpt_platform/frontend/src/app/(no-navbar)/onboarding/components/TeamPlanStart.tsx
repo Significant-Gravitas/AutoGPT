@@ -33,6 +33,7 @@ export function TeamPlanStart({ organizationName }: Props) {
       <CreateOrgDialog
         open={isCreating}
         onOpenChange={setIsCreating}
+        forTeamPlan
         requiredName={organizationName}
       />
       <Button

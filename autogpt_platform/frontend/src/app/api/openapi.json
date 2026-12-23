@@ -26363,7 +26363,15 @@
               { "type": "null" }
             ],
             "title": "Organization Name",
-            "description": "The organization this is for, created for them unless they have it. None: the one they have without a plan, or the next they create."
+            "description": "Create an organization of this name for them. The name of one they created that has no plan means that one."
+          },
+          "organization_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Id",
+            "description": "The organization of theirs it goes on. With neither this nor a name: their only one without a plan, or the one they create."
           },
           "create_another": {
             "type": "boolean",
@@ -28039,6 +28047,12 @@
               { "type": "null" }
             ],
             "title": "Description"
+          },
+          "for_team_plan": {
+            "type": "boolean",
+            "title": "For Team Plan",
+            "description": "Create it only together with the team plan AutoGPT set up for the caller (`team_plan_waiting`); refused (409) when that can't start.",
+            "default": false
           }
         },
         "type": "object",
@@ -37298,7 +37312,15 @@
               { "type": "null" }
             ],
             "title": "Organization Name",
-            "description": "The organization this is for, created for them unless they have it. None: the one they have without a plan, or the next they create."
+            "description": "Create an organization of this name for them. The name of one they created that has no plan means that one."
+          },
+          "organization_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Organization Id",
+            "description": "The organization of theirs it goes on. With neither this nor a name: their only one without a plan, or the one they create."
           },
           "create_another": {
             "type": "boolean",
@@ -38545,6 +38567,15 @@
         "required": ["org_id", "org_name", "access", "enabled"],
         "title": "OrganizationAccessStatus"
       },
+      "OrganizationOption": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" }
+        },
+        "type": "object",
+        "required": ["id", "name"],
+        "title": "OrganizationOption"
+      },
       "OrphanedScheduleDetail": {
         "properties": {
           "schedule_id": { "type": "string", "title": "Schedule Id" },
@@ -38717,7 +38748,10 @@
               "email_not_verified",
               "next_sign_in",
               "organization",
+              "tier_unknown",
+              "access_revoked",
               "account_unavailable",
+              "organization_unavailable",
               "name_taken",
               "ended"
             ],
@@ -38749,10 +38783,15 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Credit Reference"
           },
+          "organization_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Organization Id"
+          },
           "organization_name": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Organization Name"
           },
+          "gave_access": { "type": "boolean", "title": "Gave Access" },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -38770,7 +38809,9 @@
           "note",
           "credits",
           "credit_reference",
+          "organization_id",
           "organization_name",
+          "gave_access",
           "created_at"
         ],
         "title": "PendingCustomerSetup"
@@ -42513,19 +42554,20 @@
       "SetupChoice": {
         "properties": {
           "without_plan": {
-            "items": { "type": "string" },
+            "items": { "$ref": "#/components/schemas/OrganizationOption" },
             "type": "array",
             "title": "Without Plan"
           },
           "named": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Named"
-          }
+          },
+          "email_verified": { "type": "boolean", "title": "Email Verified" }
         },
         "type": "object",
-        "required": ["without_plan", "named"],
+        "required": ["without_plan", "named", "email_verified"],
         "title": "SetupChoice",
-        "description": "The account created team organizations that have no plan, and the setup\ndoesn't say it is for one of them. The admin saves it again, naming one of\nthem, or with ``create_another``."
+        "description": "The account created team organizations that have no plan, and the setup\ndoesn't say it is for one of them. The admin saves it again with the id of\none of them, or with ``create_another``."
       },
       "SetupInfo": {
         "properties": {

@@ -18,9 +18,15 @@ in the same transaction. No row means nothing waits, and no email is kept
 after that. The ``AuditLog`` rows of each step name the setup and the account
 by id, never by email.
 
-One that names an organization only ever goes on an organization of that name.
-One whose last day has passed gives nothing (:func:`has_ended`): it waits for
-an admin to change or cancel it.
+It goes only where the admin chose: on the organization it holds the id of, on
+a new one of the name it gives, or else on the one the customer creates. One
+whose last day has passed gives nothing, nor does one whose account an admin
+took organization access from since (:func:`is_held_back`): it waits for an
+admin to save it again or cancel it.
+
+Once claimed, a setup stays with the account that claimed it, whatever becomes
+of its address or the proof of it later: the proof decides who may take a
+setup, and that was settled.
 """
 
 import logging
@@ -45,7 +51,7 @@ from backend.data.org_plan_admin import (
 from backend.data.organization_access import enable_for_owner
 from backend.data.proven_email import PROVEN_EMAILS
 from backend.util.json import SafeJson
-from backend.util.text_limits import MAX_NAME_LENGTH
+from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +76,16 @@ class CustomerSetupTerms(OrgPlanTerms):
         default=None,
         max_length=MAX_NAME_LENGTH,
         description=(
-            "The organization this is for, created for them unless they have it. "
-            "None: the one they have without a plan, or the next they create."
+            "Create an organization of this name for them. The name of one they "
+            "created that has no plan means that one."
+        ),
+    )
+    organization_id: str | None = Field(
+        default=None,
+        max_length=MAX_ID_LENGTH,
+        description=(
+            "The organization of theirs it goes on. With neither this nor a "
+            "name: their only one without a plan, or the one they create."
         ),
     )
 
@@ -84,6 +98,8 @@ class CustomerSetupTerms(OrgPlanTerms):
         self.organization_name = (self.organization_name or "").strip() or None
         if (self.credits is None) != (self.credit_reference is None):
             raise ValueError("Give credits and their payment reference together")
+        if self.organization_id is not None and self.organization_name is not None:
+            raise ValueError("Give an organization's id or a new one's name, not both")
         return self
 
     def columns(self) -> dict[str, Any]:
@@ -95,6 +111,7 @@ class CustomerSetupTerms(OrgPlanTerms):
             "credits": self.credits,
             "creditReference": self.credit_reference,
             "organizationName": self.organization_name,
+            "organizationId": self.organization_id,
         }
 
 
@@ -124,14 +141,17 @@ async def lock_setup(tx: Prisma, user_id: str) -> OrgCustomerSetup | None:
     )
     if not rows:
         return None
-    return await OrgCustomerSetup.prisma(tx).find_unique(where={"id": rows[0]["id"]})
+    setup = await OrgCustomerSetup.prisma(tx).find_unique(where={"id": rows[0]["id"]})
+    if setup is not None and known_tier(setup) is None:
+        logger.warning(f"Customer setup {setup.id} waits: its tier isn't known here")
+    return setup
 
 
 async def fill_new_org(tx: Prisma, org_id: str, user_id: str) -> bool:
     """Put the setup waiting for *user_id* on the team organization *tx* just
     made for them; False when none waits, or it isn't meant for this one."""
     setup = await lock_setup(tx, user_id)
-    if setup is None or is_held_back(setup):
+    if setup is None or is_held_back(setup) or setup.organizationId is not None:
         return False
     if setup.organizationName is not None:
         org = await Organization.prisma(tx).find_unique_or_raise(where={"id": org_id})
@@ -148,18 +168,26 @@ async def claim_setup(tx: Prisma, setup: OrgCustomerSetup, user_id: str) -> bool
     when they claimed it before."""
     if setup.claimedByUserId is not None:
         return False
-    gave_access = await add_grant(tx, user_id, setup.setByUserId, ACCESS_NOTE)
-    await OrgCustomerSetup.prisma(tx).update(
-        where={"id": setup.id},
-        data={"claimedByUserId": user_id, "gaveAccess": gave_access},
-    )
+    await give_access(tx, setup, user_id, setup.setByUserId)
     await audit(tx, setup.setByUserId, setup.id, "claim", {"user_id": user_id})
     return True
 
 
+async def give_access(
+    tx: Prisma, setup: OrgCustomerSetup, user_id: str, admin_id: str
+) -> None:
+    """Turn organizations on for *user_id* through *setup*, now theirs, and
+    remember whether that is what turned them on."""
+    gave_access = await add_grant(tx, user_id, admin_id, ACCESS_NOTE)
+    await OrgCustomerSetup.prisma(tx).update(
+        where={"id": setup.id},
+        data={"claimedByUserId": user_id, "gaveAccess": gave_access},
+    )
+
+
 async def apply_setup(
     tx: Prisma, setup: OrgCustomerSetup, org_id: str, user_id: str, *, created: bool
-) -> None:
+) -> AppliedSetup:
     """Put all of *setup*, held by :func:`lock_setup`, on *org_id*, and remove
     it, so it is never applied again. Its audit entry tells the admin how it
     went (:func:`applied_setup`)."""
@@ -178,7 +206,7 @@ async def apply_setup(
     credits_skipped = False
     if setup.credits is not None and setup.creditReference is not None:
         granted = await add_org_credits(
-            tx, org_id, admin_id, setup.credits, setup.creditReference, setup.note
+            tx, org_id, admin_id, setup.credits, setup.creditReference, note=None
         )
         credits_skipped = not granted.granted
     await enable_for_owner(tx, org_id, user_id, admin_id, ACCESS_NOTE)
@@ -186,6 +214,7 @@ async def apply_setup(
     how = {"created": created, "credits_skipped": credits_skipped}
     await audit(tx, admin_id, setup.id, "apply", {"user_id": user_id, **how}, org_id)
     logger.info(f"Customer setup {setup.id} applied to org {org_id}")
+    return AppliedSetup(org_id=org_id, **how)
 
 
 async def applied_setup(setup_id: str) -> AppliedSetup | None:
@@ -221,11 +250,9 @@ def known_tier(setup: OrgCustomerSetup) -> SubscriptionTier | None:
 
 def is_held_back(setup: OrgCustomerSetup) -> bool:
     """Whether this server leaves the setup waiting: its last day has passed,
-    or a newer server has to apply it."""
-    if known_tier(setup) is None:
-        logger.warning(f"Customer setup {setup.id} waits: its tier isn't known here")
-        return True
-    return has_ended(setup)
+    an admin took the account's access back, or a newer server has to apply
+    it."""
+    return setup.accessRevoked or has_ended(setup) or known_tier(setup) is None
 
 
 def same_name(one: str, other: str) -> bool:
@@ -265,7 +292,8 @@ async def audit(
     await AuditLog.prisma(tx).create(data=data)
 
 
-# One claimed already comes first, whatever the account's address is now.
+# One claimed already comes first, whatever the account's address is now and
+# whether it is still proved.
 _SETUP_OF_USER = (
     """
     SELECT s."id", s."claimedByUserId"

@@ -186,9 +186,11 @@ const COMPANY_ORG = "company-org";
 function serveAccount({
   covered,
   teamPlanWaiting = false,
+  teamPlanName = null,
 }: {
   covered: boolean;
   teamPlanWaiting?: boolean;
+  teamPlanName?: string | null;
 }) {
   server.use(
     getGetSubscriptionStatusMockHandler200(
@@ -206,6 +208,7 @@ function serveAccount({
           is_personal: true,
           covering_org_id: covered ? COMPANY_ORG : null,
           team_plan_waiting: teamPlanWaiting,
+          team_plan_organization_name: teamPlanName,
         }),
       ),
     ),
@@ -358,7 +361,9 @@ describe("onboarding for someone a team organization's plan covers", () => {
       screen.getByRole("button", { name: "Create organization" }),
     );
 
-    await waitFor(() => expect(created).toMatchObject({ name: "Acme" }));
+    await waitFor(() =>
+      expect(created).toMatchObject({ name: "Acme", for_team_plan: true }),
+    );
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
     // Home sends them back to onboarding, now in the covered organization.
     cleanup();
@@ -366,6 +371,38 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(await screen.findByTestId("step-team")).toBeDefined();
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG);
     expect(shownPlanSteps).toEqual([]);
+  });
+
+  it("follows the plan while they wait: a new name, then no plan, which lays out the wizard", async () => {
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    render(<OnboardingPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Create your organization" }),
+    );
+    fireEvent.change(await screen.findByLabelText("Name"), {
+      target: { value: "Acme" },
+    });
+    function refuse(next: Parameters<typeof serveAccount>[0]) {
+      server.use(
+        http.post("*/api/orgs", () => {
+          serveAccount(next);
+          return HttpResponse.json({ detail: "Not ready" }, { status: 409 });
+        }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create organization" }),
+      );
+    }
+
+    refuse({ covered: false, teamPlanWaiting: true, teamPlanName: "Globex" });
+    expect(await screen.findByText(/^Create Globex to start\./)).toBeDefined();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Name")).toHaveProperty("value", "Globex"),
+    );
+
+    refuse({ covered: false });
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+    expect(screen.queryByText("Your team plan is ready")).toBeNull();
   });
 
   it("takes someone who stopped at the paywall before past it, to connecting their tools", async () => {

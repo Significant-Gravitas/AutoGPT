@@ -80,16 +80,24 @@ async def enable_for_owner(
 
 
 async def set_owned_orgs(
-    tx: Prisma, owner_id: str, admin_id: str, on: bool, note: str | None
+    tx: Prisma,
+    owner_id: str,
+    admin_id: str,
+    on: bool,
+    note: str | None,
+    *,
+    keep_planned: bool = False,
 ) -> list[str]:
     """Switch on or off the live team organizations *owner_id* actively owns
-    right now; the ids that changed. Each change writes an AuditLog row."""
+    right now; the ids that changed. Each change writes an AuditLog row. With
+    *keep_planned*, switching off leaves those with a plan of their own on."""
     if on:
         rows = await query_raw_with_schema(
             _ENABLE_OWNED, owner_id, admin_id, note, client=tx
         )
     else:
-        rows = await query_raw_with_schema(_DISABLE_OWNED, owner_id, client=tx)
+        disable = _DISABLE_OWNED_WITHOUT_PLAN if keep_planned else _DISABLE_OWNED
+        rows = await query_raw_with_schema(disable, owner_id, client=tx)
     for row in rows:
         await _audit(tx, admin_id, row, on)
     return [row["organizationId"] for row in rows]
@@ -267,6 +275,20 @@ _DISABLE_OWNED = (
     WHERE "organizationId" IN ("""
     + _OWNED_ORGS
     + ")"
+    + _RETURNING
+)
+
+_DISABLE_OWNED_WITHOUT_PLAN = (
+    """
+    DELETE FROM {schema_prefix}"OrganizationAccess"
+    WHERE "organizationId" IN ("""
+    + _OWNED_ORGS
+    + """)
+      AND "organizationId" NOT IN (
+        SELECT plan."organizationId"
+        FROM {schema_prefix}"OrganizationSubscription" plan
+        WHERE plan."planTier" IS NOT NULL
+      )"""
     + _RETURNING
 )
 

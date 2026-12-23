@@ -4,6 +4,7 @@ import {
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
+import type { OrganizationOption } from "@/app/api/__generated__/models/organizationOption";
 import { OrgPlanInputStatus } from "@/app/api/__generated__/models/orgPlanInputStatus";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
@@ -11,7 +12,6 @@ import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import type { SubscriptionTier } from "@/app/api/__generated__/models/subscriptionTier";
 import type { QueryClient } from "@tanstack/react-query";
 import { getPlanName, pluralize } from "../../../users/helpers";
-import { formatGrantDate } from "../../helpers";
 import { toCreditsInput } from "../TeamPlans/components/AddCreditsDialog/helpers";
 import {
   type PlanForm,
@@ -30,6 +30,8 @@ export interface SetupForm {
   credits: string;
   reference: string;
   organizationName: string;
+  // One of theirs that was chosen, instead of a name for a new one.
+  organization: OrganizationOption | null;
   note: string;
 }
 
@@ -40,6 +42,7 @@ export const EMPTY_FORM: SetupForm = {
   credits: "",
   reference: "",
   organizationName: "",
+  organization: null,
   note: "",
 };
 
@@ -50,7 +53,15 @@ export function getSetupForm(setup: PendingCustomerSetup): SetupForm {
     endDate: setup.ends_at ? getLastDay(setup.ends_at) : "",
     credits: setup.credits === null ? "" : String(setup.credits),
     reference: setup.credit_reference ?? "",
-    organizationName: setup.organization_name ?? "",
+    organizationName: setup.organization_id
+      ? ""
+      : (setup.organization_name ?? ""),
+    organization: setup.organization_id
+      ? {
+          id: setup.organization_id,
+          name: setup.organization_name ?? "An organization that is gone",
+        }
+      : null,
     note: setup.note ?? "",
   };
 }
@@ -93,7 +104,24 @@ export function toSetupTerms(form: SetupForm): ChangedCustomerSetup | null {
     note: plan.note,
     credits: credits?.amount ?? null,
     credit_reference: credits?.reference ?? null,
-    organization_name: form.organizationName.trim() || null,
+    organization_name: form.organization
+      ? null
+      : form.organizationName.trim() || null,
+    organization_id: form.organization?.id ?? null,
+  };
+}
+
+// What the choice's buttons send: the organization their label names, whatever
+// the form says by then.
+export function toChosen(organization: OrganizationOption) {
+  return { organization_id: organization.id, organization_name: null };
+}
+
+export function toNew(name: string) {
+  return {
+    organization_id: null,
+    organization_name: name,
+    create_another: true,
   };
 }
 
@@ -104,9 +132,7 @@ interface StateView {
 }
 
 export function describeState(setup: PendingCustomerSetup): StateView {
-  const gets = setup.organization_name
-    ? `${setup.organization_name} is set up for them`
-    : "they can create their organization, and it starts with this plan";
+  const gets = describeWhatTheyGet(setup);
   switch (setup.state) {
     case PendingCustomerSetupState.no_account:
       return {
@@ -130,15 +156,36 @@ export function describeState(setup: PendingCustomerSetup): StateView {
       return {
         label: "Waiting for their organization",
         variant: "info",
-        detail:
-          "Organizations are on for them. The one they create starts with this plan.",
+        detail: setup.organization_name
+          ? `Organizations are on for them. The one they create, called ${setup.organization_name}, starts with this plan.`
+          : "Organizations are on for them. The one they create starts with this plan.",
       };
     case PendingCustomerSetupState.account_unavailable:
       return {
         label: "Account closed or banned",
         variant: "warning",
         detail:
-          "Nothing is given while it is. Erasing a closed account removes this setup too.",
+          "Nothing is given while it is. If a closed account is erased, this setup may go with it.",
+      };
+    case PendingCustomerSetupState.access_revoked:
+      return {
+        label: "Access taken back",
+        variant: "warning",
+        detail:
+          "An admin turned organizations off for them, so nothing is given. Save it again to go ahead, or cancel it.",
+      };
+    case PendingCustomerSetupState.organization_unavailable:
+      return {
+        label: "Organization not available",
+        variant: "warning",
+        detail: `${setup.organization_name ?? "The organization chosen for this"} has a plan now, or isn't theirs any more. Choose where this goes again, or cancel it.`,
+      };
+    case PendingCustomerSetupState.tier_unknown:
+      return {
+        label: "Tier not known yet",
+        variant: "warning",
+        detail:
+          "A newer version saved this tier. It is given once every server runs that version.",
       };
     case PendingCustomerSetupState.name_taken:
       return {
@@ -156,17 +203,34 @@ export function describeState(setup: PendingCustomerSetup): StateView {
   }
 }
 
+function describeWhatTheyGet(setup: PendingCustomerSetup) {
+  if (setup.organization_id) {
+    return `${setup.organization_name ?? "their organization"} gets this plan`;
+  }
+  return setup.organization_name
+    ? `${setup.organization_name} is created for them`
+    : "they can create their organization, and it starts with this plan";
+}
+
+// A plan's last day is a UTC day, whatever the admin's own time zone.
+function formatLastDay(endsAt: Date | string) {
+  return new Date(`${getLastDay(endsAt)}T00:00:00Z`).toLocaleDateString(
+    "en-GB",
+    { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" },
+  );
+}
+
 export function describeTerms(setup: PendingCustomerSetup) {
   return [
     setup.tier ? getPlanName(setup.tier) : "Unknown tier",
     pluralize(setup.seats, "seat"),
-    setup.ends_at
-      ? `through ${formatGrantDate(`${getLastDay(setup.ends_at)}T12:00:00Z`)}`
-      : null,
+    setup.ends_at ? `through ${formatLastDay(setup.ends_at)}` : null,
     setup.credits
       ? `${formatBalance(setup.credits)} for ${setup.credit_reference}`
       : null,
-    setup.organization_name ? `named ${setup.organization_name}` : null,
+    setup.organization_name
+      ? `${setup.organization_id ? "for" : "named"} ${setup.organization_name}`
+      : null,
     setup.note,
   ]
     .filter(Boolean)
@@ -201,15 +265,21 @@ function describeApplied(result: CustomerSetupResult, hasCredits: boolean) {
     : `They had already created it without a plan, so the ${given} went there.`;
 }
 
-export function describeChoice({ without_plan, named }: SetupChoice) {
-  const [first, ...others] = without_plan;
-  const theirs = others.length
-    ? `${without_plan.join(", ")}, which have no plan`
-    : `${first}, which has no plan`;
+export function describeChoice({
+  without_plan,
+  named,
+  email_verified,
+}: SetupChoice) {
+  const names = without_plan.map((organization) => organization.name);
+  const others = names.slice(1);
+  const theirs = `${names.join(", ")}, which ${others.length ? "have" : "has"} no plan`;
+  const unverified = email_verified
+    ? ""
+    : " This account hasn't verified the email yet, so make sure it is theirs.";
   const question = named
     ? `Is this for ${others.length ? "one of them" : "that one"}, or for a new organization called ${named}?`
-    : "Which one is this for?";
-  return `They already created ${theirs}. ${question} Nothing is saved yet.`;
+    : "Which one is this for? For a new one, enter its name above.";
+  return `They already created ${theirs}.${unverified} ${question} Nothing is saved yet.`;
 }
 
 export function refreshSetups(queryClient: QueryClient) {

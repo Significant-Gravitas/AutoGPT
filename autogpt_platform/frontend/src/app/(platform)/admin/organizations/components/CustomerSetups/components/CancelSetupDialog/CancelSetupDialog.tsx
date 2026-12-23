@@ -1,7 +1,6 @@
 "use client";
 
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
-import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
@@ -21,14 +20,18 @@ export function CancelSetupDialog({ setup }: Props) {
       controlled={{ isOpen: dialog.isOpen, set: dialog.setIsOpen }}
     >
       <Dialog.Trigger>
-        <Button variant="secondary" size="small">
+        <Button
+          variant="secondary"
+          size="small"
+          aria-label={`Cancel setup for ${setup.email}`}
+        >
           Cancel setup
         </Button>
       </Dialog.Trigger>
       <Dialog.Content>
         <Text variant="body" tone="secondary">
-          {setup.state === PendingCustomerSetupState.organization
-            ? "They get no plan, seats or credits, and organizations turn off for them if this setup turned them on."
+          {setup.gave_access
+            ? "They get no plan, seats or credits, and organizations turn off for them, except one that has a plan."
             : "They get no plan, seats or credits from it."}
         </Text>
         <Dialog.Footer>

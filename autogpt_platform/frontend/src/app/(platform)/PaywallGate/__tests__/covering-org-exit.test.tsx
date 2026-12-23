@@ -208,9 +208,19 @@ describe("Choose your plan, in the personal organization of someone a company's 
     covering(null, true);
     render(<PaywallGate>protected</PaywallGate>);
 
-    const notice = await screen.findByText(
-      "Your team plan is ready. Create your organization to start using it.",
+    expect(
+      await screen.findByRole("dialog", { name: "Your team plan is ready" }),
+    ).toBeDefined();
+    const notice = screen.getByText(
+      "Create your organization to start using it.",
     );
+    // Nothing to buy beside it.
+    expect(screen.queryByText("Choose your plan")).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: /trial|upgrade|get |choose|start /i,
+      }),
+    ).toBeNull();
     expect(
       screen.queryByRole("dialog", { name: "Create organization" }),
     ).toBeNull();
@@ -247,7 +257,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
       }),
     );
     render(<PaywallGate>protected</PaywallGate>);
-    const notice = await screen.findByText(/Your team plan is ready/);
+    const notice = await screen.findByText(/Create your organization to start/);
     fireEvent.click(
       within(notice.parentElement!).getByRole("button", {
         name: "Create organization",
@@ -265,6 +275,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
         name: "東京商事",
         slug: expect.stringMatching(/^team-[0-9a-f]{8}$/),
         description: null,
+        for_team_plan: true,
       }),
     );
   });
@@ -280,6 +291,6 @@ describe("Choose your plan, in the personal organization of someone a company's 
       expect(screen.queryByText(/plan covers your work there/)).toBeNull(),
     );
     expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
-    expect(screen.queryByText(/team plan is ready/)).toBeNull();
+    expect(screen.queryByText(/Create your organization/)).toBeNull();
   });
 });

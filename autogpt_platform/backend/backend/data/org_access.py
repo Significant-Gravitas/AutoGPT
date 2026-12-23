@@ -25,7 +25,11 @@ from prisma.models import AuditLog, OrgAccessGrant, OrgCustomerSetup, User
 from pydantic import BaseModel, computed_field
 
 from backend.data import organization_access
-from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db import (
+    execute_raw_with_schema,
+    query_raw_with_schema,
+    transaction,
+)
 from backend.data.db_accessors import org_access_db
 from backend.util.cache import cached
 from backend.util.exceptions import NotFoundError
@@ -240,12 +244,14 @@ async def grant_org_access(
 async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus:
     """Take back *user_id*'s grant and switch off the team organizations it owns
     now. Organizations it only belongs to, or has handed to someone else, stay
-    on; memberships and data stay as they are."""
+    on; memberships and data stay as they are. A customer setup waiting for the
+    account stops too, until an admin saves it again."""
     if await User.prisma().find_unique(where={"id": user_id}) is None:
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
         await organization_access.lock_account_orgs(tx, user_id)
         await remove_grant(tx, user_id, admin_user_id)
+        await execute_raw_with_schema(_STOP_CUSTOMER_SETUP, user_id, client=tx)
         switched = await organization_access.set_owned_orgs(
             tx, user_id, admin_user_id, False, None
         )
@@ -253,6 +259,13 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
     await organization_access.forget_members_best_effort(switched)
     logger.info(f"Admin {admin_user_id} disabled organizations for user {user_id}")
     return await get_org_access_status(user_id)
+
+
+async def holds_grant(tx: Prisma, user_id: str) -> bool:
+    """Whether *user_id* has a grant of its own, read in *tx*. After the
+    account's lock (``lock_account_orgs``), it stays so until *tx* ends."""
+    grant = await OrgAccessGrant.prisma(tx).find_unique(where={"userId": user_id})
+    return grant is not None
 
 
 async def add_grant(
@@ -389,6 +402,17 @@ _HAS_ACCESS_QUERY = (
     ) AS allowed
 """
 )
+
+# Claimed by the account, or saved for the address it signs in with.
+_STOP_CUSTOMER_SETUP = """
+    UPDATE {schema_prefix}"OrgCustomerSetup"
+    SET "accessRevoked" = true, "gaveAccess" = false, "updatedAt" = NOW()
+    WHERE "claimedByUserId" = $1
+       OR ("claimedByUserId" IS NULL AND "email" = (
+            SELECT lower(i."email")
+            FROM {schema_prefix}"UserAuthIdentity" i WHERE i."id" = $1
+       ))
+"""
 
 _INHERITED_QUERY = (
     """

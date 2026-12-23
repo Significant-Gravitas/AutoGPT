@@ -28,6 +28,13 @@ class CreateOrgRequest(BaseModel):
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    for_team_plan: bool = Field(
+        default=False,
+        description=(
+            "Create it only together with the team plan AutoGPT set up for the "
+            "caller (`team_plan_waiting`); refused (409) when that can't start."
+        ),
+    )
 
 
 class UpdateOrgRequest(BaseModel):

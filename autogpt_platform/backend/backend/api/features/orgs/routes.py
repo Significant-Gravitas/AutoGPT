@@ -25,7 +25,7 @@ from backend.api.live_auth import (
 )
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data import org_spend
-from backend.data.entitlement import covering_org_to_open
+from backend.data.entitlement import covering_org_to_open, is_user_paywalled
 from backend.data.org_customer_setup import setup_waiting_for_org
 from backend.data.spend_view import SpendView
 from backend.data.tenancy import live_org_context_barrier, live_org_permission_barrier
@@ -87,12 +87,14 @@ async def create_org(
 ) -> OrgResponse:
     """Create a team organization owned by the caller. Needs organizations
     turned on for the caller's own account, not only inherited access."""
-    await require_org_creation(user_id)
+    needs_grant = await require_org_creation(user_id)
     return await org_db.create_org(
         name=request.name,
         slug=request.slug,
         user_id=user_id,
         description=request.description,
+        needs_grant=needs_grant,
+        for_team_plan=request.for_team_plan,
     )
 
 
@@ -138,7 +140,11 @@ async def get_default_org(
     )
     # Only someone about to meet the paywall is told of a plan that waits, so
     # nobody else's page load asks.
-    waiting = await _setup_waiting(user_id) if can_create and covering is None else None
+    waiting = (
+        await _setup_waiting(user_id, org.id)
+        if can_create and covering is None
+        else None
+    )
     return DefaultOrgResponse(
         **org.model_dump(),
         default_team=default_team,
@@ -149,10 +155,14 @@ async def get_default_org(
     )
 
 
-async def _setup_waiting(user_id: str) -> OrgCustomerSetup | None:
-    """None when it can't be read: the paywall then shows as it always did."""
+async def _setup_waiting(user_id: str, personal_org_id: str) -> OrgCustomerSetup | None:
+    """None for someone their own plan lets in, who meets no paywall, and when
+    it can't be read: the paywall then shows as it always did."""
     try:
-        return await setup_waiting_for_org(user_id)
+        waiting = await setup_waiting_for_org(user_id)
+        if waiting is None or not await is_user_paywalled(user_id, personal_org_id):
+            return None
+        return waiting
     except Exception:
         logger.warning(
             f"Could not read whether a plan waits for user {user_id[:8]}",

@@ -9,7 +9,7 @@ from typing import Literal
 
 import prisma.types
 from prisma.errors import UniqueViolationError
-from prisma.models import OrgCustomerSetup
+from prisma.models import Organization, OrgCustomerSetup
 from pydantic import BaseModel, Field, field_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
@@ -22,56 +22,54 @@ from backend.data.org_customer_setup import (
     CustomerSetupTerms,
     applied_setup,
     audit,
+    give_access,
     has_ended,
     known_tier,
-    same_name,
 )
 from backend.data.org_plan import end_has_passed
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
-from backend.data.organization_access import lock_account_orgs
+from backend.data.organization_access import (
+    forget_members_best_effort,
+    lock_account_orgs,
+    set_owned_orgs,
+)
 from backend.data.proven_email import (
     accounts_signing_in_with,
     accounts_with_proven_email,
 )
 from backend.data.user import is_user_refused
-from backend.util.exceptions import ConflictError, NotFoundError, PrivateConflictError
+from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.text_limits import MAX_EMAIL_LENGTH
 
-from .customer_setup import (
+from .customer_setup import apply_customer_setup
+from .customer_setup_destination import (
+    ChangedCustomerSetup,
     OwnedOrg,
-    apply_customer_setup,
-    name_is_taken,
-    org_to_fill,
-    owned_team_orgs,
+    SetupChoice,
+    obstacle,
     owned_team_orgs_of,
+    settle,
 )
 from .model import one_email_address
 
 logger = logging.getLogger(__name__)
 
 # What a waiting setup waits for: the person to sign up; to prove the address
-# is theirs; to sign in; or to create their organization. An ended one, one for
-# an account that is closed or banned, and one naming an organization they have
-# already that it can't go on, wait for an admin.
+# is theirs; to sign in; or to create their organization. The rest wait for an
+# admin: one that ended, one whose account lost its organization access or is
+# closed or banned, and one that can't go where it was meant to.
 SetupState = Literal[
     "no_account",
     "email_not_verified",
     "next_sign_in",
     "organization",
+    "tier_unknown",
+    "access_revoked",
     "account_unavailable",
+    "organization_unavailable",
     "name_taken",
     "ended",
 ]
-
-
-class ChangedCustomerSetup(CustomerSetupTerms):
-    create_another: bool = Field(
-        default=False,
-        description=(
-            "Create the named organization although the account already "
-            "created another that has no plan: the admin was asked, and chose."
-        ),
-    )
 
 
 class NewCustomerSetup(ChangedCustomerSetup):
@@ -102,7 +100,12 @@ class PendingCustomerSetup(BaseModel):
     note: str | None
     credits: int | None
     credit_reference: str | None
+    # The organization of theirs it goes on, if one was chosen.
+    organization_id: str | None
+    # That organization's name, or the name of the one to create.
     organization_name: str | None
+    # Canceling it turns organizations off for the account again.
+    gave_access: bool
     created_at: datetime
 
 
@@ -111,16 +114,6 @@ class PendingCustomerSetupPage(BaseModel):
     total: int
     page: int
     page_size: int
-
-
-class SetupChoice(BaseModel):
-    """The account created team organizations that have no plan, and the setup
-    doesn't say it is for one of them. The admin saves it again, naming one of
-    them, or with ``create_another``."""
-
-    without_plan: list[str]
-    # What the setup called the organization, if anything.
-    named: str | None
 
 
 class CustomerSetupResult(BaseModel):
@@ -150,18 +143,20 @@ async def set_up_customer(
     """
     _refuse_a_past_end(request)
     user_id = (await accounts_signing_in_with([request.email])).get(request.email)
-    if user_id is not None and (choice := await _choice_to_make(user_id, request)):
-        return CustomerSetupResult(choice=choice)
+    place = await settle(user_id, request)
+    if isinstance(place, SetupChoice):
+        return CustomerSetupResult(choice=place)
+    terms = request.model_copy(update=place.model_dump())
     try:
         async with transaction() as tx:
             setup = await OrgCustomerSetup.prisma(tx).create(
                 data={
-                    **request.columns(),
+                    **terms.columns(),
                     "email": request.email,
                     "setByUserId": admin_user_id,
                 }
             )
-            await audit(tx, admin_user_id, setup.id, "create", _audited(request))
+            await audit(tx, admin_user_id, setup.id, "create", _audited(terms))
     except UniqueViolationError as error:
         raise ConflictError(
             "A setup for this address is already waiting. Change that one instead."
@@ -170,30 +165,41 @@ async def set_up_customer(
 
 
 async def change_setup(
-    setup_id: str, admin_user_id: str, terms: ChangedCustomerSetup
+    setup_id: str, admin_user_id: str, request: ChangedCustomerSetup
 ) -> CustomerSetupResult:
-    """Replace what a waiting setup gives, and apply it if that now can be."""
-    _refuse_a_past_end(terms)
+    """Replace what a waiting setup gives, and apply it if that now can be. One
+    that stopped when the account lost its access goes on, access included."""
+    _refuse_a_past_end(request)
     setup = await _waiting(setup_id)
     user_id = await _account_of(setup)
-    if user_id is not None and (
-        choice := await _choice_to_make(user_id, terms, instead_of=setup)
-    ):
-        return CustomerSetupResult(choice=choice)
+    place = await settle(user_id, request, instead_of=setup)
+    if isinstance(place, SetupChoice):
+        return CustomerSetupResult(choice=place)
+    terms = request.model_copy(update=place.model_dump())
     async with transaction() as tx:
+        if user_id is not None:
+            await lock_account_orgs(tx, user_id)
+        before = await OrgCustomerSetup.prisma(tx).find_unique(where={"id": setup_id})
         changed = await OrgCustomerSetup.prisma(tx).update_many(
             where={"id": setup_id},
-            data={**terms.columns(), "setByUserId": admin_user_id},
+            data={
+                **terms.columns(),
+                "setByUserId": admin_user_id,
+                "accessRevoked": False,
+            },
         )
-        if changed != 1:
+        if before is None or changed != 1:
             raise NotFoundError(_GONE)
+        if before.accessRevoked and before.claimedByUserId is not None:
+            await give_access(tx, before, before.claimedByUserId, admin_user_id)
         await audit(tx, admin_user_id, setup_id, "change", _audited(terms))
     return await _applied_or_pending(setup_id, user_id)
 
 
 async def cancel_setup(setup_id: str, admin_user_id: str) -> None:
-    """Remove a waiting setup, and the organization access it gave, so nobody
-    is left able to create an organization that has no plan."""
+    """Remove a waiting setup, and the organization access it gave, as taking
+    that access back does (``revoke_org_access``), so nobody is left able to
+    create or use an organization that has no plan. One with a plan stays on."""
     setup = await _waiting(setup_id)
     user_id = setup.claimedByUserId
     async with transaction() as tx:
@@ -211,11 +217,16 @@ async def cancel_setup(setup_id: str, admin_user_id: str) -> None:
                 "The customer signed in while this was being canceled. Reload "
                 "to see where it stands."
             )
+        switched: list[str] = []
         if user_id is not None and current.gaveAccess:
             await remove_grant(tx, user_id, admin_user_id)
+            switched = await set_owned_orgs(
+                tx, user_id, admin_user_id, False, None, keep_planned=True
+            )
         await audit(tx, admin_user_id, setup_id, "cancel")
     if user_id is not None:
         await forget_org_access_best_effort(user_id)
+        await forget_members_best_effort(switched)
 
 
 async def list_setups(page: int, page_size: int) -> PendingCustomerSetupPage:
@@ -269,16 +280,22 @@ async def _with_states(setups: list[OrgCustomerSetup]) -> list[PendingCustomerSe
     refusals = await asyncio.gather(*(is_user_refused(user) for user in user_ids))
     refused = {user for user, is_refused in zip(user_ids, refusals) if is_refused}
     orgs = await owned_team_orgs_of(user_ids)
-    name_taken = {
-        setup.id
-        for setup in setups
-        if name_is_taken(
-            [org for org in orgs if org.owner_id == owners[setup.id]],
-            setup.organizationName,
-        )
-    }
+    chosen = await Organization.prisma().find_many(
+        where={"id": {"in": [s.organizationId for s in setups if s.organizationId]}}
+    )
+    names = {org.id: org.name for org in chosen}
     return [
-        _pending(setup, _state(setup, owners[setup.id], proven, refused, name_taken))
+        _pending(
+            setup,
+            names,
+            _state(
+                setup,
+                owners[setup.id],
+                proven,
+                refused,
+                [org for org in orgs if org.owner_id == owners[setup.id]],
+            ),
+        )
         for setup in setups
     ]
 
@@ -289,7 +306,9 @@ async def _account_of(setup: OrgCustomerSetup) -> str | None:
     return (await accounts_signing_in_with([setup.email])).get(setup.email)
 
 
-def _pending(setup: OrgCustomerSetup, state: SetupState) -> PendingCustomerSetup:
+def _pending(
+    setup: OrgCustomerSetup, names: dict[str, str], state: SetupState
+) -> PendingCustomerSetup:
     return PendingCustomerSetup(
         id=setup.id,
         email=setup.email,
@@ -300,7 +319,13 @@ def _pending(setup: OrgCustomerSetup, state: SetupState) -> PendingCustomerSetup
         note=setup.note,
         credits=setup.credits,
         credit_reference=setup.creditReference,
-        organization_name=setup.organizationName,
+        organization_id=setup.organizationId,
+        organization_name=(
+            names.get(setup.organizationId)
+            if setup.organizationId is not None
+            else setup.organizationName
+        ),
+        gave_access=setup.gaveAccess,
         created_at=setup.createdAt,
     )
 
@@ -310,84 +335,23 @@ def _state(
     user_id: str | None,
     proven: set[str],
     refused: set[str],
-    name_taken: set[str],
+    orgs: list[OwnedOrg],
 ) -> SetupState:
     if has_ended(setup):
         return "ended"
+    if known_tier(setup) is None:
+        return "tier_unknown"
+    if setup.accessRevoked:
+        return "access_revoked"
     if user_id is None:
         return "no_account"
     if user_id in refused:
         return "account_unavailable"
     if setup.claimedByUserId is None and user_id not in proven:
         return "email_not_verified"
-    if setup.id in name_taken:
-        return "name_taken"
+    if (blocked := obstacle(orgs, setup)) is not None:
+        return blocked
     return "next_sign_in" if setup.claimedByUserId is None else "organization"
-
-
-async def _choice_to_make(
-    user_id: str,
-    request: ChangedCustomerSetup,
-    instead_of: OrgCustomerSetup | None = None,
-) -> SetupChoice | None:
-    """The choice the admin has to make before this can be saved. None when it
-    is plain where it goes: on the one team organization the account created
-    that has no plan, or on a new one. A change *instead_of* a setup that
-    leaves its name alone doesn't ask or refuse again what its save settled:
-    only which of several organizations an unnamed one is for.
-
-    Raises:
-        PrivateConflictError: neither can be meant, as the account already
-            owns the organization named, or only others."""
-    name = request.organization_name
-    orgs = await owned_team_orgs(user_id)
-    if org_to_fill(orgs, name) is not None:
-        return None
-    keeps_name = instead_of is not None and _names_same(
-        instead_of.organizationName, name
-    )
-    if keeps_name and name is not None:
-        return None
-    if name is not None:
-        _refuse_a_name_they_own(name, [o for o in orgs if same_name(o.name, name)])
-    without_plan = [org.name for org in orgs if org.takes_a_setup]
-    if without_plan and not (name is not None and request.create_another):
-        return SetupChoice(without_plan=list(dict.fromkeys(without_plan)), named=name)
-    if name is None and orgs and not keeps_name:
-        raise PrivateConflictError(_only_others(orgs))
-    return None
-
-
-def _names_same(one: str | None, other: str | None) -> bool:
-    if one is None or other is None:
-        return one is other
-    return same_name(one, other)
-
-
-def _refuse_a_name_they_own(name: str, called_that: list[OwnedOrg]) -> None:
-    if not called_that:
-        return
-    with_plan = any(org.has_plan for org in called_that)
-    what = "Change it" if with_plan else "Set its plan"
-    raise PrivateConflictError(
-        f"This account already owns {name}{', with a plan' if with_plan else ''}. "
-        f"{what} under Team plans, or give another name."
-    )
-
-
-def _only_others(orgs: list[OwnedOrg]) -> str:
-    planned = [org.name for org in orgs if org.has_plan]
-    if planned:
-        return (
-            f"This account owns {', '.join(planned)}, which already has a plan. "
-            "Change that plan under Team plans, or give an organization name to "
-            "set up another one."
-        )
-    return (
-        f"This account owns {', '.join(org.name for org in orgs)}, which someone "
-        "else created. Set its plan under Team plans, or give an organization "
-        "name to set up another one."
-    )
 
 
 _GONE = "This setup isn't waiting any more: it was applied or canceled."
@@ -414,4 +378,5 @@ def _audited(terms: CustomerSetupTerms) -> dict[str, object]:
         ),
         "note_set": terms.note is not None,
         "organization_named": terms.organization_name is not None,
+        "organization_id": terms.organization_id,
     }

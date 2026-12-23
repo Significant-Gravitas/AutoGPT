@@ -83,18 +83,42 @@ export function CustomerSetupFields({ idPrefix, form, onChange }: Props) {
         error={getCreditsProblem(form) ?? getReferenceProblem(form)}
         wrapperClassName="!mb-0"
       />
-      <Input
-        id={`${idPrefix}-organization`}
-        label="Organization name"
-        size="small"
-        autoComplete="off"
-        maxLength={ORGANIZATION_NAME_MAX_LENGTH}
-        hint="Optional"
-        placeholder="Leave empty to let them name it"
-        value={form.organizationName}
-        onChange={(event) => onChange({ organizationName: event.target.value })}
-        wrapperClassName="!mb-0"
-      />
+      {form.organization ? (
+        <div className="flex min-w-0 items-end gap-2">
+          <Input
+            id={`${idPrefix}-organization`}
+            label="Their organization"
+            size="small"
+            readOnly
+            value={form.organization.name}
+            wrapperClassName="!mb-0 min-w-0 flex-1"
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            size="small"
+            className="shrink-0"
+            onClick={() => onChange({ organization: null })}
+          >
+            Choose again
+          </Button>
+        </div>
+      ) : (
+        <Input
+          id={`${idPrefix}-organization`}
+          label="Organization name"
+          size="small"
+          autoComplete="off"
+          maxLength={ORGANIZATION_NAME_MAX_LENGTH}
+          hint="Optional"
+          placeholder="Leave empty to let them name it"
+          value={form.organizationName}
+          onChange={(event) =>
+            onChange({ organizationName: event.target.value })
+          }
+          wrapperClassName="!mb-0"
+        />
+      )}
       <div className="flex min-w-0 items-end gap-2">
         <Input
           id={`${idPrefix}-end-date`}

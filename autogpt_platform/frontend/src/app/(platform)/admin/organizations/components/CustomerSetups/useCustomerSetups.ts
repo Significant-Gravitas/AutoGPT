@@ -5,17 +5,20 @@ import {
   usePostAdminSetUpACustomer,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
+import type { OrganizationOption } from "@/app/api/__generated__/models/organizationOption";
 import type { SetupChoice } from "@/app/api/__generated__/models/setupChoice";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { getErrorMessage, PAGE_SIZE, pageCount } from "../../helpers";
 import {
   describeResult,
   EMPTY_FORM,
   refreshSetups,
   type SetupForm,
+  toChosen,
+  toNew,
   toSetupTerms,
 } from "./helpers";
 
@@ -26,6 +29,8 @@ export function useCustomerSetups() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [error, setError] = useState<string | null>(null);
   const [choice, setChoice] = useState<SetupChoice | null>(null);
+  // Counts the edits, so an answer to an older form doesn't change this one.
+  const edits = useRef(0);
   const [page, setPage] = useState(1);
   const setupsQuery = useGetAdminListWaitingCustomerSetups(
     { page, page_size: PAGE_SIZE },
@@ -40,12 +45,14 @@ export function useCustomerSetups() {
   const address = email.trim();
 
   function changeEmail(value: string) {
+    edits.current += 1;
     setEmail(value);
     setChoice(null);
     setError(null);
   }
 
   function update(patch: Partial<SetupForm>) {
+    edits.current += 1;
     setForm((current) => ({ ...current, ...patch }));
     setChoice(null);
     setError(null);
@@ -53,6 +60,7 @@ export function useCustomerSetups() {
 
   async function save(chosen: Partial<ChangedCustomerSetup> = {}) {
     if (!terms || !address) return;
+    const saved = edits.current;
     setError(null);
     try {
       const result = okData(
@@ -60,8 +68,11 @@ export function useCustomerSetups() {
           data: { ...terms, ...chosen, email: address },
         }),
       );
-      setChoice(result?.choice ?? null);
-      if (result?.choice) return;
+      if (result?.choice) {
+        if (saved === edits.current) setChoice(result.choice);
+        return;
+      }
+      setChoice(null);
       if (result) {
         toast({
           ...describeResult(result, address, !!terms.credits),
@@ -69,11 +80,12 @@ export function useCustomerSetups() {
         });
       }
     } catch (saveError) {
-      setError(getErrorMessage(saveError));
+      if (saved === edits.current) setError(getErrorMessage(saveError));
       return;
     } finally {
       refreshSetups(queryClient);
     }
+    if (saved !== edits.current) return;
     setEmail("");
     setForm(EMPTY_FORM);
   }
@@ -88,8 +100,9 @@ export function useCustomerSetups() {
     isSaving: saveMutation.isPending,
     save: () => save(),
     choice,
-    saveFor: (name: string) => void save({ organization_name: name }),
-    saveAnother: () => void save({ create_another: true }),
+    saveFor: (organization: OrganizationOption) =>
+      void save(toChosen(organization)),
+    saveAnother: (name: string) => void save(toNew(name)),
     setups: setupsQuery.data?.setups ?? [],
     page,
     pages,

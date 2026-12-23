@@ -21,10 +21,12 @@ CREATE TABLE "OrgCustomerSetup" (
     "note" TEXT,
     "credits" INTEGER,
     "creditReference" TEXT,
+    "organizationId" TEXT,
     "organizationName" TEXT,
     "setByUserId" TEXT NOT NULL,
     "claimedByUserId" TEXT,
     "gaveAccess" BOOLEAN NOT NULL DEFAULT false,
+    "accessRevoked" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "OrgCustomerSetup_pkey" PRIMARY KEY ("id")
 );

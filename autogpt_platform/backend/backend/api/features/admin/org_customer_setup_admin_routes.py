@@ -6,7 +6,6 @@ from autogpt_libs.auth import User, requires_admin_user
 from fastapi import APIRouter, Query, Security
 
 from backend.api.features.orgs.customer_setup_admin import (
-    ChangedCustomerSetup,
     CustomerSetupResult,
     NewCustomerSetup,
     PendingCustomerSetupPage,
@@ -15,6 +14,7 @@ from backend.api.features.orgs.customer_setup_admin import (
     list_setups,
     set_up_customer,
 )
+from backend.api.features.orgs.customer_setup_destination import ChangedCustomerSetup
 from backend.util.models import MAX_PAGE
 
 router = APIRouter(

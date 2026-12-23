@@ -16,14 +16,28 @@ import { useCreateOrgDialog } from "./useCreateOrgDialog";
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The name it has to have, such as the one a team plan was set up for. */
+  /** It starts the team plan that waits for the person, or isn't created. */
+  forTeamPlan?: boolean;
+  /** The name that plan was set up for, if any. */
   requiredName?: string | null;
 }
 
-export function CreateOrgDialog({ open, onOpenChange, requiredName }: Props) {
+// A form of its own for each required name, as one can come, go or change
+// while the page is open.
+export function CreateOrgDialog(props: Props) {
+  return <CreateOrgForm key={props.requiredName ?? ""} {...props} />;
+}
+
+function CreateOrgForm({
+  open,
+  onOpenChange,
+  forTeamPlan = false,
+  requiredName,
+}: Props) {
   const { form, isPending, handleNameChange, handleSubmit, handleClose } =
     useCreateOrgDialog({
       onClose: () => onOpenChange(false),
+      forTeamPlan,
       requiredName: requiredName ?? "",
     });
 

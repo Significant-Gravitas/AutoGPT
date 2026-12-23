@@ -28,7 +28,11 @@ export function ChangeSetupDialog({ setup }: Props) {
       controlled={{ isOpen: dialog.isOpen, set: dialog.handleOpenChange }}
     >
       <Dialog.Trigger>
-        <Button variant="secondary" size="small">
+        <Button
+          variant="secondary"
+          size="small"
+          aria-label={`Change the setup for ${setup.email}`}
+        >
           Change
         </Button>
       </Dialog.Trigger>

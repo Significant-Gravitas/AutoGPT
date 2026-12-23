@@ -26,6 +26,7 @@ from backend.data.db import (
     prisma,
     transaction,
 )
+from backend.data.org_access import forget_org_access_best_effort, holds_grant
 from backend.data.org_credit import forget_personal_org_owner
 from backend.data.org_customer_setup import fill_new_org
 from backend.data.org_migration import (
@@ -48,6 +49,7 @@ from . import general_team, team_use
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
 from .roles import require_owner_for_role_change, require_owner_for_role_holder
+from .rollout import CREATION_REFUSED
 from .team_model import TeamResponse
 
 logger = logging.getLogger(__name__)
@@ -514,8 +516,13 @@ async def create_org(
     slug: str,
     user_id: str,
     description: str | None = None,
+    *,
+    needs_grant: bool = False,
+    for_team_plan: bool = False,
 ) -> OrgResponse:
-    """Create a team organization and make the user the owner.
+    """Create a team organization and make the user the owner. With
+    *needs_grant*, only an admin's grant lets them, and it still has to. With
+    *for_team_plan*, only together with the plan an admin set up for them.
 
     The organizations journey makes its team organizations with the same rows
     (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
@@ -523,6 +530,8 @@ async def create_org(
 
     Raises:
         ValueError: If the slug is already taken by another org or alias.
+        NotAuthorizedError: The grant was taken back since it was asked for.
+        ConflictError: The plan can't start with this organization any more.
     """
     existing_org = await prisma.organization.find_unique(where={"slug": slug})
     if existing_org:
@@ -538,13 +547,25 @@ async def create_org(
     # without the plan and credits an admin set up for its buyer.
     async with transaction() as tx:
         await check_membership_count(tx, user_id)
+        if needs_grant and not await holds_grant(tx, user_id):
+            raise NotAuthorizedError(CREATION_REFUSED)
         org = await write_team_org(tx, name, slug, user_id, description)
         # A granted creator's organization passes access on to its members
         # and invitees, whoever owns it later.
         await enable_for_owner_grant(tx, org.id, user_id)
-        await fill_new_org(tx, org.id, user_id)
+        has_team_plan = await fill_new_org(tx, org.id, user_id)
+        if for_team_plan and not has_team_plan:
+            raise ConflictError(TEAM_PLAN_NOT_READY)
+    if has_team_plan:
+        await forget_org_access_best_effort(user_id)
 
     return OrgResponse.from_db(org, member_count=1)
+
+
+TEAM_PLAN_NOT_READY = (
+    "Your team plan can't start with this organization any more, so it wasn't "
+    "created. Reload the page to see what changed."
+)
 
 
 async def write_team_org(
@@ -831,6 +852,8 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     # and its own plan, not its owner's, decides what its members may use.
     forget_personal_org_owner(org_id)
     forget_org_plan(org_id)
+    # A setup that went on it may have given them their access.
+    await forget_org_access_best_effort(user_id)
 
     return await get_org(org_id)
 
