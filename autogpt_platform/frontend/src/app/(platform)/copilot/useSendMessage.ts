@@ -38,6 +38,9 @@ interface Args {
     expertKickoff?: boolean;
   }) => Promise<string | undefined>;
   isUserStoppingRef: React.MutableRefObject<boolean>;
+  /** Runs a message's upload and send, marked so the next one queues
+   *  behind it. */
+  trackDispatch: (send: () => Promise<void>) => Promise<void>;
 }
 
 /**
@@ -61,6 +64,7 @@ export function useSendMessage({
   sendMessage,
   createSession,
   isUserStoppingRef,
+  trackDispatch,
 }: Args) {
   // Synchronous concurrency guard for the "no session yet" path: rapid
   // double-press / double-Enter would otherwise overwrite `pendingFirstSend`
@@ -71,15 +75,17 @@ export function useSendMessage({
   const isCreatingSessionRef = useRef(false);
 
   function dispatchToSession(sid: string, message: OutgoingMessage) {
-    return sendWithAttachments({
-      sessionId: sid,
-      message,
-      sendMessage,
-      scope: {
-        organizationId: sessionOrganizationId ?? null,
-        teamId: sessionTeamId ?? null,
-      },
-    });
+    return trackDispatch(() =>
+      sendWithAttachments({
+        sessionId: sid,
+        message,
+        sendMessage,
+        scope: {
+          organizationId: sessionOrganizationId ?? null,
+          teamId: sessionTeamId ?? null,
+        },
+      }),
+    );
   }
 
   // Hold dispatchToSession in a ref so the queued-send effect, whose real
@@ -215,7 +221,13 @@ export function useSendMessage({
   // locked when the host remounts while this chat's upload is in flight.
   const isUploadingFiles = pendingSend !== null;
 
-  return { onSend, isUploadingFiles, pendingSend, setPendingFileParts };
+  return {
+    onSend,
+    waitUntilTierKnown,
+    isUploadingFiles,
+    pendingSend,
+    setPendingFileParts,
+  };
 }
 
 /**

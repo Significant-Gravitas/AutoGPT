@@ -295,4 +295,119 @@ describe("a send before the offers have loaded", { timeout: 15_000 }, () => {
     await waitFor(() => expect(sent.map((s) => s.model)).toEqual(["standard"]));
     answer();
   });
+
+  // A new chat opens with an empty composer while its first message waits.
+  function serveSecondMessage(pending: () => Response) {
+    const { answer } = serveOffersLate(() =>
+      HttpResponse.json({ offers: [offer(TEAM_LOCK)] }),
+    );
+    const log: string[] = [];
+    const firstAnswer = Promise.withResolvers<void>();
+    const session = `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}`;
+    server.use(
+      http.post(`${session}/stream`, async ({ request }) => {
+        const { message } = (await request.json()) as { message: string };
+        log.push(`sent ${message}`);
+        if (message === "first") await firstAnswer.promise;
+        return streamSseResponse(
+          assistantTextChunks(`Re ${message}`, {
+            messageId: `re-${message}`,
+            textPartId: `text-${message}`,
+          }),
+          { abortSignal: request.signal },
+        );
+      }),
+      http.post(`${session}/messages/pending`, async ({ request }) => {
+        const { message } = (await request.json()) as { message: string };
+        log.push(`queued ${message}`);
+        return pending();
+      }),
+    );
+    renderHost({
+      newChat: true,
+      sessionResponse: http.get("*/api/chat/sessions/:id", () =>
+        HttpResponse.json(inAcme),
+      ),
+    });
+    return { log, answer, answerFirst: firstAnswer.resolve };
+  }
+
+  const composer = () =>
+    screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i);
+
+  async function sendFirstThenType(text: string) {
+    await typeAndSend("first");
+    await waitFor(() => expect(composer().value).toBe(""));
+    await waitFor(() => expect(composer().disabled).toBe(false));
+    await userEvent.type(composer(), text);
+  }
+
+  it("sends a second message after the first one's answer", async () => {
+    const { log, answer, answerFirst } = serveSecondMessage(() =>
+      HttpResponse.json({ detail: "no active turn" }, { status: 409 }),
+    );
+    await sendFirstThenType("second");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(composer().value).toBe(""));
+    expect(log).toEqual([]);
+
+    answer();
+
+    await waitFor(() =>
+      expect(new Set(log)).toEqual(new Set(["sent first", "queued second"])),
+    );
+    await delay(200);
+    expect(log).not.toContain("sent second");
+    answerFirst();
+    expect(await screen.findByText("Re second")).toBeDefined();
+    expect(screen.getByText("Re first")).toBeDefined();
+    expect(log.filter((entry) => entry.startsWith("sent"))).toEqual([
+      "sent first",
+      "sent second",
+    ]);
+  });
+
+  it("queues a second message into the first one's turn", async () => {
+    const { log, answer, answerFirst } = serveSecondMessage(() =>
+      HttpResponse.json({
+        buffer_length: 1,
+        max_buffer_length: 10,
+        turn_in_flight: true,
+      }),
+    );
+    await sendFirstThenType("second");
+    await userEvent.keyboard("{Enter}");
+
+    answer();
+    await waitFor(() => expect(log).toContain("queued second"));
+    answerFirst();
+
+    expect(await screen.findByText("Re first")).toBeDefined();
+    expect(log).not.toContain("sent second");
+  });
+
+  it("gives a second message with a file back to the composer", async () => {
+    const { log, answer, answerFirst } = serveSecondMessage(() =>
+      HttpResponse.json({ detail: "no active turn" }, { status: 409 }),
+    );
+    await sendFirstThenType("read this");
+    const picker =
+      document.querySelector<HTMLInputElement>('input[type="file"]');
+    await userEvent.upload(
+      picker!,
+      new File(["notes"], "notes.txt", { type: "text/plain" }),
+    );
+    expect(await screen.findByText("notes.txt")).toBeDefined();
+    await userEvent.click(composer());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(composer().value).toBe(""));
+
+    answer();
+
+    await waitFor(() => expect(composer().value).toBe("read this"));
+    expect(screen.getByText("notes.txt")).toBeDefined();
+    answerFirst();
+    expect(await screen.findByText("Re first")).toBeDefined();
+    expect(log).toEqual(["sent first"]);
+  });
 });

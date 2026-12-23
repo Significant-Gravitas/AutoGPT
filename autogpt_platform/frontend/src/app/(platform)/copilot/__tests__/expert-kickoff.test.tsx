@@ -74,6 +74,7 @@ function SendMessageHost({
     sessionId,
     isSessionScopeReady,
     isTierKnown: true,
+    trackDispatch: (send) => send(),
     sendMessage,
     createSession,
     isUserStoppingRef,

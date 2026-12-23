@@ -24,6 +24,7 @@ function useHarness(props: HarnessProps) {
     sessionId: props.sessionId,
     isSessionScopeReady: props.isSessionScopeReady,
     isTierKnown: true,
+    trackDispatch: (send) => send(),
     sessionOrganizationId: props.organizationId,
     sessionTeamId: props.teamId,
     sendMessage: props.sendMessage,

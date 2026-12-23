@@ -55,6 +55,7 @@ import { useCopilotRuntimeStream } from "./useCopilotRuntimeStream";
 import { useCopilotStream } from "./useCopilotStream";
 import { useExpertKickoff } from "./useExpertKickoff";
 import { resolveExpertIdentity, useExpertMap } from "./useExpertMap";
+import { useDispatchTracking } from "./useDispatchTracking";
 import { useLoadMoreMessages } from "./useLoadMoreMessages";
 import { useReplyTiming } from "./useReplyTiming";
 import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
@@ -477,8 +478,10 @@ function useCopilotPageChat(
   // Setting it to true *before* calling sendMessage prevents rapid
   // double-presses from both routing to /stream before React can re-render
   // with status="submitted".
-  const isInflight =
+  const isTurnActive =
     !isUserStopping && (status === "streaming" || status === "submitted");
+  const { isDispatching, trackDispatch } = useDispatchTracking(isTurnActive);
+  const isInflight = isTurnActive || isDispatching;
   const isInflightRef = useRef(isInflight);
   useInsertionEffect(() => {
     isInflightRef.current = isInflight;
@@ -620,8 +623,14 @@ function useCopilotPageChat(
     sendMessage,
   });
 
+  function markTurnStarted() {
+    isInflightRef.current = true;
+    markUnsettled();
+  }
+
   const {
     onSend: sendNewMessage,
+    waitUntilTierKnown,
     isUploadingFiles,
     pendingSend,
     setPendingFileParts,
@@ -635,6 +644,10 @@ function useCopilotPageChat(
     sendMessage: sendTimedMessage,
     createSession,
     isUserStoppingRef,
+    trackDispatch(send) {
+      markTurnStarted();
+      return trackDispatch(send);
+    },
   });
 
   // Wrap sendNewMessage with queue-in-flight routing: if a session is active
@@ -718,10 +731,7 @@ function useCopilotPageChat(
     // Mark in-flight synchronously before dispatching so a rapid second
     // press sees isInflightRef.current=true and routes to the queue path
     // instead of triggering a duplicate /stream POST.
-    if (sessionId) {
-      isInflightRef.current = true;
-      markUnsettled();
-    }
+    if (sessionId) markTurnStarted();
     if (heldForLocalSettle && sessionId) {
       releaseFollowUp(sessionId, trimmed);
       // Resolve once dispatched, not when the whole answer has streamed:
@@ -746,16 +756,32 @@ function useCopilotPageChat(
       timing,
     );
   }
-  // One function for the host's lifetime that runs the latest `sendOrQueue`,
+  const sendOrQueueLatest = useStableCallback(sendOrQueue);
+
+  // A send waits for the chat's model tier before it is routed: by then an
+  // earlier one that waited too has gone out, and this one queues behind it.
+  async function sendInOrder(...args: Parameters<typeof sendOrQueue>) {
+    if (!sessionId || isTierKnown) return await sendOrQueue(...args);
+    if (!(await waitUntilTierKnown()))
+      throw new Error("The chat was closed before the message was sent");
+    const [, files, workspaceFiles] = args;
+    // Files can't queue; throwing gives them back to the composer.
+    if (isInflightRef.current && (files?.length || workspaceFiles?.length))
+      throw new Error(
+        "Files can't be sent until the current response finishes",
+      );
+    return await sendOrQueueLatest(...args);
+  }
+  // One function for the host's lifetime that runs the latest `sendInOrder`,
   // so the chat actions and the composer keep their props across flushes.
   const onSend = useStableCallback(
     async (...args: Parameters<typeof sendOrQueue>) => {
-      await sendOrQueue(...args);
+      await sendInOrder(...args);
     },
   );
   // A suggested task records which chat its message started.
   const onStartTask = useStableCallback((message: string) =>
-    sendOrQueue(message),
+    sendInOrder(message),
   );
 
   // Only the runtime's sends go unconfirmed; one sent again starts a turn.
@@ -768,12 +794,11 @@ function useCopilotPageChat(
       });
       return;
     }
-    isInflightRef.current = true;
-    markUnsettled();
+    markTurnStarted();
   }
 
   useWorkflowImportAutoSubmit({
-    onSend: sendOrQueue,
+    onSend: sendInOrder,
     setPendingFileParts,
     isSendLocked:
       isExpertSendLocked || isChatTransportPending || !isTeamContextReady,
