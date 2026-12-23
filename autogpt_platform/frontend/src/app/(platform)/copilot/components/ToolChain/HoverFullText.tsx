@@ -7,7 +7,7 @@ import {
   TooltipPortal,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
-import { MAX_HOVER_CHARS, truncate } from "../GenericTool/helpers";
+import { truncateForHover } from "../GenericTool/helpers";
 
 /** Whether anything inside *el* is wider than its box, i.e. cut by an
  *  ellipsis. Row labels are cut by CSS, so only the browser knows. */
@@ -34,6 +34,7 @@ export function HoverFullText({ text, alwaysCut = false, children }: Props) {
 
   return (
     <Tooltip
+      disableHoverableContent={false}
       open={open}
       onOpenChange={(next) =>
         setOpen(next && (alwaysCut || isVisuallyCut(triggerRef.current)))
@@ -51,7 +52,7 @@ export function HoverFullText({ text, alwaysCut = false, children }: Props) {
           className="!pointer-events-auto max-h-96 max-w-md overflow-y-auto break-all whitespace-pre-wrap"
           data-testid="tool-full-text"
         >
-          {truncate(text, MAX_HOVER_CHARS)}
+          {truncateForHover(text)}
         </TooltipContent>
       </TooltipPortal>
     </Tooltip>

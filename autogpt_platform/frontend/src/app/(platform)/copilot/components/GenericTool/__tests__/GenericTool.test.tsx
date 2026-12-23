@@ -585,6 +585,6 @@ describe("GenericTool full command on hover", () => {
     render(<GenericTool part={makePart({ input: { command: huge } })} />);
     await hover(screen.getByText(/Running:/).parentElement as HTMLElement);
     const tip = await screen.findAllByTestId("tool-full-text");
-    expect(tip[0].textContent?.length).toBe(2001);
+    expect(tip[0].textContent?.length).toBe(2000);
   });
 });

@@ -19,6 +19,9 @@ interface Props {
   inheritDelay?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** The app provider turns this on; pass `false` for a tooltip the pointer
+   *  has to reach, such as one that scrolls. */
+  disableHoverableContent?: boolean;
 }
 
 function Tooltip({
@@ -27,12 +30,14 @@ function Tooltip({
   inheritDelay = false,
   open,
   onOpenChange,
+  disableHoverableContent,
 }: Props) {
   return (
     <TooltipPrimitive.Root
       delayDuration={inheritDelay ? undefined : delayDuration}
       open={open}
       onOpenChange={onOpenChange}
+      disableHoverableContent={disableHoverableContent}
     >
       {children}
     </TooltipPrimitive.Root>

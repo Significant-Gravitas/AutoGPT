@@ -211,6 +211,11 @@ export function truncate(text: string, maxLen: number): string {
   return text.slice(0, maxLen).trimEnd() + "\u2026";
 }
 
+/** *text* cut for the hover, ellipsis included, so it never passes the cap. */
+export function truncateForHover(text: string): string {
+  return truncate(text, MAX_HOVER_CHARS - 1);
+}
+
 const STRIPPABLE_EXTENSIONS =
   /\.(md|csv|json|txt|yaml|yml|xml|html|js|ts|py|sh|toml|cfg|ini|log|pdf|png|jpg|jpeg|gif|svg|mp4|mp3|wav|zip|tar|gz)$/i;
 

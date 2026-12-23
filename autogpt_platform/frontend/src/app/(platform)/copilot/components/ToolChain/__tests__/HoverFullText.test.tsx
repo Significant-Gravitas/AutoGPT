@@ -92,7 +92,7 @@ describe("ChainRowView full line on hover", () => {
     await hover(screen.getByText(huge).parentElement as HTMLElement);
 
     const tip = await screen.findAllByTestId("tool-full-text");
-    expect(tip[0].textContent?.length).toBe(2001);
+    expect(tip[0].textContent?.length).toBe(2000);
   });
 
   it("lets a long hover scroll instead of clipping it", async () => {
@@ -105,5 +105,21 @@ describe("ChainRowView full line on hover", () => {
     expect(tip.className).toContain("overflow-y-auto");
     expect(tip.className).toContain("max-h-96");
     expect(tip.className).toContain("pointer-events-auto");
+  });
+
+  it("keeps the hover open when the pointer leaves the line for it", async () => {
+    widthOfEveryElement(600, 200);
+    render(<ChainRowView row={row({})} isLast />);
+    const trigger = screen.getByText(LONG).parentElement as HTMLElement;
+
+    await hover(trigger);
+    await screen.findAllByTestId("tool-full-text");
+    await act(async () => {
+      fireEvent.pointerLeave(trigger, { pointerType: "mouse" });
+    });
+
+    // Radix closes at once on leaving the trigger unless the content is
+    // hoverable, and then the pointer could never reach the scrollbar.
+    expect(screen.queryAllByTestId("tool-full-text")).not.toHaveLength(0);
   });
 });

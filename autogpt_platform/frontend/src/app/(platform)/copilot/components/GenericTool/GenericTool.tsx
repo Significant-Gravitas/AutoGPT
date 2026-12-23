@@ -26,8 +26,8 @@ import {
   extractToolName,
   getAnimationText,
   getToolCategory,
-  MAX_HOVER_CHARS,
   truncate,
+  truncateForHover,
 } from "./helpers";
 import {
   AlertDiamondIcon,
@@ -844,7 +844,7 @@ export function GenericTool({ part }: Props) {
           isError={isError}
         />
         {isCut ? (
-          <Tooltip>
+          <Tooltip disableHoverableContent={false}>
             <TooltipTrigger asChild>
               <div className="min-w-0 flex-1">
                 <MorphingTextAnimation
@@ -861,7 +861,7 @@ export function GenericTool({ part }: Props) {
                 className="!pointer-events-auto max-h-96 max-w-md overflow-y-auto break-all whitespace-pre-wrap"
                 data-testid="tool-full-text"
               >
-                {truncate(fullText, MAX_HOVER_CHARS)}
+                {truncateForHover(fullText)}
               </TooltipContent>
             </TooltipPortal>
           </Tooltip>
