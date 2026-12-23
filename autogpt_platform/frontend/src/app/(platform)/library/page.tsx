@@ -43,7 +43,7 @@ export default function LibraryPage() {
     <FavoriteAnimationProvider
       onAnimationComplete={handleFavoriteAnimationComplete}
     >
-      <main className="container min-h-screen space-y-4 pt-16 pb-20 sm:px-8 md:px-12">
+      <main className="group/library container min-h-screen space-y-4 px-6 pb-20 sm:px-8 md:px-12 md:pt-16">
         <LibraryActionHeader
           setSearchTerm={setSearchTerm}
           isImportOpen={isImportOpen}
