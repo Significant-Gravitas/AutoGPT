@@ -1275,7 +1275,7 @@ class CoPilotProcessor:
                 credential_lease=credential_lease,
                 session=session,
             )
-            if engine == "sdk":
+            if engine in ("sdk", "baseline"):
                 stopped_reply = StoppedReply(session, entry.turn_id)
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
