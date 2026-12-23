@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
+import { addYears } from "date-fns";
 import { getGetV2GetCopilotUsageQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 
 import {
@@ -448,10 +449,10 @@ export function useYourPlanCard() {
 
   function getDialogBody(): { label?: string; text: string }[] {
     if (!pendingCycle) return [];
-    const periodEndLabel = currentPeriodEndMs
-      ? formatShortDate(currentPeriodEndMs)
-      : null;
     if (pendingCycle === "yearly") {
+      // The year starts today, whatever is left of the current period: Stripe
+      // restarts the period when the interval changes, and Checkout starts one.
+      const renewsOn = formatShortDate(addYears(new Date(), 1));
       const tierLabel = effectiveTier ? PLAN_LABEL[effectiveTier] : null;
       // `<=` (not `<`) so a misconfigured 0%-savings yearly price still gets
       // the explicit price breakdown rather than falling through to generic
@@ -467,8 +468,8 @@ export function useYourPlanCard() {
           {
             text:
               currentYearlyCents !== undefined
-                ? `Renews at ${formatCents(currentYearlyCents)}/year after this period.`
-                : "Renews on the new yearly cadence after this period.",
+                ? `Renews at ${formatCents(currentYearlyCents)}/year on ${renewsOn}.`
+                : `Renews on ${renewsOn}.`,
           },
         ];
       }
@@ -496,9 +497,6 @@ export function useYourPlanCard() {
               text: `${formatCents(netChargeCents)} (prorated from your monthly plan).`,
             }
           : { text: "You'll be charged the prorated difference today." };
-      const renews = periodEndLabel
-        ? { label: "Renews", text: `${yearly}/year on ${periodEndLabel}.` }
-        : { label: "Renews", text: `at ${yearly}/year after this period.` };
       return [
         savingsPercent > 0
           ? { text: `Save ${savingsPercent}% with yearly billing.` }
@@ -508,11 +506,14 @@ export function useYourPlanCard() {
           text: `${yearly}/year (${monthlyEquivalent}/month).`,
         },
         chargedToday,
-        renews,
+        { label: "Renews", text: `${yearly}/year on ${renewsOn}.` },
       ].filter(
         (line): line is { label?: string; text: string } => line !== null,
       );
     }
+    const periodEndLabel = currentPeriodEndMs
+      ? formatShortDate(currentPeriodEndMs)
+      : null;
     const monthly =
       currentMonthlyCents !== undefined ? formatCents(currentMonthlyCents) : "";
     return [
