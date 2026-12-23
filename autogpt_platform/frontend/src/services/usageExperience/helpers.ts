@@ -132,6 +132,12 @@ export function getUsageExperience(
     // The organization has no plan in effect where the server asks for one;
     // with payments off it asks for none.
     needsTeamPlan: isTeamPlan && isPlanRequired && tier === "NO_TIER",
+    needsPlan:
+      offersUpgrade &&
+      tier === "NO_TIER" &&
+      !inactiveTrialStatus &&
+      window !== null &&
+      !refills,
   };
 }
 
