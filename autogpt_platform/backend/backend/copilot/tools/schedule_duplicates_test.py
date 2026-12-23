@@ -168,9 +168,10 @@ async def _find_graph_schedule(job, session=None, **request):
         "default_tenant": AsyncMock(return_value=("org-a", "team-a")),
     }
     wanted.update(request)
-    return await find_duplicate_graph_schedule(
-        _scheduler(job), _USER, session or _session(), **wanted
-    )
+    # A schedule is only seen from a chat in its own organization and team:
+    # here the tenant the request names.
+    chat = session or _session(organization_id="org-a", team_id="team-a")
+    return await find_duplicate_graph_schedule(_scheduler(job), _USER, chat, **wanted)
 
 
 @pytest.mark.asyncio
@@ -220,6 +221,8 @@ async def test_a_schedule_saved_without_a_tenant_runs_in_the_default_team(
     default_tenant = AsyncMock(return_value=default_team)
     found = await _find_graph_schedule(
         _graph_schedule(organization_id="", team_id=None),
+        # A chat from before organizations, like the schedule.
+        session=_session(),
         default_tenant=default_tenant,
     )
     assert (found is not None) is matches
@@ -231,6 +234,7 @@ async def test_a_schedule_with_only_a_team_keeps_it():
     default_tenant = AsyncMock(return_value=("org-a", "team-a"))
     found = await _find_graph_schedule(
         _graph_schedule(organization_id="", team_id="team-b"),
+        session=_session(team_id="team-b"),
         default_tenant=default_tenant,
     )
     assert found is None
@@ -256,10 +260,13 @@ async def test_the_default_team_is_only_looked_up_for_an_untagged_schedule():
 @pytest.mark.asyncio
 async def test_an_experts_schedule_matches_whatever_tenancy_it_was_moved_to():
     """An expert's jobs are re-homed to her private tenancy when made, so the
-    chat's own organization is not what they carry."""
+    tenant the request names is not what they carry. Her chats run in that
+    tenancy too, where her schedules are found."""
     found = await _find_graph_schedule(
         _graph_schedule(expert_id="expert-1", organization_id="private-org"),
-        session=_session(expert_id="expert-1"),
+        session=_session(
+            organization_id="private-org", team_id="team-a", expert_id="expert-1"
+        ),
     )
     assert found is not None and found.id == "existing"
 

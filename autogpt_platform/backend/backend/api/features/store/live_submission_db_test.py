@@ -203,11 +203,13 @@ async def test_rejecting_the_live_version_returns_the_listings_new_live_one(serv
     [
         (False, "owner", None, True),
         (False, "stranger", None, False),
-        (False, "owner", "other", True),
+        (False, "owner", "other", False),
         (False, "stranger", "listing", False),
-        (True, "stranger", "listing", True),
+        (True, "stranger", "listing", False),
         (True, "stranger", "other", False),
         (True, "owner", "other", False),
+        (True, "owner", "listing", True),
+        (True, "owner", None, False),
     ],
     ids=[
         "own",
@@ -217,6 +219,8 @@ async def test_rejecting_the_live_version_returns_the_listings_new_live_one(serv
         "own-orgs",
         "another-orgs",
         "own-but-another-orgs",
+        "saved-org",
+        "no-global-fallback",
     ],
 )
 async def test_only_the_callers_own_or_their_orgs_listing_is_returned(
@@ -231,12 +235,22 @@ async def test_only_the_callers_own_or_their_orgs_listing_is_returned(
             orgs[name] = await prisma.models.Organization.prisma().create(
                 data={"name": f"{name} {tag}", "slug": f"{name}-{tag}"}
             )
-        [live_version] = await seed_listing(graph_id, owner, [APPROVED])
-        if filed_in_org:
-            await prisma.models.StoreListing.prisma().update(
-                where={"agentGraphId": graph_id},
-                data={"OwningOrg": {"connect": {"id": orgs["listing"].id}}},
+        for org in orgs.values():
+            await prisma.models.OrgMember.prisma().create(
+                data={
+                    "orgId": org.id,
+                    "userId": owner,
+                    "status": "ACTIVE",
+                    "isOwner": True,
+                    "isAdmin": True,
+                }
             )
+        [live_version] = await seed_listing(
+            graph_id,
+            owner,
+            [APPROVED],
+            organization_id=orgs["listing"].id if filed_in_org else None,
+        )
 
         live = await get_live_submission(
             owner if caller == "owner" else f"stranger-{tag}",
@@ -276,3 +290,43 @@ async def _approve_as_sub_agent(
     return await prisma.models.StoreListingVersion.prisma().find_first_or_raise(
         where={"agentGraphId": graph_id}, order={"version": "desc"}
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_live_listing_stays_in_its_saved_team(server):
+    tag = uuid4().hex[:12]
+    owner = await seed_creator(tag, avatar_url="")
+    graph_id = f"graph-{tag}"
+    org = await prisma.models.Organization.prisma().create(
+        data={"name": "Work", "slug": f"work-{tag}"}
+    )
+    try:
+        await prisma.models.OrgMember.prisma().create(
+            data={
+                "orgId": org.id,
+                "userId": owner,
+                "status": "ACTIVE",
+                "isOwner": True,
+                "isAdmin": True,
+            }
+        )
+        teams = [
+            await prisma.models.Team.prisma().create(
+                data={"orgId": org.id, "name": name}
+            )
+            for name in ("Saved", "Other")
+        ]
+        for team in teams:
+            await prisma.models.TeamMember.prisma().create(
+                data={"teamId": team.id, "userId": owner}
+            )
+        [version] = await seed_listing(
+            graph_id, owner, [APPROVED], organization_id=org.id, team_id=teams[0].id
+        )
+        live = await get_live_submission(owner, graph_id, org.id, teams[0].id)
+        assert live is not None and live.listing_version_id == version
+        assert await get_live_submission(owner, graph_id, org.id, teams[1].id) is None
+        assert await get_live_submission(owner, graph_id, org.id) is None
+    finally:
+        await clean_up(owner, [graph_id])
+        await prisma.models.Organization.prisma().delete(where={"id": org.id})

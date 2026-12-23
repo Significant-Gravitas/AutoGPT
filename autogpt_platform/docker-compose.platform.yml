@@ -41,6 +41,9 @@ x-backend-env:
   # of the shared volumes; to keep them elsewhere on the host, change the
   # volumes, not this path.
   WORKSPACE_STORAGE_DIR: /app/autogpt_platform/backend/workspaces
+  # Private uploads (organization avatars) when no bucket is set: a volume of
+  # their own, which the public Marketplace media route doesn't serve.
+  MEDIA_STORAGE_DIR: /app/autogpt_platform/backend/media
 
 # Common env_file configuration for backend services
 x-backend-env-files: &backend-env-files
@@ -54,6 +57,7 @@ x-backend-env-files: &backend-env-files
 # the same path; a service without it works on files no other service sees.
 x-workspace-volume: &workspace-volume workspace-data:/app/autogpt_platform/backend/workspaces
 x-store-media-volume: &store-media-volume store-media-data:/app/autogpt_platform/backend/store-media
+x-media-volume: &media-volume media-data:/app/autogpt_platform/backend/media
 
 x-codex-tmpfs: &codex-tmpfs
   - /run/autogpt-codex:rw,nosuid,nodev,noexec,mode=0700,size=128m
@@ -338,6 +342,7 @@ services:
     volumes:
       - *workspace-volume
       - *store-media-volume
+      - *media-volume
     networks:
       - app-network
     logging:
@@ -500,6 +505,7 @@ services:
     volumes:
       - *workspace-volume
       - *store-media-volume
+      - *media-volume
     networks:
       - app-network
     logging:
@@ -672,6 +678,7 @@ services:
 volumes:
   workspace-data:
   store-media-data:
+  media-data:
   falkordb_data:
 
 networks:

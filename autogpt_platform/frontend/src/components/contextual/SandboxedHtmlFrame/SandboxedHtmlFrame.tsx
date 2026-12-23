@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { useMountEffect } from "@/hooks/useMountEffect";
 import { wrapWithHeadInjection } from "@/lib/iframe-sandbox-csp";
+import { PREVIEW_PATH, sendPreview } from "@/lib/share/preview-page";
+import { PreviewsOnOwnPageContext } from "./PreviewsOnOwnPage";
 
 const NO_REFERRER_META = `<meta name="referrer" content="no-referrer">`;
 
@@ -27,6 +29,10 @@ function safeBaseMarkup(html: string) {
   return base.outerHTML;
 }
 
+function sandboxedDocument(html: string) {
+  return wrapWithHeadInjection(html, NO_REFERRER_META + safeBaseMarkup(html));
+}
+
 interface Props {
   html: string;
   title: string;
@@ -39,10 +45,39 @@ interface Props {
  * The document loads from a `blob:` URL rather than `srcdoc`: a srcdoc
  * document takes the embedding page's URL as its base URL and referrer, so on
  * a page like `/share/chat/<token>` its scripts could read the token. A blob
- * document's URL, base URL and referrer carry no page path.
+ * document's URL, base URL and referrer carry no page path. A shared page loads
+ * it from a page of its own instead, which carries none either.
  */
 export function SandboxedHtmlFrame(props: Props) {
-  return <BlobFrame key={props.html} {...props} />;
+  return useContext(PreviewsOnOwnPageContext) ? (
+    <OwnPageFrame key={props.html} {...props} />
+  ) : (
+    <BlobFrame key={props.html} {...props} />
+  );
+}
+
+function OwnPageFrame({ html, title, className }: Props) {
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const [src, setSrc] = useState<string>();
+
+  // The frame gets its address once this page listens for it.
+  useMountEffect(() => {
+    if (!frameRef.current) return;
+    const stop = sendPreview(frameRef.current, sandboxedDocument(html));
+    setSrc(PREVIEW_PATH);
+    return stop;
+  });
+
+  return (
+    <iframe
+      ref={frameRef}
+      sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
+      src={src}
+      className={className}
+      title={title}
+    />
+  );
 }
 
 function BlobFrame({ html, title, className }: Props) {
@@ -50,10 +85,7 @@ function BlobFrame({ html, title, className }: Props) {
 
   useMountEffect(() => {
     const url = URL.createObjectURL(
-      new Blob(
-        [wrapWithHeadInjection(html, NO_REFERRER_META + safeBaseMarkup(html))],
-        { type: "text/html;charset=utf-8" },
-      ),
+      new Blob([sandboxedDocument(html)], { type: "text/html;charset=utf-8" }),
     );
     setSrc(url);
     return () => URL.revokeObjectURL(url);

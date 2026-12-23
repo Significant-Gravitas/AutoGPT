@@ -14,6 +14,12 @@ from backend.util.feature_flag import Flag, _env_flag_override, evaluate_feature
 COLLABORATION_REFUSED = "Organization collaboration is not enabled for this account"
 
 
+CREATION_REFUSED = (
+    "Creating organizations is not enabled for this account. Being a member of "
+    "someone else's organization doesn't enable it."
+)
+
+
 async def require_org_collaboration(
     user_id: str, *, recheck_refusal: bool = False
 ) -> None:
@@ -44,6 +50,16 @@ async def org_collaboration_enabled(
     return recheck_refusal and await org_access_granted_now(user_id)
 
 
+async def org_collaboration_answer(user_id: str) -> tuple[bool, bool]:
+    """``(enabled, authoritative)``: whether *user_id* may use organizations,
+    as `org_collaboration_enabled` reads it without its recheck, and whether
+    that answer is a real one. A no is authoritative unless the rollout flag
+    gave no answer and its default stood in (`evaluate_feature_flag`)."""
+    if await org_access_granted(user_id):
+        return True, True
+    return await evaluate_feature_flag(Flag.SHOW_ORG_SETTINGS, user_id, default=False)
+
+
 async def org_access_granted(user_id: str) -> bool:
     """An admin's grant applies unless an env override decides for everyone."""
     if _env_flag_override(Flag.SHOW_ORG_SETTINGS) is not None:
@@ -58,15 +74,15 @@ async def org_access_granted_now(user_id: str) -> bool:
     return await has_org_access_now(user_id)
 
 
-async def require_org_creation(user_id: str) -> None:
-    if not await org_creation_enabled(user_id):
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "Creating organizations is not enabled for this account. Being "
-                "a member of someone else's organization doesn't enable it."
-            ),
-        )
+async def require_org_creation(user_id: str) -> bool:
+    """Refuse an account that may not create a team organization. True when
+    only an admin's grant lets it, which may be taken back before the
+    organization is written: ``create_org`` then asks for the grant again."""
+    if await _flag_on(user_id):
+        return False
+    if not await own_org_access_granted(user_id):
+        raise HTTPException(status_code=403, detail=CREATION_REFUSED)
+    return True
 
 
 async def org_creation_enabled(user_id: str) -> bool:
@@ -86,6 +102,12 @@ async def own_org_access_granted(user_id: str) -> bool:
     if _env_flag_override(Flag.SHOW_ORG_SETTINGS) is not None:
         return False
     return await has_own_org_access(user_id)
+
+
+def organizations_forced_off() -> bool:
+    """The installation keeps organizations off for everyone, whatever an
+    admin gave an account."""
+    return _env_flag_override(Flag.SHOW_ORG_SETTINGS) is False
 
 
 async def _flag_on(user_id: str) -> bool:
