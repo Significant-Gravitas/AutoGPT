@@ -5231,18 +5231,21 @@ def test_delete_session_kills_sandbox_in_background(
         "ChatConfig",
         return_value=SimpleNamespace(e2b_active=True, e2b_api_key="test-e2b-key"),
     )
-    # Forgotten before the response; only the kill waits.
-    forget = mocker.patch.object(
-        chat_routes, "forget_chat_sandbox", AsyncMock(return_value="sb-1")
+    mocker.patch.object(
+        chat_routes, "cached_chat_sandbox_id", AsyncMock(return_value="sb-1")
     )
+    # Forgotten before the response; only the kill waits.
+    forget = mocker.patch.object(chat_routes, "forget_chat_sandbox", AsyncMock())
     kill = mocker.patch.object(chat_routes, "kill_sandbox", new_callable=AsyncMock)
     spawn = mocker.patch.object(chat_routes, "spawn_background_task")
 
     response = client.delete("/sessions/sess-1")
 
     assert response.status_code == 204
-    forget.assert_awaited_once_with("sess-1")
-    kill.assert_called_once_with("sess-1", "test-e2b-key", sandbox_id="sb-1")
+    forget.assert_awaited_once_with("sess-1", "sb-1")
+    kill.assert_called_once_with(
+        "sess-1", "test-e2b-key", user_id=TEST_USER_ID, sandbox_id="sb-1"
+    )
     kill.assert_not_awaited()
     spawn.assert_called_once()
     assert spawn.call_args.kwargs["name"] == "e2b-session-kill-sess-1"

@@ -4,7 +4,7 @@ is a fake that keeps the boxes it makes.
 """
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock
@@ -27,11 +27,7 @@ from backend.copilot.pending_messages import (
     push_pending_message,
 )
 from backend.copilot.tools import e2b_sandbox
-from backend.copilot.tools.e2b_sandbox import (
-    SandboxOwner,
-    get_or_create_sandbox,
-    pause_sandbox_direct,
-)
+from backend.copilot.tools.e2b_sandbox import SandboxOwner
 from backend.data.redis_client import get_redis_async
 from backend.util.background import _background_tasks
 from backend.util.e2b_network import forget_sandbox
@@ -65,10 +61,14 @@ class FakeE2B:
         self.boxes: dict[str, Box] = {}
         self.connected: list[str] = []
         self.kills_fail = False
+        self.listing_fails = False
+        self.while_creating: Callable[[], Awaitable[None]] | None = None
 
     async def create(
         self, *, metadata: dict[str, str], volume_mounts: dict | None, **_: Any
     ) -> Box:
+        if self.while_creating:
+            await self.while_creating()
         box = Box(
             sandbox_id=f"box-{uuid.uuid4().hex}",
             metadata=metadata,
@@ -93,14 +93,9 @@ class FakeE2B:
             raise ConnectionError("E2B is down")
         return self.boxes.pop(sandbox_id, None) is not None
 
-    def made_for(self, account: Account) -> list[Box]:
-        return [
-            box
-            for box in self.boxes.values()
-            if box.metadata.get("autogpt_user") == account.user_id
-        ]
-
     def list(self, *, query: SandboxQuery, **_: Any) -> "Listing":
+        if self.listing_fails:
+            raise ConnectionError("E2B is down")
         wanted = (query.metadata or {}).items()
         return Listing(
             [box for box in self.boxes.values() if wanted <= box.metadata.items()]
@@ -222,7 +217,7 @@ async def test_a_box_still_cached_for_the_id_is_left_alone(
     assert await _cached_box(chat_id) == seconds_box
 
 
-async def test_a_late_kill_ends_the_deleted_chats_box_and_not_the_new_ones(
+async def test_a_late_kill_ends_the_deleted_chats_box_and_not_the_next_ones(
     api: httpx.AsyncClient,
     accounts: Accounts,
     e2b: FakeE2B,
@@ -230,8 +225,8 @@ async def test_a_late_kill_ends_the_deleted_chats_box_and_not_the_new_ones(
 ) -> None:
     first, second = await accounts.personal(), await accounts.personal()
     chat_id = await _start_chat(api, first)
-    firsts_box = await _open_computer(api, first, chat_id)
-    e2b.kills_fail = True
+    await _open_computer(api, first, chat_id)
+    e2b.kills_fail = e2b.listing_fails = True
     seconds_box = ""
 
     async def the_id_is_reused_before_the_next_try(_seconds: float) -> None:
@@ -239,7 +234,7 @@ async def test_a_late_kill_ends_the_deleted_chats_box_and_not_the_new_ones(
         if not seconds_box:
             await _start_chat(api, second, chat_id)
             seconds_box = await _open_computer(api, second, chat_id)
-            e2b.kills_fail = False
+            e2b.kills_fail = e2b.listing_fails = False
 
     monkeypatch.setattr(e2b_sandbox, "sleep", the_id_is_reused_before_the_next_try)
     await _delete_chat(api, first, chat_id)
@@ -247,9 +242,54 @@ async def test_a_late_kill_ends_the_deleted_chats_box_and_not_the_new_ones(
 
     assert seconds_box
     assert list(e2b.boxes) == [seconds_box]
-    assert firsts_box not in e2b.boxes
     assert await _cached_box(chat_id) == seconds_box
-    assert await _open_computer(api, second, chat_id) == seconds_box
+
+
+async def test_a_chat_that_takes_the_id_during_the_delete_loses_nothing(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    e2b: FakeE2B,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = await accounts.personal(), await accounts.personal()
+    chat_id = await _start_chat(api, first)
+    await _open_computer(api, first, chat_id)
+    delete_the_row = chat_routes.delete_chat_session
+    seconds_box = ""
+
+    async def and_the_id_is_taken_at_once(*args: Any, **scope: Any) -> bool:
+        nonlocal seconds_box
+        deleted = await delete_the_row(*args, **scope)
+        await _start_chat(api, second, chat_id)
+        seconds_box = await _open_computer(api, second, chat_id)
+        await push_pending_message(chat_id, PendingMessage(content="the next chat's"))
+        return deleted
+
+    monkeypatch.setattr(chat_routes, "delete_chat_session", and_the_id_is_taken_at_once)
+    await _delete_chat(api, first, chat_id)
+    await _finish_kills()
+
+    assert seconds_box
+    assert list(e2b.boxes) == [seconds_box]
+    assert await _cached_box(chat_id) == seconds_box
+    assert await peek_pending_count(chat_id) == 1
+
+
+async def test_a_computer_still_starting_when_its_chat_is_deleted_is_ended(
+    api: httpx.AsyncClient, accounts: Accounts, e2b: FakeE2B
+) -> None:
+    person = await accounts.personal()
+    chat_id = await _start_chat(api, person)
+
+    async def the_chat_is_deleted() -> None:
+        await _delete_chat(api, person, chat_id)
+        await _finish_kills()
+
+    e2b.while_creating = the_chat_is_deleted
+    await _open_computer(api, person, chat_id)
+    await _finish_kills()
+
+    assert e2b.boxes == {}
 
 
 async def test_a_deleted_chats_waiting_messages_go_with_it(
@@ -279,35 +319,6 @@ async def test_a_person_keeps_the_computer_of_their_own_chat(
     await _delete_chat(api, person, chat_id)
     await _finish_kills()
     assert e2b.boxes == {}
-
-
-async def test_people_taking_turns_in_one_chat_each_keep_their_own_computer(
-    api: httpx.AsyncClient, accounts: Accounts, e2b: FakeE2B
-) -> None:
-    creator, guest = await accounts.personal(), await accounts.personal()
-    chat_id = await _start_chat(api, creator)
-
-    boxes = [
-        await _turn(chat_id, person) for person in (creator, guest, creator, guest)
-    ]
-
-    assert boxes[0] != boxes[1]
-    assert boxes == [boxes[0], boxes[1], boxes[0], boxes[1]]
-    assert [box.sandbox_id for box in e2b.made_for(creator)] == [boxes[0]]
-    assert [box.sandbox_id for box in e2b.made_for(guest)] == [boxes[1]]
-    # The creator's side panel shows theirs, though the guest's was used last.
-    assert await _shown_box(api, creator, chat_id) == boxes[0]
-
-    await _delete_chat(api, creator, chat_id)
-    await _finish_kills()
-    assert e2b.boxes == {}
-
-
-async def _turn(chat_id: str, person: Account) -> str:
-    """What the chat engines do with the box for a turn that runs as *person*."""
-    box = await get_or_create_sandbox(chat_id, "test-key", 60, user_id=person.user_id)
-    await pause_sandbox_direct(box, chat_id)
-    return box.sandbox_id
 
 
 async def _start_chat(
@@ -344,9 +355,7 @@ async def _delete_chat(api: httpx.AsyncClient, person: Account, chat_id: str) ->
 
 async def _finish_kills() -> None:
     for task in [
-        task
-        for task in _background_tasks
-        if task.get_name().startswith("e2b-session-kill-")
+        task for task in _background_tasks if task.get_name().startswith("e2b-session-")
     ]:
         await task
 
