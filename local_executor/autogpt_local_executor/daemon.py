@@ -2206,6 +2206,7 @@ class ShimDaemon:
         self._hello_left_out = left_out
         if self._control_mode:
             caps.append("directory_browse")
+            caps.append("attach_from_parent")
         # This shim renews its access token on the open connection (REAUTH).
         caps.append("token_refresh")
         # Local-model routing is not wired into the platform service yet.
@@ -3322,25 +3323,54 @@ class ShimDaemon:
         # One deadline for both looks at the folder: the platform waits ten
         # seconds for the answer.
         deadline = self._folder_deadline()
+        parent_session_id = msg.payload.parent_session_id
+        parent_root_grant = msg.payload.parent_root_grant
+        parent_fingerprint: str | None = None
         try:
-            async with self._browser_lock:
-                root = await self._browse(
-                    msg.payload.browse_id,
-                    msg.payload.directory_ref,
-                    lambda browser: browser.resolve_and_consume(
-                        msg.payload.browse_id, msg.payload.directory_ref
-                    ),
-                    deadline,
+            if parent_session_id is not None and parent_root_grant is not None:
+                # The folder of a chat this computer already granted: the
+                # grant's signature says it is, so nothing the platform makes
+                # up gets as far as being looked at. The new chat gets a grant
+                # of its own, bound to its own id.
+                parent_folder = self._root_grants.folder(parent_root_grant, parent_session_id)
+                parent = await self._folder_checks.run(
+                    parent_folder,
+                    lambda: self._root_grants.verify(parent_root_grant, parent_session_id),
+                    deadline=deadline,
                 )
+                stale = await self._stale_parent_grant_error(msg, parent)
+                if stale is not None:
+                    return stale
+                root = parent.allowed_root
+                parent_fingerprint = parent.fingerprint
+            else:
+                browse_id = msg.payload.browse_id
+                directory_ref = msg.payload.directory_ref
+                assert browse_id is not None and directory_ref is not None
+                async with self._browser_lock:
+                    root = await self._browse(
+                        browse_id,
+                        directory_ref,
+                        lambda browser: browser.resolve_and_consume(browse_id, directory_ref),
+                        deadline,
+                    )
             previous = self._session_bindings.get(msg.payload.session_id)
             revision = previous.revision + 1 if previous is not None else 1
+            inherited_fingerprint = parent_fingerprint if parent_session_id is not None else None
             binding = await self._folder_checks.run(
                 root,
-                lambda: self._root_grants.issue(msg.payload.session_id, root, revision),
+                lambda: self._root_grants.issue(
+                    msg.payload.session_id,
+                    root,
+                    revision,
+                    fingerprint=inherited_fingerprint,
+                ),
                 deadline=deadline,
             )
         except (DirectoryBrowseError, RootGrantError, FolderCheckTimeout) as exc:
             code = getattr(exc, "code", ErrorCode.DIRECTORY_UNAVAILABLE)
+            if parent_session_id is not None and isinstance(exc, RootGrantError):
+                code = ErrorCode.ROOT_GRANT_INVALID
             await self._audit_control_failure(
                 "ATTACH_SESSION",
                 msg.id,
@@ -3364,6 +3394,7 @@ class ShimDaemon:
                 "allowed_root": str(binding.allowed_root),
                 "fingerprint": binding.fingerprint,
                 "revision": binding.revision,
+                **({"parent_session_id": parent_session_id} if parent_session_id else {}),
             },
         )
         self._remember_binding(binding)
@@ -3371,6 +3402,33 @@ class ShimDaemon:
             id=msg.id,
             ts=now_ts(),
             payload=self._attached_payload(binding),
+        )
+
+    async def _stale_parent_grant_error(
+        self, msg: AttachSessionMessage, parent: RootBinding
+    ) -> BaseModel | None:
+        current_parent = self._session_bindings.get(parent.session_id)
+        if current_parent is None:
+            return None
+        if current_parent.revision < parent.revision:
+            return None
+        if (
+            current_parent.revision == parent.revision
+            and current_parent.fingerprint == parent.fingerprint
+        ):
+            return None
+        await self._audit_control_failure(
+            "ATTACH_SESSION",
+            msg.id,
+            ErrorCode.SESSION_REVISION_MISMATCH.value,
+            {"session_id": msg.payload.session_id},
+            session_id=msg.payload.session_id,
+        )
+        return make_error(
+            msg.id,
+            ErrorCode.SESSION_REVISION_MISMATCH,
+            "The supplied root grant is older than the current binding.",
+            details={"current_revision": current_parent.revision},
         )
 
     async def _handle_activate_session(

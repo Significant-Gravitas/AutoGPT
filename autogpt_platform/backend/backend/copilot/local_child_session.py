@@ -1,0 +1,237 @@
+"""Open a helper chat in the same place as the chat that asked for it.
+
+A chat started by another chat (a sub-session, a delegation, a hand-off or a
+background task) must run where its parent runs. A parent on someone's
+computer gets a child on that computer, in the same folder. When that can't
+be arranged the caller must say so: a child never quietly lands in the cloud,
+where it can't see the parent's files.
+
+The computer signs a folder grant per chat, so the child can't reuse the
+parent's. The computer verifies the parent's grant and signs a new one for the
+child (see ``attach_child_machine_session``). The child is detached again at
+once: each of its turns restores it from the stored grant, like any other
+Local PC chat.
+"""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict
+
+from backend.api.features.local_executor.gating import is_local_executor_enabled
+
+from .config import ChatConfig
+from .model import (
+    ChatSession,
+    ExecutionTargetMetadata,
+    LocalExecutionTargetMetadata,
+)
+from .tools.local_pc_machine import (
+    MachineConnectionStaleError,
+    MachineControlError,
+    MachineNotConnectedError,
+    MachineSessionBinding,
+    attach_child_machine_session,
+    detach_machine_session,
+    get_machine_presence,
+)
+from .tools.local_pc_relay_protocol import RelayPresence
+
+logger = logging.getLogger(__name__)
+
+_NOT_CONNECTED = (
+    "Your computer isn't connected, so a helper chat can't open in this "
+    "chat's folder. Reconnect it and try again."
+)
+_APP_OUT_OF_DATE = (
+    "Your computer's app could not open a helper chat in this chat's folder. "
+    "Update the app, then try again."
+)
+
+RUNTIME_MISMATCH = (
+    "That chat runs somewhere other than this one (a different computer or "
+    "folder, or the cloud), so it can't carry on this work. Start a new one."
+)
+ATTACH_FROM_PARENT_CAPABILITY = "attach_from_parent"
+
+
+class LocalRuntimeUnavailable(Exception):
+    """The parent runs on a computer and a child can't be opened there.
+
+    ``str(exc)`` is plain words for the person. ``retry`` says whether trying
+    again can help (a computer that is offline) or not (a folder that moved).
+    """
+
+    def __init__(self, message: str, *, retry: bool = True) -> None:
+        super().__init__(message)
+        self.retry = retry
+
+
+class ChildRuntime(BaseModel):
+    """What a child chat is created with, so it runs where its parent runs.
+
+    Both are None for a parent that runs in the cloud: the child takes the
+    default, which is the cloud too.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    session_id: str | None = None
+    execution_target: ExecutionTargetMetadata | None = None
+
+    @property
+    def create_args(self) -> dict[str, Any]:
+        """Keyword arguments for ``create_chat_session``: none for the cloud,
+        so a cloud child is created exactly as it always was."""
+        if self.session_id is None or self.execution_target is None:
+            return {}
+        return {
+            "session_id": self.session_id,
+            "execution_target": self.execution_target,
+        }
+
+
+def same_runtime(parent: ChatSession, child: ChatSession) -> bool:
+    """Whether a chat that exists already runs where *parent* does."""
+    mine = parent.metadata.execution_target
+    theirs = child.metadata.execution_target
+    if isinstance(mine, LocalExecutionTargetMetadata):
+        return (
+            isinstance(theirs, LocalExecutionTargetMetadata)
+            and theirs.machine_id == mine.machine_id
+            and theirs.root_fingerprint == mine.root_fingerprint
+        )
+    return not isinstance(theirs, LocalExecutionTargetMetadata)
+
+
+@asynccontextmanager
+async def child_runtime(
+    user_id: str, parent: ChatSession
+) -> AsyncIterator[ChildRuntime]:
+    """Where a child of *parent* has to run, ready to pass to
+    ``create_chat_session``.
+
+    For a Local PC parent this attaches the child's session id on the
+    parent's computer and folder, and detaches it on exit (the child's turns
+    restore it from its stored grant). Raises ``LocalRuntimeUnavailable``
+    when that can't be done. Nothing falls back to the cloud.
+    """
+    target = parent.metadata.execution_target
+    if not isinstance(target, LocalExecutionTargetMetadata):
+        yield ChildRuntime()
+        return
+
+    if not await is_local_executor_enabled(user_id):
+        raise LocalRuntimeUnavailable(
+            "Local PC chats are turned off for this account, so a helper chat "
+            "can't open on your computer.",
+            retry=False,
+        )
+
+    child_id = str(uuid4())
+    try:
+        presence = await get_machine_presence(
+            user_id,
+            ChatConfig().local_pc_executor_oauth_client_id,
+            target.machine_id,
+        )
+    except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
+        raise LocalRuntimeUnavailable(_NOT_CONNECTED) from exc
+
+    if not _machine_can_attach_from_parent(presence):
+        raise LocalRuntimeUnavailable(_APP_OUT_OF_DATE, retry=False)
+
+    attached: MachineSessionBinding | None = None
+    # An attach the computer never answered may still have happened.
+    maybe_attached = False
+    try:
+        try:
+            attached = await attach_child_machine_session(
+                presence,
+                session_id=child_id,
+                parent_session_id=parent.session_id,
+                parent_root_grant=target.root_grant,
+            )
+        except MachineControlError as exc:
+            maybe_attached = not exc.refused
+            raise _plain(exc) from exc
+        except BaseException:
+            maybe_attached = True
+            raise
+        if attached.session_id != child_id or attached.revision != 1:
+            raise LocalRuntimeUnavailable(_APP_OUT_OF_DATE, retry=False)
+        yield ChildRuntime(
+            session_id=child_id,
+            execution_target=LocalExecutionTargetMetadata(
+                machine_id=target.machine_id,
+                directory_ref=target.directory_ref,
+                allowed_root=attached.allowed_root,
+                root_fingerprint=attached.fingerprint,
+                root_grant=attached.root_grant,
+                revision=attached.revision,
+            ),
+        )
+    finally:
+        if attached is not None or maybe_attached:
+            try:
+                await detach_machine_session(presence, child_id)
+            except Exception:
+                logger.warning(
+                    "[LocalPC] Could not detach helper chat %s after opening it",
+                    child_id[:12],
+                    exc_info=True,
+                )
+
+
+def _machine_can_attach_from_parent(presence: RelayPresence) -> bool:
+    capabilities = presence.hello.get("capabilities")
+    return (
+        isinstance(capabilities, list) and ATTACH_FROM_PARENT_CAPABILITY in capabilities
+    )
+
+
+def _plain(exc: MachineControlError) -> LocalRuntimeUnavailable:
+    if isinstance(exc, (MachineNotConnectedError, MachineConnectionStaleError)):
+        return LocalRuntimeUnavailable(_NOT_CONNECTED)
+    if exc.code == "ROOT_GRANT_INVALID":
+        return LocalRuntimeUnavailable(
+            "The folder this chat uses on your computer was moved or replaced, "
+            "or can't be reached, so a helper chat can't open in it. Start a "
+            "new chat and pick the folder again.",
+            retry=False,
+        )
+    if exc.code == "DIRECTORY_UNAVAILABLE":
+        if exc.details.get("reason") == "not_answering":
+            return LocalRuntimeUnavailable(
+                "The folder this chat uses on your computer did not answer in "
+                "time, so a helper chat could not open in it. Try again."
+            )
+        return LocalRuntimeUnavailable(
+            "The folder this chat uses on your computer was moved or replaced, "
+            "or can't be reached, so a helper chat can't open in it. Start a "
+            "new chat and pick the folder again.",
+            retry=False,
+        )
+    if exc.code == "SESSION_REVISION_MISMATCH":
+        return LocalRuntimeUnavailable(
+            "This chat's folder on your computer was changed, so a helper chat "
+            "can't open from the earlier folder. Start a new chat and pick the "
+            "folder again.",
+            retry=False,
+        )
+    if exc.code == "SHIM_OVERLOADED":
+        return LocalRuntimeUnavailable(
+            "Your computer is busy, so a helper chat could not open in this "
+            "chat's folder. Try again."
+        )
+    if exc.code == "MACHINE_REQUEST_TIMEOUT":
+        return LocalRuntimeUnavailable(
+            "Your computer did not answer in time, so a helper chat could not "
+            "open in this chat's folder. Try again."
+        )
+    logger.warning("[LocalPC] Helper chat attach refused: %s", exc.code)
+    return LocalRuntimeUnavailable(_APP_OUT_OF_DATE, retry=False)

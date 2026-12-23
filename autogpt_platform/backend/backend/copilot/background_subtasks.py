@@ -22,6 +22,7 @@ from backend.copilot.credential_selection import (
 )
 from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.llm_attribution import is_turn_impersonated
+from backend.copilot.local_child_session import LocalRuntimeUnavailable, child_runtime
 from backend.copilot.model import (
     ChatSession,
     _get_session_lock,
@@ -87,23 +88,29 @@ async def start_background_subtask(
     await admit_turn(child_envelope, user_id=user_id, org_id=parent.organization_id)
     child: ChatSession | None = None
     try:
-        child = await create_chat_session(
-            user_id=user_id,
-            dry_run=parent.dry_run,
-            organization_id=parent.organization_id,
-            team_id=parent.team_id,
-            expert_id=parent.expert_id,
-            origin="automation",
-            # The parent receives only the child's final text.
-            text_only_result=True,
-            delegated_by_session_id=parent.session_id,
-            delegated_by_expert_id=parent.expert_id,
-            llm_auth_provider=parent.metadata.llm_auth_provider,
-            llm_credential_id=parent.metadata.llm_credential_id,
-            # It starts in the mode the parent's gate enforces, as a foreground
-            # subtask does, so Ask First still asks for what the child calls.
-            inherited_autopilot_mode=child_autopilot_mode(parent, None),
-        )
+        # It runs where its parent runs; never in the cloud instead.
+        try:
+            async with child_runtime(user_id, parent) as runtime:
+                child = await create_chat_session(
+                    user_id=user_id,
+                    dry_run=parent.dry_run,
+                    organization_id=parent.organization_id,
+                    team_id=parent.team_id,
+                    expert_id=parent.expert_id,
+                    origin="automation",
+                    # The parent receives only the child's final text.
+                    text_only_result=True,
+                    delegated_by_session_id=parent.session_id,
+                    delegated_by_expert_id=parent.expert_id,
+                    llm_auth_provider=parent.metadata.llm_auth_provider,
+                    llm_credential_id=parent.metadata.llm_credential_id,
+                    # It starts in the mode the parent's gate enforces, as a foreground
+                    # subtask does, so Ask First still asks for what the child calls.
+                    inherited_autopilot_mode=child_autopilot_mode(parent, None),
+                    **runtime.create_args,
+                )
+        except LocalRuntimeUnavailable as unavailable:
+            raise TreeRefusal(str(unavailable)) from unavailable
         task = BackgroundTask(
             id=task_id,
             user_id=user_id,

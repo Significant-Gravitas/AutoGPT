@@ -378,10 +378,36 @@ class DirectoryListResponsePayload(_Payload):
 
 
 class AttachSessionPayload(_Payload):
+    """Attach a chat to a folder: one the person just picked (`browse_id` and
+    `directory_ref`), or the folder an existing chat holds a grant for
+    (`parent_session_id` and `parent_root_grant`), which is how a chat one
+    chat opens for its work gets the same folder. Exactly one of the two."""
+
     session_id: str = Field(pattern=SESSION_ID_PATTERN)
-    browse_id: str = Field(min_length=1, max_length=256)
-    directory_ref: str = Field(min_length=1, max_length=256)
+    browse_id: str | None = Field(default=None, min_length=1, max_length=256)
+    directory_ref: str | None = Field(default=None, min_length=1, max_length=256)
+    parent_session_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
+    parent_root_grant: str | None = Field(default=None, min_length=1, max_length=131072)
     expected_connection_id: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @model_validator(mode="after")
+    def _one_way_to_name_the_folder(self) -> AttachSessionPayload:
+        picked = self.browse_id is not None or self.directory_ref is not None
+        inherited = self.parent_session_id is not None or self.parent_root_grant is not None
+        if picked == inherited:
+            raise ValueError(
+                "Name the folder by a browse and a directory reference, or by a parent "
+                "session and its root grant, and not both."
+            )
+        if picked and (self.browse_id is None or self.directory_ref is None):
+            raise ValueError("A picked folder needs both browse_id and directory_ref.")
+        if inherited and (self.parent_session_id is None or self.parent_root_grant is None):
+            raise ValueError(
+                "An inherited folder needs both parent_session_id and parent_root_grant."
+            )
+        if inherited and self.parent_session_id == self.session_id:
+            raise ValueError("A session cannot be attached from its own grant.")
+        return self
 
 
 class SessionAttachedPayload(_Payload):

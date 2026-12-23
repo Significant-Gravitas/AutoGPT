@@ -35,6 +35,12 @@ from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.constants import MAX_TOOL_WAIT_SECONDS
 from backend.copilot.context import get_current_permissions, get_workspace_manager
 from backend.copilot.gate import child_autopilot_mode
+from backend.copilot.local_child_session import (
+    RUNTIME_MISMATCH,
+    LocalRuntimeUnavailable,
+    child_runtime,
+    same_runtime,
+)
 from backend.copilot.model import (
     ChatSession,
     create_chat_session,
@@ -303,36 +309,20 @@ class RunSubSessionTool(BaseTool):
                     message="codex_session_route_mismatch",
                     session_id=session.session_id,
                 ).from_outside()
+            if not same_runtime(session, owned):
+                return ErrorResponse(
+                    message=RUNTIME_MISMATCH,
+                    session_id=session.session_id,
+                ).from_outside()
             inner_session_id = sub_session_param
             opened_here = False
         else:
-            new_session = await create_chat_session(
-                user_id,
-                dry_run=session.dry_run,
-                organization_id=session.organization_id,
-                team_id=session.team_id,
-                llm_auth_provider=session.metadata.llm_auth_provider,
-                llm_credential_id=session.metadata.llm_credential_id,
-                expert_id=session.expert_id,
-                # Provenance doubles as the resume capability above and as
-                # the poll capability in get_sub_session_result. It also makes
-                # subs visible to ``chain_refusal``'s walk, which is intended:
-                # a sub hop spends delegation budget like any other hop (both
-                # bounds refuse the same 4th hop), and a sub delegating back
-                # to its own parent expert is seen as the loop it is.
-                delegated_by_expert_id=session.expert_id,
-                delegated_by_session_id=session.session_id,
-                # A sub is machine-driven whatever opened it: its prompt is
-                # written by the parent model, not typed by the user, and no
-                # tool restriction applies to it. Inheriting an "interactive"
-                # origin would put the staffing tools one hop away from the
-                # gate that refuses them directly.
-                origin="automation",
-                # The parent receives only the sub's final text.
-                text_only_result=True,
-                # It starts in the mode the parent's gate enforces.
-                inherited_autopilot_mode=child_autopilot_mode(session, None),
-            )
+            try:
+                new_session = await _create_sub_session(user_id, session)
+            except LocalRuntimeUnavailable as unavailable:
+                return ErrorResponse(
+                    message=str(unavailable), session_id=session.session_id
+                ).from_outside()
             inner_session_id = new_session.session_id
             opened_here = True
 
@@ -397,6 +387,41 @@ class RunSubSessionTool(BaseTool):
                 message=outcome_response.message, session_id=session.session_id
             ).from_outside()
         return outcome_response
+
+
+async def _create_sub_session(user_id: str, session: ChatSession) -> ChatSession:
+    """Open a fresh sub where *session* runs: on its computer and in its
+    folder when it is a Local PC chat. Raises ``LocalRuntimeUnavailable`` when
+    that can't be done; a sub never lands in the cloud instead."""
+    async with child_runtime(user_id, session) as runtime:
+        return await create_chat_session(
+            user_id,
+            dry_run=session.dry_run,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            llm_auth_provider=session.metadata.llm_auth_provider,
+            llm_credential_id=session.metadata.llm_credential_id,
+            expert_id=session.expert_id,
+            # Provenance doubles as the resume capability above and as
+            # the poll capability in get_sub_session_result. It also makes
+            # subs visible to ``chain_refusal``'s walk, which is intended:
+            # a sub hop spends delegation budget like any other hop (both
+            # bounds refuse the same 4th hop), and a sub delegating back
+            # to its own parent expert is seen as the loop it is.
+            delegated_by_expert_id=session.expert_id,
+            delegated_by_session_id=session.session_id,
+            # A sub is machine-driven whatever opened it: its prompt is
+            # written by the parent model, not typed by the user, and no
+            # tool restriction applies to it. Inheriting an "interactive"
+            # origin would put the staffing tools one hop away from the
+            # gate that refuses them directly.
+            origin="automation",
+            # The parent receives only the sub's final text.
+            text_only_result=True,
+            # It starts in the mode the parent's gate enforces.
+            inherited_autopilot_mode=child_autopilot_mode(session, None),
+            **runtime.create_args,
+        )
 
 
 def apply_delegated_expert(

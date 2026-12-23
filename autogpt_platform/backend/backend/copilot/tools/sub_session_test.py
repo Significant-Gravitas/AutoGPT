@@ -21,12 +21,21 @@ from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
 )
+from backend.copilot.local_child_session import RUNTIME_MISMATCH
 from backend.copilot.markers import append_error_marker
-from backend.copilot.model import ChatMessage
+from backend.copilot.model import (
+    ChatMessage,
+    CloudExecutionTargetMetadata,
+    LocalExecutionTargetMetadata,
+)
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
+from backend.copilot.tools.local_pc_machine import (
+    MachineNotConnectedError,
+    MachineSessionBinding,
+)
 from backend.data.workspace import WorkspaceFile
 
 from .get_sub_session_result import GetSubSessionResultTool, _build_progress_snapshot
@@ -183,9 +192,12 @@ def mock_model(monkeypatch):
         delegated_by_session_id: str | None = None,
         inherited_autopilot_mode: str | None = None,
         text_only_result: bool = False,
+        session_id: str | None = None,
+        execution_target=None,
     ):
         sess = MagicMock()
-        sess.session_id = f"inner-{len(created) + 1}"
+        sess.session_id = session_id or f"inner-{len(created) + 1}"
+        sess.metadata.execution_target = execution_target
         sess.inherited_autopilot_mode = inherited_autopilot_mode
         sess.metadata.origin = origin
         sess.metadata.delegated_by_expert_id = delegated_by_expert_id
@@ -221,6 +233,44 @@ def mock_model(monkeypatch):
             f"backend.copilot.tools.{module}.get_chat_session", fake_get
         )
     return {"created": created, "get": fake_get}
+
+
+def _local_target(grant: str = "parent-grant") -> LocalExecutionTargetMetadata:
+    return LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="dir-1",
+        allowed_root="/work",
+        root_fingerprint="a" * 64,
+        root_grant=grant,
+        revision=1,
+    )
+
+
+@pytest.fixture
+def computer(monkeypatch):
+    """The parent's computer, answering a child's attach with its own grant."""
+    mod = "backend.copilot.local_child_session"
+
+    async def attach(presence, *, session_id, parent_session_id, parent_root_grant):
+        assert parent_root_grant == "parent-grant"
+        return MachineSessionBinding(
+            session_id=session_id,
+            allowed_root="/work",
+            fingerprint="a" * 64,
+            revision=1,
+            root_grant=f"grant-for-{session_id}",
+        )
+
+    detach = AsyncMock()
+    monkeypatch.setattr(
+        f"{mod}.is_local_executor_enabled", AsyncMock(return_value=True)
+    )
+    presence = MagicMock()
+    presence.hello = {"capabilities": ["directory_browse", "attach_from_parent"]}
+    monkeypatch.setattr(f"{mod}.get_machine_presence", AsyncMock(return_value=presence))
+    monkeypatch.setattr(f"{mod}.attach_child_machine_session", attach)
+    monkeypatch.setattr(f"{mod}.detach_machine_session", detach)
+    return MagicMock(detach=detach)
 
 
 # ---------------------------------------------------------------------------
@@ -724,6 +774,93 @@ class TestRunSubSession:
 # ---------------------------------------------------------------------------
 # GetSubSessionResultTool
 # ---------------------------------------------------------------------------
+
+
+class TestSubSessionRuntime:
+    """A helper chat runs on the computer and in the folder of the chat that
+    started it, and is never opened in the cloud instead."""
+
+    @pytest.mark.asyncio
+    async def test_a_local_parent_starts_its_helper_in_the_same_folder(
+        self, mock_queue, mock_waiter, mock_model, computer
+    ):
+        parent = _session("alice")
+        parent.metadata.execution_target = _local_target()
+        await RunSubSessionTool()._execute(
+            user_id="alice", session=parent, prompt="hi", wait_for_result=0
+        )
+        child = mock_model["created"][0]
+        target = child.metadata.execution_target
+        assert isinstance(target, LocalExecutionTargetMetadata)
+        assert target.machine_id == "machine-1"
+        assert target.allowed_root == "/work"
+        assert target.root_grant == f"grant-for-{child.session_id}"
+        assert child.session_id != "inner-1"  # the id the computer attached
+        # The helper's turn is queued on the id the computer knows.
+        assert mock_waiter.await_args.kwargs["session_id"] == (child.session_id)
+        computer.detach.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_cloud_parent_starts_its_helper_in_the_cloud(
+        self, mock_queue, mock_waiter, mock_model, computer
+    ):
+        await RunSubSessionTool()._execute(
+            user_id="alice", session=_session("alice"), prompt="hi", wait_for_result=0
+        )
+        assert mock_model["created"][0].metadata.execution_target is None
+        computer.detach.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_offline_computer_refuses_and_starts_nothing_in_the_cloud(
+        self, monkeypatch, mock_queue, mock_waiter, mock_model, computer
+    ):
+        monkeypatch.setattr(
+            "backend.copilot.local_child_session.get_machine_presence",
+            AsyncMock(side_effect=MachineNotConnectedError("OFFLINE", "off")),
+        )
+        parent = _session("alice")
+        parent.metadata.execution_target = _local_target()
+        result = await RunSubSessionTool()._execute(
+            user_id="alice", session=parent, prompt="hi", wait_for_result=0
+        )
+        assert isinstance(result, ErrorResponse)
+        assert "isn't connected" in result.message
+        assert mock_model["created"] == []
+        mock_queue["enqueue_turn"].assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("parent_target", "helper_target"),
+        [
+            (_local_target(), None),
+            (_local_target(), CloudExecutionTargetMetadata()),
+            (None, _local_target()),
+        ],
+    )
+    async def test_a_helper_from_another_runtime_cannot_be_resumed(
+        self, monkeypatch, mock_queue, mock_waiter, parent_target, helper_target
+    ):
+        helper = _session("alice", "helper-1", origin="automation")
+        helper.metadata.delegated_by_session_id = "s1"
+        helper.metadata.execution_target = helper_target
+
+        async def fake_get(_session_id: str):
+            return helper
+
+        monkeypatch.setattr(
+            "backend.copilot.tools.run_sub_session.get_chat_session", fake_get
+        )
+        parent = _session("alice", "s1", origin="automation")
+        parent.metadata.execution_target = parent_target
+        result = await RunSubSessionTool()._execute(
+            user_id="alice",
+            session=parent,
+            prompt="continue",
+            sub_autopilot_session_id="helper-1",
+        )
+        assert isinstance(result, ErrorResponse)
+        assert result.message == RUNTIME_MISMATCH
+        mock_queue["enqueue_turn"].assert_not_awaited()
 
 
 class TestGetSubSessionResult:

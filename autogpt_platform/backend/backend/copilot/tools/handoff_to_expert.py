@@ -29,6 +29,7 @@ from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.context import get_current_permissions
 from backend.copilot.gate import child_autopilot_mode
+from backend.copilot.local_child_session import LocalRuntimeUnavailable, child_runtime
 from backend.copilot.model import (
     ChatSession,
     child_session_origin,
@@ -182,24 +183,30 @@ class HandoffToExpertTool(BaseTool):
         context: str,
     ) -> ToolResponseBase:
         """Open the receiving thread, queue the task, and hand ownership over."""
-        inner = await create_chat_session(
-            user_id,
-            dry_run=session.dry_run,
-            organization_id=session.organization_id,
-            team_id=session.team_id,
-            llm_auth_provider=session.metadata.llm_auth_provider,
-            llm_credential_id=session.metadata.llm_credential_id,
-            expert_id=target.id,
-            delegated_by_expert_id=session.expert_id,
-            delegated_by_session_id=session.session_id,
-            handed_off_from_expert_id=session.expert_id,
-            origin=child_session_origin(session.metadata),
-            # Same cap delegation applies: an Ask-first chat cannot hand its
-            # work to a thread that runs it unsupervised.
-            inherited_autopilot_mode=child_autopilot_mode(
-                session, target.autopilot_mode
-            ),
-        )
+        # The receiving thread runs where this chat does, never in the cloud.
+        try:
+            async with child_runtime(user_id, session) as runtime:
+                inner = await create_chat_session(
+                    user_id,
+                    dry_run=session.dry_run,
+                    organization_id=session.organization_id,
+                    team_id=session.team_id,
+                    llm_auth_provider=session.metadata.llm_auth_provider,
+                    llm_credential_id=session.metadata.llm_credential_id,
+                    expert_id=target.id,
+                    delegated_by_expert_id=session.expert_id,
+                    delegated_by_session_id=session.session_id,
+                    handed_off_from_expert_id=session.expert_id,
+                    origin=child_session_origin(session.metadata),
+                    # Same cap delegation applies: an Ask-first chat cannot hand its
+                    # work to a thread that runs it unsupervised.
+                    inherited_autopilot_mode=child_autopilot_mode(
+                        session, target.autopilot_mode
+                    ),
+                    **runtime.create_args,
+                )
+        except LocalRuntimeUnavailable as unavailable:
+            return self._error(str(unavailable), session)
         outcome, result = await self._queue_task(
             user_id, session, inner.session_id, prompt, context
         )

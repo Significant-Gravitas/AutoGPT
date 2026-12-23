@@ -17,9 +17,13 @@ import pytest
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.executor.utils import TurnPublishUnconfirmed
 from backend.copilot.markers import append_error_marker
-from backend.copilot.model import ChatMessage
+from backend.copilot.model import ChatMessage, LocalExecutionTargetMetadata
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
+from backend.copilot.tools.local_pc_machine import (
+    MachineNotConnectedError,
+    MachineSessionBinding,
+)
 
 from .delegate_to_expert import DelegateToExpertTool
 from .expert_delegation import CALLER_NAME_LIMIT
@@ -154,6 +158,8 @@ def mock_sessions(monkeypatch):
         sess.metadata.handed_off_from_expert_id = kwargs.get(
             "handed_off_from_expert_id"
         )
+        sess.metadata.execution_target = kwargs.get("execution_target")
+        sess.session_id = kwargs.get("session_id") or sess.session_id
         sess.messages = []
         created.append(sess)
         return sess
@@ -300,6 +306,120 @@ class TestDelegatedSessionOrigin:
             prompt="hi",
         )
         assert mock_sessions[0].metadata.origin == "automation"
+
+
+def _local_target(grant: str = "parent-grant") -> LocalExecutionTargetMetadata:
+    return LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="dir-1",
+        allowed_root="/work",
+        root_fingerprint="a" * 64,
+        root_grant=grant,
+        revision=1,
+    )
+
+
+@pytest.fixture
+def computer(monkeypatch):
+    """The parent's computer, answering a child's attach with its own grant."""
+    mod = "backend.copilot.local_child_session"
+
+    async def attach(presence, *, session_id, parent_session_id, parent_root_grant):
+        assert parent_root_grant == "parent-grant"
+        return MachineSessionBinding(
+            session_id=session_id,
+            allowed_root="/work",
+            fingerprint="a" * 64,
+            revision=1,
+            root_grant=f"grant-for-{session_id}",
+        )
+
+    detach = AsyncMock()
+    monkeypatch.setattr(
+        f"{mod}.is_local_executor_enabled", AsyncMock(return_value=True)
+    )
+    presence = MagicMock()
+    presence.hello = {"capabilities": ["directory_browse", "attach_from_parent"]}
+    monkeypatch.setattr(f"{mod}.get_machine_presence", AsyncMock(return_value=presence))
+    monkeypatch.setattr(f"{mod}.attach_child_machine_session", attach)
+    monkeypatch.setattr(f"{mod}.detach_machine_session", detach)
+    return MagicMock(detach=detach)
+
+
+class TestDelegatedRuntime:
+    """A delegated thread runs where the chat that opened it runs."""
+
+    @pytest.mark.asyncio
+    async def test_a_local_parent_delegates_into_its_own_folder(
+        self, roster, mock_turn, mock_sessions, computer
+    ):
+        parent = _session()
+        parent.metadata.execution_target = _local_target()
+        await DelegateToExpertTool()._execute(
+            user_id="alice", session=parent, expert_id="expert-b", prompt="hi"
+        )
+        thread = mock_sessions[0]
+        target = thread.metadata.execution_target
+        assert isinstance(target, LocalExecutionTargetMetadata)
+        assert target.machine_id == "machine-1"
+        assert target.allowed_root == "/work"
+        assert target.root_grant == f"grant-for-{thread.session_id}"
+        # The thread's turn is what the message was queued on.
+        assert mock_turn.await_args.kwargs["session_id"] == thread.session_id
+
+    @pytest.mark.asyncio
+    async def test_a_cloud_parent_delegates_in_the_cloud(
+        self, roster, mock_turn, mock_sessions, computer
+    ):
+        await DelegateToExpertTool()._execute(
+            user_id="alice", session=_session(), expert_id="expert-b", prompt="hi"
+        )
+        assert mock_sessions[0].metadata.execution_target is None
+        computer.detach.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_offline_computer_refuses_and_opens_nothing_in_the_cloud(
+        self, roster, mock_turn, mock_sessions, computer, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "backend.copilot.local_child_session.get_machine_presence",
+            AsyncMock(side_effect=MachineNotConnectedError("OFFLINE", "off")),
+        )
+        parent = _session()
+        parent.metadata.execution_target = _local_target()
+        r = await DelegateToExpertTool()._execute(
+            user_id="alice", session=parent, expert_id="expert-b", prompt="hi"
+        )
+        assert isinstance(r, ErrorResponse)
+        assert "isn't connected" in r.message
+        assert mock_sessions == []
+        mock_turn.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_cloud_thread_cannot_be_resumed_from_a_local_chat(
+        self, roster, mock_turn, mock_sessions, computer
+    ):
+        # A thread this chat opened before it ran on a computer.
+        await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=_session(),
+            expert_id="expert-b",
+            prompt="first",
+            wait_for_result=0,
+        )
+        parent = _session()
+        parent.metadata.execution_target = _local_target()
+        r = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="again",
+            delegated_session_id="inner-1",
+            wait_for_result=0,
+        )
+        assert isinstance(r, ErrorResponse)
+        assert "somewhere other than this one" in r.message
+        assert mock_turn.await_count == 1
 
 
 class TestDelegatedSessionMode:

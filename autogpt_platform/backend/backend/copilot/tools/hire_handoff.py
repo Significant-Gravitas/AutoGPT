@@ -28,6 +28,7 @@ import logging
 from typing import Literal
 
 from backend.api.features.experts.models import Expert
+from backend.copilot.local_child_session import LocalRuntimeUnavailable
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.session_waiter import TurnNotDispatched
 
@@ -79,6 +80,10 @@ async def hand_off_to_new_hire(
         thread = await open_delegation_thread(user_id, session, target)
     except _NotStarted as e:
         return _report(session, applied, task, "failed", None, e.reason, e.retry)
+    except LocalRuntimeUnavailable as e:
+        # The new hire's thread has to open on this chat's computer; it never
+        # opens in the cloud instead.
+        return _report(session, applied, task, "failed", None, str(e), e.retry)
     except Exception:
         logger.warning("Hand-off to a new hire could not open", exc_info=True)
         return _report(

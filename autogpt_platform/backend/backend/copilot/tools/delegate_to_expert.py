@@ -37,6 +37,12 @@ from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.budget_signal import build_spawn_state_note
 from backend.copilot.context import get_current_permissions
 from backend.copilot.gate import child_autopilot_mode
+from backend.copilot.local_child_session import (
+    RUNTIME_MISMATCH,
+    LocalRuntimeUnavailable,
+    child_runtime,
+    same_runtime,
+)
 from backend.copilot.model import (
     ChatSession,
     child_session_origin,
@@ -442,7 +448,10 @@ async def _resolve_session(
     guessing an id.
     """
     if not delegated_session_id:
-        return await open_delegation_thread(user_id, session, target)
+        try:
+            return await open_delegation_thread(user_id, session, target)
+        except LocalRuntimeUnavailable as unavailable:
+            return _error(str(unavailable), session)
 
     prior = await get_chat_session(delegated_session_id)
     if (
@@ -471,28 +480,39 @@ async def _resolve_session(
             "empty to open a fresh one.",
             session,
         )
+    if not same_runtime(session, prior):
+        return _error(RUNTIME_MISMATCH, session)
     return delegated_session_id
 
 
 async def open_delegation_thread(
     user_id: str, session: ChatSession, target: Expert
 ) -> str:
-    """Open a fresh thread for *target*, delegated from *session*."""
-    new_session = await create_chat_session(
-        user_id,
-        dry_run=session.dry_run,
-        organization_id=session.organization_id,
-        team_id=session.team_id,
-        llm_auth_provider=session.metadata.llm_auth_provider,
-        llm_credential_id=session.metadata.llm_credential_id,
-        expert_id=target.id,
-        delegated_by_expert_id=session.expert_id,
-        delegated_by_session_id=session.session_id,
-        origin=child_session_origin(session.metadata),
-        # Decided here, from the expert row already in hand, so the
-        # thread cannot pick up a looser default written in between.
-        inherited_autopilot_mode=child_autopilot_mode(session, target.autopilot_mode),
-    )
+    """Open a fresh thread for *target*, delegated from *session*, where
+    *session* runs: on its computer and in its folder for a Local PC chat.
+
+    Raises ``LocalRuntimeUnavailable`` when that can't be done; the thread
+    never lands in the cloud instead.
+    """
+    async with child_runtime(user_id, session) as runtime:
+        new_session = await create_chat_session(
+            user_id,
+            dry_run=session.dry_run,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+            llm_auth_provider=session.metadata.llm_auth_provider,
+            llm_credential_id=session.metadata.llm_credential_id,
+            expert_id=target.id,
+            delegated_by_expert_id=session.expert_id,
+            delegated_by_session_id=session.session_id,
+            origin=child_session_origin(session.metadata),
+            # Decided here, from the expert row already in hand, so the
+            # thread cannot pick up a looser default written in between.
+            inherited_autopilot_mode=child_autopilot_mode(
+                session, target.autopilot_mode
+            ),
+            **runtime.create_args,
+        )
     return new_session.session_id
 
 

@@ -260,6 +260,10 @@ def test_a_grant_fingerprinted_with_its_device_number_restores_while_that_holds(
     signer = RootGrantSigner(key, "machine-1")
 
     assert signer.verify(grant, "session-1").fingerprint == fingerprint
+    inherited = signer.issue("session-2", root, 1, fingerprint=fingerprint)
+    assert inherited.fingerprint == fingerprint
+    with pytest.raises(RootGrantError, match="changed"):
+        signer.issue("session-3", root, 1, fingerprint="0" * 64)
     _renumber_the_device(monkeypatch, root)
     with pytest.raises(RootGrantError, match="changed"):
         signer.verify(grant, "session-1")

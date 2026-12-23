@@ -122,6 +122,7 @@ on the platform side, the session SHOULD be torn down with code 4426).
     "screen_resolution": [2560, 1440],   // main display's logical size; null without computer_use
     "capabilities": [
       "directory_browse",          // control WS only
+      "attach_from_parent",        // control WS only: ATTACH_SESSION may name a parent grant
       "shell",                     // unless turned off on the computer (--disable-shell)
       "files",                     // always present
       "computer_use",              // unless turned off (--disable-computer-use); cua-driver installed and started
@@ -136,7 +137,7 @@ on the platform side, the session SHOULD be torn down with code 4426).
 }
 ```
 
-Those five are every capability a HELLO carries today. `local_llm`,
+Those six are every capability a HELLO carries today. `local_llm`,
 `recording`, `hardware_serial`, `hardware_usb` and `hardware_gpio` are
 reserved names for work that isn't built: the shim never offers them,
 whatever its local settings say, so the platform is never granted one and
@@ -368,6 +369,20 @@ references fail closed.
   }
 }
 ```
+
+A chat that another chat opens for its work (a delegated or background task)
+works in the same folder. It sends `parent_session_id` and `parent_root_grant`
+(the opener's grant) in place of `browse_id` and `directory_ref`; exactly one of
+the two pairs is allowed. The shim verifies the grant as `RESTORE_SESSION`
+does, so only a folder this computer already granted to that chat can be passed
+on, and answers `SESSION_ATTACHED` with a grant bound to the new session id. A
+bad grant is `ROOT_GRANT_INVALID`. A grant older than the parent chat's
+current binding is `SESSION_REVISION_MISMATCH`. The child's grant keeps the
+parent grant's fingerprint, so a parent whose grant still uses an earlier
+fingerprint representation can resume the helper. A shim that predates this
+does not advertise `attach_from_parent`; the platform checks that capability
+on HELLO and tells the person to update the app, without sending the new
+payload.
 
 The shim strictly re-resolves the directory, fingerprints its canonical path
 and filesystem identity, audits the change, consumes the browse, and signs a
