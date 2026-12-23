@@ -206,6 +206,7 @@ async def update_team(
             "name": request.name,
             "description": request.description,
             "joinPolicy": request.join_policy,
+            "expertManagers": request.expert_managers,
         },
         org_id=org_id,
         actor_user_id=ctx.user_id,

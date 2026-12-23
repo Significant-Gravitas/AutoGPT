@@ -6,8 +6,8 @@ someone whose role changed but still allows the request gets their answer,
 with only what the role they have now may see.
 End to end through the real app and Postgres, for each kind of check a role
 reaches under the locks: the organization's own (renaming it, inviting,
-listing its invitations, its avatar), a team's manager's (renaming the team),
-and a member's, in a team or at the organization's home, where only the
+listing its invitations, its avatar), a team's manager's (renaming the team,
+raising an expert for it), and a member's, in a team or at the organization's home, where only the
 organization's role counts (deleting a run, listing workflows).
 
 The role change, or the removal, is a membership change: its trigger takes
@@ -25,6 +25,11 @@ import pytest
 from prisma.enums import OrgMemberStatus
 from pydantic import BaseModel
 
+from backend.api.features.experts.team_expert_writes import (
+    JOIN_FIRST,
+    ROLE_REFUSES,
+    TEAM_NOT_FOUND,
+)
 from backend.api.request_path.conftest import (
     LOCK_HOLD,
     LOCK_WAIT,
@@ -82,6 +87,11 @@ RENAME_SQUAD = Request(
     method="PATCH",
     path="/api/orgs/{org_id}/workspaces/{squad}",
     body={"name": "Renamed squad"},
+)
+RAISE_EXPERT = Request(
+    method="POST",
+    path="/api/orgs/{org_id}/workspaces/{squad}/experts/raise",
+    body={"name": "Ada"},
 )
 DELETE_RUN = Request(method="DELETE", path="/api/executions/{run_id}", where="squad")
 LIST_WORKFLOWS = Request(method="GET", path="/api/graphs", where="home")
@@ -193,6 +203,33 @@ CASES: dict[str, Case] = {
         status=403,
         detail=ORG_ROLE_REFUSAL,
     ),
+    "raising an expert for Squad, demoted in Squad": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", DEMOTED),
+        status=403,
+        detail=ROLE_REFUSES,
+    ),
+    "raising an expert for Squad, out of Squad": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", GONE),
+        status=403,
+        detail=JOIN_FIRST,
+    ),
+    "raising an expert for Squad, removed": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("org", GONE),
+        status=404,
+        detail=TEAM_NOT_FOUND,
+    ),
+    "raising an expert for Squad, still Squad's admin": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", STILL_ADMIN),
+        status=200,
+    ),
     "deleting their run in Squad, demoted in Squad": Case(
         caller="squad admin",
         request=DELETE_RUN,
@@ -258,6 +295,8 @@ async def test_a_request_that_waited_for_the_locks_is_answered_by_the_membership
     assert response.status_code == expected.status, response.text
     if expected.detail is not None:
         assert response.json()["detail"] == expected.detail, response.text
+    raised = await prisma.expert.count(where={"teamId": scene.squad})
+    assert raised == (expected.request == RAISE_EXPERT and expected.status == 200)
 
 
 @pytest.mark.parametrize("meanwhile", ["demoted", "still an admin"])

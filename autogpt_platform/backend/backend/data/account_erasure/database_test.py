@@ -42,14 +42,11 @@ def test_the_identity_goes_right_before_the_account_and_its_sole_orgs_after():
     assert labels.index("auth_identity") + 1 == labels.index("user")
     # The account's workflows in a sole org's teams would block the teams'
     # delete, and the account's delete takes them. What the org or its teams
-    # own goes with the org, ahead of it, its entries and presets first, then
-    # the org's own library entries, whatever workflow they name (one others
-    # use has left with the account, `shared_agents`).
+    # own goes with the org, ahead of it, its entries and presets first.
     assert labels[labels.index("user") + 1 :] == [
         "org_shared_library_agents",
         "org_shared_preset_inputs",
         "org_shared_presets",
-        "org_library_agents",
         "org_shared_graph_grants",
         "org_shared_graphs",
         "org_credit_transactions",
@@ -61,7 +58,15 @@ def test_the_identity_goes_right_before_the_account_and_its_sole_orgs_after():
 
 def test_everything_that_blocks_the_account_delete_goes_before_it():
     labels = _labels(SUBJECT)
-    for blocker in ("webhooks", "library_agents", "presets", "graph_grants"):
+    for blocker in (
+        "webhooks",
+        "library_agents",
+        "presets",
+        "graph_grants",
+        # A sole org's own, which may name the account's workflows.
+        "org_team_experts",
+        "org_library_agents",
+    ):
         assert labels.index(blocker) < labels.index("user")
     # An org's ledger and transfers would block the org's own delete.
     assert labels.index("org_credit_transactions") < labels.index("organizations")

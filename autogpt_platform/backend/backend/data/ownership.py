@@ -31,6 +31,7 @@ from autogpt_libs.auth.permissions import (
 from prisma import Prisma
 from prisma.enums import OwnerType, TeamJoinPolicy
 from prisma.models import OrgMember, Team, TeamMember
+from pydantic import BaseModel, ConfigDict
 
 from backend.data.db import prisma
 from backend.util.exceptions import NotAuthorizedError
@@ -253,6 +254,40 @@ async def shared_access_in_team(
     return (None if refusal is not None else access), team
 
 
+class TeamRoles(BaseModel):
+    """Someone's live roles where a team's rows live."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    # Their roles in the organization, and whether it is personal.
+    org: RequestContext
+    team: Team
+    access: TeamAccess
+    is_team_admin: bool
+
+
+async def team_roles(
+    user_id: str, organization_id: str, team_id: str, client: Prisma | None = None
+) -> TeamRoles | None:
+    """*user_id*'s live roles in the organization and its live team *team_id*,
+    when they may see the team's rows (`decide_in_team`); None otherwise."""
+    db = client or prisma
+    org_member = await _active_org_member(db, user_id, organization_id)
+    if org_member is None:
+        return None
+    org = _context(org_member)
+    team, team_member = await _team_with_membership(db, org_member, team_id)
+    refusal, access = decide_in_team(org, team, team_member, SharedAction.VIEW)
+    if refusal is not None or access is None or team is None:
+        return None
+    return TeamRoles(
+        org=org,
+        team=team,
+        access=access,
+        is_team_admin=team_member is not None and team_member.isAdmin,
+    )
+
+
 async def member_organization_ids(user_id: str) -> list[str]:
     """The organizations *user_id* is an active member of: the only places a
     row a team or an organization owns, which names no user, can be theirs to
@@ -276,15 +311,7 @@ async def _decide(
     if organization_id is None:
         return NOT_A_MEMBER, None, None
     db = client or prisma
-    org_member = await db.orgmember.find_first(
-        where={
-            "userId": user_id,
-            "orgId": organization_id,
-            "status": "ACTIVE",
-            "Org": {"is": {"deletedAt": None}},
-        },
-        include={"Org": True},
-    )
+    org_member = await _active_org_member(db, user_id, organization_id)
     if org_member is None:
         return NOT_A_MEMBER, None, None
     org_action, _ = _ROLES[action]
@@ -350,6 +377,21 @@ def decide_in_team(
     if check_team_permission(in_team, _ROLES[action][1]):
         return None, access
     return ROLE_REFUSES, access
+
+
+async def _active_org_member(
+    db: Prisma, user_id: str, organization_id: str
+) -> OrgMember | None:
+    """*user_id*'s active membership of the live organization, with it."""
+    return await db.orgmember.find_first(
+        where={
+            "userId": user_id,
+            "orgId": organization_id,
+            "status": "ACTIVE",
+            "Org": {"is": {"deletedAt": None}},
+        },
+        include={"Org": True},
+    )
 
 
 async def _team_with_membership(

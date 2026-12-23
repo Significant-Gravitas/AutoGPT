@@ -1274,37 +1274,13 @@ async def _hire_expert_impl(
         user_id, organization_id
     )
 
-    # Copy the plain description, never the template's sample envelope: a hire
-    # that skips the voice pick must not leave raw JSON in the prompt, and the
-    # pick (when made) overwrites this via the soul PATCH anyway.
-    presentation = template_presentation(template)
-    template_voice, _ = decode_voice_preferences(template.voicePreferences)
     create_data: prisma.types.ExpertCreateInput = {
+        **template_copy(template, name),
         "ownerUserId": user_id,
-        "name": name or template.name,
-        "avatarUrl": presentation["avatarUrl"],
-        "color": template.color,
-        "role": template.role,
-        "jobTitle": template.jobTitle,
-        "tagline": presentation["tagline"],
-        "bio": presentation["bio"],
-        # The bundled installs below record each name, so the row lists only
-        # skills the hire actually owns.
-        "skills": [],
-        "categories": template.categories or [],
-        # No dayOne: it is the template's pre-hire promise, not the hire's.
-        "identity": presentation["identity"],
-        "voicePreferences": template_voice,
-        "boundaries": template.boundaries,
-        "sourceTemplateId": template.id,
         "organizationId": organization_id,
         "teamId": team_id,
         "visibility": ResourceVisibility.PRIVATE,
     }
-    if template.toolProfile is not None:
-        create_data["toolProfile"] = template.toolProfile
-    create_data["setupStatus"] = prisma.enums.ExpertSetupStatus.INSTALLING
-    create_data["setupStartedAt"] = datetime.now(UTC)
 
     try:
         expert, state = await _reserve_hired_expert(
@@ -1359,6 +1335,41 @@ async def _hire_expert_impl(
     elif state == "revived":
         _emit_expert_hired(user_id, expert, template.id, 0, surface, via)
     return HireResult.of(_to_model(expert), joined=state != "existing")
+
+
+def template_copy(
+    template: prisma.models.Expert, name: str | None
+) -> prisma.types.ExpertCreateInput:
+    """What a new hire of *template* takes from it, its setup just started.
+    Who owns the hire and where it lives are the caller's to add."""
+    # Copy the plain description, never the template's sample envelope: a hire
+    # that skips the voice pick must not leave raw JSON in the prompt, and the
+    # pick (when made) overwrites this via the soul PATCH anyway.
+    presentation = template_presentation(template)
+    template_voice, _ = decode_voice_preferences(template.voicePreferences)
+    copied: prisma.types.ExpertCreateInput = {
+        "name": name or template.name,
+        "avatarUrl": presentation["avatarUrl"],
+        "color": template.color,
+        "role": template.role,
+        "jobTitle": template.jobTitle,
+        "tagline": presentation["tagline"],
+        "bio": presentation["bio"],
+        # The bundled installs record each name, so the row lists only skills
+        # the hire actually owns.
+        "skills": [],
+        "categories": template.categories or [],
+        # No dayOne: it is the template's pre-hire promise, not the hire's.
+        "identity": presentation["identity"],
+        "voicePreferences": template_voice,
+        "boundaries": template.boundaries,
+        "sourceTemplateId": template.id,
+        "setupStatus": prisma.enums.ExpertSetupStatus.INSTALLING,
+        "setupStartedAt": datetime.now(UTC),
+    }
+    if template.toolProfile is not None:
+        copied["toolProfile"] = template.toolProfile
+    return copied
 
 
 def _schedule_expert_memory(user_id: str, expert_id: str) -> None:

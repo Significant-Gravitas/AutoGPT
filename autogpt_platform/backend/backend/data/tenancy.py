@@ -951,6 +951,13 @@ async def lock_live_scope_shared(
     await _lock_live_scope(client, user_id, organization_id, team_id)
 
 
+async def lock_agent_graph_shared(client: Prisma, graph_id: str) -> None:
+    """Hold the workflow's attachment lock, as `agent_graph_attachment_barrier`
+    does, until *client*'s transaction ends: for a write that attaches it in a
+    transaction of its own, after `lock_live_scope_shared`."""
+    await _lock_advisory_scope(client, f"agent-graph:{graph_id}", shared=True)
+
+
 ORG_ROLE_REFUSAL = "Your role in this organization doesn't allow this."
 TEAM_ROLE_REFUSAL = "Your role in this workspace doesn't allow this."
 

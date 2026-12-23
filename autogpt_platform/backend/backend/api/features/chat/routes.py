@@ -36,7 +36,7 @@ from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
     chat_removed_error,
 )
-from backend.api.features.experts import experts_db
+from backend.api.features.experts import experts_db, team_experts
 from backend.api.features.experts.models import Expert
 from backend.api.features.local_executor.gating import is_local_executor_enabled
 from backend.api.features.onboarding_dump.interview import (
@@ -1658,6 +1658,8 @@ async def create_session(
     if isinstance(expert, BaseException):
         raise expert
     if expert_id is not None and (expert is None or expert.is_archived):
+        if refusal := await team_experts.chat_refusal(user_id, expert_id):
+            raise HTTPException(status_code=409, detail=refusal)
         raise HTTPException(status_code=404, detail="Expert not found")
     if isinstance(route, BaseException):
         raise route

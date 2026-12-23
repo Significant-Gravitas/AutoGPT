@@ -34,10 +34,10 @@ _TRANSCRIPT_ID = re.compile(r"[0-9a-fA-F-]{8,36}")
 # them; the old ones were kept), `cli-sessions` since.
 _TRANSCRIPT_FOLDERS = ("cli-sessions", "chat-transcripts")
 _CONCURRENT_DELETES = 16
-# URLs of the account's media that a listing staying in the marketplace, or
-# another account's library entry, still shows. $1 = the account (an ID
-# `SAFE_ID` allows, so no LIKE wildcard); `_HANDED_OVER` adds $2, the
-# listings handed over, when there are any.
+# URLs of the account's media that a listing staying in the marketplace,
+# another account's or a team's library entry, or a team's expert still shows.
+# $1 = the account (an ID `SAFE_ID` allows, so no LIKE wildcard);
+# `_HANDED_OVER` adds $2, the listings handed over, when there are any.
 _KEPT_MEDIA_URLS = """
     SELECT DISTINCT url FROM (
         SELECT unnest(v."imageUrls" || ARRAY[v."videoUrl", v."agentOutputDemoUrl"])
@@ -47,7 +47,10 @@ _KEPT_MEDIA_URLS = """
          WHERE l."owningUserId" <> $1 __HANDED_OVER__
         UNION ALL
         SELECT la."imageUrl" FROM {schema_prefix}"LibraryAgent" la
-         WHERE la."userId" <> $1
+         WHERE la."userId" IS DISTINCT FROM $1
+        UNION ALL
+        SELECT e."avatarUrl" FROM {schema_prefix}"Expert" e
+         WHERE e."ownerType" = 'TEAM'
     ) urls
     WHERE url LIKE '%' || $1 || '%'
 """

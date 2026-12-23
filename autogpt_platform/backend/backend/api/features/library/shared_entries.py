@@ -3,8 +3,9 @@
 A workflow its team or organization owns (`backend.data.ownership`) has one
 library entry where it lives, owned like it and with no ``userId``: everyone
 there sees and runs that entry, and a member whose role there allows it
-changes it. It sits in no folder, folders being a person's. Every other entry
-is a person's own.
+changes it. It sits in no folder, folders being a person's. A team also keeps
+an entry for each marketplace workflow its experts have
+(`keep_listing_for_team`). Every other entry is a person's own.
 """
 
 from collections.abc import Iterable, Mapping
@@ -12,10 +13,15 @@ from collections.abc import Iterable, Mapping
 import prisma
 from autogpt_libs.auth.models import RequestContext
 from prisma.enums import OwnerType
-from prisma.models import AgentGraph, LibraryAgent, TeamMember
+from prisma.models import AgentGraph, LibraryAgent, StoreListingVersion, TeamMember
 from prisma.types import LibraryAgentInclude, LibraryAgentWhereInput
 
+from backend.api.features.library._add_to_library import (
+    library_scope_key,
+    marketplace_metadata,
+)
 from backend.data import ownership
+from backend.data.graph import GraphSettings
 from backend.data.tenancy import roles_already_read
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.json import SafeJson
@@ -189,4 +195,72 @@ async def upsert_shared_entry(
             "settings": SafeJson(settings),
         },
         include=include,
+    )
+
+
+async def team_entry(
+    tx: prisma.Prisma, library_agent_id: str, organization_id: str, team_id: str
+) -> LibraryAgent | None:
+    """The entry *library_agent_id* when the team owns it and it isn't
+    deleted."""
+    return await LibraryAgent.prisma(tx).find_first(
+        where={
+            "id": library_agent_id,
+            "userId": None,
+            "ownerType": OwnerType.TEAM,
+            "organizationId": organization_id,
+            "teamId": team_id,
+            "isDeleted": False,
+        }
+    )
+
+
+async def keep_listing_for_team(
+    tx: prisma.Prisma,
+    listing: StoreListingVersion,
+    *,
+    organization_id: str,
+    team_id: str,
+) -> LibraryAgent:
+    """The team's own entry for a marketplace workflow one of its experts has,
+    brought back or created: it names no person, so it stays when whoever
+    added it leaves. A new one is hidden from the library, as members can't
+    open or run it yet. The caller holds the team's expert lock, so two calls
+    can't both create it."""
+    scope_key = library_scope_key(organization_id, team_id)
+    existing = await LibraryAgent.prisma(tx).find_first(
+        where={
+            "userId": None,
+            "agentGraphId": listing.agentGraphId,
+            "agentGraphVersion": listing.agentGraphVersion,
+            "scopeKey": scope_key,
+        }
+    )
+    if existing is not None:
+        if existing.isDeleted:
+            await LibraryAgent.prisma(tx).update(
+                where={"id": existing.id}, data={"isDeleted": False}
+            )
+        return existing
+    metadata = marketplace_metadata(listing)
+    return await LibraryAgent.prisma(tx).create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "isHidden": True,
+            "scopeKey": scope_key,
+            "organizationId": organization_id,
+            "Team": {"connect": {"id": team_id}},
+            "AgentGraph": {
+                "connect": {
+                    "graphVersionId": {
+                        "id": listing.agentGraphId,
+                        "version": listing.agentGraphVersion,
+                    }
+                }
+            },
+            "name": metadata["name"],
+            "description": metadata["description"],
+            "imageUrl": metadata["imageUrl"],
+            "settings": SafeJson(GraphSettings().model_dump()),
+        }
     )

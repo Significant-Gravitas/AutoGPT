@@ -1106,6 +1106,92 @@ async def test_workflows_in_a_sole_orgs_team_go_with_the_account(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_sole_orgs_team_expert_goes_with_the_account(server: SpinTestServer):
+    """The team's expert and its library entry name no person, so the
+    account's delete doesn't take them, and the entry names a workflow of the
+    account's that nobody else uses: both go first, or nothing could."""
+    user_id = await _account()
+    org = await _org(user_id)
+    team = await _team(org, user_id)
+    graph = await _agent(user_id, org, team)
+    expert, _entry = await _team_expert(user_id, org, team, graph)
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    await _erase_rows(user_id)
+
+    assert not await prisma.models.Expert.prisma().count(where={"id": expert})
+    assert not await prisma.models.AgentGraph.prisma().count(where={"id": graph.id})
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_team_keeps_its_expert_when_whoever_hired_it_is_erased(
+    server: SpinTestServer,
+):
+    """The expert stays, without its hirer's name. Their workflow, which the
+    team's library entry names, goes to the deleted user, even once no expert
+    has it any more."""
+    user_id, other_id = await _account(), await _account()
+    org = await _org(other_id)
+    team = await _team(org, other_id)
+    home = await prisma.models.Organization.prisma().find_first_or_raise(
+        where={"bootstrapUserId": user_id, "isPersonal": True}
+    )
+    graph = await _agent(user_id, home.id)
+    expert, entry = await _team_expert(user_id, org, team, graph)
+    picture = f"users/{user_id}/images/ada.png"
+    await prisma.models.Expert.prisma().update(
+        where={"id": expert},
+        data={"avatarUrl": f"https://storage.googleapis.com/media/{picture}"},
+    )
+    await prisma.models.ExpertWorkflow.prisma().delete_many(where={"expertId": expert})
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+
+    subject = await _erase_rows(user_id)
+
+    assert await kept_media(subject) == {picture}
+    kept = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": expert}
+    )
+    assert (kept.teamId, kept.createdByUserId) == (team, None)
+    assert await prisma.models.LibraryAgent.prisma().count(where={"id": entry})
+    moved = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": graph.id}
+    )
+    assert moved.userId == DELETED_USER_ID
+
+
+async def _team_expert(
+    hirer_id: str, org: str, team: str, graph: prisma.models.AgentGraph
+) -> tuple[str, str]:
+    """An expert *team* owns, with *graph* on it by the team's own library
+    entry: the ids of both."""
+    entry = await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "organizationId": org,
+            "teamId": team,
+        }
+    )
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "ownerType": prisma.enums.OwnerType.TEAM,
+            "visibility": prisma.enums.ResourceVisibility.TEAM,
+            "organizationId": org,
+            "teamId": team,
+            "createdByUserId": hirer_id,
+            "name": "Ada",
+            "role": "",
+            "identity": "You are Ada.",
+            "Workflows": {"create": [{"libraryAgentId": entry.id}]},
+        }
+    )
+    return expert.id, entry.id
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_sole_orgs_team_workflow_others_use_is_kept_for_them(
     server: SpinTestServer,
 ):

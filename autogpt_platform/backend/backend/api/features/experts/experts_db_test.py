@@ -2432,6 +2432,7 @@ async def test_get_expert_only_reads_private_owner_scope():
             "ownerUserId": "owner-1",
             "isTemplate": False,
             "isArchived": False,
+            "ownerType": prisma.enums.OwnerType.USER,
             "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         },
         include=experts_db._WORKFLOW_INCLUDE,
@@ -2444,6 +2445,7 @@ async def test_existing_non_private_hire_is_never_revived():
     no revive, no create."""
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
@@ -2479,6 +2481,7 @@ async def test_existing_non_private_hire_is_never_revived():
 async def test_existing_private_hire_backfills_missing_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -2525,6 +2528,7 @@ async def test_existing_private_hire_backfills_missing_scope():
 async def test_existing_private_hire_rejects_foreign_scope():
     existing = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -2616,6 +2620,7 @@ async def test_hire_existing_team_expert_fails_closed():
     )
     shared = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.TEAM,
@@ -2678,6 +2683,7 @@ async def test_hire_raced_org_expert_fails_closed():
     )
     raced = SimpleNamespace(
         id="shared-expert",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isTemplate=False,
         visibility=prisma.enums.ResourceVisibility.ORG,
@@ -2723,6 +2729,7 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
     never return a revived expert without a workspace."""
     row = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isArchived=False,
         organizationId=None,
@@ -2772,6 +2779,7 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
 async def test_rehire_reattach_failure_restores_archived_state():
     row = SimpleNamespace(
         id="expert-1",
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId="owner-1",
         isArchived=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -2844,6 +2852,7 @@ async def test_resolve_private_expert_tenancy_uses_saved_scope():
             "ownerUserId": "owner-1",
             "isTemplate": False,
             "isArchived": False,
+            "ownerType": prisma.enums.OwnerType.USER,
             "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         }
     )
@@ -6035,6 +6044,7 @@ async def test_list_expert_runs_scopes_queries_and_matches_pending_review():
         "ownerUserId": "owner-1",
         "isTemplate": False,
         "isArchived": False,
+        "ownerType": prisma.enums.OwnerType.USER,
         "visibility": prisma.enums.ResourceVisibility.PRIVATE,
     }
     execution_where = execution_client.find_many.await_args.kwargs["where"]

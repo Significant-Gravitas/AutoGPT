@@ -266,6 +266,7 @@ def _hired(
 ) -> prisma.models.Expert:
     return prisma.models.Expert.model_construct(
         id=expert_id,
+        ownerType=prisma.enums.OwnerType.USER,
         ownerUserId=owner,
         organizationId=organization_id,
         isTemplate=False,

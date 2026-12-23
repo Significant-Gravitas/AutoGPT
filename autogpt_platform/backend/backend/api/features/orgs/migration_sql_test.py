@@ -98,8 +98,8 @@ def _landing_files() -> list[Path]:
 
 
 def test_every_landing_file_bounds_its_lock_waits() -> None:
-    """A unique key built CONCURRENTLY takes no lock that holds up a write
-    (the test above). Every other file sets a lock timeout: a file that is one
+    """An index built CONCURRENTLY, alone in its file, takes no lock that holds
+    up a write. Every other file sets a lock timeout: a file that is one
     transaction with SET LOCAL, and a file that commits between batches, one
     DO block, again after each COMMIT (a setting made inside the block ends
     there). Such a block sets no statement timeout, which it could not arm."""
@@ -107,7 +107,8 @@ def test_every_landing_file_bounds_its_lock_waits() -> None:
     assert len(files) >= 20
     for path in files:
         sql = path.read_text(encoding="utf-8")
-        if "CREATE UNIQUE INDEX CONCURRENTLY" in sql:
+        if "INDEX CONCURRENTLY IF NOT EXISTS" in sql:
+            assert len(sql_statements(sql)) == 1, path
             continue
         if "COMMIT;" in sql:
             assert sql.count("set_config('lock_timeout'") >= 2, path

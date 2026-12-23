@@ -8,7 +8,7 @@ from typing import cast
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from prisma import Prisma
-from prisma.enums import OrgMemberStatus, TeamJoinPolicy
+from prisma.enums import OrgMemberStatus, TeamExpertManagers, TeamJoinPolicy
 from prisma.errors import UniqueViolationError
 from prisma.models import Team, TeamMember
 from prisma.types import TeamMemberUpdateInput, TeamUpdateInput, TeamWhereInput
@@ -319,6 +319,8 @@ async def update_team(
     )
     if data.get("joinPolicy") is not None:
         update_data["joinPolicy"] = TeamJoinPolicy(data["joinPolicy"])
+    if data.get("expertManagers") is not None:
+        update_data["expertManagers"] = TeamExpertManagers(data["expertManagers"])
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         if org_id is not None and actor_user_id is not None:
             await _lock_team_manager(
