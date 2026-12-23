@@ -84,6 +84,8 @@ _SESSION_STATUS_FIELD = "status"
 _SESSION_RUNNING = "running"
 _SESSION_TURN_FIELD = "turn_id"
 _FOLLOW_UPS_CLOSED_BY_FIELD = "follow_ups_closed_by"
+# Who the running turn runs as: ``ActiveSession.sender_id``.
+_SESSION_SENDER_FIELDS = ("actor_user_id", "user_id")
 
 # Client idempotency keys (``StreamChatRequest.message_id``, already scoped to
 # user + session) of sends the chat API has accepted.  A buffered message has
@@ -376,10 +378,19 @@ async def push_pending_message_if_session_running(
     session_meta_key: str,
     hold_field: str,
     deduplicate: bool = False,
+    hold_seconds: float = 0,
+    hold_for_turn: str | None = None,
+    sender_id: str | None = None,
 ) -> int | None:
     """Append a pending message only while the stream meta is still running,
     its turn has not yet taken its last look at the buffer, and no Stop holds
-    that turn's follow-ups (see :func:`take_pending_and_hold`)."""
+    that turn's follow-ups (see :func:`take_pending_and_hold`).
+
+    ``hold_for_turn`` names the turn the sender stopped, whose Stop may still
+    be on its way: if that turn is the one running and was never held, the
+    push starts the hold instead of joining it. ``sender_id`` refuses, with
+    ``RedisHashNotTheSenders``, a turn that runs as someone else. All of it is
+    one step, so no turn can take the session between a check and the append."""
     redis = await get_redis_async()
     key = _buffer_key(session_id)
     payload = message.model_dump_json()
@@ -400,6 +411,10 @@ async def push_pending_message_if_session_running(
         closed_by_field=_FOLLOW_UPS_CLOSED_BY_FIELD,
         owner_field=_SESSION_TURN_FIELD,
         hold_field=hold_field,
+        hold_seconds=hold_seconds,
+        hold_for_owner=hold_for_turn,
+        sender=sender_id,
+        sender_fields=_SESSION_SENDER_FIELDS,
     )
     if new_length is None:
         logger.info(
@@ -430,10 +445,10 @@ async def take_pending_and_hold(
     *,
     session_meta_key: str,
     hold_field: str,
-    hold_until: float,
+    hold_seconds: float,
 ) -> list[PendingMessage]:
     """Empty the buffer and, if a turn is running, refuse its follow-ups
-    until ``hold_until``, in one step. Returns what the buffer held."""
+    for ``hold_seconds``, in one step. Returns what the buffer held."""
     redis = await get_redis_async()
     taken = await take_list_and_hold(
         redis,
@@ -442,7 +457,7 @@ async def take_pending_and_hold(
         guard_field=_SESSION_STATUS_FIELD,
         expected=_SESSION_RUNNING,
         hold_field=hold_field,
-        hold_until=hold_until,
+        hold_seconds=hold_seconds,
     )
     return _parse_drained(session_id, taken)
 

@@ -35,7 +35,7 @@ from backend.copilot.pending_messages import (
 )
 from backend.data import redis_client
 from backend.data.redis_helpers import as_str
-from backend.util.testing import is_tcp_port_reachable
+from backend.util.testing import cancel_left_running, is_tcp_port_reachable
 
 pytestmark = pytest.mark.skipif(
     not is_tcp_port_reachable(redis_client.HOST, redis_client.PORT),
@@ -121,8 +121,12 @@ async def test_a_message_sent_while_a_stop_settles_runs_as_the_next_turn(
     assert await peek_pending_messages(session_id) == []
 
 
+@pytest.mark.parametrize("last_look_closed", [False, True])
 async def test_a_message_that_overtakes_its_stop_runs_as_the_next_turn(
-    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+    mocker: pytest_mock.MockerFixture,
+    session_id: str,
+    test_user_id: str,
+    last_look_closed: bool,
 ) -> None:
     """The browser sends the Stop through the web app's proxy and the message
     straight to the API, so the message can get here first (SECRT-4304)."""
@@ -130,29 +134,32 @@ async def test_a_message_that_overtakes_its_stop_runs_as_the_next_turn(
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
+    if last_look_closed:
+        await _last_look(session_id, stopped_turn)
     await push_pending_message(session_id, PendingMessage(content="typed before"))
     world = _stub_boundaries(mocker, test_user_id)
+    requests: list[asyncio.Task] = []
 
     async with _client() as client:
-        send = asyncio.create_task(
-            client.post(
-                f"/sessions/{session_id}/stream",
-                json={"message": "do this instead", "after_stop": True},
+        try:
+            send = asyncio.create_task(_send(client, session_id, after_stop=True))
+            requests.append(send)
+            # Only once the running turn has taken or refused the message.
+            await asyncio.wait_for(world.send_reached_gate.wait(), timeout=10)
+            cancel = asyncio.create_task(client.post(f"/sessions/{session_id}/cancel"))
+            requests.append(cancel)
+            await asyncio.wait_for(world.cancel_published.wait(), timeout=10)
+            await stream_registry.mark_session_completed(
+                session_id,
+                error_message=stream_registry.CANCELLED_MESSAGE,
+                skip_error_publish=True,
+                turn_id=stopped_turn,
             )
-        )
-        # Only once the running turn has taken or refused the message.
-        await asyncio.wait_for(world.send_reached_gate.wait(), timeout=10)
-        cancel = asyncio.create_task(client.post(f"/sessions/{session_id}/cancel"))
-        await asyncio.wait_for(world.cancel_published.wait(), timeout=10)
-        await stream_registry.mark_session_completed(
-            session_id,
-            error_message=stream_registry.CANCELLED_MESSAGE,
-            skip_error_publish=True,
-            turn_id=stopped_turn,
-        )
-        await _executor_lets_go(session_id, stopped_turn)
-        sent = await asyncio.wait_for(send, timeout=30)
-        cancelled = await asyncio.wait_for(cancel, timeout=10)
+            await _executor_lets_go(session_id, stopped_turn)
+            sent = await asyncio.wait_for(send, timeout=30)
+            cancelled = await asyncio.wait_for(cancel, timeout=10)
+        finally:
+            await cancel_left_running(*requests)
 
     assert cancelled.json()["discarded_messages"] == ["typed before"]
     assert "data-follow-up-queued" not in sent.text
@@ -164,29 +171,193 @@ async def test_a_message_whose_stop_never_arrives_queues_once_its_hold_lapses(
     mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
 ) -> None:
     await stream_registry.create_session(
-        session_id,
-        test_user_id,
-        "chat_stream",
-        "chat",
-        turn_id=f"running-{uuid.uuid4().hex}",
+        session_id, test_user_id, "chat_stream", "chat", turn_id="running"
     )
     world = _stub_boundaries(mocker, test_user_id)
-    mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 0.5)
+    # Only the message's own wait moves this test on: the hold it started
+    # lapses once that wait has seen it, not on a timer.
+    mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 60)
+    redis = await redis_client.get_redis_async()
+    real_read = pending_message_helpers._read_active_meta
+    holds_seen: list[float] = []
+
+    async def read_then_lapse(sid: str):
+        active = await real_read(sid)
+        if active is not None and active.stop_held_until:
+            holds_seen.append(active.stop_held_until)
+            await redis.hset(  # type: ignore[misc]
+                stream_registry.get_session_meta_key(sid),
+                stream_registry.STOP_HOLD_FIELD,
+                repr(time.time() - 1),
+            )
+        return active
+
+    mocker.patch.object(
+        pending_message_helpers, "_read_active_meta", side_effect=read_then_lapse
+    )
 
     async with _client() as client:
         sent = await asyncio.wait_for(
-            client.post(
-                f"/sessions/{session_id}/stream",
-                json={"message": "the Stop was lost", "after_stop": True},
-            ),
-            timeout=30,
+            _send(client, session_id, after_stop=True), timeout=30
+        )
+
+    assert holds_seen, "the message joined the turn without waiting for its Stop"
+    assert "data-follow-up-queued" in sent.text
+    assert world.started == []
+    assert [m.content for m in await peek_pending_messages(session_id)] == [
+        "do this instead"
+    ]
+
+
+@pytest.mark.parametrize("fails", ["the turn as it arrives", "the hold it waits on"])
+async def test_a_message_ahead_of_its_stop_answers_503_when_redis_cant_be_read(
+    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str, fails: str
+) -> None:
+    await stream_registry.create_session(
+        session_id, test_user_id, "chat_stream", "chat", turn_id="running"
+    )
+    world = _stub_boundaries(mocker, test_user_id)
+    broken = AsyncMock(side_effect=RedisError("connection reset"))
+    if fails == "the turn as it arrives":
+        mocker.patch.object(
+            chat_routes, "is_turn_in_flight", new=AsyncMock(return_value=True)
+        )
+        mocker.patch.object(pending_message_helpers, "get_active_session_meta", broken)
+    else:
+        mocker.patch.object(pending_message_helpers, "redis_time", broken)
+
+    async with _client() as client:
+        sent = await _send(client, session_id, after_stop=True)
+
+    broken.assert_awaited()
+    assert sent.status_code == 503
+    assert sent.headers["Retry-After"] == "30"
+    assert world.started == []
+    assert await peek_pending_messages(session_id) == []
+
+
+async def test_a_turn_that_started_while_the_message_was_admitted_is_not_held(
+    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+) -> None:
+    """The Stop was for the turn running when the message arrived. By the time
+    it is queued that turn has ended and another tab's runs, which nobody
+    stopped: the message is an ordinary follow-up to it."""
+    await stream_registry.create_session(
+        session_id, test_user_id, "chat_stream", "chat", turn_id="stopped"
+    )
+    world = _stub_boundaries(mocker, test_user_id)
+    arrived = asyncio.Event()
+
+    async def read_then_signal(sid: str) -> str | None:
+        turn_id = await pending_message_helpers.running_turn_id(sid)
+        arrived.set()
+        return turn_id
+
+    async def another_turn_takes_the_chat(*_: object) -> None:
+        await asyncio.wait_for(arrived.wait(), timeout=10)
+        await _next_turn(session_id, test_user_id, ended="stopped", turn_id="next")
+
+    mocker.patch.object(chat_routes, "running_turn_id", new=read_then_signal)
+    mocker.patch.object(
+        chat_routes, "enforce_model_entitlement", new=another_turn_takes_the_chat
+    )
+
+    async with _client() as client:
+        sent = await asyncio.wait_for(
+            _send(client, session_id, after_stop=True), timeout=30
         )
 
     assert "data-follow-up-queued" in sent.text
     assert world.started == []
     assert [m.content for m in await peek_pending_messages(session_id)] == [
-        "the Stop was lost"
+        "do this instead"
     ]
+    assert await _held_until(session_id) == ""
+
+
+@pytest.mark.parametrize("stop_came_first", [True, False])
+async def test_a_message_held_by_a_stop_never_joins_someone_elses_turn(
+    mocker: pytest_mock.MockerFixture,
+    session_id: str,
+    test_user_id: str,
+    stop_came_first: bool,
+) -> None:
+    """In a multiplayer chat, another person's turn takes the chat while the
+    message waits out the stopped one, which was the sender's own."""
+    await stream_registry.create_session(
+        session_id, test_user_id, "chat_stream", "chat", turn_id="stopped"
+    )
+    world = _stub_boundaries(mocker, test_user_id)
+    chat_routes._validate_and_get_writable_session.return_value.is_multiplayer = True
+    if stop_came_first:
+        await stop_follow_ups(session_id)
+
+    async def someone_else_takes_the_chat(sid: str) -> bool:
+        await _next_turn(
+            sid, test_user_id, ended="stopped", turn_id="theirs", sender="someone-else"
+        )
+        return True
+
+    mocker.patch.object(
+        chat_routes, "wait_for_stopped_turn", new=someone_else_takes_the_chat
+    )
+
+    async with _client() as client:
+        sent = await asyncio.wait_for(
+            _send(client, session_id, after_stop=not stop_came_first), timeout=30
+        )
+
+    assert sent.status_code == 409
+    assert "someone else" in sent.json()["detail"]
+    assert world.started == []
+    assert await peek_pending_messages(session_id) == []
+
+
+@pytest.mark.parametrize("refusal", ["attachment", "call limit"])
+async def test_a_refused_message_leaves_the_running_turns_queue_open(
+    mocker: pytest_mock.MockerFixture,
+    session_id: str,
+    test_user_id: str,
+    refusal: str,
+) -> None:
+    await stream_registry.create_session(
+        session_id, test_user_id, "chat_stream", "chat", turn_id="running"
+    )
+    _stub_boundaries(mocker, test_user_id)
+    if refusal == "attachment":
+        mocker.patch.object(
+            pending_message_helpers,
+            "resolve_attachments_for_http",
+            side_effect=fastapi.HTTPException(400, "not your file"),
+        )
+    else:
+        mocker.patch.object(
+            pending_message_helpers,
+            "check_pending_call_rate",
+            return_value=pending_message_helpers.PENDING_CALL_LIMIT + 1,
+        )
+
+    async with _client() as client:
+        sent = await client.post(
+            f"/sessions/{session_id}/stream",
+            json={
+                "message": "do this instead",
+                "after_stop": True,
+                "file_ids": ["a-file"] if refusal == "attachment" else None,
+            },
+        )
+
+    assert sent.status_code == (400 if refusal == "attachment" else 429)
+    assert await _held_until(session_id) == ""
+    queued = await queue_user_message(
+        session_id=session_id,
+        user_id=test_user_id,
+        organization_id=None,
+        team_id=None,
+        message="an ordinary follow-up",
+        require_turn_in_flight=True,
+    )
+    assert queued.turn_in_flight
 
 
 @pytest.mark.parametrize("sent_before_the_turn_ends", [True, False])
@@ -345,15 +516,21 @@ async def test_a_stop_holds_a_send_no_longer_than_its_own_deadline(
     assert time.monotonic() - started >= 0.3
 
 
+@pytest.mark.parametrize("rival_sender", [None, "someone-else"])
 async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_turn(
-    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+    mocker: pytest_mock.MockerFixture,
+    session_id: str,
+    test_user_id: str,
+    rival_sender: str | None,
 ) -> None:
+    """Only the sender's own: one running as someone else refuses it."""
     stopped_turn = f"stopped-{uuid.uuid4().hex}"
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
     world = _stub_boundaries(mocker, test_user_id)
     world.rival = "from the other tab"
+    world.rival_sender = rival_sender
 
     async def executor_confirms_the_stop() -> None:
         await world.send_reached_gate.wait()
@@ -380,9 +557,14 @@ async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_t
     assert world.rival_turn is not None
     await asyncio.wait_for(world.rival_turn, timeout=10)
 
+    assert world.started == ["from the other tab"]
+    if rival_sender is not None:
+        assert send.status_code == 409
+        assert "someone else" in send.json()["detail"]
+        assert await peek_pending_messages(session_id) == []
+        return
     assert send.status_code == 200
     assert "data-follow-up-queued" in send.text
-    assert world.started == ["from the other tab"]
     assert [m.content for m in await peek_pending_messages(session_id)] == [
         "from this tab"
     ]
@@ -595,9 +777,40 @@ async def _last_look(session_id: str, turn_id: str) -> None:
     )
 
 
-async def _send(client: AsyncClient, session_id: str):
+async def _send(client: AsyncClient, session_id: str, *, after_stop: bool = False):
     return await client.post(
-        f"/sessions/{session_id}/stream", json={"message": "do this instead"}
+        f"/sessions/{session_id}/stream",
+        json={"message": "do this instead", "after_stop": after_stop},
+    )
+
+
+async def _next_turn(
+    session_id: str,
+    user_id: str,
+    *,
+    ended: str,
+    turn_id: str,
+    sender: str | None = None,
+) -> None:
+    """Turn *ended* ends and *turn_id* takes the chat, run as *sender*."""
+    await stream_registry.mark_session_completed(session_id, turn_id=ended)
+    await stream_registry.create_session(
+        session_id,
+        user_id,
+        "chat_stream",
+        "chat",
+        turn_id=turn_id,
+        actor_user_id=sender,
+    )
+
+
+async def _held_until(session_id: str) -> str | None:
+    redis = await redis_client.get_redis_async()
+    return as_str(
+        await redis.hget(
+            stream_registry.get_session_meta_key(session_id),
+            stream_registry.STOP_HOLD_FIELD,
+        )
     )
 
 
@@ -644,6 +857,7 @@ class _World:
         self.started: list[str] = []
         # Another tab's send, admitted just before this one asks for the slot.
         self.rival: str | None = None
+        self.rival_sender: str | None = None
         self.rival_turn: asyncio.Task[None] | None = None
         self.schedule = AsyncMock(side_effect=self._admit)
 
@@ -671,6 +885,7 @@ class _World:
             "chat_stream",
             "chat",
             turn_id=f"rival-{uuid.uuid4().hex}",
+            actor_user_id=self.rival_sender,
         )
 
 

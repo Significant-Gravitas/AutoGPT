@@ -19,7 +19,6 @@ import {
   TEST_SESSION_ID,
   typeAndSend,
 } from "./sse-helpers";
-import { isStopUnanswered } from "../unansweredStops";
 
 // Stop discards the follow-ups queued before it on the server, and their text
 // goes back to the composer of the chat that was stopped.
@@ -153,7 +152,7 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
 
   // The Stop and the send take different routes to the server, so only the
   // send itself can say which came first (SECRT-4304).
-  it("a message sent before the Stop is answered says it comes after one", async () => {
+  it("the first message sent before the Stop is answered says it comes after one", async () => {
     const { buffer } = await ottoAnswers();
     const cancel = hold();
     buffer.cancelGate = cancel.until;
@@ -178,8 +177,6 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
     await screen.findByText("Answer to Just Monday", undefined, {
       timeout: 5000,
     });
-    cancel.release();
-    await waitFor(() => expect(isStopUnanswered(TEST_SESSION_ID)).toBe(false));
     await typeAndSend("Thanks");
     await waitFor(() => expect(sent).toHaveLength(2), { timeout: 5000 });
 

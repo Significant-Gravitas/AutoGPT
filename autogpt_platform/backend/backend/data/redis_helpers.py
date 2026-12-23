@@ -22,7 +22,7 @@ application code, add a helper here first — callers should not touch
 this module can cover.
 """
 
-import time
+from collections.abc import Sequence
 from enum import IntEnum
 from typing import Any, cast
 
@@ -106,21 +106,39 @@ redis.call('LTRIM', KEYS[1], #ARGV, -1)
 return current
 """
 
-_TAKE_LIST_AND_HOLD_LUA = """
+# Every hold deadline is written and read on Redis's own clock, so callers
+# whose clocks differ agree on when it passes.
+_LUA_NOW = """
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) + tonumber(clock[2]) / 1000000
+"""
+
+_TIME_LUA = _LUA_NOW + "return string.format('%.6f', now)"
+
+# The hold only ever moves later, whichever of two writers gets here first.
+_TAKE_LIST_AND_HOLD_LUA = (
+    _LUA_NOW
+    + """
 local guarded = redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2]
+local held = tonumber(redis.call('HGET', KEYS[1], ARGV[3]) or '')
 local items = redis.call('LRANGE', KEYS[2], 0, -1)
 redis.call('DEL', KEYS[2])
-if guarded then
-    redis.call('HSET', KEYS[1], ARGV[3], ARGV[4])
+local until_ts = now + tonumber(ARGV[4])
+if guarded and (not held or held < until_ts) then
+    redis.call('HSET', KEYS[1], ARGV[3], string.format('%.6f', until_ts))
 end
 return items
 """
+)
 
 # Push to a capped list only when a hash field currently matches the expected
-# value, the list is not closed to the hash's current owner, and no hold
-# deadline has yet to pass. Returns the list length, -1 on a failed guard, or
-# -2 at capacity. A queued ID with an expired receipt restores that receipt
-# from the list's PTTL.
+# value, the hash is the sender's, the list is not closed to the hash's current
+# owner, and no hold deadline has yet to pass. Returns the list length, -1 on a
+# failed guard, -2 at capacity, or -3 when the hash is someone else's. A queued
+# ID with an expired receipt restores that receipt from the list's PTTL.
+#
+# With ARGV[11], the push first starts the hold itself, if the hash still names
+# that owner and was never held: once per owner, so pushes can't stretch it.
 #
 #   KEYS[1]  hash key
 #   KEYS[2]  list key
@@ -134,8 +152,13 @@ return items
 #   ARGV[7]  optional closed-by field (see _POP_OR_CLOSE_LUA), "" for none
 #   ARGV[8]  owner field the closed-by field must match to refuse
 #   ARGV[9]  hash field holding a hold deadline (unix seconds), "" for none
-#   ARGV[10] the caller's current unix time; the push is refused before the deadline
-_GATED_CAPPED_RPUSH_LUA = """
+#   ARGV[10] seconds a hold started here lasts
+#   ARGV[11] owner to start the hold for, "" for none
+#   ARGV[12] sender the hash must belong to, "" for no check
+#   ARGV[13...] hash fields naming whose it is; the first one set decides
+_GATED_CAPPED_RPUSH_LUA = (
+    _LUA_NOW
+    + """
 if #KEYS == 3 and redis.call('EXISTS', KEYS[3]) == 1 then
     return redis.call('LLEN', KEYS[2])
 end
@@ -155,6 +178,26 @@ local current = redis.call('HGET', KEYS[1], ARGV[1])
 if current ~= ARGV[2] then
     return -1
 end
+if ARGV[12] ~= '' then
+    for i = 13, #ARGV do
+        local whose = redis.call('HGET', KEYS[1], ARGV[i])
+        if whose and whose ~= '' then
+            if whose ~= ARGV[12] then
+                return -3
+            end
+            break
+        end
+    end
+end
+if ARGV[11] ~= '' and redis.call('HGET', KEYS[1], ARGV[8]) == ARGV[11] then
+    local held = redis.call('HGET', KEYS[1], ARGV[9])
+    if not held or held == '' then
+        redis.call(
+            'HSET', KEYS[1], ARGV[9],
+            string.format('%.6f', now + tonumber(ARGV[10]))
+        )
+    end
+end
 if ARGV[7] and ARGV[7] ~= '' then
     local closed_by = redis.call('HGET', KEYS[1], ARGV[7])
     if closed_by and closed_by ~= ''
@@ -164,7 +207,7 @@ if ARGV[7] and ARGV[7] ~= '' then
 end
 if ARGV[9] and ARGV[9] ~= '' then
     local until_ts = tonumber(redis.call('HGET', KEYS[1], ARGV[9]))
-    if until_ts and until_ts > tonumber(ARGV[10]) then
+    if until_ts and until_ts > now then
         return -1
     end
 end
@@ -178,6 +221,7 @@ if #KEYS == 3 then
 end
 return redis.call('LLEN', KEYS[2])
 """
+)
 
 # Pop up to ARGV[1] items off a list; when there are none, the hash's gate
 # field still holds the expected value and the hash still names the caller as
@@ -219,6 +263,15 @@ return length
 
 class RedisListCapacityExceeded(Exception):
     """The list is at capacity; the new item was not admitted."""
+
+
+class RedisHashNotTheSenders(Exception):
+    """The hash belongs to someone other than the sender; nothing was pushed."""
+
+
+async def redis_time(redis: AsyncRedisClient, key: str) -> float:
+    """The clock of the node holding *key*, in unix seconds."""
+    return float(await cast("Any", redis.eval(_TIME_LUA, 1, key)))
 
 
 # Exactly-once batch-dispatch claim. Used by the BatchExecutor's walk
@@ -434,6 +487,10 @@ async def capped_rpush_if_hash_field(
     closed_by_field: str | None = None,
     owner_field: str | None = None,
     hold_field: str = "",
+    hold_seconds: float = 0,
+    hold_for_owner: str | None = None,
+    sender: str | None = None,
+    sender_fields: Sequence[str] = (),
 ) -> int | None:
     """Atomically RPUSH to a bounded list iff a hash field matches.
 
@@ -441,7 +498,11 @@ async def capped_rpush_if_hash_field(
     hash field does not currently match ``expected``, when
     ``closed_by_field`` holds the hash's current ``owner_field`` value (the
     owner closed the list with :func:`pop_or_close_list`), or when
-    ``hold_field`` holds a deadline still to come. With a receipt
+    ``hold_field`` holds a deadline still to come. ``hold_for_owner`` starts
+    that hold here, for ``hold_seconds``, while ``owner_field`` still names
+    that owner and it was never held before. ``sender`` must be who the first
+    set one of ``sender_fields`` names, or ``RedisHashNotTheSenders`` is
+    raised and nothing changes. With a receipt
     key, retries return the current length without pushing. A matching JSON
     ``id`` in the list restores an expired receipt. Full lists raise
     ``RedisListCapacityExceeded`` without evicting an accepted item.
@@ -449,6 +510,8 @@ async def capped_rpush_if_hash_field(
     """
     if (closed_by_field is None) != (owner_field is None):
         raise ValueError("closed_by_field and owner_field are checked together")
+    if hold_for_owner and not (hold_field and owner_field and hold_seconds > 0):
+        raise ValueError("A hold needs its field, its length and the owner field")
     keys = [hash_key, list_key]
     if receipt_key is not None:
         keys.append(receipt_key)
@@ -467,10 +530,15 @@ async def capped_rpush_if_hash_field(
             closed_by_field or "",
             owner_field or "",
             hold_field,
-            repr(time.time()),
+            repr(hold_seconds),
+            hold_for_owner or "",
+            sender or "",
+            *sender_fields,
         ),
     )
     length = int(result)
+    if length == -3:
+        raise RedisHashNotTheSenders()
     if length == -2:
         raise RedisListCapacityExceeded("Pending buffer is at capacity")
     return None if length < 0 else length
@@ -524,10 +592,11 @@ async def take_list_and_hold(
     guard_field: str,
     expected: str,
     hold_field: str,
-    hold_until: float,
+    hold_seconds: float,
 ) -> list[Any]:
     """Atomically empty a list and return it, setting ``hold_field`` to
-    ``hold_until`` when ``guard_field`` matches ``expected``.
+    ``hold_seconds`` from now when ``guard_field`` matches ``expected`` and it
+    doesn't already hold a later deadline.
 
     Both keys must share a Redis Cluster slot. The script reads before it
     writes, so a failure leaves both as they were.
@@ -542,7 +611,7 @@ async def take_list_and_hold(
             guard_field,
             expected,
             hold_field,
-            repr(hold_until),
+            repr(hold_seconds),
         ),
     )
     return list(items)

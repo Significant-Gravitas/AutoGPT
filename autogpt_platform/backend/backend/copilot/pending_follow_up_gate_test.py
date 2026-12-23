@@ -5,7 +5,9 @@ pin the gate itself: who can still push, who can close it, and what reopens it.
 """
 
 import contextlib
+import time
 from collections.abc import AsyncIterator
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -19,7 +21,9 @@ from backend.copilot.pending_messages import (
     peek_pending_messages,
     push_pending_message_if_session_running,
     reopen_follow_ups,
+    take_pending_and_hold,
 )
+from backend.data.redis_helpers import RedisHashNotTheSenders
 
 SESSION = "gate-session"
 META = stream_registry.get_session_meta_key(SESSION)
@@ -46,7 +50,9 @@ async def _start_turn(turn_id: str) -> None:
     )
 
 
-async def _push(text: str, *, message_id: str | None = None) -> int | None:
+async def _push(
+    text: str, *, message_id: str | None = None, **stop_or_sender: Any
+) -> int | None:
     message = PendingMessage(content=text)
     if message_id is not None:
         message.id = message_id
@@ -56,7 +62,21 @@ async def _push(text: str, *, message_id: str | None = None) -> int | None:
         session_meta_key=META,
         hold_field=stream_registry.STOP_HOLD_FIELD,
         deduplicate=message_id is not None,
+        **stop_or_sender,
     )
+
+
+async def _stop(hold_seconds: float = 10) -> None:
+    await take_pending_and_hold(
+        SESSION,
+        session_meta_key=META,
+        hold_field=stream_registry.STOP_HOLD_FIELD,
+        hold_seconds=hold_seconds,
+    )
+
+
+async def _held_until(redis: FakeRedis) -> float:
+    return float(await redis.hget(META, stream_registry.STOP_HOLD_FIELD) or 0)
 
 
 async def _last_look(turn_id: str = "turn-1") -> list[str]:
@@ -190,3 +210,84 @@ async def test_only_a_running_turn_closes_the_queue(redis, status):
     assert await _last_look() == []
 
     assert await redis.hgetall(META) == before
+
+
+# A send that says a Stop is on its way starts that Stop's hold itself.
+AFTER_STOP = {"hold_for_turn": "turn-1", "hold_seconds": 5.0}
+
+
+@pytest.mark.asyncio
+async def test_a_message_ahead_of_its_stop_holds_the_queue_in_its_place(redis):
+    await _start_turn("turn-1")
+    before = time.time()
+
+    assert await _push("do this instead", **AFTER_STOP) is None
+
+    assert before + 4 < await _held_until(redis) < time.time() + 6
+    assert await _push("another one") is None
+    assert await peek_pending_messages(SESSION) == []
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_lands_after_its_stop_leaves_the_later_deadline(redis):
+    await _start_turn("turn-1")
+    await _stop()
+    held_until = await _held_until(redis)
+
+    assert await _push("do this instead", **AFTER_STOP) is None
+
+    assert await _held_until(redis) == held_until
+
+
+@pytest.mark.asyncio
+async def test_a_stop_only_ever_moves_the_deadline_later(redis):
+    await _start_turn("turn-1")
+    await _push("do this instead", **AFTER_STOP)
+    from_the_message = await _held_until(redis)
+
+    await _stop(hold_seconds=10)
+    from_the_stop = await _held_until(redis)
+    await _stop(hold_seconds=1)
+
+    assert from_the_stop > from_the_message
+    assert await _held_until(redis) == from_the_stop
+
+
+@pytest.mark.asyncio
+async def test_repeated_messages_do_not_stretch_a_hold(redis):
+    await _start_turn("turn-1")
+    await _push("first", **AFTER_STOP)
+    held_until = await _held_until(redis)
+
+    assert await _push("second", **AFTER_STOP) is None
+    assert await _held_until(redis) == held_until
+
+    # Once it has passed, the turn that runs on takes follow-ups again.
+    await redis.hset(META, stream_registry.STOP_HOLD_FIELD, repr(time.time() - 1))
+    assert await _push("third", **AFTER_STOP) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_hold_is_only_for_the_turn_that_was_stopped(redis):
+    await _start_turn("turn-2")
+
+    assert await _push("a plain follow-up now", **AFTER_STOP) == 1
+
+    assert await _held_until(redis) == 0
+
+
+@pytest.mark.parametrize("actor", [None, "guest"])
+@pytest.mark.asyncio
+async def test_a_message_joins_only_a_turn_run_as_its_sender(redis, actor):
+    await stream_registry.create_session(
+        SESSION, "creator", "chat_stream", "chat", turn_id="turn-1", actor_user_id=actor
+    )
+    runs_as, other = ("guest", "creator") if actor else ("creator", "guest")
+    before = await redis.hgetall(META)
+
+    with pytest.raises(RedisHashNotTheSenders):
+        await _push("not mine", sender_id=other, **AFTER_STOP)
+
+    assert await redis.hgetall(META) == before
+    assert await peek_pending_messages(SESSION) == []
+    assert await _push("mine", sender_id=runs_as) == 1
