@@ -195,9 +195,13 @@ async def deletable_places(user_id: str, places: set[Place]) -> set[Place]:
             "Org": {
                 "include": {
                     "Teams": {
-                        "where": {"id": {"in": [t for _, t in places if t is not None]}},
+                        "where": {
+                            "id": {"in": [t for _, t in places if t is not None]}
+                        },
                         "include": {
-                            "Members": {"where": {"userId": user_id, "status": "ACTIVE"}}
+                            "Members": {
+                                "where": {"userId": user_id, "status": "ACTIVE"}
+                            }
                         },
                     }
                 }

@@ -9,7 +9,7 @@ interface PlanView {
   badge: { label: string; variant: BadgeVariant } | null;
   message: string;
   // What someone who can renew the plan reads after "Contact us", and what a
-  // member asks the owner for. None where there is no plan to manage.
+  // member asks one of them for. None where there is no plan to manage.
   manage: { contactFor: string; askFor: string } | null;
 }
 

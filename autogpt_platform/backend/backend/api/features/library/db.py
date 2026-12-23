@@ -50,6 +50,7 @@ from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     agent_graph_view_barrier,
     get_user_team_ids,
+    get_user_team_memberships,
     live_resource_access_barrier,
     organization_filter,
     tenancy_for_new_row,

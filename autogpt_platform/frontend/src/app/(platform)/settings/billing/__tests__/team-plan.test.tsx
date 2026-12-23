@@ -175,7 +175,7 @@ describe("Billing in a team organization", () => {
     ).toBeDefined();
     expect(
       plan.getByText(
-        "Dana manages your organization's plan. Ask them about changes to it.",
+        "Your organization's owner (Dana), admins and billing managers look after its plan. Ask one of them about changes to it.",
       ),
     ).toBeDefined();
     expect(plan.queryByText("Seats")).toBeNull();
@@ -215,7 +215,7 @@ describe("Billing in a team organization", () => {
       expect(plan.getByText(message)).toBeDefined();
       expect(
         plan.getByText(
-          `Dana manages your organization's plan. Ask them ${ask}.`,
+          `Your organization's owner (Dana), admins and billing managers look after its plan. Ask one of them ${ask}.`,
         ),
       ).toBeDefined();
       expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();

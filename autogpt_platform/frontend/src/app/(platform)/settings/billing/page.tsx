@@ -25,7 +25,6 @@ import {
 } from "@/services/analytics/monetization-analytics";
 
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 
@@ -60,7 +59,6 @@ function SettingsBillingPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
-  const { isTeamOrg } = useActiveOrgWallet();
   const planScope = usePlanScope();
   const retryLookup = useOrgTeamStore((state) => state.retryLookup);
   const topupStatus = searchParams.get("topup");
@@ -146,7 +144,7 @@ function SettingsBillingPage() {
           />
         </div>
         <Text variant="body" tone="secondary">
-          {isTeamOrg
+          {planScope === "team"
             ? "Your organization's plan and credits, and your usage."
             : "Everything you need to manage your plan."}
         </Text>

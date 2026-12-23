@@ -19,7 +19,7 @@ export function useUsageExperience() {
   const planScope = usePlanScope();
   const isTeamOrg = planScope === "team";
   const usage = useCopilotUsage();
-  const trial = useTrialStatus();
+  const trial = useTrialStatus({ enabled: !isTeamOrg });
   const trialData = isTeamOrg ? undefined : trial.data;
   const subscription = useGetSubscriptionStatus({
     query: {

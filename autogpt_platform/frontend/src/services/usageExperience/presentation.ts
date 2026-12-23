@@ -8,7 +8,7 @@ import {
 import { formatPaymentDue } from "./payment";
 
 const TEAM_USAGE_NOTE =
-  "Your organization's plan sets this limit. Its owner can ask AutoGPT for more.";
+  "Your organization's plan sets this limit. Its owner, admins and billing managers can ask AutoGPT for more.";
 
 export function usagePresentation(
   experience: UsageExperience,
@@ -50,7 +50,7 @@ export function usagePresentation(
       title,
       noticeTitle: title,
       description:
-        "Its owner can contact AutoGPT to start or renew one. Your chats, workflows and results are saved.",
+        "Its owner, admins and billing managers can contact AutoGPT to start or renew one. Your chats, workflows and results are saved.",
       supportLabel: "Contact support",
       secondary: "Back to my work",
       trialSpent: false,

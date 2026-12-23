@@ -92,7 +92,7 @@ describe("Usage notice", () => {
 
     expect(
       await screen.findByText(
-        "Your organization's plan sets this limit. Its owner can ask AutoGPT for more.",
+        "Your organization's plan sets this limit. Its owner, admins and billing managers can ask AutoGPT for more.",
       ),
     ).toBeDefined();
     expect(screen.queryByText(/upgrade|start pro/i)).toBeNull();

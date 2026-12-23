@@ -57,7 +57,7 @@ export function TeamPlanCard({ plan, orgName }: Props) {
                 {view.manage.contactFor}
               </>
             ) : (
-              `${plan.owner_name ?? "The organization's owner"} manages your organization's plan. Ask them ${view.manage.askFor}.`
+              `Your organization's owner${plan.owner_name ? ` (${plan.owner_name})` : ""}, admins and billing managers look after its plan. Ask one of them ${view.manage.askFor}.`
             )}
           </Text>
         </div>

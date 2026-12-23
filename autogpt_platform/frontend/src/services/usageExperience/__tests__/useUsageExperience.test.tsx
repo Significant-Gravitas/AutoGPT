@@ -1,5 +1,5 @@
 import { http, HttpResponse } from "msw";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
@@ -91,6 +91,26 @@ describe("useUsageExperience", () => {
       expect(await read()).toMatchObject({ upgradesTo, isLoading: false });
     },
   );
+
+  it("doesn't ask for the person's own trial in a team", async () => {
+    const asked = vi.fn();
+    server.use(
+      http.get("*/api/credits/trial", () => {
+        asked();
+        return HttpResponse.json({});
+      }),
+    );
+    openWith("PRO", { activeOrgID: PERSONAL.id, isLoaded: true });
+    await read();
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    cleanup();
+    asked.mockClear();
+
+    openWith("PRO", { activeOrgID: ACME.id, isLoaded: true });
+    await read();
+
+    expect(asked).not.toHaveBeenCalled();
+  });
 
   it("in a team with no plan, is loading until it knows whether one is needed, through a retry too", async () => {
     let release = () => {};
