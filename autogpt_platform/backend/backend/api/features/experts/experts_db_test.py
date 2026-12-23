@@ -70,6 +70,7 @@ from backend.copilot.tools.skills import (
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
 from backend.data.checked_writes_test_support import row_held
 from backend.data.db import prisma as db_client
+from backend.data.expert_access import owned_rows_where
 from backend.data.graph import Graph, GraphSettings, Node
 from backend.data.human_review import get_pending_reviews_for_user
 from backend.data.onboarding import get_user_onboarding
@@ -2080,6 +2081,45 @@ async def test_rehire_after_archive_revives_expert(server: SpinTestServer, test_
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("failing", ["the workspace", "the triggers"])
+async def test_a_rehire_that_fails_leaves_the_expert_archived_and_can_be_retried(
+    server: SpinTestServer, test_user, failing: str
+):
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    await experts_db.archive_expert(test_user.id, hired.expert.id)
+    broken, error, refusal = {
+        "the workspace": (
+            (experts_db, "resolve_private_expert_tenancy"),
+            experts_db.ExpertPrivateTenancyNotFoundError(hired.expert.id),
+            experts_db.ExpertPrivateTenancyNotFoundError,
+        ),
+        "the triggers": (
+            (scheduling, "reattach_expert_triggers"),
+            RuntimeError("scheduler unavailable"),
+            experts_db.ExpertHireUnavailableError,
+        ),
+    }[failing]
+
+    with patch.object(*broken, new=AsyncMock(side_effect=error)):
+        with pytest.raises(refusal):
+            await experts_db.hire_expert(test_user.id, template.id, None)
+
+    row = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": hired.expert.id}
+    )
+    assert row.isArchived and row.schedulesPausedAt is not None
+    assert await experts_db.list_experts(test_user.id) == []
+
+    again = await experts_db.hire_expert(test_user.id, template.id, None)
+    assert again.expert.id == hired.expert.id
+    row = await prisma.models.Expert.prisma().find_unique_or_raise(
+        where={"id": hired.expert.id}
+    )
+    assert not row.isArchived and row.schedulesPausedAt is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_rehire_archived_expert_respects_active_cap(server: SpinTestServer):
     owner = await _create_seed_user()
     template = await _seed_template(name="Maria", preload_listings=[])
@@ -2737,7 +2777,7 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
     )
     expert_client = SimpleNamespace(
-        update=AsyncMock(),
+        update_many=AsyncMock(),
         find_unique=AsyncMock(),
         find_first=AsyncMock(return_value=row),
     )
@@ -2769,8 +2809,9 @@ async def test_rehire_missing_private_tenancy_rolls_back_to_archived():
     pause.assert_awaited_once_with(
         "owner-1", "expert-1", reason="Expert re-hire did not complete"
     )
-    expert_client.update.assert_awaited_once_with(
-        where={"id": "expert-1"}, data={"isArchived": True}
+    expert_client.update_many.assert_awaited_once_with(
+        where={"id": "expert-1", **owned_rows_where("owner-1")},
+        data={"isArchived": True},
     )
     detach.assert_awaited_once_with("owner-1", "expert-1")
 
@@ -2784,7 +2825,7 @@ async def test_rehire_reattach_failure_restores_archived_state():
         isArchived=False,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
     )
-    expert_client = SimpleNamespace(update=AsyncMock(), find_unique=AsyncMock())
+    expert_client = SimpleNamespace(update_many=AsyncMock(), find_unique=AsyncMock())
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
         # The revived hire still works in the workspace saved on it.
@@ -2815,8 +2856,9 @@ async def test_rehire_reattach_failure_restores_archived_state():
 
     assert exc_info.value.expert_id == "expert-1"
     assert isinstance(exc_info.value.__cause__, RuntimeError)
-    expert_client.update.assert_awaited_once_with(
-        where={"id": "expert-1"}, data={"isArchived": True}
+    expert_client.update_many.assert_awaited_once_with(
+        where={"id": "expert-1", **owned_rows_where("owner-1")},
+        data={"isArchived": True},
     )
     pause.assert_awaited_once_with(
         "owner-1", "expert-1", reason="Expert re-hire did not complete"
