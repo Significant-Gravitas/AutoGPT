@@ -9,13 +9,8 @@ import { SignedOutView } from "./components/SignedOutView";
 import { useOtherAccountPage } from "./useOtherAccountPage";
 
 export default function OtherAccountPage() {
-  const {
-    user,
-    isUserLoading,
-    isSessionUnknown,
-    isSigningOut,
-    handleSignOut,
-  } = useOtherAccountPage();
+  const { user, isUserLoading, isSessionUnknown, isSigningOut, handleSignOut } =
+    useOtherAccountPage();
 
   if (isUserLoading) {
     return (
