@@ -41,6 +41,7 @@ from backend.copilot.model import (
     ChatSession,
     ChatSessionGroup,
     ChatSessionInfo,
+    ChatSessionMetadata,
     SessionIdConflictError,
 )
 from backend.copilot.offers import EntitlementUnavailable
@@ -850,6 +851,7 @@ def test_stream_chat_allows_an_active_expert_session(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "expert-active"
+    mocks.session.metadata.team_expert = False
     active_check = mocks.owns_active_expert
 
     response = client.post(
@@ -868,6 +870,7 @@ def test_stream_chat_rejects_an_archived_expert_session(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "expert-archived"
+    mocks.session.metadata.team_expert = False
     active_check = mocks.owns_active_expert
     active_check.return_value = False
 
@@ -1030,6 +1033,7 @@ def test_stream_chat_canonicalizes_expert_kickoff(
     expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = expert_id
+    mocks.session.metadata.team_expert = False
 
     response = client.post(
         "/sessions/sess-1/stream",
@@ -1059,6 +1063,7 @@ def test_stream_chat_short_circuits_completed_expert_kickoff(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -1079,6 +1084,7 @@ def test_stream_chat_redispatches_orphaned_expert_kickoff(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -1100,6 +1106,7 @@ def test_stream_chat_returns_retryable_limit_for_orphaned_expert_kickoff(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -1124,6 +1131,7 @@ def test_stream_chat_does_not_redispatch_running_persisted_kickoff(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.chat_message_has_assistant_reply",
         new_callable=AsyncMock,
@@ -1149,6 +1157,7 @@ def test_stream_chat_does_not_queue_kickoff_behind_an_unrelated_turn(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    mocks.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.is_turn_in_flight",
         new_callable=AsyncMock,
@@ -1233,6 +1242,7 @@ def test_stream_chat_rejects_invalid_kickoff_message_shape(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    mocks.session.metadata.team_expert = False
 
     response = client.post("/sessions/sess-1/stream", json=payload)
 
@@ -1688,6 +1698,7 @@ def test_expert_session_rejects_files_outside_its_scope(
 ):
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "expert-a"
+    mocks.session.metadata.team_expert = False
     _mock_attached_files(mocker, "/sessions/other-expert/secret.txt")
 
     response = client.post(
@@ -1705,6 +1716,7 @@ def test_expert_session_accepts_files_from_its_own_conversations(
 ):
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "expert-a"
+    mocks.session.metadata.team_expert = False
     scope_mock = _mock_attached_files(mocker, "/sessions/sess-1/notes.txt")
 
     response = client.post(
@@ -2036,6 +2048,7 @@ def test_expert_kickoff_history_outage_returns_retryable_refusal(
 ) -> None:
     mocks = _mock_stream_internals(mocker)
     mocks.session.expert_id = "3f8b0f7e-9f30-4a3b-a6a1-000000000001"
+    mocks.session.metadata.team_expert = False
     lookup = mocker.patch.object(
         chat_routes,
         "chat_message_has_assistant_reply",
@@ -4385,6 +4398,7 @@ def test_queue_pending_message_allows_an_active_expert_session(
     mock_session = _mock_stream_queue_internals(mocker)
     assert mock_session is not None
     mock_session.expert_id = "expert-active"
+    mock_session.metadata.team_expert = False
     active_check = mocker.patch(
         "backend.api.features.chat.routes.experts_db.owns_active_expert",
         new_callable=AsyncMock,
@@ -4408,6 +4422,7 @@ def test_queue_pending_message_rejects_an_archived_expert_session(
     mock_session = _mock_stream_queue_internals(mocker)
     assert mock_session is not None
     mock_session.expert_id = "expert-archived"
+    mock_session.metadata.team_expert = False
     active_check = mocker.patch(
         "backend.api.features.chat.routes.experts_db.owns_active_expert",
         new_callable=AsyncMock,
@@ -4791,7 +4806,7 @@ def _make_session_info(
 ):
     """Build a minimal ChatSessionInfo-like mock, by default in the org and
     team of the request context ``mock_jwt_user`` gives every test."""
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     return ChatSessionInfo(
         session_id=session_id,
@@ -5353,7 +5368,7 @@ def test_cancel_session_no_active_task(mocker: pytest_mock.MockerFixture) -> Non
     mock_registry.get_active_session = AsyncMock(return_value=(None, None))
     mocker.patch("backend.api.features.chat.routes.stream_registry", mock_registry)
     # No orphan release: metadata returns idle, so the age gate yields False.
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     now = datetime.now(UTC)
     mocker.patch(
@@ -5393,7 +5408,7 @@ def test_cancel_session_releases_orphan_running(
     mock_registry = MagicMock()
     mock_registry.get_active_session = AsyncMock(return_value=(None, None))
     mocker.patch("backend.api.features.chat.routes.stream_registry", mock_registry)
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     # Session has been running for ~1 hour — past the 30s threshold.
     stale = datetime.now(UTC) - timedelta(hours=1)
@@ -5443,7 +5458,7 @@ def test_cancel_session_skips_orphan_release_within_race_window(
     mock_registry = MagicMock()
     mock_registry.get_active_session = AsyncMock(return_value=(None, None))
     mocker.patch("backend.api.features.chat.routes.stream_registry", mock_registry)
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     fresh = datetime.now(UTC) - timedelta(seconds=1)
     mocker.patch(
@@ -6377,6 +6392,7 @@ def test_get_session_of_a_reset_experts_chat_says_it_was_removed(
     page, _ = _make_paginated_messages(mocker)
     page.session.archived_at = datetime.now(UTC)
     page.session.expert_id = "expert-1"
+    page.session.metadata.team_expert = False
     find = mocker.patch(
         "backend.api.features.chat.removed_chat.prisma.models.Expert.prisma"
     )
@@ -6436,6 +6452,7 @@ def test_get_session_serves_history_for_an_archived_expert_session(
     """
     page, _ = _make_paginated_messages(mocker)
     page.session.expert_id = "expert-archived"
+    page.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.stream_registry.get_active_session",
         new_callable=AsyncMock,
@@ -6461,7 +6478,7 @@ def test_get_session_releases_orphan_when_redis_empty_and_db_running(
     the race-window threshold AND has no live Redis stream is an orphan
     (executor crashed mid-turn).  Opening the chat must force-release
     the slot so the sidebar's green dot stops showing."""
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     stale = datetime.now(UTC) - timedelta(hours=1)
     page, _ = _make_paginated_messages(mocker)
@@ -7024,7 +7041,12 @@ def test_local_pc_expert_kickoff_rejects_before_session_creation(
 
 def _session_like(expert_id: str | None):
     return MagicMock(
-        session_id="sess-1", user_id="u1", expert_id=expert_id, archived_at=None
+        session_id="sess-1",
+        user_id="u1",
+        expert_id=expert_id,
+        box_expert_id=expert_id,
+        metadata=ChatSessionMetadata(),
+        archived_at=None,
     )
 
 
@@ -7233,7 +7255,13 @@ def test_start_session_desktop_is_refused_for_an_archived_experts_chat(
 
 def _session_in_request_scope() -> MagicMock:
     """A chat session in the org and team the request acts in."""
-    return MagicMock(organization_id="test-org", team_id="test-team", expert_id=None)
+    return MagicMock(
+        organization_id="test-org",
+        team_id="test-team",
+        expert_id=None,
+        box_expert_id=None,
+        metadata=ChatSessionMetadata(),
+    )
 
 
 def _manager_scoped_to(store: MagicMock) -> MagicMock:
@@ -7539,6 +7567,9 @@ def test_create_session_replay_keeps_the_mode_it_was_created_with(
     mock_chat_db.create_chat_session = AsyncMock(side_effect=_persist)
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
+    mocker.patch(
+        "backend.copilot.model.team_expert_actor", AsyncMock(return_value=None)
+    )
     mocker.patch("backend.copilot.model.get_chat_session", side_effect=_get)
     mocker.patch(
         "backend.copilot.model.cache_chat_session",
