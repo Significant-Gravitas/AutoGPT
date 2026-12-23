@@ -1043,7 +1043,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
 
                     validation_error = validate_response(
                         response_obj
-                        if isinstance(response_obj, list)
+                        if input_data.list_result and isinstance(response_obj, list)
                         else [response_obj]
                     )
 
