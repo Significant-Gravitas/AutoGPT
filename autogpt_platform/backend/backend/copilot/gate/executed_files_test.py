@@ -16,6 +16,8 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("bash -euo pipefail ./x.sh", ["./x.sh"]),
         # A shell's `-o` takes the next word, whatever letters come with it.
         ("bash -oe pipefail ./x.sh", ["./x.sh"]),
+        ("bash -P -O extglob ./x.sh", ["./x.sh"]),
+        ("zsh -e ./x.sh", ["./x.sh"]),
         ("python -W ignore x.py", ["x.py"]),
         ("python3.12 -X dev -u x.py", ["x.py"]),
         ("python3.9.1 x.py", ["x.py"]),
@@ -47,6 +49,7 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
             ["setup", "b.js", "c.mjs"],
         ),
         ("bash --rcfile rc -i ./x.sh", ["rc", "./x.sh"]),
+        ("node --snapshot-blob=app.blob x.js", ["app.blob", "x.js"]),
         # Options go on after the code, up to an argument.
         ("node -r ./hook.js -e 'x()'", ["./hook.js"]),
         (
@@ -60,7 +63,8 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("node -p 1 x.js", []),
         ("node -p -r ./hook.js x.js", ["./hook.js", "x.js"]),
         ("node -p -- x.js", ["x.js"]),
-        ("node --print=1 x.js", ["x.js"]),
+        ("node --print=1 -- x.js", ["x.js"]),
+        ("node --print=1 -r ./hook.js x.js", ["./hook.js", "x.js"]),
         ("ts-node -p x.ts", ["x.ts"]),
         # Told to go on to a prompt, they run what feeds stdin, and Node the file.
         ("python3 -i x.py < y.py", ["x.py", "y.py"]),
@@ -147,11 +151,13 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "node --test -e 'x()'",
         "node -e 'x()' -- -r ./hook.js",
         "tsx -p 'x()' y.ts",
+        # Node ignores the `1`, and runs the next word as code.
+        "node --print=1 x.js",
         "perl -lne 'print 1' data.txt",
         "perl -e1 -w x.pl",
         "php -r 'echo 1;' x.php",
         "python -m http.server",
-        # What follows is for the module, which it may be written up against.
+        # What follows a module's name is for the module.
         "python -mjson.tool --indent 2 x.json",
         "command -v jq",
         "bash -s",
@@ -170,6 +176,7 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         # Not a run.
         "cat x.sh",
         "echo bash x.sh",
+        "[ -x ./x.sh ]",
     ],
 )
 def test_other_commands_run_no_file(command):
@@ -192,9 +199,13 @@ def test_other_commands_run_no_file(command):
         "sudo -i bash x.sh",
         "sudo -D /srv bash x.sh",
         "sudo --chroot=/srv ./x.sh",
+        "node --run=build",
+        # A shell that does not read its code as it is read here.
         "bash -P -c 'cd l/..; ./x.sh'",
-        "bash -O $o x.sh",
         "bash -eo physical -c 'cd l/..; ./x.sh'",
+        "bash -O lastpipe -c 'true | cd a; ./x.sh'",
+        "bash --posix -c ./x.sh",
+        "zsh -c ./x.sh",
         "ts-node --cwd /srv x.ts",
         "ts-node --cwd=/srv x.ts",
         "ruby -C /srv x.rb",
@@ -205,6 +216,8 @@ def test_other_commands_run_no_file(command):
         "sh -cs 'date' < x.sh",
         "sh -s -c 'date' < x.sh",
         "node --import file:///srv/x.mjs app.js",
+        # The name of a test, but Node may give it to one as an option.
+        "node --test -- --require=./hook.js",
         # Redirections apply left to right: which one feeds the code is unclear.
         "bash < first.sh < second.sh",
         "bash <<EOF < x.sh\necho hi\nEOF",

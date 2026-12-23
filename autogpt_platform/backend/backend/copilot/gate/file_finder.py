@@ -5,8 +5,9 @@ reported as unclear, never guessed.
 
 Not found is one through ``make``, a test runner's own search, ``eval`` or ``trap``, a
 wrapper not listed here or another script; a program run by its name alone (``deploy``);
-and code an interpreter reads from a pipe, a heredoc or a redirect outside its command,
-or loads as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``).
+and code an interpreter reads from a pipe, a heredoc, a substitution or a redirect
+outside its command, or loads as a module, by its name (``python3 -m x``), or for a
+variable (``BASH_ENV``).
 """
 
 import asyncio
@@ -17,13 +18,14 @@ from pydantic import BaseModel
 
 from backend.copilot.context import E2B_WORKDIR
 
-from .executed_files import Run, run_of
+from .executed_files import FILLED_IN, Run, run_of
 from .program_options import BY_NAME, Unclear, known_as
 from .shell_commands import (
     CDS,
     Folders,
     Shell,
     ShellCommands,
+    own,
     read_commands,
     resolve_path,
 )
@@ -42,14 +44,11 @@ _MAX_PATHS = 500
 _MAX_ON_PATH = 32
 # What is known by its name, unless the command makes a function of it.
 _BY_NAME = BY_NAME | CDS | {"exit"}
-# Options of the shell that change where commands run, or which: these of ``shopt``, and
-# of ``set`` the one that takes a ``cd x/..`` past a symlink. A shell also takes them
-# from two variables.
+# Options of the shell that change where commands run, or which: these of ``shopt`` and
+# of ``set``, and the variables a shell takes them from.
 _SHOPTS = frozenset({"lastpipe", "expand_aliases", "cdable_vars"})
-_PHYSICAL = re.compile(r"physical|-[A-Za-z]*P[A-Za-z]*")
-_SETS_OPTIONS = re.compile(r"(BASH|SHELL)OPTS=")
-# What the shell makes other words of.
-_EXPANDED = re.compile(r"[$`{*?\[]")
+_SET_OPTIONS = re.compile(r"physical|posix|keyword|-[A-Za-z]*[Pk][A-Za-z]*")
+_OPTION_VARIABLES = re.compile(r"(BASHOPTS|SHELLOPTS|POSIXLY_CORRECT)=")
 _SETS_PATH = re.compile(r"PATH(?:\[[^\]]*\])?\+?=(.*)", re.DOTALL)
 
 
@@ -107,7 +106,7 @@ class _Finder:
     def too_many(self) -> bool:
         return len(self.paths) > _MAX_PATHS
 
-    def read(self, code: str, shell: Shell) -> None:
+    def read(self, code: str, shell: Shell, nested: bool = False) -> None:
         self.chars_left -= len(code)
         if self.chars_left < 0:
             self.unclear.append(_shown(code))
@@ -117,6 +116,8 @@ class _Finder:
         for placed in found.commands:
             if self.too_many:
                 return
+            if nested and placed.command.text == code and code.startswith(("$(", "`")):
+                continue  # What this prints is the code, as from a pipe.
             changes = {"folders": placed.folders, "on_path": on_path}
             here = found.shell.model_copy(update=changes)
             try:
@@ -126,7 +127,7 @@ class _Finder:
                 self.unclear.append(_shown(placed.command.text))
                 continue
             if run.code is not None:
-                self.read(run.code, _started_by(placed.command.words, here))
+                self.read(run.code, _started_by(placed.command.words, here), True)
         if found.unfinished or _is_misread(found):
             self.unclear.append(_shown(code))
 
@@ -150,24 +151,30 @@ class _Finder:
 
 def _is_misread(found: ShellCommands) -> bool:
     """Whether what it runs may not be what was read: a function takes a name known here,
-    or an option of the shell changes where commands run, or which."""
+    any word may be an alias, or an option of the shell changes where commands run."""
     return (
         not _BY_NAME.isdisjoint(map(known_as, found.functions))
-        or any(map(_SETS_OPTIONS.match, found.assigned))
+        or any(map(_OPTION_VARIABLES.match, found.assigned))
         or any(_switches(placed.command.words) for placed in found.commands)
     )
 
 
 def _switches(words: list[str]) -> bool:
-    """Whether it turns on such an option, or may."""
-    if "shopt" in words:
-        return any(word in _SHOPTS or _EXPANDED.search(word) for word in words)
-    return "set" in words and any(map(_PHYSICAL.fullmatch, words))
+    """Whether it makes an alias, or turns on such an option, or may."""
+    name, *args = own(words)
+    if name == "alias":  # `sh` takes it for what it stands for, as bash can.
+        return any("=" in word for word in args)
+    if name == "shopt":
+        return any(word in _SHOPTS or FILLED_IN.search(word) for word in args)
+    if name != "set":
+        return False
+    options = args[: args.index("--")] if "--" in args else args
+    return any(_SET_OPTIONS.fullmatch(w) or FILLED_IN.search(w) for w in options)
 
 
 def _on_path(assigned: list[str], shell: Shell) -> tuple[str, ...] | None:
     """The folders on PATH, with those ``assigned`` puts there, wherever in a command
-    that is. What ``eval``, a sourced file, ``read`` or a loop does is not followed."""
+    that is. What ``eval``, a sourced file or a ``declare -n`` does is not followed."""
     if shell.on_path is None:
         return None
     values = [value[1] for word in assigned if (value := _SETS_PATH.fullmatch(word))]

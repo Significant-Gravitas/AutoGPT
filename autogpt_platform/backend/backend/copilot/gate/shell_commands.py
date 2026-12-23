@@ -11,8 +11,8 @@ The folder is unknown:
 - after a ``cd`` to a path the command does not spell out, to a home folder it sets, or
   to one that a CDPATH it sets may have elsewhere.
 
-There, only what follows ``cd /x &&`` is known again. What ``eval`` or a sourced file
-does to it is not followed.
+There, only what follows ``cd /x &&`` is known again. What ``eval``, a sourced file or a
+``declare -n`` does to any of this is not followed.
 """
 
 import posixpath
@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.context import E2B_PATH, E2B_WORKDIR
 
-from .executed_files import assignments
+from .executed_files import ASSIGNMENT, assignments
 from .shell_syntax import Mark, SimpleCommand, Step, read_syntax
 
 # Any one of these; None where that cannot be told.
@@ -35,8 +35,10 @@ _MAX_FOLDERS = 16
 _MAX_PATH_CHARS = 4_096
 _HOME = re.compile(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)")
 # A word that sets HOME, but to what it is, or CDPATH.
-_NEW_HOME = re.compile(rf"HOME(\+=|=(?!(\$HOME|\$\{{HOME\}}|~|{E2B_WORKDIR})/?$))")
-_CDPATH = re.compile(r"CDPATH\+?=")
+_NEW_HOME = re.compile(
+    rf"HOME(\[[^\]]*\])?(\+=|=(?!(\$HOME|\$\{{HOME\}}|~|{E2B_WORKDIR})/?$))"
+)
+_CDPATH = re.compile(r"CDPATH(\[[^\]]*\])?\+?=")
 # What a ``cd`` finds without looking through CDPATH.
 _NOT_IN_CDPATH = re.compile(r"/|~|\$HOME\b|\$\{HOME\}|\.\.?(/|$)")
 # A pattern, a brace expansion, a descriptor, or what the shell fills in.
@@ -55,7 +57,6 @@ _ON_PATH = (
 # options, and `X=1`.
 _RUN_THE_REST = frozenset({"time", "builtin", "command"})
 _THEIR_OPTIONS = frozenset({"-p", "--"})
-_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
 # An ``exit`` that cannot fail: the shell goes on past one with a redirect that does.
 _EXITS = re.compile(r"exit([ \t]+(\d+|\$\?|\"\$\?\"))?")
 
@@ -102,6 +103,8 @@ def read_commands(text: str, shell: Shell) -> ShellCommands:
     assigned = [
         word for command in commands for word in assignments(command.words, functions)
     ]
+    # A `for x in …` sets it to what cannot be told.
+    assigned += [f"{step.name}=$" for step in syntax.steps if step.mark == "loop"]
     changes = {
         "movers": movers.names,
         "new_home": shell.new_home or any(map(_NEW_HOME.match, assigned)),
@@ -192,7 +195,7 @@ def _calls(steps: list[Step]) -> dict[int, set[str]]:
             opened.append(index)
             calls[index] = set()
         elif step.command is not None and opened:
-            calls[opened[-1]].add(_own(step.command.words)[0])
+            calls[opened[-1]].add(own(step.command.words)[0])
         elif step.mark == "end":
             block = opened.pop()
             if opened and steps[block].mark not in _OWN_SHELL:
@@ -200,13 +203,13 @@ def _calls(steps: list[Step]) -> dict[int, set[str]]:
     return calls
 
 
-def _own(words: list[str]) -> list[str]:
+def own(words: list[str]) -> list[str]:
     """``words`` without what may come before a ``cd``, as in ``X=1 cd x``."""
     after = False
     for index, word in enumerate(words):
         if word in _RUN_THE_REST:
             after = True
-        elif not (after and word in _THEIR_OPTIONS or _ASSIGNMENT.fullmatch(word)):
+        elif not (after and word in _THEIR_OPTIONS or ASSIGNMENT.match(word)):
             return words[index:]
     return words[-1:]
 
@@ -273,7 +276,7 @@ class _Block:
         self.inverted = False
 
     def follow(self, command: SimpleCommand, shell: Shell) -> None:
-        name, *args = _own(command.words)
+        name, *args = own(command.words)
         if name == "cd":
             there = _where_cd_goes(self.here, args, shell)
             self.last = _After(worked=there, failed=self.here)

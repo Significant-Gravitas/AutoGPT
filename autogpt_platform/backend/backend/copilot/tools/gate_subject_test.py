@@ -1039,12 +1039,24 @@ async def test_no_more_is_read_once_there_are_too_many_scripts(gate):
     assert read.await_count == 2 * MAX_SCRIPTS_READ
 
 
-async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
+@pytest.mark.parametrize(
+    "absent, named",
+    [([], "/home/user/a.sh"), (["/home/user/a.sh"], "/home/user/.local/bin/a.sh")],
+    ids=["none answered", "the first is not there"],
+)
+async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(
+    gate, absent, named
+):
     """Each is looked for in ten places, and most of those are guesses."""
+
+    async def read(_, path: str) -> None:
+        if path not in absent:
+            await asyncio.sleep(10)
+
     classify = AsyncMock(return_value=Judgement(allowed=True, reason="tests"))
     with (
         patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
-        patch(f"{_BASH}.read_capped", lambda *_: asyncio.sleep(10)),
+        patch(f"{_BASH}.read_capped", read),
         patch(f"{_BASH}.SCRIPTS_READ_SECONDS", 0.01),
         patch(f"{_GATE}.supervise", classify),
     ):
@@ -1057,7 +1069,7 @@ async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
     assert _is_held(result)
     classify.assert_not_awaited()
     assert gate.open_review.await_args.args[5] == (
-        "Could not read /home/user/a.sh, so this could not be checked."
+        f"Could not read {named}, so this could not be checked."
     )
 
 
@@ -1072,7 +1084,7 @@ async def test_no_script_is_read_on_once_the_login_files_cannot_be_checked(gate)
             stopped.append(path)
 
     async def fail(_) -> None:
-        await asyncio.sleep(0)
+        await asyncio.sleep(0)  # So that the read has begun.
         raise RuntimeError("no baseline")
 
     run = AsyncMock(return_value=_answer())

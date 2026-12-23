@@ -100,7 +100,7 @@ class SimpleCommand(BaseModel):
 class Step(BaseModel):
     mark: Mark
     command: SimpleCommand | None = None
-    # The function whose body a "function" opens.
+    # The function whose body a "function" opens, or the variable a "loop" sets.
     name: str = ""
 
 
@@ -142,6 +142,8 @@ class _Level(BaseModel):
     skip_to: Literal["", ")", "]]"]
     # Next come a `for`'s own words, not a command.
     header: bool
+    # What opened it.
+    opener: Step | None
     # A `&&`, `||` or `|` came last, so a newline does not end the list.
     joined: bool = False
     words: list[str] = []
@@ -173,6 +175,7 @@ class _Reader:
             closer=closer,
             skip_to=")" if opener == "case" else "",
             header=opener in ("for", "select"),
+            opener=self.steps[-1] if self.steps else None,
         )
         closed = False
         while not closed and self.at < len(self.text):
@@ -315,6 +318,8 @@ class _Reader:
             self.steps.append(Step(mark="command", command=command))
         elif level.start is not None and not level.header:
             self._mark("check")
+        elif level.words and level.opener is not None:
+            level.opener.name = level.words[0]
         level.words, level.stdin, level.start, level.header = [], [], None, False
 
     def _mark(self, mark: Mark) -> None:

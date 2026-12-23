@@ -17,12 +17,19 @@ from .program_options import (
 )
 from .shell_syntax import SimpleCommand
 
-_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
 _DECLARES = frozenset({"export", "declare", "typeset", "readonly", "local"})
+# These set the variables they are given by name, or unset them.
+_SET_BY_NAME = frozenset({"read", "printf", "mapfile", "readarray", "getopts", "unset"})
+# What is set before a `cd` is set for it, and before the others `sh` keeps it.
+_KEEP_IT = frozenset({"cd", ":", "eval", "set", "shift", "times", "trap"})
+# With these, a shell does not read its code as it is read here.
+_READ_OTHERWISE = frozenset("-k -P -O +O --posix keyword physical posix".split())
 # Where `env` and its like live, so `/usr/bin/env` is `env`.
 _BIN = re.compile(r"^/(usr/)?bin/")
-# What the shell fills in, so the word is not the name that runs.
-_FILLED_IN = re.compile(r"[$`]")
+# What the shell fills in or makes other words of, so the word is not the name that
+# runs. A `[` alone is a test.
+FILLED_IN = re.compile(r"[$`{*?]|\[.")
 # A module by its path; any other name is a package's, or built in.
 _MODULE_PATH = re.compile(r"[./~$`]|file:")
 # Settings of PHP, each a file to run with the one it is given.
@@ -69,14 +76,15 @@ def run_of(command: SimpleCommand) -> Run:
         raise Unclear(words[0])
     # A program named by path is itself the file that runs. One the shell works out
     # (``$PY x.py``) could be anything.
-    by_path = "/" in words[0] or _FILLED_IN.search(words[0])
+    by_path = "/" in words[0] or FILLED_IN.search(words[0])
     return Run(files=words[:1] if by_path else [])
 
 
 def assignments(words: list[str], functions: set[str]) -> list[str]:
     """Where in a command ``X=1`` sets a variable for the shell, or for one it starts:
     anywhere in an ``export``, or before that shell, a ``cd`` or one of ``functions``.
-    Before another program it is that program's alone, and elsewhere an argument."""
+    Before another program it is that program's alone, and elsewhere an argument.
+    ``read X`` counts as ``X=$``, which cannot be told."""
     try:
         program = _strip_prefixes(words)
     except Unclear:  # And so is the run it would be set for.
@@ -84,15 +92,17 @@ def assignments(words: list[str], functions: set[str]) -> list[str]:
     name = posixpath.basename(program[0]) if program else "cd"
     if name in _DECLARES:
         return words
+    if name in _SET_BY_NAME:
+        return [f"{word.removeprefix('-v')}=$" for word in words]
     shell = name in INTERPRETERS and INTERPRETERS[name].shell
-    if name != "cd" and name not in functions and not shell:
+    if name not in _KEEP_IT and name not in functions and not shell:
         return []
     return words[: len(words) - len(program)]
 
 
 def _strip_prefixes(words: list[str]) -> list[str]:
     while words:
-        if _ASSIGNMENT.match(words[0]):
+        if ASSIGNMENT.match(words[0]):
             words = words[1:]
             continue
         prefix = _BIN.sub("", words[0])
@@ -120,14 +130,16 @@ def _interpreted(
     if {"code", "stdin"} <= kinds:
         # Some shells then run what feeds stdin as well.
         raise Unclear("-s")
-    if program.shell and any(option.value == "physical" for option in options):
-        # A `cd x/..` in it then goes past a symlink.
-        raise Unclear("physical")
     if "code" in kinds:
+        if any({option.name, option.value} & _READ_OTHERWISE for option in options):
+            raise Unclear("-c")
         return Run(files=files, code=given[0] if given else None)
     if not kinds.isdisjoint(("inline", "eval", "script")):
         return Run(files=files)
     if "tests" in kinds:
+        # After a `--`, a word that looks like an option names a file.
+        if given and given[0].startswith("-"):
+            raise Unclear(given[0])
         named = [word for word in given if not word.startswith("-")]
         files += [word for word in named if not _TEST_FOLDER.fullmatch(word)]
         return Run(files=files)

@@ -88,15 +88,18 @@ def _opts(
 
 
 _SHELL = _opts(
-    # Not `-O` or `-P`, with which it may run something else, or in another folder.
-    flags="-a -b -e -f -h -i -k -l -m -n -p -r -t -u -v -x -B -C -E -H -T "
+    flags="-a -b -e -f -h -i -k -l -m -n -p -r -t -u -v -x -B -C -E -H -P -T "
     "--login --norc --noprofile --posix --restricted --verbose --noediting",
-    valued="-o +o",
+    valued="-o +o -O +O",
     file="--rcfile --init-file",
     inline="--version --help",
     code="-c",
     stdin="-s",
     shell=True,
+)
+# What their `-c` takes is not read as bash does.
+_OTHER_SHELL = _SHELL.model_copy(
+    update={"kinds": {n: kind for n, kind in _SHELL.kinds.items() if kind != "code"}}
 )
 _NODE = _opts(
     flags="--inspect --inspect-brk --no-warnings --no-deprecation --enable-source-maps "
@@ -112,7 +115,7 @@ _NODE = _opts(
     "--test-reporter-destination --test-concurrency --test-timeout --test-shard "
     "--disable-warning",
     module="-r --require --import --loader --experimental-loader --test-reporter",
-    file="--test-global-setup",
+    file="--test-global-setup --snapshot-blob",
     evals="-e --eval -pe",
     prints="-p --print",
     inline="-v --version",
@@ -128,7 +131,8 @@ _TS_NODE: dict[str, OptionKind] = {
     **dict.fromkeys(("-C", "--compiler", "--transpiler"), "module"),
 }
 INTERPRETERS = {
-    **dict.fromkeys(("bash", "sh", "zsh", "dash", "ksh"), _SHELL),
+    **dict.fromkeys(("bash", "sh", "dash"), _SHELL),
+    **dict.fromkeys(("zsh", "ksh"), _OTHER_SHELL),
     "node": _NODE.model_copy(update={"subcommands": frozenset({"inspect"})}),
     "tsx": _TYPESCRIPT.model_copy(update={"subcommands": frozenset({"watch"})}),
     "ts-node": _TYPESCRIPT.model_copy(update={"kinds": _NODE.kinds | _TS_NODE}),
@@ -186,7 +190,10 @@ PREFIXES = {
 BY_NAME = frozenset({*INTERPRETERS, *PREFIXES})
 # A long option with its value attached takes no other word, but these run the rest in
 # another folder, or run something else.
-_ELSEWHERE = frozenset({"--chdir", "--chroot", "--cwd", "--dir", "--split-string"})
+_ELSEWHERE = frozenset(
+    "--chdir --chroot --cwd --dir --split-string --run --server --build-snapshot-config "
+    "--experimental-config-file --experimental-sea-config".split()
+)
 _PYTHON_NAME = re.compile(r"python(\d+(\.\d+)*)?")
 
 
@@ -214,8 +221,9 @@ def read_options(
         for option in _options_in(word, program):
             following = words[index] if index < len(words) else ""
             if option.kind == "print":
-                takes = option.value is None and following[:1] not in ("", "-")
-                option.kind = "eval" if takes else "flag"
+                # Node ignores a value attached to it.
+                option.value = None
+                option.kind = "flag" if following[:1] in ("", "-") else "eval"
             if option.kind in _TAKE_A_VALUE and option.value is None:
                 option.value = following
                 index += 1

@@ -51,11 +51,14 @@ _PLACES = [
     ("time -p { cd a; } && time -p -- (cd b && pwd >&2) && pwd >&2", ["a/b", "a"]),
     ("time ! { cd a; } | cat; time -- { cd b; } && pwd >&2", ["b"]),
     ("X=1 cd a && time -- cd b && pwd >&2; builtin cd ~ && pwd >&2", ["a/b", "."]),
+    # Bash refuses the assignment, and goes there all the same.
+    ("X[0]=1 cd a; pwd >&2", ["a ."]),
     # A loop starts every turn where it began when no `cd` in it is its own, and a
     # full path is the same one every time.
     ("for d in 1 2; do pwd >&2; (cd a && pwd >&2); done; pwd >&2", [".", "a", "."]),
     ("for d in 1 2; do cd ~/a && pwd >&2; done; cd ~ && pwd >&2", ["a", "."]),
     ("for ((i = 0; i < 1; i++)) do cd ~/a && pwd >&2; done", ["a"]),
+    ("for x in HOME; do cd ~/a && pwd >&2; done", ["a"]),
     ("while false; do cd a; done; cd ~/b && pwd >&2", ["b"]),
     # A branch's `cd` holds in that branch, and may not have run after it.
     ("if cd a; then cd b && pwd >&2; fi", ["a/b"]),
@@ -164,6 +167,17 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
         "CDPATH=~/b cd a/b && pwd",
         "HOME=~/a; cd && pwd",
         "HOME+=/a; cd ~ && pwd",
+        "HOME[0]=~/a; cd && pwd",
+        # `sh` keeps what is set before a `:` and its like.
+        "HOME=~/a :; cd && pwd",
+        "CDPATH[0]=~/b; cd a && pwd",
+        # Which either may be without a `=`.
+        "read -r HOME; cd && pwd",
+        "printf -v CDPATH %s ~/b; cd a && pwd",
+        "printf -vHOME %s ~/a; cd && pwd",
+        "for HOME in ~/a; do :; done; cd && pwd",
+        "cat <<E; for HOME in ~/a\n$(date)\nE\ndo :; done; cd && pwd",
+        "select CDPATH in ~/b; do break; done; cd a && pwd",
         # One by a function called on the way, straight or through another.
         "go() { cd a; }; go; pwd",
         "go() { if x; then cd a; fi; }; run() { go; }; cd b; run && pwd",

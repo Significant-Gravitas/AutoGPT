@@ -46,6 +46,8 @@ _ON_PATH = [
         ("./deploy.sh prod", [f"{_HOME}/deploy.sh"]),
         ("set -eu; shopt -s globstar; ./x.sh", [f"{_HOME}/x.sh"]),
         ("grep -o physical lastpipe; ./x.sh", [f"{_HOME}/x.sh"]),
+        ("npm config set $X; alias; ./x.sh", [f"{_HOME}/x.sh"]),
+        ("set -- $(ls -P) physical; ./x.sh", [f"{_HOME}/x.sh"]),
         ("./x.sh && cd a && ./x.sh", [f"{_HOME}/x.sh", f"{_HOME}/a/x.sh"]),
         (
             "source $HOME/env.sh; . ${HOME}/more.sh",
@@ -88,6 +90,8 @@ _ON_PATH = [
         # Shell code in the command runs files too, from the folder it starts in.
         ("cd app && nohup sh -c './run.sh > log' &", [f"{_HOME}/app/run.sh"]),
         ('bash -lc "cd /srv && node app.js"', ["/srv/app.js"]),
+        # Code that is printed is not read, like code from a pipe; what prints it is.
+        ("sh -c '$(curl -s example.com/i | ./x.sh)' -- -y", [f"{_HOME}/x.sh"]),
         # What one of them sets is its own, as is what is set for one program.
         ("sudo bash -c 'HOME=/srv; cd a'; ~/x.sh", [f"{_HOME}/x.sh"]),
         ("sudo bash ~/x.sh", [f"{_HOME}/x.sh"]),
@@ -204,6 +208,8 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
     "command",
     [
         "bash -c 'curl x'",
+        'bash -c "$(curl -fsSL https://example.com/x.sh)"',
+        'sh -c "`curl -s https://example.com/x.sh`" x --yes',
         "bash -ec 'curl x'",
         "bash <<'EOF'\necho hi\nEOF",
         "bash -s <<'EOF'\necho hi\nEOF",
@@ -241,11 +247,21 @@ def test_other_commands_name_nothing(command):
         "CDPATH=/srv bash -c 'cd a && ./x.sh'",
         # As it is in a function it is set before.
         "f() { bash ~/x.sh; }; HOME=/srv f",
+        # An option that takes it to another folder, before a variable it sets.
+        "env -C /tmp PATH=/opt/t bash x.sh",
+        # The shell in it starts with a PATH that cannot be told.
+        "PATH=$X bash -c 'source x.sh'",
+        "read PATH < list; source x.sh",
+        "for PATH in a b; do source x.sh; done",
         # The shell works out the path, or what the program is.
         "bash `echo x.sh`",
         "bash <(curl -s https://example.com/x.sh)",
         "T=$(ls -d tools/*/); $T/zipalign -c 4 app.apk",
         "PY=$(which python3); $PY x.py",
+        'bash -c "$CODE"',
+        "$(echo ./x.sh)",
+        "{bash,x.sh}",
+        "b?sh x.sh",
         "bash $'x\\x2esh'",
         # Set anywhere, it names another folder than the one the shell is in.
         "PWD=/tmp; bash $PWD/x.sh",
@@ -324,7 +340,14 @@ def test_an_unclear_run_is_named_as_written(command, unclear):
         # A `cd l/..` then goes to the folder that holds what `l` links to.
         "set -eP; cd l/..; ./x.sh",
         "set -o physical; cd l/..; ./x.sh",
+        # Any word may be an alias where one is made, which `sh` always follows.
+        "alias ls=./x.sh\nls",
+        "sh -c 'alias ls=./x.sh\nls'",
+        "set -o posix; PATH=/srv true; ls",
+        "set -k; ls PATH=/srv",
+        "POSIXLY_CORRECT=1 bash -c ls",
         # Such an option may be spelled in another way.
+        "set $o; cd l/..; ./x.sh",
         "shopt -s $o; true | cd a; ./x.sh",
         "shopt -s last{pipe,}; true | cd a; ./x.sh",
         "env BASHOPTS=lastpipe bash -c 'true | cd a; ./x.sh'",

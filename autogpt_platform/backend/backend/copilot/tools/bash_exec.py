@@ -899,24 +899,25 @@ async def _read_scripts(
     time or at all. One that is not there is left out: the command makes it, runs it from
     another folder, or fails. Stops once there are more than ``MAX_SCRIPTS_READ``."""
     texts: dict[str, str | None] = {}
-    left = paths
-    try:
-        async with asyncio.timeout(SCRIPTS_READ_SECONDS):
-            while left and len(texts) <= MAX_SCRIPTS_READ:
-                batch = left[:MAX_SCRIPTS_READ]
-                reads = await asyncio.gather(
-                    *(read_capped(sandbox, path) for path in batch),
-                    return_exceptions=True,
-                )
-                for path, raw in zip(batch, reads):
-                    if isinstance(raw, BaseException):
-                        texts[path] = None
-                    elif raw is not None:
-                        texts[path] = judged_text(raw)
-                left = left[MAX_SCRIPTS_READ:]
-    except TimeoutError:
-        # Most of what is left is not there, so only the first is named.
-        return texts | dict.fromkeys(left[:1])
+    stop_at = asyncio.get_running_loop().time() + SCRIPTS_READ_SECONDS
+
+    async def read(path: str) -> bytes | None:
+        async with asyncio.timeout_at(stop_at):
+            return await read_capped(sandbox, path)
+
+    for start in range(0, len(paths), MAX_SCRIPTS_READ):
+        batch = paths[start : start + MAX_SCRIPTS_READ]
+        reads = await asyncio.gather(*map(read, batch), return_exceptions=True)
+        for path, raw in zip(batch, reads):
+            if isinstance(raw, TimeoutError):
+                # Most places left unread are not there, so one stands for them all.
+                return texts | {path: None}
+            if isinstance(raw, BaseException):
+                texts[path] = None
+            elif raw is not None:
+                texts[path] = judged_text(raw)
+        if len(texts) > MAX_SCRIPTS_READ:
+            break
     return texts
 
 
