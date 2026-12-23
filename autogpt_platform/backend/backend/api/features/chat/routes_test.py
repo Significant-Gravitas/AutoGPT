@@ -5598,7 +5598,8 @@ def test_cancel_session_enqueues_cancel_and_confirms(
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    mock_enqueue.assert_called_once_with("sess-1")
+    # The executor ignores a cancel for a turn it no longer runs.
+    mock_enqueue.assert_called_once_with("sess-1", "turn-1")
 
 
 def test_cancel_session_timeout_completes_as_cancelled_not_as_an_error(

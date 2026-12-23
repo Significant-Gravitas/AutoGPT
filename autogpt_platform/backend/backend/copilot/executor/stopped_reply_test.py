@@ -11,15 +11,16 @@ import asyncio
 import contextlib
 import threading
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
-from backend.copilot import stream_registry
+from backend.copilot import model, stream_registry
 from backend.copilot.executor import processor, stopped_reply
-from backend.copilot.markers import is_error_marker
+from backend.copilot.markers import append_error_marker, is_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import (
     StreamBaseResponse,
@@ -41,6 +42,8 @@ from backend.util.testing import cancel_left_running
 from .processor_test import _make_entry, _make_log
 
 _MODEL = "claude-sonnet-4-6"
+# The executor's turns get a stand-in for it below.
+_get_chat_session = model.get_chat_session
 _PARTIAL = AssistantMessage(content=[TextBlock(text="partial")], model=_MODEL)
 
 pytestmark = pytest.mark.asyncio
@@ -92,15 +95,15 @@ async def test_a_stopped_reply_is_saved_with_its_marker(between_events, monkeypa
 
 
 @pytest.mark.parametrize(
-    "event_type, between_events",
+    "event_type, between_events, saved_calls",
     [
-        (StreamToolInputStart, False),
-        (StreamToolInputStart, True),
-        (StreamToolInputAvailable, True),
+        (StreamToolInputStart, False, ["call-1", "call-2"]),
+        (StreamToolInputStart, True, []),
+        (StreamToolInputAvailable, True, ["call-1"]),
     ],
 )
 async def test_every_tool_call_of_a_stopped_reply_has_its_result(
-    event_type, between_events, monkeypatch
+    event_type, between_events, saved_calls, monkeypatch
 ):
     """The first of two calls is announced before it has its row, and again
     once it has."""
@@ -117,7 +120,7 @@ async def test_every_tool_call_of_a_stopped_reply_has_its_result(
 
     called = [call["id"] for row in rows for call in row.tool_calls or []]
     answered = [row.tool_call_id for row in rows if row.role == "tool"]
-    assert called == answered
+    assert called == answered == saved_calls
     assert _is_stopped_marker(rows[-1])
 
 
@@ -159,6 +162,59 @@ async def test_a_reply_whose_user_lost_access_is_not_marked(monkeypatch):
     completed.assert_awaited_once()
 
 
+async def test_a_call_left_open_before_a_follow_up_gets_its_result(monkeypatch):
+    """The first of two calls had its result when a queued follow-up was read
+    into the reply. A call an earlier reply left open is not this one's."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_calling("earlier"), _user("both, please"))
+    reply = stopped_reply.StoppedReply(chat)
+    saved = chat.model_copy(deep=True)
+    saved.messages = _rows(
+        *chat.messages,
+        _calling("call-1", "call-2"),
+        ChatMessage(role="tool", content="done", tool_call_id="call-1"),
+        _user("and Friday"),
+    )
+    monkeypatch.setattr(
+        stopped_reply,
+        "extend_saved_session",
+        AsyncMock(side_effect=lambda _session_id, extend: extend(saved)),
+    )
+
+    await reply.save_marker()
+
+    [result, marker] = saved.messages[5:]
+    assert (result.role, result.tool_call_id, result.name) == ("tool", "call-2", "Read")
+    assert _is_stopped_marker(marker)
+
+
+async def test_a_final_save_still_running_is_waited_for(monkeypatch):
+    """The engine's final save outlives a second cancel. The marker step sees
+    what it saved, so it adds no second marker and drops nothing."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"))
+    store = _ChatStore(chat, monkeypatch)
+    reply = stopped_reply.StoppedReply(chat)
+    final = chat.model_copy(deep=True)
+    final.messages.append(ChatMessage(role="assistant", content="partial"))
+    append_error_marker(final, stream_registry.CANCELLED_MESSAGE, retryable=False)
+
+    final_save = asyncio.create_task(model.upsert_chat_session(final))
+    marking = asyncio.create_task(reply.save_marker())
+    try:
+        await asyncio.wait_for(store.saving.wait(), timeout=10)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        store.may_save.set()
+        await asyncio.wait_for(asyncio.gather(final_save, marking), timeout=10)
+    finally:
+        await cancel_left_running(final_save, marking)
+
+    for rows in (store.rows, store.cached.messages):
+        assert [row.role for row in rows] == ["user", "assistant", "assistant"]
+        assert _is_stopped_marker(rows[-1])
+
+
 async def _rows_of_a_turn_stopped_at(
     event_type: type[StreamBaseResponse],
     monkeypatch: pytest.MonkeyPatch,
@@ -180,11 +236,14 @@ async def _rows_of_a_turn_stopped_at(
         saved.append(session.model_copy(deep=True))
         return session
 
-    async def load(_session_id: str) -> ChatSession:
-        return saved[-1].model_copy(deep=True)
+    async def extend_saved(
+        _session_id: str, extend: Callable[[ChatSession], None]
+    ) -> None:
+        chat = saved[-1].model_copy(deep=True)
+        extend(chat)
+        await save(chat)
 
-    monkeypatch.setattr(stopped_reply, "get_chat_session", load)
-    monkeypatch.setattr(stopped_reply, "upsert_chat_session", save)
+    monkeypatch.setattr(stopped_reply, "extend_saved_session", extend_saved)
     with _patched_turn(_MODEL, _a_reply_of(messages, waits)) as (_, run_turn):
         monkeypatch.setattr(sdk_service, "upsert_chat_session", save)
         monkeypatch.setattr(
@@ -272,4 +331,67 @@ def _result() -> ResultMessage:
 def _is_stopped_marker(row: ChatMessage) -> bool:
     return is_error_marker(row) and stream_registry.CANCELLED_MESSAGE in (
         row.content or ""
+    )
+
+
+class _ChatStore:
+    """The chat's rows and its cached copy, with the real lock's exclusion. The
+    first save waits, holding the lock, until *may_save* is set."""
+
+    def __init__(self, chat: ChatSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.rows = [row.model_copy() for row in chat.messages]
+        self.cached = chat.model_copy(deep=True)
+        self.saving = asyncio.Event()
+        self.may_save = asyncio.Event()
+        self._lock = asyncio.Lock()
+        database = MagicMock(get_next_sequence=self._next_sequence)
+        monkeypatch.setattr(model, "chat_db", lambda: database)
+        monkeypatch.setattr(model, "get_chat_session", _get_chat_session)
+        monkeypatch.setattr(model, "_get_session_lock", self._locked)
+        monkeypatch.setattr(model, "_save_session_to_db", self._save)
+        monkeypatch.setattr(model, "_get_session_from_cache", self._read_cache)
+        monkeypatch.setattr(model, "cache_chat_session", self._cache)
+
+    @asynccontextmanager
+    async def _locked(self, _session_id: str) -> AsyncIterator[bool]:
+        async with self._lock:
+            yield True
+
+    async def _next_sequence(self, _session_id: str) -> int:
+        return len(self.rows)
+
+    async def _save(self, chat: ChatSession, *_: object, **__: object) -> None:
+        self.saving.set()
+        await self.may_save.wait()
+        for row in chat.messages:
+            if row.sequence is None:
+                row.sequence = len(self.rows)
+                self.rows.append(row)
+
+    async def _read_cache(self, _session_id: str) -> ChatSession:
+        return self.cached.model_copy(deep=True)
+
+    async def _cache(self, chat: ChatSession) -> None:
+        self.cached = chat.model_copy(deep=True)
+
+
+def _rows(*messages: ChatMessage) -> list[ChatMessage]:
+    return [
+        row.model_copy(update={"sequence": sequence})
+        for sequence, row in enumerate(messages)
+    ]
+
+
+def _user(content: str) -> ChatMessage:
+    return ChatMessage(role="user", content=content)
+
+
+def _calling(*call_ids: str) -> ChatMessage:
+    return ChatMessage(
+        role="assistant",
+        content="",
+        tool_calls=[
+            {"id": call_id, "type": "function", "function": {"name": "Read"}}
+            for call_id in call_ids
+        ],
     )

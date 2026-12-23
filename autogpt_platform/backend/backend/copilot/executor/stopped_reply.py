@@ -10,12 +10,7 @@ what is missing once the engine is done.
 import logging
 
 from backend.copilot.markers import append_error_marker, has_trailing_marker
-from backend.copilot.model import (
-    ChatMessage,
-    ChatSession,
-    get_chat_session,
-    upsert_chat_session,
-)
+from backend.copilot.model import ChatMessage, ChatSession, extend_saved_session
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamFinish,
@@ -32,6 +27,12 @@ class StoppedReply:
 
     def __init__(self, session: ChatSession) -> None:
         self._session = session
+        # The reply's rows come after this one: a user row can't tell where it
+        # starts, as a follow-up read mid-reply is saved in the middle of it.
+        self._last_row_before = max(
+            (row.sequence for row in session.messages if row.sequence is not None),
+            default=-1,
+        )
         self._finished = False
 
     def observe(self, event: StreamBaseResponse) -> None:
@@ -51,32 +52,28 @@ class StoppedReply:
             with acting_for(
                 chat.user_id, chat.organization_id, chat.team_id, "execute"
             ):
-                saved = await get_chat_session(chat.session_id)
-                if saved is None or has_trailing_marker(saved):
-                    return
-                saved.messages.extend(_results_of_open_calls(saved.messages))
-                append_error_marker(saved, CANCELLED_MESSAGE, retryable=False)
-                await upsert_chat_session(saved)
+                await extend_saved_session(chat.session_id, self._add_what_is_missing)
         except Exception as e:
             logger.error(
                 f"Failed to mark the reply in {chat.session_id} as stopped: {e}"
             )
 
+    def _add_what_is_missing(self, saved: ChatSession) -> None:
+        if has_trailing_marker(saved):
+            return
+        reply = [
+            row
+            for row in saved.messages
+            if row.sequence is None or row.sequence > self._last_row_before
+        ]
+        saved.messages.extend(_results_of_open_calls(reply))
+        append_error_marker(saved, CANCELLED_MESSAGE, retryable=False)
 
-def _results_of_open_calls(messages: list[ChatMessage]) -> list[ChatMessage]:
+
+def _results_of_open_calls(reply: list[ChatMessage]) -> list[ChatMessage]:
     """An empty result for each of the reply's tool calls that has none, as the
     engine gives them: a model request with an unanswered call is refused."""
-    answered: set[str | None] = set()
-    open_calls: list[dict] = []
-    for row in reversed(messages):
-        if row.role == "user":
-            break
-        answered.add(row.tool_call_id)
-        open_calls.extend(
-            call
-            for call in reversed(row.tool_calls or [])
-            if call["id"] not in answered
-        )
+    answered = {row.tool_call_id for row in reply}
     return [
         ChatMessage(
             role="tool",
@@ -84,5 +81,7 @@ def _results_of_open_calls(messages: list[ChatMessage]) -> list[ChatMessage]:
             tool_call_id=call["id"],
             name=call["function"]["name"],
         )
-        for call in reversed(open_calls)
+        for row in reply
+        for call in row.tool_calls or []
+        if call["id"] not in answered
     ]

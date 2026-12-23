@@ -3,7 +3,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Any, AsyncIterator, Literal, Self, cast
+from typing import Annotated, Any, AsyncIterator, Callable, Literal, Self, cast
 
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
@@ -1739,6 +1739,40 @@ async def append_and_save_message(
             await invalidate_session_cache(session_id)
 
         return session
+
+
+async def extend_saved_session(
+    session_id: str, extend: Callable[[ChatSession], None]
+) -> None:
+    """Save the messages *extend* appends to a chat, which it gets as saved.
+
+    The read, *extend* and the save hold the chat's lock together: *extend*
+    sees every save made before it, and none made meanwhile is lost from the
+    cache.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        # Without the lock the cached copy may be older than the database.
+        session = await (
+            get_chat_session(session_id)
+            if lock_acquired
+            else _get_session_from_db(session_id)
+        )
+        if session is None:
+            return
+        saved = len(session.messages)
+        extend(session)
+        if len(session.messages) == saved:
+            return
+        await _save_session_to_db(
+            session,
+            await chat_db().get_next_sequence(session_id),
+            skip_existence_check=True,
+        )
+        try:
+            await cache_chat_session(session)
+        except Exception as e:
+            logger.warning(f"Cache write failed for session {session_id}: {e}")
+            await invalidate_session_cache(session_id)
 
 
 def _next_sequence_held(messages: list[ChatMessage]) -> int | None:
