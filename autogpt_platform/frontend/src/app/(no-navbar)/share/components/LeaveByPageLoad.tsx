@@ -1,6 +1,7 @@
 "use client";
 
 import { useMountEffect } from "@/hooks/useMountEffect";
+import { isSharedPage } from "@/lib/share/page-policy";
 
 /** Opens the app's own pages from a shared one with a full page load. The
  *  shared page's policy on pictures lasts as long as its document, and the
@@ -24,7 +25,7 @@ function leave(event: MouseEvent) {
   if (!link || (link.target && link.target !== "_self")) return;
   if (link.hasAttribute("download")) return;
   if (link.origin !== window.location.origin) return;
-  if (link.pathname.startsWith("/share/")) return;
+  if (isSharedPage(link.pathname)) return;
   event.preventDefault();
   window.location.assign(link.href);
 }

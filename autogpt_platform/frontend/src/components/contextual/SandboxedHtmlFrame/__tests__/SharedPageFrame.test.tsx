@@ -57,9 +57,28 @@ describe("SandboxedHtmlFrame on a shared page", () => {
     say(READY, preview);
     rerender(<SandboxedHtmlFrame html="<h1>Again</h1>" title="Preview" />);
 
-    expect(screen.getByTitle("Preview")).not.toBe(frame);
+    const next = screen.getByTitle("Preview");
+    expect(next).not.toBe(frame);
+    const second = { postMessage: vi.fn() };
+    Object.defineProperty(next, "contentWindow", { value: second });
     say(READY, preview);
+    say(READY, second);
     expect(preview.postMessage).toHaveBeenCalledTimes(1);
+    expect(second.postMessage.mock.calls[0][0].html).toContain("Again");
+  });
+
+  it("says nothing of the page's address, which holds the share token", () => {
+    const path = window.location.pathname;
+    window.history.pushState({}, "", "/share/chat/share-token-abc123");
+    try {
+      const { preview } = renderPreview("<img src='a.png'>");
+      say(READY, preview);
+      const { html } = preview.postMessage.mock.calls[0][0];
+      expect(html).toContain("a.png");
+      expect(html).not.toContain("share-token-abc123");
+    } finally {
+      window.history.pushState({}, "", path);
+    }
   });
 
   it("answers no other window, no other message, and nobody once it's gone", () => {

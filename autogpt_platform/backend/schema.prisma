@@ -951,10 +951,10 @@ model UserWorkspaceFile {
   SharedExecutionFiles SharedExecutionFile[]
   SharedChatFiles      SharedChatFile[]
 
-  // Paths are unique among LIVE files, which Prisma cannot express: the rule is
-  // a partial unique index created in migrations
-  // ("UserWorkspaceFile_workspaceId_path_live_key"). A soft-deleted row keeps
-  // the path it was deleted at.
+  // Live paths are unique per workspace scope, which Prisma cannot express:
+  // the rule is a partial unique index created in migrations
+  // ("UserWorkspaceFile_workspace_scope_path_live_key"). A soft-deleted row
+  // keeps the path it was deleted at.
   @@index([workspaceId, isDeleted])
   @@index([workspaceId, organizationId, teamId, isDeleted])
   @@index([sessionId])

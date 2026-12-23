@@ -3,8 +3,8 @@
 Runs the executor's turn with the real SDK engine behind it. A Stop during one
 of the engine's waits cancels it there. One between two events finds the engine
 paused on the event it just gave: the reloaded chat still draws its "Task
-stopped" card from the marker, and a tool call saved without a result would
-make the next model request invalid.
+stopped" card from the marker. ``billing_e2e/baseline_stop_test.py`` does the
+same for the baseline engine.
 """
 
 import asyncio
@@ -22,7 +22,11 @@ from redis.exceptions import RedisError
 
 from backend.copilot import model, stream_registry
 from backend.copilot.executor import processor, stopped_reply
-from backend.copilot.markers import append_error_marker, is_error_marker
+from backend.copilot.markers import (
+    append_error_marker,
+    is_error_marker,
+    is_stopped_marker,
+)
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import (
     StreamBaseResponse,
@@ -68,11 +72,9 @@ def _a_turn_without_its_services(mocker, monkeypatch, tmp_path) -> None:
     mocker.patch.object(stream_registry, "mark_session_completed", AsyncMock())
     # Not through mocker: _ChatStore sets it again with monkeypatch, and two
     # tools undone out of order would leave this one in place for later tests.
-    monkeypatch.setattr(
-        model,
-        "get_chat_session",
-        AsyncMock(return_value=ChatSession.new("user-1", dry_run=False)),
-    )
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = [ChatMessage(role="user", content="hello")]
+    monkeypatch.setattr(model, "get_chat_session", AsyncMock(return_value=chat))
     mocker.patch(
         "backend.copilot.background_execution.background_task_db",
         return_value=MagicMock(cancel_background_tasks=AsyncMock(return_value=[])),
@@ -95,23 +97,23 @@ async def test_a_stopped_reply_is_saved_with_its_marker(between_events, monkeypa
     )
 
     assert rows[-2].content == "partial"
-    assert _is_stopped_marker(rows[-1])
+    assert is_stopped_marker(rows[-1])
     assert len([row for row in rows if is_error_marker(row)]) == 1
 
 
 @pytest.mark.parametrize(
-    "event_type, between_events, saved_calls",
+    "event_type, between_events, saved_calls, results",
     [
-        (StreamToolInputStart, False, ["call-1", "call-2"]),
-        (StreamToolInputStart, True, []),
-        (StreamToolInputAvailable, True, ["call-1"]),
+        (StreamToolInputStart, False, ["call-1", "call-2"], ["call-1", "call-2"]),
+        (StreamToolInputStart, True, [], []),
+        (StreamToolInputAvailable, True, ["call-1"], []),
     ],
 )
-async def test_every_tool_call_of_a_stopped_reply_has_its_result(
-    event_type, between_events, saved_calls, monkeypatch
+async def test_a_stopped_reply_makes_up_no_result_the_engine_did_not_save(
+    event_type, between_events, saved_calls, results, monkeypatch
 ):
     """The first of two calls is announced before it has its row, and again
-    once it has."""
+    once it has. An empty result would read as one the tool gave."""
     calls = [
         ToolUseBlock(id=call_id, name="Read", input={"file_path": call_id})
         for call_id in ("call-1", "call-2")
@@ -125,8 +127,30 @@ async def test_every_tool_call_of_a_stopped_reply_has_its_result(
 
     called = [call["id"] for row in rows for call in row.tool_calls or []]
     answered = [row.tool_call_id for row in rows if row.role == "tool"]
-    assert called == answered == saved_calls
-    assert _is_stopped_marker(rows[-1])
+    assert (called, answered) == (saved_calls, results)
+    assert is_stopped_marker(rows[-1])
+
+
+async def test_the_marker_is_saved_before_the_turn_reads_as_ended(monkeypatch):
+    """What waits for the turn, such as a parent chat, reads it right after."""
+    steps: list[str] = []
+    save_marker = stopped_reply.StoppedReply.save_marker
+
+    async def saved(self) -> None:
+        await save_marker(self)
+        steps.append("marker")
+
+    monkeypatch.setattr(stopped_reply.StoppedReply, "save_marker", saved)
+    completed = stream_registry.mark_session_completed
+    assert isinstance(completed, AsyncMock)
+    completed.side_effect = lambda *_, **__: steps.append("ended")
+
+    rows = await _rows_of_a_turn_stopped_at(
+        StreamTextDelta, monkeypatch, _PARTIAL, between_events=True
+    )
+
+    assert steps == ["marker", "ended"]
+    assert is_stopped_marker(rows[-1])
 
 
 async def test_a_finished_reply_is_saved_whole_and_not_as_stopped(monkeypatch):
@@ -147,7 +171,7 @@ async def test_a_reply_that_ends_on_its_own_error_keeps_only_that_marker(monkeyp
 
     markers = [row for row in rows if is_error_marker(row)]
     assert len(markers) == 1
-    assert not _is_stopped_marker(markers[0])
+    assert not is_stopped_marker(markers[0])
 
 
 async def test_a_reply_whose_user_lost_access_is_not_marked(monkeypatch):
@@ -167,36 +191,17 @@ async def test_a_reply_whose_user_lost_access_is_not_marked(monkeypatch):
     completed.assert_awaited_once()
 
 
-async def test_a_call_left_open_before_a_follow_up_gets_its_result(monkeypatch):
-    """The first of two calls had its result when a queued follow-up was read
-    into the reply. A call an earlier reply left open is not this one's."""
-    chat = ChatSession.new("user-1", dry_run=False)
-    chat.messages = _rows(_calling("earlier"), _user("both, please"))
-    reply = stopped_reply.StoppedReply(chat, "turn-1")
-    saved = chat.model_copy(deep=True)
-    saved.messages = _rows(
-        *chat.messages,
-        _calling("call-1", "call-2"),
-        ChatMessage(role="tool", content="done", tool_call_id="call-1"),
-        _user("and Friday"),
-    )
-    store = _ChatStore(saved, monkeypatch)
-    store.may_save.set()
-
-    await reply.save_marker()
-
-    [result, marker] = store.rows[5:]
-    assert (result.role, result.tool_call_id, result.name) == ("tool", "call-2", "Read")
-    assert _is_stopped_marker(marker)
-
-
-async def test_a_reply_the_next_turn_followed_is_left_alone(monkeypatch):
-    """Clean-up can outlast the worker's grace, and the next turn then start."""
+@pytest.mark.parametrize("registered", ["the next turn", "no turn"])
+async def test_a_reply_the_next_turn_followed_is_left_alone(registered, monkeypatch):
+    """Clean-up can outlast the worker's grace, and the next turn then start. With
+    no turn registered, nothing says the last rows are still the stopped one's."""
     chat = ChatSession.new("user-1", dry_run=False)
     reply = stopped_reply.StoppedReply(chat, "turn-1")
     chat.messages = _rows(_user("hello"), _user("never mind"), _calling("next"))
     store = _ChatStore(chat, monkeypatch, turn_id="turn-2")
     store.may_save.set()
+    if registered == "no turn":
+        monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
 
     await reply.save_marker()
 
@@ -219,7 +224,42 @@ async def test_a_reply_already_reported_as_ended_is_marked_until_the_next_send(
 
     await reply.save_marker()
 
-    assert _is_stopped_marker(store.rows[-1]) is marked
+    assert is_stopped_marker(store.rows[-1]) is marked
+
+
+@pytest.mark.parametrize("registry", ["emptied by the rollback", "not reached"])
+async def test_a_reply_is_not_marked_below_a_message_whose_send_failed(
+    registry, monkeypatch
+):
+    """The message is saved before its turn is registered and queued. When that
+    fails the chat is idle again, and the message is its last row."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"), _calling("call-1"))
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    after = chat.model_copy(deep=True)
+    after.messages = _rows(*chat.messages, _user("never mind"))
+    store = _ChatStore(after, monkeypatch, turn_status="failed", chat_status="idle")
+    store.may_save.set()
+    if registry == "emptied by the rollback":
+        monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
+
+    await reply.save_marker()
+
+    assert store.rows == after.messages
+
+
+async def test_a_reply_stopped_after_it_read_a_follow_up_is_marked(monkeypatch):
+    """The turn saves the follow-ups it reads as rows of its own session."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"))
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    chat.messages = _rows(_user("hello"), _user("and Friday"))
+    store = _ChatStore(chat, monkeypatch)
+    store.may_save.set()
+
+    await reply.save_marker()
+
+    assert is_stopped_marker(store.rows[-1])
 
 
 async def test_the_marker_is_saved_as_the_person_the_reply_acts_for(monkeypatch):
@@ -234,7 +274,7 @@ async def test_the_marker_is_saved_as_the_person_the_reply_acts_for(monkeypatch)
 
     await stopped_reply.StoppedReply(chat, "turn-1").save_marker()
 
-    assert _is_stopped_marker(store.rows[-1])
+    assert is_stopped_marker(store.rows[-1])
     assert store.saved_as == [
         {
             "user_id": "user-1",
@@ -285,7 +325,7 @@ async def test_a_final_save_still_running_is_waited_for(monkeypatch):
 
     for rows in (store.rows, store.cached.messages):
         assert [row.role for row in rows] == ["user", "assistant", "assistant"]
-        assert _is_stopped_marker(rows[-1])
+        assert is_stopped_marker(rows[-1])
 
 
 async def _rows_of_a_turn_stopped_at(
@@ -317,7 +357,11 @@ async def _rows_of_a_turn_stopped_at(
         await save(chat)
 
     monkeypatch.setattr(stopped_reply, "extend_saved_session", extend_saved)
-    monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
+    entry = _make_entry()
+    registered = MagicMock(turn_id=entry.turn_id, status="running")
+    monkeypatch.setattr(
+        stopped_reply, "get_session", AsyncMock(return_value=registered)
+    )
     with (
         _patched_turn(_MODEL, _a_reply_of(messages, waits)) as (_, run_turn),
         patch.object(sdk_service, "upsert_chat_session", save),
@@ -326,7 +370,7 @@ async def _rows_of_a_turn_stopped_at(
         cancel = threading.Event()
         turn = asyncio.create_task(
             processor.CoPilotProcessor()._execute_async(
-                _make_entry(), cancel, MagicMock(), _make_log()
+                entry, cancel, MagicMock(), _make_log()
             )
         )
         try:
@@ -399,12 +443,6 @@ def _result() -> ResultMessage:
         is_error=False,
         num_turns=1,
         session_id="cli-session",
-    )
-
-
-def _is_stopped_marker(row: ChatMessage) -> bool:
-    return is_error_marker(row) and stream_registry.CANCELLED_MESSAGE in (
-        row.content or ""
     )
 
 

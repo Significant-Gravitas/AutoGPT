@@ -1,4 +1,4 @@
-import { KnownPicturesOnly } from "@/components/molecules/ExpertAvatar/KnownPicturesOnly";
+import { KnownPicturesOnly } from "@/providers/known-pictures/known-pictures";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import type { UIMessage } from "ai";
 import { afterEach, describe, expect, it } from "vitest";

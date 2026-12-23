@@ -1,11 +1,12 @@
--- Data step 3's skill owner keys: each short key takes the organization its
--- row carries, as the code reads keys (backend/data/skill_owner_keys.py). Not
--- applied by `prisma migrate deploy`: it runs in a release after the code
--- that reads both forms is in production, as an older server finds its rows
--- by the short key alone.
+-- Skill owner keys, part 1: each short key on a learned-skill head or
+-- suppression takes the organization its row carries, as the code reads keys
+-- (backend/data/skill_owner_keys.py). Part 2
+-- (20261222120101_skill_owner_keys_rewrite) rewrites the other four tables,
+-- whose unique keys don't hold the owner key, in batches. Until both are in,
+-- the code reads both forms, so a row in either form stays found.
 --
--- The release that applies it re-runs data step 1's fills first, for any row
--- still without an organization; a row that has none keeps its short key.
+-- 20261222120000_fill_rows_the_rollout_left first gave every row it could an
+-- organization; a row that still has none keeps its short key.
 -- fill_skill_row_organization (20261219125900) stays: it gives every row
 -- written without an organization the one the fills would.
 --
@@ -19,12 +20,18 @@
 --   the current version of whichever of the two last changed, unless that one
 --   never named a version; pausing either pauses it; then the short head goes;
 -- - a suppression in both forms keeps the full-form row, with the short one's
---   evidence added, and the short one goes.
+--   evidence and behavior tokens added, and the short one goes.
 -- Sources, reviews and use events need no merge: their unique keys don't
 -- hold the owner key, and a use event names its version by id.
+--
+-- One transaction: the merges and the rewrite of the two tables whose unique
+-- keys hold the owner key, so no key is taken twice. The current code
+-- writes the full form, and finds a short-form head or suppression before it
+-- would make a second, so no new pair appears while this runs.
 
 -- Fail rather than queue every query on a table behind a long transaction.
 SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30min';
 
 -- From 20261016173000_private_experts_skills_org, lines 53-54, 67-68, 79-80,
 -- 91-92, 103-104, 115-116, after the merge of what is in both forms.
@@ -108,10 +115,15 @@ WHERE short_form."organizationId" IS NOT NULL
 
 UPDATE "SkillSuppression" full_form
 SET "evidenceFingerprints" = ARRAY(
-    SELECT DISTINCT fingerprint
-    FROM unnest(full_form."evidenceFingerprints" || short_form."evidenceFingerprints")
-        AS fingerprint
-)
+        SELECT DISTINCT fingerprint
+        FROM unnest(full_form."evidenceFingerprints" || short_form."evidenceFingerprints")
+            AS fingerprint
+    ),
+    "behaviorTokens" = ARRAY(
+        SELECT DISTINCT token
+        FROM unnest(full_form."behaviorTokens" || short_form."behaviorTokens")
+            AS token
+    )
 FROM "SkillSuppression" short_form
 WHERE short_form."organizationId" IS NOT NULL
   AND short_form."ownerKey" NOT LIKE 'org:%'
@@ -131,20 +143,8 @@ WHERE short_form."organizationId" IS NOT NULL
   AND full_form."ownerKey"
       = 'org:' || short_form."organizationId" || ':' || short_form."ownerKey";
 
-UPDATE "SkillLearningSource" SET "ownerKey" = 'org:' || "organizationId" || ':' || "ownerKey"
-WHERE "organizationId" IS NOT NULL AND "ownerKey" NOT LIKE 'org:%';
-
-UPDATE "SkillLearningReview" SET "ownerKey" = 'org:' || "organizationId" || ':' || "ownerKey"
-WHERE "organizationId" IS NOT NULL AND "ownerKey" NOT LIKE 'org:%';
-
 UPDATE "SkillHead" SET "ownerKey" = 'org:' || "organizationId" || ':' || "ownerKey"
 WHERE "organizationId" IS NOT NULL AND "ownerKey" NOT LIKE 'org:%';
 
-UPDATE "SkillVersion" SET "ownerKey" = 'org:' || "organizationId" || ':' || "ownerKey"
-WHERE "organizationId" IS NOT NULL AND "ownerKey" NOT LIKE 'org:%';
-
 UPDATE "SkillSuppression" SET "ownerKey" = 'org:' || "organizationId" || ':' || "ownerKey"
-WHERE "organizationId" IS NOT NULL AND "ownerKey" NOT LIKE 'org:%';
-
-UPDATE "SkillUseEvent" SET "ownerKey" = 'org:' || "organizationId" || ':' || "ownerKey"
 WHERE "organizationId" IS NOT NULL AND "ownerKey" NOT LIKE 'org:%';

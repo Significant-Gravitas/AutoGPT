@@ -79,8 +79,8 @@ _WRITTEN_HERE = (workspace_rows, workspace_skill_rows)
 # How the file row's own trigger (`enforce_workspace_artifact_scope`) refuses
 # a row whose owner has lost the organization or team: a check violation, in
 # these words, copied from the trigger's definition in migration
-# `20261219160000_data_step_4`. A migration that rewords them must change them
-# here too, or these refusals go back to being raw `DataError`s.
+# `20261222120202_tenancy_guards`. A migration that rewords them must change
+# them here too, or these refusals go back to being raw `DataError`s.
 _CHECK_VIOLATION = "23514"
 _LOST_ACCESS_REFUSALS = (
     "workspace artifact owner lacks live organization access",
@@ -185,9 +185,9 @@ class WorkspaceManager:
         viewer couldn't, and a caller's stricter scope is never loosened. In
         a process with its own database connection, such as the API's,
         nothing reads ``acting_for``: there each write takes the scope's
-        barrier itself (`_checked_where_it_writes`). Once data step 4 is in,
-        the file row's own trigger (``enforce_workspace_artifact_scope``)
-        refuses such a row too, which is answered as the guard's refusal is
+        barrier itself (`_checked_where_it_writes`). The file row's own
+        trigger (``enforce_workspace_artifact_scope``) refuses such a row too,
+        which is answered as the guard's refusal is
         (`LiveResourceAccessRevoked`)."""
         if self.user_global_config or self.organization_id is None:
             return await action

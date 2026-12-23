@@ -18,7 +18,6 @@ from backend.data.skill_capacity import (
     SKILL_ORIGIN_METADATA_KEY,
     SKILL_ORIGIN_USER,
     SkillLimitError,
-    SkillNameTakenError,
     SkillOwnedError,
     skill_origin,
     skill_owner_folder,
@@ -76,7 +75,7 @@ class RetiredSkillFile(BaseModel):
 
 
 class WorkspaceSkillPublication(BaseModel):
-    status: Literal["stored", "capacity", "exists", "owned", "taken"]
+    status: Literal["stored", "capacity", "exists", "owned"]
     file: WorkspaceFile | None = None
     replaced_storage_path: str | None = None
     replaced_file_id: str | None = None
@@ -100,12 +99,6 @@ def publication_refusal(
         )
     if publication.status == "exists":
         return ValueError(f"File already exists at path: {write.path}")
-    if publication.status == "taken":
-        return SkillNameTakenError(
-            f"A skill named '{write.path.rsplit('/', 2)[1]}' is already saved in "
-            "another team. For now a skill name can be in one team at a time: "
-            "rename this one, or delete the other first."
-        )
     return None
 
 
@@ -158,16 +151,6 @@ async def publish_workspace_skill_file(
             )
         if existing and not write.overwrite:
             return WorkspaceSkillPublication(status="exists")
-        if existing is None and await tx.userworkspacefile.find_first(
-            where={
-                "workspaceId": write.workspace_id,
-                "path": write.path,
-                "isDeleted": False,
-            }
-        ):
-            # Live at the path in another of the workspace's scopes, which
-            # the key one per workspace path refuses until data step 3.
-            return WorkspaceSkillPublication(status="taken")
         origin = skill_origin(write.metadata) or SKILL_ORIGIN_USER
         existing_origin = skill_origin(
             existing.metadata
