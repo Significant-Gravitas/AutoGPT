@@ -272,6 +272,7 @@ from backend.data.understanding import get_business_understanding
 from backend.data.workspace import build_files_block
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
 from backend.integrations.codex.access import enforce_codex_access_http
+from backend.integrations.credential_scope import TeamExpertActor
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util import tracing
 from backend.util.background import spawn_background_task
@@ -468,8 +469,22 @@ async def _validate_session_expert_writable_by_user(
     """
     if session.expert_id is None:
         return
-    if not await experts_db.owns_active_expert(user_id, session.expert_id):
+    if session.metadata.team_expert:
+        await _require_team_expert(user_id, session.expert_id)
+    elif not await experts_db.owns_active_expert(user_id, session.expert_id):
         raise HTTPException(status_code=404, detail="Expert not found")
+
+
+async def _require_team_expert(user_id: str, expert_id: str) -> TeamExpertActor:
+    """The team's expert, when *user_id* may start a chat with it or go on with
+    one."""
+    try:
+        actor = await team_experts.expert_for_new_chat(user_id, expert_id)
+    except team_experts.TeamExpertChatRefused as refusal:
+        raise HTTPException(status_code=409, detail=str(refusal)) from refusal
+    if actor is None:
+        raise HTTPException(status_code=404, detail="Expert not found")
+    return actor
 
 
 async def _validate_and_get_writable_session(
@@ -1503,6 +1518,28 @@ async def _new_session_expert(user_id: str, expert_id: str | None) -> Expert | N
     return await experts_db.get_expert(user_id, expert_id)
 
 
+TEAM_EXPERT_PLATFORM_MODEL = "A team's expert always uses AutoGPT's own models."
+
+
+def _team_expert_route(
+    request: CreateSessionRequest,
+) -> tuple[CopilotLlmAuthProvider, None]:
+    """A chat with a team's expert runs on the platform's model and in the cloud:
+    a sign-in or a computer of the person's own is theirs, not the team's."""
+    refusal = None
+    if request.llm_auth_provider != "platform" or request.llm_credential_id:
+        refusal = TEAM_EXPERT_PLATFORM_MODEL
+    elif request.execution_target.kind == "local":
+        refusal = "A team's expert can't work on your own computer."
+    elif request.expert_kickoff:
+        refusal = "A team's expert has no first chat to open. Start a new one."
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
+    if not is_deployment_chat_available():
+        raise HTTPException(status_code=503, detail="chat_transport_not_configured")
+    return "platform", None
+
+
 async def _resolve_new_session_llm_route(
     user_id: str,
     request: CreateSessionRequest | None,
@@ -1657,17 +1694,17 @@ async def create_session(
     )
     if isinstance(expert, BaseException):
         raise expert
-    if expert_id is not None and (expert is None or expert.is_archived):
-        # Asked only for an id that isn't one of their own experts: it may be
-        # a team's, which has no chats yet, and the refusal says so.
-        refusal = (
-            await team_experts.chat_refusal(user_id, expert_id)
-            if expert is None
-            else None
-        )
-        if refusal is not None:
-            raise HTTPException(status_code=409, detail=refusal)
+    if expert is not None and expert.is_archived:
         raise HTTPException(status_code=404, detail="Expert not found")
+    # Asked only for an id that isn't one of their own experts.
+    team_expert = (
+        await _require_team_expert(user_id, expert_id)
+        if expert_id is not None and expert is None
+        else None
+    )
+    if team_expert is not None:
+        # Never the person's default sign-in, which *route* may be.
+        route = _team_expert_route(request)
     if isinstance(route, BaseException):
         raise route
     llm_auth_provider, llm_credential_id = route
@@ -1675,9 +1712,10 @@ async def create_session(
     # A private expert's chat runs in the organization the expert was hired
     # into, so that one's plan decides, as for every message after it,
     # whichever organization the request names.
+    theirs = team_expert or expert
     await admit_chat_turn(
         user_id,
-        expert.organization_id if expert is not None else ctx.org_id,
+        theirs.organization_id if theirs is not None else ctx.org_id,
         route=llm_auth_provider,
         action="start chats",
         on_screen=ctx.org_id,
@@ -2109,6 +2147,8 @@ async def change_session_connection_route(
     session = await get_chat_session_metadata(session_id, user_id)
     if session is not None and is_onboarding_interview(session):
         raise HTTPException(status_code=409, detail=INTERVIEW_NO_CONNECTION_CHANGE)
+    if session is not None and session.metadata.team_expert:
+        raise HTTPException(status_code=409, detail=TEAM_EXPERT_PLATFORM_MODEL)
 
     transports = await get_chat_transports(user_id)
     target = next(

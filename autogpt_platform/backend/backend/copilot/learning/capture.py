@@ -93,7 +93,7 @@ async def capture_chat_turn(
     try:
         # A multiplayer chat holds other people's words: it teaches no one's
         # personal skills.
-        if session.is_multiplayer:
+        if not session.has_private_memory:
             return None
         if not await is_feature_enabled(Flag.DREAM_SKILL_LEARNING_ENABLED, user_id):
             return None

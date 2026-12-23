@@ -12,6 +12,7 @@ from backend.api.features.experts import kickoff as experts_kickoff
 from backend.api.features.experts import routine_jobs as experts_routine_jobs
 from backend.api.features.experts import scheduling as experts_scheduling
 from backend.api.features.experts import spend_approval as experts_spend_approval
+from backend.api.features.experts import team_expert_chats
 from backend.api.features.library.db import (
     add_store_agent_to_library,
     bulk_move_agents_to_folder,
@@ -665,6 +666,10 @@ class DatabaseManager(AppService):
     is_team_expert = _(team_expert_connections.is_team_expert)
     team_expert_actor = _(team_expert_connections.team_expert_actor)
     team_expert_of_chat = _(team_expert_connections.team_expert_of_chat)
+    # A member's chat with a team's expert
+    # (backend.api.features.experts.team_expert_chats).
+    check_team_expert = _(team_expert_chats.check_team_expert)
+    team_expert_autopilot_mode = _(team_expert_chats.team_expert_autopilot_mode)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
     )
@@ -1377,6 +1382,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     is_team_expert = d.is_team_expert
     team_expert_actor = d.team_expert_actor
     team_expert_of_chat = d.team_expert_of_chat
+    check_team_expert = d.check_team_expert
+    team_expert_autopilot_mode = d.team_expert_autopilot_mode
     list_team_expert_connections = d.list_team_expert_connections
     get_team_expert_connection = d.get_team_expert_connection
 

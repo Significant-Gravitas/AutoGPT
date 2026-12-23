@@ -24,7 +24,10 @@ from prisma.types import (
 from pydantic import BaseModel
 
 from backend.data import db
-from backend.data.expert_attribution import resolve_attributable_expert
+from backend.data.expert_attribution import (
+    resolve_attributable_expert,
+    resolve_attributable_team_expert,
+)
 from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import live_resource_access_barrier, tenancy_for_new_row
@@ -476,12 +479,17 @@ async def _create_chat_session_locked(
     requested_expert_id = expert_id
     if requested_expert_id:
         async with db.transaction() as tx:
-            expert_id = await resolve_attributable_expert(
-                tx,
-                user_id,
-                requested_expert_id,
-                lock_for_update=True,
-            )
+            if metadata is not None and metadata.team_expert:
+                expert_id = await resolve_attributable_team_expert(
+                    tx, user_id, requested_expert_id
+                )
+            else:
+                expert_id = await resolve_attributable_expert(
+                    tx,
+                    user_id,
+                    requested_expert_id,
+                    lock_for_update=True,
+                )
             if expert_id is None:
                 # Fail closed: the expert vanished (archived/deleted/shared)
                 # between the caller's tenancy pre-check and this locked

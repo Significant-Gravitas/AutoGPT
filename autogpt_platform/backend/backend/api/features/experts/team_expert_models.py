@@ -55,11 +55,14 @@ class TeamExpertPermissions(BaseModel):
     can_manage: bool = Field(description="Hire, change and resume its experts.")
     can_stop: bool = Field(description="Pause and archive them.")
     can_chat: bool = Field(
-        default=False, description="Always false: a team's expert has no chats yet."
+        default=False, description="Start a chat with one of its experts."
     )
 
     @staticmethod
-    def of(standing: TeamExpertStanding) -> "TeamExpertPermissions":
+    def of(
+        standing: TeamExpertStanding, *, chats: bool = False
+    ) -> "TeamExpertPermissions":
+        """*chats* is whether chats with a team's expert are on for them."""
         if standing.access is ExpertAccess.TEAM_ADMIN:
             access = "team_admin"
         elif standing.access is ExpertAccess.TEAM_MEMBER:
@@ -72,6 +75,7 @@ class TeamExpertPermissions(BaseModel):
             access=access,
             can_manage=standing.may_manage,
             can_stop=standing.may_stop,
+            can_chat=chats and access != "view",
         )
 
 

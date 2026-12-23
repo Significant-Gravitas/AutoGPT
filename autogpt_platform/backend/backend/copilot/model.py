@@ -32,10 +32,12 @@ from backend.data.db_accessors import (
     chat_participants_db,
     experts_db,
     library_db,
+    team_expert_chats_db,
 )
 from backend.data.graph import GraphSettings
 from backend.data.redis_client import get_redis_async
 from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util import json
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import (
@@ -652,6 +654,13 @@ class ChatSessionInfo(BaseModel):
         plain chat, and for one with a team's expert: that gets a box of its own,
         so nothing one member did on it is there for another."""
         return None if self.metadata.team_expert else self.expert_id
+
+    @property
+    def has_private_memory(self) -> bool:
+        """Whether the chat reads its person's memory, or their expert's, and is
+        learned from. Not one that others read too, nor one with a team's expert:
+        what it knew would reach every member."""
+        return not self.is_multiplayer and not self.metadata.team_expert
 
     @classmethod
     def from_db(cls, prisma_session: PrismaChatSession) -> Self:
@@ -1837,12 +1846,24 @@ async def create_chat_session(
             callers never receive a non-persisted session that only exists
             in cache (which would be lost when the cache expires).
     """
-    if expert_id is not None:
+    # None too for an expert of the person's own, which the next lines look for.
+    team_expert = await team_expert_actor(user_id, expert_id)
+    if team_expert is not None:
+        organization_id, team_id = team_expert.organization_id, team_expert.team_id
+        # The platform's model, never a sign-in of the person's own, whoever
+        # makes the chat: a subtask passes its parent's on.
+        llm_auth_provider, llm_credential_id = "platform", None
+    elif expert_id is not None:
         organization_id, team_id = await experts_db().resolve_private_expert_tenancy(
             user_id, expert_id
         )
     autopilot_mode = await _resolve_new_session_autopilot_mode(
-        user_id, expert_id, autopilot_mode, origin, inherited_autopilot_mode
+        user_id,
+        expert_id,
+        autopilot_mode,
+        origin,
+        inherited_autopilot_mode,
+        team_expert=team_expert is not None,
     )
 
     session = ChatSession.new(
@@ -1864,6 +1885,7 @@ async def create_chat_session(
         autopilot_mode=autopilot_mode,
         text_only_result=text_only_result,
     )
+    session.metadata.team_expert = team_expert is not None
 
     # Create in database first - fail fast if this fails
     try:
@@ -1909,6 +1931,8 @@ async def _resolve_new_session_autopilot_mode(
     requested: AutopilotMode | None,
     origin: ChatSessionOrigin,
     inherited: AutopilotMode | None = None,
+    *,
+    team_expert: bool = False,
 ) -> AutopilotMode | None:
     """Inherited > explicit request > the expert's default > None (platform default).
 
@@ -1924,6 +1948,10 @@ async def _resolve_new_session_autopilot_mode(
         return None
     if requested is not None or expert_id is None:
         return requested
+    if team_expert:
+        return await team_expert_chats_db().team_expert_autopilot_mode(
+            user_id, expert_id
+        )
     return await experts_db().get_autopilot_mode(user_id, expert_id)
 
 

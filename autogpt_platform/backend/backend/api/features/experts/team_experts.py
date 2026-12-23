@@ -1,8 +1,10 @@
 """Reading and changing the experts a team owns.
 
 Everyone who may see the team reads them; who may do more is
-`TeamExpertStanding`. They have no chats, memory, skills, routines or runs yet: all of those still belong to a person, so what serves
-them asks for the person's own expert and doesn't find a team's.
+`TeamExpertStanding`. A member chats with them where `Flag.TEAM_EXPERT_CHATS` is on
+(`team_expert_chats`). They have no memory, skills, routines or runs yet: all of
+those still belong to a person, so what serves them asks for the person's own
+expert and doesn't find a team's.
 
 Every write raises NotFoundError for a team or an expert the caller may not
 see, and NotAuthorizedError when they may see it and their role refuses.
@@ -32,7 +34,10 @@ from backend.data.expert_access import (
     team_experts_where,
 )
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
-from backend.util.exceptions import NotFoundError
+from backend.integrations.credential_scope import TeamExpertActor
+from backend.integrations.expert_connections import team_expert_actor
+from backend.util.exceptions import ExpertNotFoundError, NotFoundError
+from backend.util.feature_flag import Flag, is_feature_enabled
 
 
 async def list_team_experts(
@@ -54,7 +59,7 @@ async def list_team_experts(
         experts=[
             TeamExpert.of(row, standing, services.get(row.id, [])) for row in rows
         ],
-        permissions=TeamExpertPermissions.of(standing),
+        permissions=await permissions_of(user_id, standing),
     )
 
 
@@ -76,7 +81,7 @@ async def get_team_expert(
     services = await _connected_services(standing, [row])
     return TeamExpertDetail(
         expert=TeamExpert.of(row, standing, services.get(row.id, [])),
-        permissions=TeamExpertPermissions.of(standing),
+        permissions=await permissions_of(user_id, standing),
     )
 
 
@@ -189,12 +194,44 @@ async def archive(
             raise NotFoundError(EXPERT_NOT_FOUND)
 
 
-async def chat_refusal(user_id: str, expert_id: str) -> str | None:
-    """Why *user_id* can't chat with the expert *expert_id*, when it is one a
-    team they may see owns; None when it isn't, and so is simply not found.
+class TeamExpertChatRefused(Exception):
+    """*user_id* may see the team's expert and can't start this chat with it."""
 
-    A chat with an expert works on its owner's memory, skills and connections,
-    and a team has none of its own to give one yet."""
+
+async def expert_for_new_chat(user_id: str, expert_id: str) -> TeamExpertActor | None:
+    """The team's expert that *user_id* may start a chat with; None when there is
+    none they may see.
+
+    Raises:
+        TeamExpertChatRefused: they may see it, and may not chat with it.
+    """
+    if await team_expert_chats_enabled(user_id):
+        try:
+            return await team_expert_actor(user_id, expert_id)
+        except ExpertNotFoundError:
+            pass
+    refusal = await _chat_refusal(user_id, expert_id)
+    if refusal is not None:
+        raise TeamExpertChatRefused(refusal)
+    return None
+
+
+async def permissions_of(
+    user_id: str, standing: TeamExpertStanding
+) -> TeamExpertPermissions:
+    chats = await team_expert_chats_enabled(user_id)
+    return TeamExpertPermissions.of(standing, chats=chats)
+
+
+async def team_expert_chats_enabled(user_id: str) -> bool:
+    return await org_collaboration_enabled(user_id) and await is_feature_enabled(
+        Flag.TEAM_EXPERT_CHATS, user_id, default=False
+    )
+
+
+async def _chat_refusal(user_id: str, expert_id: str) -> str | None:
+    """Why, when the expert is one a team they may see owns; None when it isn't,
+    and so is simply not found."""
     row = await prisma.models.Expert.prisma().find_unique(where={"id": expert_id})
     if (
         row is None
@@ -207,6 +244,8 @@ async def chat_refusal(user_id: str, expert_id: str) -> str | None:
     standing = await team_expert_standing(user_id, row.organizationId, row.teamId)
     if standing is None or expert_access(user_id, row, standing) is None:
         return None
+    if await team_expert_chats_enabled(user_id):
+        return f"{row.name} belongs to a team. Join the team to chat with it."
     return (
         f"{row.name} belongs to a team, and you can't chat with a team's "
         "experts yet. Chat with Otto or one of your own experts instead."

@@ -2430,7 +2430,7 @@ async def stream_chat_completion_baseline(
         message_id = str(uuid.uuid4())
 
         graphiti_enabled = (
-            bool(user_id) and not session.is_multiplayer and not interview
+            bool(user_id) and session.has_private_memory and not interview
         )
 
         shared_memory = graphiti_enabled and await shared_memory_enabled(user_id)

@@ -42,6 +42,11 @@ class Flag(str, Enum):
     # admin's grant, and creates a team organization only with its own
     # (``api/features/orgs/rollout.py``).
     SHOW_ORG_SETTINGS = "SHOW_ORG_SETTINGS"
+    # Chats with an expert a team owns. On only once the database manager, both
+    # executors and the credential swap service run the code that keeps such a
+    # chat off its person's own connections, files and memory: an older one has
+    # none of those checks. Fail-closed.
+    TEAM_EXPERT_CHATS = "team-expert-chats"
     AUTOMOD = "AutoMod"
     CHAT_MODE_OPTION = "chat-mode-option"
     COPILOT_BACKGROUND_SUBTASKS = "copilot-background-subtasks"

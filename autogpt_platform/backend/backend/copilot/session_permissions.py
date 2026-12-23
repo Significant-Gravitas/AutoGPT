@@ -50,6 +50,39 @@ ONBOARDING_INTERVIEW_ALLOWED_TOOLS: tuple[str, ...] = (
 )
 
 
+# All that a team's expert may do, which is less than a private one may. A list of
+# what is allowed, so a tool nobody has thought about stays closed. Left out: the
+# person's memory, skills, workflows, schedules, folders and other chats; handing
+# work over, either way; and changing the expert, which its managers do on its
+# page. ``tools/base.py`` refuses the rest however it's called.
+TEAM_EXPERT_ALLOWED_TOOLS: tuple[str, ...] = (
+    "TodoWrite",
+    "ask_question",
+    "bash_exec",
+    "connect_integration",
+    "delete_workspace_file",
+    "describe_capability",
+    "desktop_browser",
+    "find_capability",
+    "get_doc_page",
+    "get_platform_info",
+    "list_workspace_files",
+    "read_workspace_file",
+    "render_ui",
+    "resume_capability",
+    "run_block",
+    "run_capability",
+    "run_mcp_tool",
+    "search_docs",
+    "start_desktop",
+    "web_fetch",
+    "web_search",
+    "write_workspace_file",
+)
+# Those the SDK brings itself. They work on the chat's own box.
+_TEAM_EXPERT_SDK_TOOLS: tuple[str, ...] = ("Edit", "Glob", "Grep", "Read", "Write")
+
+
 def resolve_session_permissions(
     session: ChatSessionInfo | None,
 ) -> CopilotPermissions | None:
@@ -57,7 +90,7 @@ def resolve_session_permissions(
     (unrestricted) for an ordinary chat.
 
     An onboarding interview gets the :data:`ONBOARDING_INTERVIEW_ALLOWED_TOOLS`
-    whitelist; a builder-bound session gets the :data:`BUILDER_BLOCKED_TOOLS`
+    whitelist, a chat with a team's expert :data:`TEAM_EXPERT_ALLOWED_TOOLS`; a builder-bound session gets the :data:`BUILDER_BLOCKED_TOOLS`
     blacklist. Reads ``metadata`` only — works on either the bare
     ``ChatSessionInfo`` (no messages) or the full ``ChatSession``.
     """
@@ -66,6 +99,11 @@ def resolve_session_permissions(
     if session.metadata.kind == ONBOARDING_INTERVIEW_KIND:
         return CopilotPermissions(
             tools=list(ONBOARDING_INTERVIEW_ALLOWED_TOOLS),
+            tools_exclude=False,
+        )
+    if session.metadata.team_expert:
+        return CopilotPermissions(
+            tools=[*TEAM_EXPERT_ALLOWED_TOOLS, *_TEAM_EXPERT_SDK_TOOLS],
             tools_exclude=False,
         )
     if not session.metadata.builder_graph_id:

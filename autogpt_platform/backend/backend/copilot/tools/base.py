@@ -26,6 +26,7 @@ from backend.copilot.google_data_redaction import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.session_permissions import TEAM_EXPERT_ALLOWED_TOOLS
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
 from backend.copilot.tools.team_expert_answers import answer_for_team_expert
@@ -42,7 +43,11 @@ from backend.data.db_accessors import (
 )
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
-from backend.integrations.credential_scope import acting_as, credential_scope
+from backend.integrations.credential_scope import (
+    acting_as,
+    acting_team_expert,
+    credential_scope,
+)
 from backend.integrations.expert_connections import team_expert_actor
 from backend.util import tracing
 from backend.util.truncate import truncate
@@ -707,6 +712,23 @@ class BaseTool:
 
         # Hiding a tool from the schema is presentation; this is the boundary.
         # A spawned turn's envelope can only ever be narrower than its spawner's.
+        if (
+            acting_team_expert() is not None
+            and self.name not in TEAM_EXPERT_ALLOWED_TOOLS
+        ):
+            return StreamToolOutputAvailable(
+                toolCallId=tool_call_id,
+                toolName=self.name,
+                output=ErrorResponse(
+                    message=(
+                        "An expert a team owns can't do this in a chat. Say so "
+                        "plainly, and don't try another way."
+                    ),
+                    error="not_for_team_experts",
+                    session_id=session.session_id,
+                ).model_dump_json(),
+                success=False,
+            )
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):
             logger.warning(

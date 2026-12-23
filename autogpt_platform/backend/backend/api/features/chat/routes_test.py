@@ -3873,10 +3873,13 @@ def _mock_get_expert(
 ):
     """Mock experts_db.get_expert at the chat routes import site, and what a
     team's expert answers to an id it doesn't find."""
+    from backend.api.features.experts.team_experts import TeamExpertChatRefused
+
     mocker.patch(
-        "backend.api.features.chat.routes.team_experts.chat_refusal",
+        "backend.api.features.chat.routes.team_experts.expert_for_new_chat",
         new_callable=AsyncMock,
-        return_value=refusal,
+        return_value=None,
+        side_effect=TeamExpertChatRefused(refusal) if refusal else None,
     )
     return mocker.patch(
         "backend.api.features.chat.routes.experts_db.get_expert",

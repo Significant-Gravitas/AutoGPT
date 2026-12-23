@@ -7894,10 +7894,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
 
 def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
-    """Private memory is unavailable to multiplayer chats and onboarding interviews."""
+    """Private memory is unavailable to multiplayer chats, to those with a team's
+    expert and to onboarding interviews."""
     return (
         bool(user_id)
-        and not session.is_multiplayer
+        and session.has_private_memory
         and not is_onboarding_interview(session)
     )
 
