@@ -1,4 +1,4 @@
-"""Chat rows the platform posts for the user, which the model never reads back.
+"""Chat rows the platform writes for the user, which the model never reads back.
 
 A scheduled chat that was skipped or paused gets a card in its chat saying
 why, with the fix on a button. Posted as an assistant row, the next turn
@@ -10,10 +10,16 @@ messages that becomes model input, the tool that lets an expert read another
 chat included. Drop them after any slicing by count or sequence: the
 transcript watermark counts every row, hidden ones included. They are the
 owner's, so a shared copy of the chat leaves them out as well.
+
+The marker the page draws an error or "Task stopped" card from (``markers``) is
+dropped with them: a model that reads its raw prefix as its own words can write
+it too. A shared copy keeps it, and draws the same card.
 """
 
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
+
+from backend.copilot.markers import is_error_marker
 
 if TYPE_CHECKING:
     from backend.copilot.model import ChatMessage
@@ -26,4 +32,8 @@ def is_hidden_from_model(metadata: Mapping[str, Any] | None) -> bool:
 
 
 def visible_to_model(messages: "Iterable[ChatMessage]") -> "list[ChatMessage]":
-    return [m for m in messages if not is_hidden_from_model(m.metadata)]
+    return [
+        m
+        for m in messages
+        if not is_hidden_from_model(m.metadata) and not is_error_marker(m)
+    ]

@@ -11,7 +11,7 @@ import functools
 
 from autogpt_libs.auth import User, requires_admin_user
 from fastapi import APIRouter, HTTPException, Query, Security
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.copilot.turn_queue import resume_queued_turns
 from backend.data.org_access import find_user_id_by_email
@@ -23,6 +23,7 @@ from backend.data.org_plan_admin import (
     set_org_plan,
 )
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
+from backend.data.payment_reference import typed_reference
 from backend.util.background import spawn_background_task
 
 router = APIRouter(
@@ -46,6 +47,8 @@ class AddOrgCreditsRequest(BaseModel):
         description="The invoice or other reference; one reference adds once.",
     )
     note: str | None = Field(default=None, max_length=500)
+
+    _reference = field_validator("reference")(typed_reference)
 
 
 @router.get("/orgs", summary="List an account's team organizations")

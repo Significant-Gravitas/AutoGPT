@@ -8,6 +8,7 @@ from backend.data.autopilot_migrate import (
     AUTOPILOT_BLOCK_ID,
     migrate_autopilot_transport,
 )
+from backend.util.test import join_test_org
 
 
 @pytest.mark.asyncio
@@ -99,6 +100,7 @@ async def test_apply_is_idempotent_against_database(server):
             "name": "AutoPilot Migration Test",
         }
     )
+    await join_test_org(user_id)
     await prisma.models.AgentGraph.prisma().create(
         data={
             "organizationId": "org-test",
