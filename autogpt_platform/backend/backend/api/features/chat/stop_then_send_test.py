@@ -131,6 +131,8 @@ async def test_a_message_held_by_a_stop_never_joins_someone_elses_turn(
     )
     world = _stub_boundaries(mocker, test_user_id)
     chat_routes._validate_and_get_writable_session.return_value.is_multiplayer = True
+    # Past the hold the message would just join the sender's own turn.
+    mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 60)
     await stop_follow_ups(session_id)
 
     async def someone_else_takes_the_chat(sid: str) -> bool:
