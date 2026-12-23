@@ -5032,7 +5032,6 @@
     "external": [
       "add_attachments_to_item",
       "add_whiteboard_to_item",
-      "create_approval",
       "create_item_from_blueprint",
       "create_project_folder_item",
       "create_task_item",
@@ -5041,6 +5040,7 @@
       "update_items"
     ],
     "irreversible": [
+      "create_approval",
       "create_item_comment",
       "remove_attachment_from_item",
       "set_approval_decision",
