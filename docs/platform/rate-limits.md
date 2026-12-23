@@ -89,9 +89,17 @@ Where spending approval is enabled, an Expert that has spent $2.50 in a week ask
 
 **Self-hosting:** approval needs the credit system on (`ENABLE_CREDIT=true`). `EXPERT_SPEND_APPROVAL_THRESHOLD_DEFAULT` sets the amount in credits (default `250`; `0` turns it off), and `EXPERT_SPEND_APPROVAL_WINDOW` counts it per `week` (the default) or per UTC `day`.
 
+### Limits of an Expert a team owns
+
+An Expert that belongs to a team in a company organization has the same weekly budget, daily and 5-hour limits and spending approval, and they count the work of all the team's members together.
+
+- When its weekly budget is used up, it pauses for the whole team.
+- When it needs approval to spend more, its new work is refused until someone approves; nothing waits for review.
+- Only the people who manage the team's Experts can set, reset and approve its limits, and resume it.
+
 ### Results posted in an Expert's chat
 
-An Expert posts the result of each finished run in its chat, up to 10 a day per Expert (UTC). Later results that day appear only in your activity feed. Not configurable.
+An Expert posts the result of each finished run in its chat, up to 10 a day per Expert (UTC). Later results that day appear only in your activity feed. For an Expert a team owns, each member has 10 a day of their own, and a result goes into the chat the run was started from. Not configurable.
 
 ### Avatar generation
 

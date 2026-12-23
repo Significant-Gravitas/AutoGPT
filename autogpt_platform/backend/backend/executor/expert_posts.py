@@ -115,6 +115,7 @@ def _post_run_result(
             organization_id=organization_id,
             team_id=team_id,
             failed_steps=failed_steps if status == ExecutionStatus.COMPLETED else 0,
+            asked_in_chat=context.files_session_id is not None,
         )
         output_type: OutputType
         output_key: str | None
@@ -143,6 +144,13 @@ def _post_run_result(
                 "organization_id": organization_id,
                 "team_id": team_id,
             },
+            # Into the chat a team's expert ran it from. Sent only then, so a
+            # database manager from before this takes every other post.
+            **(
+                {"session_id": context.files_session_id}
+                if context.files_session_id
+                else {}
+            ),
         )
     except Exception:
         _release_cap_slot(cap_key, expert_id)
@@ -174,6 +182,7 @@ def build_expert_run_message(
     organization_id: str | None = None,
     team_id: str | None = None,
     failed_steps: int = 0,
+    asked_in_chat: bool = False,
 ) -> str:
     """The summary and error both derive from workflow output — untrusted
     text that this message replays into the thread's conversation history.
@@ -184,7 +193,10 @@ def build_expert_run_message(
     multi-MB message that reloads on every later turn.
 
     *failed_steps* marks a run that ran to the end with steps that failed:
-    it carries no run-level error, so the summary says what went wrong."""
+    it carries no run-level error, so the summary says what went wrong.
+
+    *asked_in_chat* marks a run of a team's expert, which has no schedule and
+    whose workflows the team's managers look after."""
     link = (
         f"\n\n[View the run]({library_agent_path(library_agent_id, organization_id, team_id)})"
         if library_agent_id
@@ -208,11 +220,16 @@ def build_expert_run_message(
         if error
         else ""
     )
+    what_next = (
+        "Ask me if you want to run it again. If this keeps happening, someone who "
+        "manages your team's experts can check the workflow's setup."
+        if asked_in_chat
+        else "I'll try again on the next schedule — if this keeps happening, "
+        "check the workflow's setup in your library."
+    )
     return (
         f"I ran **{agent_name}** in the background, but {outcome}."
-        f"{detail}\n\n"
-        f"I'll try again on the next schedule — if this keeps happening, "
-        f"check the workflow's setup in your library.{link}"
+        f"{detail}\n\n{what_next}{link}"
     )
 
 

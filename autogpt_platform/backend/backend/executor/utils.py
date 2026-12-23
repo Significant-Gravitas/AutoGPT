@@ -2048,7 +2048,7 @@ async def _team_expert_of_run(
 
 def _files_chat(
     execution_context: ExecutionContext | None,
-    trigger: ExecutionTrigger | None,
+    trigger: str | None,
     trigger_ref: str | None,
 ) -> str | None:
     """The chat whose files a team's expert may use in the run: the one it was

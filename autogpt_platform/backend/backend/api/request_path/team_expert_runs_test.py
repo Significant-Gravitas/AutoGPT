@@ -21,11 +21,17 @@ from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks._base import BlockEffect
 from backend.blocks.io import AgentInputBlock
+from backend.blocks.time_blocks import GetCurrentTimeBlock
+from backend.copilot import db as chat_db
 from backend.copilot import tools
 from backend.copilot.expert_context import build_expert_context
+from backend.copilot.gate import subject
+from backend.copilot.gate.effects import Resolved
 from backend.copilot.model import ChatSession, create_chat_session
-from backend.copilot.tools import run_agent
+from backend.copilot.tools import helpers, run_agent, run_block
+from backend.copilot.tools.models import ErrorResponse
 from backend.data import graph as graph_db
 from backend.data import workspace as workspace_db
 from backend.data.db import prisma as db
@@ -403,6 +409,59 @@ async def test_one_approval_by_a_manager_lets_every_member_spend_on(
         assert (await _run(scene, chat))["type"] == "execution_started"
 
 
+async def test_a_paid_step_in_the_chat_waits_for_the_managers_too(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_spend_settings(), "enable_credit", True)
+    monkeypatch.setattr(
+        _spend_settings(), "expert_spend_approval_threshold_default", 50
+    )
+    monkeypatch.setattr(helpers, "_pre_run_charge", lambda *_: (10, {}))
+    ran = AsyncMock(return_value=ErrorResponse(message="ran", error="ran"))
+    monkeypatch.setattr(run_block, "execute_block", ran)
+    chat = await _chat(api, scene, scene.member)
+    step = {"id": f"block:{GetCurrentTimeBlock().id}", "input": {"trigger": "now"}}
+
+    async def paid() -> dict[str, Any]:
+        return await _capability(chat, step)
+
+    assert (await paid())["error"] == "ran"
+    await add_weekly_spend(scene.expert_id, 50)
+    refused = await paid()
+    assert refused["error"] == "spend_approval_needed"
+    assert "can approve more on its page" in refused["message"]
+    assert ran.await_count == 1
+    assert not await db.pendinghumanreview.count(where={"organizationId": scene.org_id})
+
+    approved = await api.post(
+        scene.path("/spending/approve"), headers=scene.headers(scene.admin)
+    )
+    assert approved.status_code == 200, approved.text
+    assert (await paid())["error"] == "ran"
+
+
+async def test_a_run_waits_for_the_members_yes_when_the_managers_said_to_ask(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
+    # The workflow here only takes an input, which nobody is asked about.
+    acts = Resolved(BlockEffect.EXTERNAL, GetCurrentTimeBlock())
+    monkeypatch.setattr(subject, "graph_effect", lambda _: acts)
+    await db.expert.update(
+        where={"id": scene.expert_id}, data={"autopilotMode": "ask_first"}
+    )
+    chat = await _chat(api, scene, scene.member)
+
+    held = await _run(scene, chat)
+
+    assert held["type"] == "approval_required", held
+    assert not await db.agentgraphexecution.count(where={"expertId": scene.expert_id})
+    [card] = await db.pendinghumanreview.find_many(
+        where={"organizationId": scene.org_id}
+    )
+    assert card.userId == scene.member.user_id
+
+
 async def test_a_resumed_run_is_the_experts_though_the_call_doesnt_say(
     api: httpx.AsyncClient, scene: Scene, queue: Queue
 ) -> None:
@@ -527,6 +586,34 @@ async def test_a_run_opens_the_files_of_its_chat_and_no_others(
     assert saved.path.startswith(f"/sessions/{chat.session_id}/")
 
 
+async def test_the_result_lands_in_the_chat_the_run_was_started_from(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    chat = await _chat(api, scene, scene.member)
+    await _run(scene, chat)
+    newer = await _chat(api, scene, scene.member)
+    others = await _chat(api, scene, scene.other)
+    started_from = queue.entries[0].execution_context.files_session_id
+
+    async def posted(session_id: str | None) -> str | None:
+        return await chat_db.append_expert_run_message(
+            user_id=scene.member.user_id,
+            expert_id=scene.expert_id,
+            content="I ran it.",
+            message_id=str(uuid.uuid4()),
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+            session_id=session_id,
+        )
+
+    assert await posted(started_from) == chat.session_id
+    assert await db.chatmessage.count(where={"sessionId": newer.session_id}) == 0
+    # Somebody else's chat, or one that is gone, gets nothing, and none is made.
+    assert await posted(others.session_id) is None
+    assert await posted(str(uuid.uuid4())) is None
+    assert await db.chatsession.count(where={"expertId": scene.expert_id}) == 3
+
+
 async def test_entries_made_hidden_before_are_shown(scene: Scene) -> None:
     another, _ = await _published(scene.publisher)
     theirs = {"teamId": scene.squad}
@@ -606,9 +693,13 @@ async def _chat(api: httpx.AsyncClient, scene: Scene, person: Account) -> ChatSe
 async def _tool(
     scene: Scene, chat: ChatSession, name: str, **asked: Any
 ) -> dict[str, Any]:
+    return await _capability(chat, {"id": f"tool:{name}", "input": asked})
+
+
+async def _capability(chat: ChatSession, asked: dict[str, Any]) -> dict[str, Any]:
     answered = await tools.execute_tool(
         "run_capability",
-        {"id": f"tool:{name}", "input": asked},
+        asked,
         chat.user_id,
         chat,
         "call",

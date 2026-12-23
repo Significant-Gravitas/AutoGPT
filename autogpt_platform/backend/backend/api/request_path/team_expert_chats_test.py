@@ -698,7 +698,6 @@ async def test_only_the_tools_on_its_list_run_however_they_are_called(
         "memory_store",
         "message_session",
         "read_skill",
-        "run_agent",
         "store_skill",
     ):
         assert ran[name] is False
@@ -769,9 +768,9 @@ async def test_the_model_is_told_only_what_is_true_in_this_chat(
 
     assert "you are Ada — Analyst, an expert that belongs to the user's team" in who
     assert "You are Ada." in who
-    assert [block.tag for block in context] == ["expert_computer"]
+    assert [block.tag for block in context] == ["expert_workflows", "expert_computer"]
     assert skills is None
-    told = who + context[0].head
+    told = who + "".join(block.head for block in context)
     for promise in ("list_routines", "delegate_to_expert", "stays", "shared folder"):
         assert promise not in told
 
