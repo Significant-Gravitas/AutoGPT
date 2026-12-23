@@ -179,6 +179,7 @@ let completedSteps: OnboardingStep[];
 
 const PERSONAL_ORG = "personal-org";
 const COMPANY_ORG = "company-org";
+let readsOfTheAccount = 0;
 
 // Someone with no plan of their own, and the organization whose plan covers
 // them, as their personal organization's answer names it. Their personal
@@ -189,7 +190,7 @@ function serveAccount({
   teamPlanName = null,
 }: {
   covered: boolean;
-  teamPlanWaiting?: boolean;
+  teamPlanWaiting?: boolean | null;
   teamPlanName?: string | null;
 }) {
   server.use(
@@ -201,8 +202,9 @@ function serveAccount({
         pending_billing_cycle: null,
       }),
     ),
-    http.get("*/api/orgs/default", () =>
-      HttpResponse.json(
+    http.get("*/api/orgs/default", () => {
+      readsOfTheAccount += 1;
+      return HttpResponse.json(
         getGetV2GetPersonalOrganizationContextResponseMock({
           id: PERSONAL_ORG,
           is_personal: true,
@@ -210,8 +212,8 @@ function serveAccount({
           team_plan_waiting: teamPlanWaiting,
           team_plan_organization_name: teamPlanName,
         }),
-      ),
-    ),
+      );
+    }),
   );
   useOrgTeamStore.setState({ activeOrgID: PERSONAL_ORG, isLoaded: true });
 }
@@ -373,7 +375,7 @@ describe("onboarding for someone a team organization's plan covers", () => {
     expect(shownPlanSteps).toEqual([]);
   });
 
-  it("follows the plan while they wait: a new name, then no plan, which lays out the wizard", async () => {
+  it("follows the plan while they wait: a new name, a look that fails, then no plan, which lays out the wizard", async () => {
     serveAccount({ covered: false, teamPlanWaiting: true });
     render(<OnboardingPage />);
     fireEvent.click(
@@ -399,6 +401,16 @@ describe("onboarding for someone a team organization's plan covers", () => {
     await waitFor(() =>
       expect(screen.getByLabelText("Name")).toHaveProperty("value", "Globex"),
     );
+
+    const looks = readsOfTheAccount;
+    refuse({ covered: false, teamPlanWaiting: null });
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Create organization" }),
+      ).toHaveProperty("disabled", false),
+    );
+    expect(screen.getByText(/^Create Globex to start\./)).toBeDefined();
 
     refuse({ covered: false });
     expect(await screen.findByTestId("step-team")).toBeDefined();

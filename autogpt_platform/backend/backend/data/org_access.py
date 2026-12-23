@@ -22,10 +22,13 @@ from typing import Literal
 import prisma.types
 from prisma import Prisma
 from prisma.models import AuditLog, OrgAccessGrant, OrgCustomerSetup, User
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, Field, computed_field
 
 from backend.data import organization_access
-from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
+from backend.data.customer_setup_owner import (
+    IS_SETUP_FOR_UNPROVED_ADDRESS,
+    IS_SETUP_OF_ACCOUNT,
+)
 from backend.data.db import (
     execute_raw_with_schema,
     query_raw_with_schema,
@@ -77,6 +80,14 @@ class OrgAccessStatus(BaseModel):
     grant: OrgAccessGrantInfo | None
     inherited_from: list[InheritedOrgAccess]
     owned_organizations: list[OwnedOrganizationAccess]
+    setup_keeps_waiting: bool = Field(
+        default=False,
+        description=(
+            "A customer's setup waits for this account's address, which it "
+            "hasn't verified. Turning organizations off doesn't stop that one: "
+            "an admin can cancel it."
+        ),
+    )
 
     @computed_field
     @property
@@ -171,6 +182,9 @@ async def get_org_access_status(user_id: str) -> OrgAccessStatus:
         grant=grants[0] if grants else None,
         inherited_from=[InheritedOrgAccess(**row) for row in inherited],
         owned_organizations=[OwnedOrganizationAccess(**row) for row in owned],
+        setup_keeps_waiting=bool(
+            await query_raw_with_schema(_SETUP_FOR_UNPROVED_ADDRESS, user_id)
+        ),
     )
 
 
@@ -246,7 +260,8 @@ async def revoke_org_access(user_id: str, admin_user_id: str) -> OrgAccessStatus
     """Take back *user_id*'s grant and switch off the team organizations it owns
     now. Organizations it only belongs to, or has handed to someone else, stay
     on; memberships and data stay as they are. A customer setup waiting for the
-    account stops too, until an admin saves it again."""
+    account stops too, until an admin saves it again. One for an address the
+    account hasn't proved is not its own, and the answer says that it waits."""
     if await User.prisma().find_unique(where={"id": user_id}) is None:
         raise NotFoundError(f"User #{user_id} not found")
     async with transaction() as tx:
@@ -404,6 +419,10 @@ _HAS_ACCESS_QUERY = (
 """
 )
 
+_SETUP_FOR_UNPROVED_ADDRESS = (
+    'SELECT 1 FROM {schema_prefix}"OrgCustomerSetup" WHERE '
+    + IS_SETUP_FOR_UNPROVED_ADDRESS
+)
 _STOP_CUSTOMER_SETUP = f"""
     UPDATE {{schema_prefix}}"OrgCustomerSetup"
     SET "accessRevoked" = true, "gaveAccess" = false, "updatedAt" = NOW()

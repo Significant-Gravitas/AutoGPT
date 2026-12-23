@@ -9,6 +9,7 @@ that comes to use the address later has to prove it first (``proven_email``).
 
 from datetime import datetime
 
+from prisma import Prisma
 from pydantic import BaseModel
 
 from backend.data.db import query_raw_with_schema
@@ -30,24 +31,43 @@ class ExistingAccount(BaseModel):
     def has_only_a_password(self) -> bool:
         return all(method == _PASSWORD for method in self.sign_in_methods)
 
+    def is_to_be_confirmed(self, confirmed_account_id: str | None) -> bool:
+        """Whether an admin, who confirmed *confirmed_account_id* if any, has to
+        confirm that this account is the customer's."""
+        if self.id == confirmed_account_id:
+            return False
+        return self.has_only_a_password or confirmed_account_id is not None
 
-async def account_to_confirm(
-    email: str, confirmed_account_id: str | None
+
+async def account_signing_in_with(
+    email: str, client: Prisma | None = None
 ) -> ExistingAccount | None:
-    """The account that signs in with *email*, in lowercase, when an admin has
-    to confirm that it is the customer's and *confirmed_account_id* isn't it.
+    """The account that signs in with *email*, in lowercase.
 
     Raises:
         ConflictError: more than one account does, in different capitals."""
-    accounts = await query_raw_with_schema(_ACCOUNTS, email, model=ExistingAccount)
+    accounts = await query_raw_with_schema(
+        _ACCOUNTS, email, client=client, model=ExistingAccount
+    )
     if len(accounts) > 1:
         raise ConflictError(
             "More than one account signs in with this address, in different "
             "capitals, so nothing says which one is the customer's."
         )
-    if not accounts or not accounts[0].has_only_a_password:
-        return None
-    return None if accounts[0].id == confirmed_account_id else accounts[0]
+    return accounts[0] if accounts else None
+
+
+async def refuse_another_account(
+    tx: Prisma, email: str, account: ExistingAccount | None
+) -> None:
+    """Save nothing when another account than *account*, which the admin saw,
+    signs in with *email* by now."""
+    now = await account_signing_in_with(email, tx)
+    if (now and now.id) != (account and account.id):
+        raise ConflictError(
+            "The account that signs in with this address changed meanwhile, so "
+            "nothing was saved. Save it again to check the account it is now."
+        )
 
 
 _ACCOUNTS = """
@@ -61,7 +81,7 @@ _ACCOUNTS = """
         (
             SELECT max(event."createdAt")
             FROM {schema_prefix}"UserAuthIPEvent" event
-            WHERE event."userId" = account."id"
+            WHERE event."userId" = account."id" AND event."kind" = 'SIGN_IN'
         ) AS last_signed_in_at
     FROM {schema_prefix}"UserAuthIdentity" account
     WHERE lower(account."email") = $1

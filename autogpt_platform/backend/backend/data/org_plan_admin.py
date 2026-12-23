@@ -15,7 +15,11 @@ from typing import Any
 import prisma.types
 from prisma import Prisma
 from prisma.enums import CreditTransactionType
-from prisma.models import AuditLog, Organization, OrgCreditTransaction
+from prisma.models import (
+    AuditLog,
+    Organization,
+    OrgCreditTransaction,
+)
 from pydantic import BaseModel, Field, field_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
@@ -28,13 +32,18 @@ from backend.data.org_plan import (
     plan_from_row,
 )
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
+from backend.data.payment_reference import (
+    CREDIT_AUDIT_ENTITY,
+    credited_org,
+    grant_key,
+    setup_with_reference,
+)
 from backend.util.exceptions import NotFoundError, PrivateConflictError
 from backend.util.json import SafeJson
 
 logger = logging.getLogger(__name__)
 
 PLAN_AUDIT_ENTITY = "OrganizationSubscription"
-CREDIT_AUDIT_ENTITY = "OrgCreditGrant"
 SALES_PLAN_CODE = "sales"
 
 
@@ -127,7 +136,8 @@ async def grant_org_credits(
     """Add *amount* credits to a team organization's wallet, once per reference.
 
     Raises:
-        PrivateConflictError: the reference added credits to another one."""
+        PrivateConflictError: the reference added credits to another one, or
+            a customer's setup waits to add them."""
     await _team_org(org_id)
     async with transaction() as tx:
         used_by = await credited_org(tx, reference)
@@ -135,6 +145,13 @@ async def grant_org_credits(
             raise PrivateConflictError(
                 f"This payment reference was already used: its credits went to "
                 f"{used_by.name}."
+            )
+        waiting = await setup_with_reference(tx, reference)
+        if used_by is None and waiting is not None:
+            # Its plan would start without the credits bought with it.
+            raise PrivateConflictError(
+                "This payment reference is on the setup waiting for "
+                f"{waiting.email}. Change or cancel that setup first."
             )
         result = await add_org_credits(
             tx, org_id, admin_user_id, amount, reference, note
@@ -179,21 +196,6 @@ async def add_org_credits(
     return OrgCreditGrantResult(
         org_id=org_id, reference=reference, granted=True, balance=balance
     )
-
-
-async def credited_org(tx: Prisma, reference: str) -> Organization | None:
-    """The organization a payment reference has added credits to, if any. Held
-    still until *tx* ends: whoever saves or uses the reference asks this first,
-    so two at once can't both find it unused."""
-    reference = reference.strip()
-    await tx.execute_raw(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-        f"credit-reference:{reference}",
-    )
-    grant = await OrgCreditTransaction.prisma(tx).find_first(
-        where={"transactionKey": _grant_key(reference)}, include={"Org": True}
-    )
-    return grant.Org if grant is not None else None
 
 
 async def list_account_team_orgs(user_id: str) -> list[OrgPlanSummary]:
@@ -250,7 +252,7 @@ async def _grant_once(
     balance = await _add_to_balance(tx, org_id, amount)
     await OrgCreditTransaction.prisma(tx).create(
         data={
-            "transactionKey": _grant_key(metadata["reference"]),
+            "transactionKey": grant_key(metadata["reference"]),
             "orgId": org_id,
             "amount": amount,
             "type": CreditTransactionType.GRANT,
@@ -283,10 +285,6 @@ async def _add_to_balance(tx: Prisma, org_id: str, amount: int) -> int:
         client=tx,
     )
     return rows[0]["balance"]
-
-
-def _grant_key(reference: str) -> str:
-    return f"admin-grant:{reference}"
 
 
 def _plan_json(plan: OrgPlan | None) -> dict[str, Any] | None:

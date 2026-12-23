@@ -34,8 +34,9 @@ from backend.data import org_plan, org_plan_admin
 from backend.data.account_erasure import database
 from backend.data.account_erasure.preflight import load_subject
 from backend.data.account_erasure.request import claim_request
-from backend.data.db import execute_raw_with_schema, prisma
+from backend.data.db import execute_raw_with_schema, prisma, transaction
 from backend.data.org_access import forget_org_access
+from backend.data.payment_reference import reference_key
 from backend.data.user import forget_refusal
 from backend.util.testing import cancel_left_running
 
@@ -150,11 +151,12 @@ class Shop:
         body = {"tier": "BUSINESS", "seats": 3, **terms}
         return await self.confirmed("PUT", f"{SETUPS}/{setup['id']}", body)
 
-    async def switch_access(self, buyer: str, on: bool) -> None:
+    async def switch_access(self, buyer: str, on: bool) -> dict[str, Any]:
         method, url = "PUT" if on else "DELETE", f"/api/admin/org-access/users/{buyer}"
         body = {"json": {}} if on else {}
         answer = await self.send(self.staff, method, url, **body)
         assert answer.status_code == 200, answer.text
+        return answer.json()
 
     async def orgs(self, buyer: str) -> list[dict[str, Any]]:
         """The buyer's team organizations as the admin page shows them, by
@@ -1101,8 +1103,13 @@ async def test_access_a_creation_gave_counts_at_once(
 async def test_a_sign_in_says_when_the_credits_were_there_already(shop: Shop) -> None:
     buyer = await _team_owner(shop, "Acme")
     (org,) = await shop.orgs(buyer)
+    reference = f"INV-{buyer}"
     await shop.saved_not_applied(buyer)
-    await _add_credits(shop, org["org_id"], f"INV-{buyer}")
+    # By hand is refused while the setup waits; an older server didn't ask.
+    async with transaction() as tx:
+        await org_plan_admin.add_org_credits(
+            tx, org["org_id"], shop.staff, 5000, reference, None
+        )
 
     applied = await customer_setup.apply_customer_setup(buyer)
 
@@ -1301,6 +1308,57 @@ async def test_a_closed_account_gets_no_access_back(shop: Shop) -> None:
     assert waiting and waiting["state"] == "access_revoked"
 
 
+async def test_an_account_closed_since_it_was_checked_gets_nothing(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check that came first still said it was open."""
+    stopped, buyer = shop.buyer(), shop.buyer()
+    setup = (await shop.saved(stopped))["pending"]
+    await shop.sign_in(stopped)
+    switched_off = await shop.switch_access(stopped, on=False)
+    assert switched_off["setup_keeps_waiting"] is False
+    await shop.sign_in(buyer)
+    await shop.saved_not_applied(buyer, organization_name="Acme")
+    for module in (customer_setup, customer_setup_admin):
+        monkeypatch.setattr(module, "is_user_refused", AsyncMock(return_value=False))
+    closed = [stopped, buyer]
+    for user_id in closed:
+        await prisma.accountdeletionrequest.create(
+            data={
+                "userId": user_id,
+                "source": "SETTINGS",
+                "eraseAfter": datetime.now(timezone.utc) + timedelta(days=14),
+            }
+        )
+    try:
+        assert (await shop.change(setup, seats=5)).is_success
+        applied = await customer_setup.apply_customer_setup(buyer)
+        grants = await prisma.orgaccessgrant.count(where={"userId": {"in": closed}})
+    finally:
+        await prisma.accountdeletionrequest.delete_many(
+            where={"userId": {"in": closed}}
+        )
+
+    assert (applied, grants) == (None, 0)
+    assert await shop.orgs(buyer) == []
+    assert await shop.waiting(buyer) is not None
+
+
+async def test_a_waiting_plan_that_cannot_be_read_is_not_said_to_be_gone(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buyer = shop.buyer()
+    await shop.saved(buyer)
+    await shop.sign_in(buyer)
+    failing = AsyncMock(side_effect=OSError("database away"))
+    monkeypatch.setattr(org_routes, "setup_awaiting_creation", failing)
+
+    default = await shop.send(buyer, "GET", "/api/orgs/default")
+
+    assert default.status_code == 200
+    assert default.json()["team_plan_waiting"] is None
+
+
 async def test_a_buyer_whose_organization_is_gone_carries_on(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1373,11 +1431,13 @@ async def test_an_account_without_the_proof_settles_and_stops_nothing(
     await move_to(f"{buyer}@example.com", proven=False)
     chosen = await shop.set_up(buyer, organization_id=org["org_id"])
     pending = (await shop.saved(buyer))["pending"]
-    await shop.switch_access(other, on=False)
+    switched_off = await shop.switch_access(other, on=False)
     waiting = await shop.waiting(buyer)
     await move_to(f"{other}@example.com", proven=True)
     await shop.sign_in(buyer)
 
+    # Staff are told, as they may have meant to stop it too.
+    assert switched_off["setup_keeps_waiting"] is True
     assert chosen.status_code == 409
     assert (pending["organization_id"], pending["organization_name"]) == (None, None)
     assert waiting and waiting["state"] == "email_not_verified"
@@ -1787,8 +1847,89 @@ async def test_a_payment_reference_adds_its_credits_once_whoever_it_is_for(
     assert [_plan(org) for org in await shop.orgs(other)] == [BARE]
 
 
+@pytest.mark.parametrize(
+    "respell",
+    [
+        str.lower,
+        lambda typed: typed.replace("-", " - "),
+        lambda typed: f"{typed}\u200b",
+        lambda typed: typed.replace("INV", "\uff29\uff2e\uff36"),
+    ],
+    ids=["capitals", "spaces inside", "zero-width space", "full width"],
+)
+async def test_a_payment_reference_is_the_same_however_it_is_typed(
+    shop: Shop, respell: Callable[[str], str]
+) -> None:
+    waiting_for, buyer = shop.buyer(), await _team_owner(shop, "Acme")
+    other = await _team_owner(shop, "Globex")
+    (acme,), (globex,) = await shop.orgs(buyer), await shop.orgs(other)
+    used, held = f"INV-{buyer}", f"INV-{waiting_for}"
+    await _add_credits(shop, acme["org_id"], used)
+    await shop.saved(waiting_for)
+
+    refusals = [
+        await shop.set_up(other, credit_reference=respell(used)),
+        await shop.set_up(other, credit_reference=respell(held)),
+        await _add_credits(shop, globex["org_id"], respell(used)),
+        await _add_credits(shop, globex["org_id"], respell(held)),
+    ]
+    repeated = await _add_credits(shop, acme["org_id"], respell(used))
+
+    assert [refused.status_code for refused in refusals] == [409] * 4
+    assert repeated.json()["granted"] is False
+    assert [_plan(org) for org in await shop.orgs(other)] == [BARE]
+    # Kept as it was typed.
+    typed = f"{respell(f'INV-{other}')} No. 1"
+    kept = await _add_credits(shop, globex["org_id"], typed)
+    assert (kept.json()["granted"], kept.json()["reference"]) == (True, typed)
+
+
+async def test_a_payment_reference_with_nothing_to_see_is_refused(shop: Shop) -> None:
+    buyer = await _team_owner(shop, "Acme")
+    (org,) = await shop.orgs(buyer)
+
+    by_hand = await _add_credits(shop, org["org_id"], " \u200b")
+    saved = await shop.set_up(buyer, credit_reference="\u200b")
+
+    assert (by_hand.status_code, saved.status_code) == (422, 422)
+
+
+async def test_the_same_save_again_waits_for_the_sign_in_that_applies_it(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sent before the account existed, so it holds no lock of the account's:
+    the two meet at the setup's row and its payment reference."""
+    buyer = shop.buyer()
+    await shop.saved(buyer, organization_name="Acme")
+    used, reached = org_plan_admin.credited_org, asyncio.Event()
+    others: list[asyncio.Task[Any]] = []
+    held_by: list[str | None] = []
+
+    async def hold_then_ask(tx: Any, reference: str) -> Any:
+        reached.set()
+        held_by.append(await _until(tx, lambda: bool(others) and others[0].done()))
+        return await used(tx, reference)
+
+    monkeypatch.setattr(org_plan_admin, "credited_org", hold_then_ask)
+    for name in ("account_signing_in_with", "refuse_another_account"):
+        monkeypatch.setattr(customer_setup_admin, name, AsyncMock(return_value=None))
+    _, again = await _one_then_other(
+        shop.sign_in(buyer),
+        reached,
+        lambda: shop.set_up(buyer, organization_name="Acme"),
+        others,
+    )
+
+    assert held_by == ["transactionid"]
+    assert again.status_code == 409
+    assert "went to Acme" in again.json()["detail"]
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
+
+
 async def test_a_payment_reference_of_a_waiting_setup_is_taken(shop: Shop) -> None:
     first, second, third = shop.buyer(), shop.buyer(), shop.buyer()
+    other = await _team_owner(shop, "Globex")
+    (globex,) = await shop.orgs(other)
     setup = (await shop.saved(first))["pending"]
     reference = {"credits": 5000, "credit_reference": f"INV-{first}"}
 
@@ -1796,11 +1937,17 @@ async def test_a_payment_reference_of_a_waiting_setup_is_taken(shop: Shop) -> No
     changing = (await shop.saved(third))["pending"]
     changed = await shop.change(changing, **reference)
     itself = await shop.change(setup, seats=9, **reference)
+    by_hand = await _add_credits(shop, globex["org_id"], f" INV-{first} ")
 
-    for refused in (saved, changed):
+    for refused in (saved, changed, by_hand):
         assert refused.status_code == 409
         assert f"waiting for {first}@example.com" in refused.json()["detail"]
     assert itself.json()["pending"]["seats"] == 9
+    assert [_plan(org) for org in await shop.orgs(other)] == [BARE]
+    # Canceled, the reference is free again.
+    await shop.send(shop.staff, "DELETE", f"{SETUPS}/{setup['id']}")
+    freed = await _add_credits(shop, globex["org_id"], f"INV-{first}")
+    assert freed.json()["granted"] is True
 
 
 async def test_two_saves_at_once_with_one_payment_reference_leave_one(
@@ -1829,7 +1976,7 @@ async def test_two_saves_at_once_with_one_payment_reference_leave_one(
     )
 
     assert [answer.status_code for answer in answers] == [200, 409]
-    assert held_by == [await _lock(f"credit-reference:{reference}")]
+    assert held_by == [await _lock(f"credit-reference:{reference_key(reference)}")]
     assert await shop.waiting(two) is None
 
 
@@ -1861,14 +2008,16 @@ async def test_an_account_with_only_a_password_is_confirmed_first(
     await shop.sign_in(buyer, proven=proven)
     await _sign_in_methods(buyer, "credential")
     seen = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
-    await prisma.authipevent.create(
-        data={
-            "userId": buyer,
-            "kind": "SIGN_IN",
-            "ipAddress": "192.0.2.1",
-            "createdAt": seen,
-        }
-    )
+    # A sign-up is no sign-in, however late.
+    for kind, at in (("SIGN_IN", seen), ("SIGN_UP", seen + timedelta(days=1))):
+        await prisma.authipevent.create(
+            data={
+                "userId": buyer,
+                "kind": kind,
+                "ipAddress": "192.0.2.1",
+                "createdAt": at,
+            }
+        )
     named = {"organization_name": "Acme"}
 
     asked = await _ask(shop, buyer, **named)
@@ -1898,6 +2047,52 @@ async def test_an_account_with_only_a_password_is_confirmed_first(
     assert changed.json()["choice"]["account"]["id"] == buyer
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["seats"] == 3
+
+
+@pytest.mark.parametrize("changing", [False, True])
+async def test_another_account_on_the_address_by_the_save_is_asked_about(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, changing: bool
+) -> None:
+    """The admin confirmed one account, and another has the address by the time
+    the setup is saved: nothing is, and the next save asks about that one."""
+    buyer, other = shop.buyer(), shop.buyer()
+    for user_id in (buyer, other):
+        await shop.sign_in(user_id, proven=False)
+    await _sign_in_methods(buyer, "credential")
+    await _sign_in_methods(other, "google")
+    url, method = SETUPS, "POST"
+    if changing:
+        setup = (await shop.saved(buyer))["pending"]
+        url, method = f"{SETUPS}/{setup['id']}", "PUT"
+    settle = customer_setup_admin.settle
+
+    async def settle_then_it_moves(*args: Any, **kwargs: Any) -> Any:
+        place = await settle(*args, **kwargs)
+        for user_id, name in ((buyer, f"{buyer}-old"), (other, buyer)):
+            await prisma.authuser.update(
+                where={"id": user_id}, data={"email": f"{name}@example.com"}
+            )
+        return place
+
+    body = {
+        **({} if changing else {"email": f"{buyer}@example.com"}),
+        "tier": "MAX",
+        "seats": 8,
+        "confirmed_account_id": buyer,
+    }
+    with monkeypatch.context() as moving:
+        moving.setattr(customer_setup_admin, "settle", settle_then_it_moves)
+        refused = await shop.send(shop.staff, method, url, json=body)
+    again = await shop.send(shop.staff, method, url, json=body)
+
+    assert refused.status_code == 409
+    assert "changed meanwhile" in refused.json()["detail"]
+    assert again.json()["choice"]["account"]["id"] == other
+    waiting = await shop.waiting(buyer)
+    assert (waiting and waiting["seats"]) == (3 if changing else None)
+    body["confirmed_account_id"] = other
+    saved = await shop.send(shop.staff, method, url, json=body)
+    assert saved.json()["pending"]["seats"] == 8
 
 
 @pytest.mark.parametrize("provider", ["google", "microsoft"])
@@ -2172,7 +2367,7 @@ async def test_canceling_keeps_access_given_some_other_way(shop: Shop) -> None:
     assert await shop.can_create(buyer) is True
 
 
-async def test_canceling_turns_their_organizations_off_but_one_with_a_plan(
+async def test_canceling_turns_off_what_the_setup_turned_on_but_one_with_a_plan(
     shop: Shop,
 ) -> None:
     buyer = shop.buyer()
@@ -2182,10 +2377,14 @@ async def test_canceling_turns_their_organizations_off_but_one_with_a_plan(
     await prisma.orgcustomersetup.update(
         where={"id": setup["id"]}, data={"organizationName": "Later"}
     )
-    for name in ("Bare", "Planned"):
+    for name in ("Bare", "Planned", "By staff"):
         assert (await shop.create_org(buyer, name)).status_code == 200
-    bare, planned = await shop.orgs(buyer)
+    bare, planned, by_staff = await shop.orgs(buyer)
     await _set_plan_by_hand(shop, planned["org_id"])
+    # Switched on for its own sake, not through the account.
+    switch = f"/api/admin/org-access/orgs/{by_staff['org_id']}"
+    for method, body in (("DELETE", {}), ("PUT", {"json": {}})):
+        assert (await shop.send(shop.staff, method, switch, **body)).is_success
 
     await shop.send(shop.staff, "DELETE", f"{SETUPS}/{setup['id']}")
 
@@ -2193,6 +2392,7 @@ async def test_canceling_turns_their_organizations_off_but_one_with_a_plan(
     assert await _plans_by_id(shop, buyer) == {
         bare["org_id"]: (None, None, 0, False),
         planned["org_id"]: ("PRO", 9, 0, True),
+        by_staff["org_id"]: BARE,
     }
 
 

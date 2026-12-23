@@ -90,13 +90,14 @@ async def set_owned_orgs(
 ) -> list[str]:
     """Switch on or off the live team organizations *owner_id* actively owns
     right now; the ids that changed. Each change writes an AuditLog row. With
-    *keep_planned*, switching off leaves those with a plan of their own on."""
+    *keep_planned*, switching off takes only what came through the account's
+    own grant, and leaves those with a plan on."""
     if on:
         rows = await query_raw_with_schema(
             _ENABLE_OWNED, owner_id, admin_id, note, client=tx
         )
     else:
-        disable = _DISABLE_OWNED_WITHOUT_PLAN if keep_planned else _DISABLE_OWNED
+        disable = _DISABLE_GRANTED_WITHOUT_PLAN if keep_planned else _DISABLE_OWNED
         rows = await query_raw_with_schema(disable, owner_id, client=tx)
     for row in rows:
         await _audit(tx, admin_id, row, on)
@@ -278,12 +279,13 @@ _DISABLE_OWNED = (
     + _RETURNING
 )
 
-_DISABLE_OWNED_WITHOUT_PLAN = (
+_DISABLE_GRANTED_WITHOUT_PLAN = (
     """
     DELETE FROM {schema_prefix}"OrganizationAccess"
     WHERE "organizationId" IN ("""
     + _OWNED_ORGS
     + """)
+      AND "viaUserId" = $1
       AND "organizationId" NOT IN (
         SELECT plan."organizationId"
         FROM {schema_prefix}"OrganizationSubscription" plan

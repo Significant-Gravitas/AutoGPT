@@ -9,7 +9,7 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { getErrorMessage } from "../../../../helpers";
 import {
   describeResult,
@@ -28,14 +28,14 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
   const [form, setForm] = useState(() => getSetupForm(setup));
   const [error, setError] = useState<string | null>(null);
   const [choice, setChoice] = useState<SetupChoice | null>(null);
-  // Counts the edits, so an answer to an older form doesn't change this one.
-  const edits = useRef(0);
   const changeMutation = usePutAdminChangeAWaitingCustomerSetup();
   const terms = toSetupTerms(form);
 
+  // The form stays as it is while it is saved: a setup that is applied leaves
+  // the list, and this dialog and any newer edits with it.
   function handleOpenChange(open: boolean) {
+    if (changeMutation.isPending) return;
     setIsOpen(open);
-    edits.current += 1;
     if (!open) return;
     setForm(getSetupForm(setup));
     setError(null);
@@ -43,7 +43,6 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
   }
 
   function update(patch: Partial<SetupForm>) {
-    edits.current += 1;
     setForm((current) => ({ ...current, ...patch }));
     setChoice(null);
     setError(null);
@@ -51,7 +50,6 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
 
   async function save(chosen: Partial<ChangedCustomerSetup> = {}) {
     if (!terms) return;
-    const saved = edits.current;
     setError(null);
     try {
       const result = okData(
@@ -61,7 +59,7 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
         }),
       );
       if (result?.choice) {
-        if (saved === edits.current) setChoice(result.choice);
+        setChoice(result.choice);
         return;
       }
       if (result) {
@@ -69,13 +67,12 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
           ...describeResult(result, {
             email: setup.email,
             hasCredits: !!terms.credits,
-            hasNewerEdits: saved !== edits.current,
           }),
           variant: "success",
         });
       }
     } catch (changeError) {
-      if (saved === edits.current) setError(getErrorMessage(changeError));
+      setError(getErrorMessage(changeError));
       // A setup that isn't waiting any more leaves the list, and this dialog
       // and its error with it.
       if (changeError instanceof ApiError && changeError.status === 404) {
@@ -88,7 +85,7 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
       refreshSetups(queryClient);
       return;
     }
-    if (saved === edits.current) setIsOpen(false);
+    setIsOpen(false);
     refreshSetups(queryClient);
   }
 

@@ -14,3 +14,15 @@ IS_SETUP_OF_ACCOUNT = f"""(
         FROM ({select_proven_emails('account."id" = $1')}) proven
     ))
 )"""
+
+# One nobody claimed, saved under the address account $1 signs in with but has
+# not proved, which is none of the account's (yet).
+IS_SETUP_FOR_UNPROVED_ADDRESS = f"""(
+    "claimedByUserId" IS NULL
+    AND "email" IN (
+        SELECT lower(sign_in."email")
+        FROM {{schema_prefix}}"UserAuthIdentity" sign_in
+        WHERE sign_in."id" = $1
+    )
+    AND {IS_SETUP_OF_ACCOUNT} IS NOT TRUE
+)"""

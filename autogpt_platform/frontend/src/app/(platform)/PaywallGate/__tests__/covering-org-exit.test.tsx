@@ -117,7 +117,7 @@ const COMPANY_ORG = {
 
 function covering(
   orgID: string | null,
-  teamPlanWaiting = false,
+  teamPlanWaiting: boolean | null = false,
   teamPlanName = "Acme",
 ) {
   server.use(
@@ -277,7 +277,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
     );
   });
 
-  it("follows the plan while the paywall is open: a new name, then no plan", async () => {
+  it("follows the plan while the paywall is open: a new name, a look that fails, then no plan", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       covering(null, true, "Acme");
@@ -295,6 +295,33 @@ describe("Choose your plan, in the personal organization of someone a company's 
       covering(null, true, "Globex");
       await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
       expect(await screen.findByDisplayValue("Globex")).toBeDefined();
+
+      let failed = 0;
+      for (const answer of [
+        () =>
+          HttpResponse.json(
+            getGetV2GetPersonalOrganizationContextResponseMock({
+              id: PERSONAL_ORG.id,
+              is_personal: true,
+              covering_org_id: null,
+              team_plan_waiting: null,
+              team_plan_organization_name: null,
+            }),
+          ),
+        () => HttpResponse.json({ detail: "Away" }, { status: 400 }),
+      ]) {
+        const before = failed;
+        server.use(
+          http.get("*/api/orgs/default", () => {
+            failed += 1;
+            return answer();
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+        await waitFor(() => expect(failed).toBeGreaterThan(before));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(screen.getByDisplayValue("Globex")).toBeDefined();
+      }
 
       covering(null);
       await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);

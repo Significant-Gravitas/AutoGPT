@@ -35,7 +35,7 @@ from typing import Any
 
 import prisma.types
 from prisma import Prisma
-from prisma.models import AuditLog, OrgCustomerSetup
+from prisma.models import AccountDeletionRequest, AuditLog, OrgCustomerSetup
 from pydantic import BaseModel, Field, model_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
@@ -50,6 +50,7 @@ from backend.data.org_plan_admin import (
     write_org_plan,
 )
 from backend.data.organization_access import enable_for_owner
+from backend.data.payment_reference import typed_reference
 from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
@@ -94,7 +95,10 @@ class CustomerSetupTerms(OrgPlanTerms):
         if self.ends_at is not None and self.ends_at.tzinfo is None:
             self.ends_at = self.ends_at.replace(tzinfo=timezone.utc)
         self.note = (self.note or "").strip() or None
-        self.credit_reference = (self.credit_reference or "").strip() or None
+        if (self.credit_reference or "").strip():
+            self.credit_reference = typed_reference(self.credit_reference or "")
+        else:
+            self.credit_reference = None
         self.organization_name = (self.organization_name or "").strip() or None
         if (self.credits is None) != (self.credit_reference is None):
             raise ValueError("Give credits and their payment reference together")
@@ -135,7 +139,10 @@ async def setup_to_take(user_id: str) -> OrgCustomerSetup | None:
 
 async def lock_setup(tx: Prisma, user_id: str) -> OrgCustomerSetup | None:
     """The setup waiting for *user_id*, held until *tx* ends, or None when none
-    does (any more). After the account's own lock (``lock_account_orgs``)."""
+    does (any more) or the account was closed. After the account's own lock
+    (``lock_account_orgs``)."""
+    if await AccountDeletionRequest.prisma(tx).find_first(where={"userId": user_id}):
+        return None
     rows = await query_raw_with_schema(
         _SETUP_OF_USER + " FOR UPDATE", user_id, client=tx
     )

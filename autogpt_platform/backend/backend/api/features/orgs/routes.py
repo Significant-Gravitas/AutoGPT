@@ -140,35 +140,37 @@ async def get_default_org(
     )
     # Only someone about to meet the paywall is told of a plan that waits, so
     # nobody else's page load asks.
-    waiting = (
+    is_waiting, waiting = (
         await _setup_waiting(user_id, org.id)
         if can_create and covering is None
-        else None
+        else (False, None)
     )
     return DefaultOrgResponse(
         **org.model_dump(),
         default_team=default_team,
         can_create_organization=can_create,
         covering_org_id=covering,
-        team_plan_waiting=waiting is not None,
+        team_plan_waiting=is_waiting,
         team_plan_organization_name=waiting.organizationName if waiting else None,
     )
 
 
-async def _setup_waiting(user_id: str, personal_org_id: str) -> OrgCustomerSetup | None:
-    """None for someone their own plan lets in, who meets no paywall, and when
-    it can't be read: the paywall then shows as it always did."""
+async def _setup_waiting(
+    user_id: str, personal_org_id: str
+) -> tuple[bool | None, OrgCustomerSetup | None]:
+    """Whether a plan waits, and which. Not for someone their own plan lets in,
+    who meets no paywall; None when it can't be read."""
     try:
         waiting = await setup_awaiting_creation(user_id)
         if waiting is None or not await is_user_paywalled(user_id, personal_org_id):
-            return None
-        return waiting
+            return False, None
+        return True, waiting
     except Exception:
         logger.warning(
             f"Could not read whether a plan waits for user {user_id[:8]}",
             exc_info=True,
         )
-        return None
+        return None, None
 
 
 async def _covering_org_id(user_id: str, personal_org_id: str) -> str | None:

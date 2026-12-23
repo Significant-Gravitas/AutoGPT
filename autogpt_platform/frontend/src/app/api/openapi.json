@@ -29032,9 +29032,9 @@
             "description": "The team organization whose plan covers the caller, the one they joined most recently if several do, when their personal organization would ask them for a plan (none of their own, payments on). A device with no workspace saved opens it rather than that paywall. Null otherwise, and with organizations off."
           },
           "team_plan_waiting": {
-            "type": "boolean",
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Team Plan Waiting",
-            "description": "AutoGPT set up a team plan for the caller, which starts when they create their team organization. The paywall offers that first.",
+            "description": "AutoGPT set up a team plan for the caller, which starts when they create their team organization. The paywall offers that first. Null when that couldn't be read.",
             "default": false
           },
           "team_plan_organization_name": {
@@ -38315,6 +38315,12 @@
             "items": { "$ref": "#/components/schemas/OwnedOrganizationAccess" },
             "type": "array",
             "title": "Owned Organizations"
+          },
+          "setup_keeps_waiting": {
+            "type": "boolean",
+            "title": "Setup Keeps Waiting",
+            "description": "A customer's setup waits for this account's address, which it hasn't verified. Turning organizations off doesn't stop that one: an admin can cancel it.",
+            "default": false
           },
           "has_access": {
             "type": "boolean",

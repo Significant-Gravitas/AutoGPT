@@ -708,8 +708,9 @@ describe("Set up a customer", () => {
     expect(form().getByLabelText("Seats")).toHaveProperty("value", "99");
   });
 
-  it("names what was saved when a change was edited meanwhile, and keeps the edits", async () => {
-    waiting(() => [SETUP]);
+  it("keeps the change as it is while it is saved, and closes once the setup is applied", async () => {
+    let isApplied = false;
+    waiting(() => (isApplied ? [] : [SETUP]));
     renderPage();
     const row = await screen.findByTestId("customer-setup");
     fireEvent.click(
@@ -726,15 +727,65 @@ describe("Set up a customer", () => {
         type(dialog, "Organization name", "Acme");
         fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
       },
-      () => type(dialog, "Seats", "99"),
+      () => {
+        for (const field of [
+          dialog.getByRole("combobox", { name: "Tier" }),
+          dialog.getByLabelText("Seats"),
+          dialog.getByLabelText("Organization name"),
+          dialog.getByLabelText("Internal note"),
+          dialog.getByRole("button", { name: "Clear last day" }),
+        ]) {
+          expect(field.closest("fieldset")).toHaveProperty("disabled", true);
+        }
+        expect(dialog.getByRole("combobox", { name: "Tier" })).toHaveProperty(
+          "disabled",
+          true,
+        );
+        fireEvent.keyDown(document.body, { key: "Escape" });
+        expect(screen.getByRole("dialog")).toBeDefined();
+        isApplied = true;
+      },
     );
 
     expect(mockToast).toHaveBeenCalledWith({
       title: `Acme is ready for ${EMAIL}`,
-      description: expect.stringMatching(/isn't saved yet\.$/),
+      description: expect.not.stringMatching(/isn't saved yet/),
       variant: "success",
     });
-    expect(dialog.getByLabelText("Seats")).toHaveProperty("value", "99");
+    await waitFor(() =>
+      expect(screen.queryByTestId("customer-setup")).toBeNull(),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("lists and changes a setup whose typed texts look like times", async () => {
+    const at = "2027-02-01T00:00:00Z";
+    const saved: Record<string, unknown>[] = [];
+    waiting(() => [
+      { ...SETUP, credit_reference: at, organization_name: at, note: at },
+    ]);
+    server.use(
+      http.put(`${SETUPS}/setup-1`, async ({ request }) => {
+        saved.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ pending: SETUP });
+      }),
+    );
+    renderPage();
+    const row = await screen.findByTestId("customer-setup");
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: `Change the setup for ${EMAIL}`,
+      }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
+
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]).toMatchObject({
+      credit_reference: at,
+      organization_name: at,
+      note: at,
+    });
   });
 
   it("keeps the end it was saved with until another day is chosen", async () => {

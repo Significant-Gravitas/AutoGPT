@@ -25,13 +25,22 @@ interface Props {
   idPrefix: string;
   form: SetupForm;
   onChange: (patch: Partial<SetupForm>) => void;
+  disabled?: boolean;
 }
 
-export function CustomerSetupFields({ idPrefix, form, onChange }: Props) {
+export function CustomerSetupFields({
+  idPrefix,
+  form,
+  onChange,
+  disabled,
+}: Props) {
   const plan = toPlanForm(form);
 
   return (
-    <div className="grid grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2">
+    <fieldset
+      disabled={disabled}
+      className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-3 md:grid-cols-2"
+    >
       <Select
         id={`${idPrefix}-tier`}
         label="Tier"
@@ -40,6 +49,7 @@ export function CustomerSetupFields({ idPrefix, form, onChange }: Props) {
         value={form.tier}
         onValueChange={(value) => onChange({ tier: toTier(value) })}
         options={TIER_OPTIONS}
+        disabled={disabled}
         wrapperClassName="!mb-0"
       />
       <Input
@@ -158,6 +168,6 @@ export function CustomerSetupFields({ idPrefix, form, onChange }: Props) {
           wrapperClassName="!mb-0"
         />
       </div>
-    </div>
+    </fieldset>
   );
 }

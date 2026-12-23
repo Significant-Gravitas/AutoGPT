@@ -75,8 +75,8 @@ after the buyer signs up, and they never hold an organization without its plan:
 What isn't applied yet waits in `OrgCustomerSetup`, one row per address, listed
 on the page with what it waits for. An admin can change or cancel it; canceling
 takes back the access it gave, unless an admin has turned organizations on for
-the account since, and turns off the team organizations they own that have no
-plan, so nobody can create or use an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
+the account since, and turns off the team organizations they own that got it
+through the account and have no plan (one switched on by itself stays on), so nobody can create or use an organization that has no plan. Applying or canceling deletes the row, so a setup applies once and no
 address is kept after it. The applying code locks the account, then the row
 (`backend/data/org_customer_setup.py`), then the organization's plan, which
 **Team plans** locks too: a plan set by hand meanwhile stays, and the setup waits.
@@ -91,12 +91,15 @@ address is kept after it. The applying code locks the account, then the row
 - **An account that exists already.** When the email belongs to an account that
   signs in with a password only, the form shows when it was created and last
   signed in, and nothing is saved until the admin confirms it is the customer's
-  (`confirmed_account_id`). One that also signs in with Google or another
+  (`confirmed_account_id`). If another account has the address by the time it is
+  saved, nothing is, and the admin is asked again. One that also signs in with Google or another
   provider goes straight through.
 - **A payment reference adds its credits once,** whichever organization they are
   for. Saving a setup with one that an organization's credits or another waiting
   setup has is refused, saying where it is; so is adding it by hand to a second
-  organization.
+  organization, or while a setup waits with it (change or cancel that one first).
+  Capitals, spaces and unseen characters make no difference; it is kept and shown
+  as typed.
 - **When it is applied.** `POST /api/auth/user`, which every sign-in calls once
   the account and its personal organization exist. A failure there is logged,
   leaves the setup whole and never fails the sign-in; the next sign-in tries
@@ -110,7 +113,10 @@ address is kept after it. The applying code locks the account, then the row
   cancels.
 - **Taking access back wins.** Turning organizations off for the account stops
   its waiting setup, claimed or not. Turning them on by hand doesn't start it
-  again; saving the setup again does, and gives the access back.
+  again; saving the setup again does, and gives the access back. A setup saved
+  for an address the account hasn't verified isn't the account's, so it goes on
+  waiting: the page and the answer (`setup_keeps_waiting`) say so, and an admin
+  who means to stop it cancels it.
 - **Once claimed, it stays theirs.** A setup claimed at a sign-in belongs to that
   account, also if its address changes or loses its proof later. The proof
   decides who may take a setup, not who keeps it.

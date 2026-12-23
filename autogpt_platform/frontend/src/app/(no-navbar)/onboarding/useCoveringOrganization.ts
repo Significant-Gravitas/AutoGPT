@@ -1,5 +1,6 @@
 import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
-import { TEAM_PLAN_REFRESH_MS } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
+import { useLastKnown } from "@/app/(platform)/PaywallGate/useLastKnown";
+import { getTeamPlanRefresh } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useState } from "react";
 import { useFrozenPerUser } from "./useFrozenPerUser";
@@ -47,15 +48,12 @@ export function useCoveringOrganization(
       // A read that fails lays the wizard out as for no cover, the plan step
       // included, rather than hold it through retries.
       retry: false,
-      refetchInterval: ({ state }) =>
-        state.data?.status === 200 && state.data.data.team_plan_waiting
-          ? TEAM_PLAN_REFRESH_MS
-          : false,
+      refetchInterval: ({ state }) => getTeamPlanRefresh(state.data),
       select: (res) =>
         res.status === 200
           ? {
               coveringOrgID: res.data.covering_org_id ?? null,
-              teamPlanWaiting: res.data.team_plan_waiting ?? false,
+              teamPlanWaiting: res.data.team_plan_waiting,
               teamPlanOrganizationName:
                 res.data.team_plan_organization_name ?? null,
             }
@@ -63,7 +61,9 @@ export function useCoveringOrganization(
     },
   });
   // The waiting page isn't the wizard: it follows the plan, and once none waits
-  // the wizard is laid out from a fresh answer.
+  // the wizard is laid out from a fresh answer. A look that couldn't be read
+  // says nothing of the plan.
+  const latest = useLastKnown(query.data, query.data?.teamPlanWaiting !== null);
   const [hasStoppedWaiting, setHasStoppedWaiting] = useState(false);
   const answer = useFrozenPerUser(
     userID && hasStoppedWaiting ? `${userID}:plan-gone` : userID,
@@ -71,7 +71,7 @@ export function useCoveringOrganization(
       (!asking || query.dataUpdatedAt >= mountedAt || query.isError),
     () => (asking ? (query.data ?? NO_COVER) : NO_COVER),
   );
-  const waiting = answer?.teamPlanWaiting ? (query.data ?? answer) : null;
+  const waiting = answer?.teamPlanWaiting ? (latest ?? answer) : null;
   if (waiting && !waiting.teamPlanWaiting && !hasStoppedWaiting) {
     setHasStoppedWaiting(true);
   }

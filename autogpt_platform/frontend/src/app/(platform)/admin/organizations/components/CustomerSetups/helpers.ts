@@ -267,7 +267,7 @@ interface Saved {
   email: string;
   hasCredits: boolean;
   // The form was edited after it was sent.
-  hasNewerEdits: boolean;
+  hasNewerEdits?: boolean;
 }
 
 // Names what was saved, as the form may say something else by now.

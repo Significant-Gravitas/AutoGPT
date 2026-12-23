@@ -45,6 +45,7 @@ export function ChangeSetupDialog({ setup }: Props) {
             idPrefix={`setup-${setup.id}`}
             form={dialog.form}
             onChange={dialog.update}
+            disabled={dialog.isSaving}
           />
           {dialog.error ? (
             <Alert variant="error">

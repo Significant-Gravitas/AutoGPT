@@ -28,13 +28,13 @@ from backend.data.org_customer_setup import (
     known_tier,
 )
 from backend.data.org_plan import end_has_passed
-from backend.data.org_plan_admin import credited_org
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
 from backend.data.organization_access import (
     forget_members_best_effort,
     lock_account_orgs,
     set_owned_orgs,
 )
+from backend.data.payment_reference import credited_org, setup_with_reference
 from backend.data.proven_email import (
     accounts_signing_in_with,
     accounts_with_proven_email,
@@ -44,7 +44,10 @@ from backend.util.exceptions import ConflictError, NotFoundError, PrivateConflic
 from backend.util.text_limits import MAX_EMAIL_LENGTH
 
 from .customer_setup import apply_customer_setup
-from .customer_setup_account import account_to_confirm
+from .customer_setup_account import (
+    account_signing_in_with,
+    refuse_another_account,
+)
 from .customer_setup_destination import (
     ChangedCustomerSetup,
     Destination,
@@ -144,14 +147,15 @@ async def set_up_customer(
 
     Raises:
         ConflictError: one already waits for that address, the account is
-            being erased, its own organizations leave it unclear where this one
+            being erased or became another one meanwhile, its own organizations leave it unclear where this one
             goes, or the payment reference was used before.
         ValueError: the last day has passed.
     """
     _refuse_a_past_end(request)
-    if account := await account_to_confirm(request.email, request.confirmed_account_id):
+    account = await account_signing_in_with(request.email)
+    if account and account.is_to_be_confirmed(request.confirmed_account_id):
         return CustomerSetupResult(choice=SetupChoice(account=account))
-    user_id = (await accounts_signing_in_with([request.email])).get(request.email)
+    user_id = account.id if account else None
     place = await settle(user_id, request)
     if isinstance(place, SetupChoice):
         return CustomerSetupResult(choice=place)
@@ -159,7 +163,8 @@ async def set_up_customer(
     try:
         async with transaction() as tx:
             await _hold_account(tx, user_id)
-            await _refuse_a_used_reference(tx, terms, request.email)
+            await refuse_another_account(tx, request.email, account)
+            # Before its payment reference, the order that applying it takes.
             setup = await OrgCustomerSetup.prisma(tx).create(
                 data={
                     **terms.columns(),
@@ -167,6 +172,7 @@ async def set_up_customer(
                     "setByUserId": admin_user_id,
                 }
             )
+            await _refuse_a_used_reference(tx, terms, request.email)
             await audit(tx, admin_user_id, setup.id, "create", _audited(terms))
     except UniqueViolationError as error:
         raise ConflictError(
@@ -182,12 +188,14 @@ async def change_setup(
     that stopped when the account lost its access goes on, access included."""
     _refuse_a_past_end(request)
     setup = await _waiting(setup_id)
+    user_id = setup.claimedByUserId
     # One that was claimed belongs to that account already.
-    if setup.claimedByUserId is None and (
-        account := await account_to_confirm(setup.email, request.confirmed_account_id)
-    ):
-        return CustomerSetupResult(choice=SetupChoice(account=account))
-    user_id = await _account_of(setup)
+    is_claimed = user_id is not None
+    account = None if is_claimed else await account_signing_in_with(setup.email)
+    if account:
+        if account.is_to_be_confirmed(request.confirmed_account_id):
+            return CustomerSetupResult(choice=SetupChoice(account=account))
+        user_id = account.id
     place = await settle(user_id, request, instead_of=setup)
     if isinstance(place, SetupChoice):
         return CustomerSetupResult(choice=place)
@@ -196,7 +204,9 @@ async def change_setup(
     refused = user_id is not None and await is_user_refused(user_id)
     restored: str | None = None
     async with transaction() as tx:
-        await _hold_account(tx, user_id)
+        refused = await _hold_account(tx, user_id) or refused
+        if not is_claimed:
+            await refuse_another_account(tx, setup.email, account)
         before = await _hold_setup(tx, setup_id)
         if before is not None and before.creditReference != terms.credit_reference:
             await _refuse_a_used_reference(tx, terms, before.email)
@@ -220,21 +230,23 @@ async def change_setup(
     return await _applied_or_pending(setup_id, user_id)
 
 
-async def _hold_account(tx: Prisma, user_id: str | None) -> None:
+async def _hold_account(tx: Prisma, user_id: str | None) -> bool:
     """The transaction's first call: hold the account a setup is saved for, so
     its erasure (``account_erasure/database.py``), which takes the same lock,
-    either finds the setup or has begun and is seen here."""
+    either finds the setup or has begun and is seen here. Whether the account
+    is closed, waiting for that."""
     if user_id is None:
-        return
+        return False
     await lock_account_orgs(tx, user_id)
-    erasing = await AccountDeletionRequest.prisma(tx).find_first(
-        where={"userId": user_id, "NOT": [{"startedAt": None}]}
+    closed = await AccountDeletionRequest.prisma(tx).find_first(
+        where={"userId": user_id}
     )
-    if erasing is not None:
+    if closed is not None and closed.startedAt is not None:
         raise ConflictError(
             "This account is being erased, so nothing was saved. Save it again "
             "once that is done."
         )
+    return closed is not None
 
 
 async def _hold_setup(tx: Prisma, setup_id: str) -> OrgCustomerSetup | None:
@@ -261,9 +273,7 @@ async def _refuse_a_used_reference(
         raise PrivateConflictError(
             f"This payment reference was already used: its credits went to {org.name}."
         )
-    waiting = await OrgCustomerSetup.prisma(tx).find_first(
-        where={"creditReference": terms.credit_reference, "NOT": [{"email": email}]}
-    )
+    waiting = await setup_with_reference(tx, terms.credit_reference, email)
     if waiting is not None:
         raise PrivateConflictError(
             "This payment reference is already on the setup waiting for "
@@ -373,12 +383,6 @@ async def _with_states(setups: list[OrgCustomerSetup]) -> list[PendingCustomerSe
         )
         for setup in setups
     ]
-
-
-async def _account_of(setup: OrgCustomerSetup) -> str | None:
-    if setup.claimedByUserId is not None:
-        return setup.claimedByUserId
-    return (await accounts_signing_in_with([setup.email])).get(setup.email)
 
 
 def _pending(

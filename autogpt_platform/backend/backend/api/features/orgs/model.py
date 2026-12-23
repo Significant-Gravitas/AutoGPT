@@ -148,11 +148,12 @@ class DefaultOrgResponse(OrgResponse):
             "than that paywall. Null otherwise, and with organizations off."
         ),
     )
-    team_plan_waiting: bool = Field(
+    team_plan_waiting: bool | None = Field(
         default=False,
         description=(
             "AutoGPT set up a team plan for the caller, which starts when they "
-            "create their team organization. The paywall offers that first."
+            "create their team organization. The paywall offers that first. "
+            "Null when that couldn't be read."
         ),
     )
     team_plan_organization_name: str | None = Field(
