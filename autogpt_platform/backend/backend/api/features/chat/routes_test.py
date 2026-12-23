@@ -5510,7 +5510,7 @@ def test_cancel_goes_straight_to_the_executor_only_for_a_running_turn(
         chat_routes.turn_queue, "cancel_queued_turn", step("queued?", False)
     )
     mocker.patch.object(chat_routes, "enqueue_cancel_task", step("tell the executor"))
-    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0)
+    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0.01)
     turn = ActiveSession(
         session_id="sess-1",
         user_id=TEST_USER_ID,
