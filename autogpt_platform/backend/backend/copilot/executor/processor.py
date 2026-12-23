@@ -355,7 +355,7 @@ async def _normalize_private_expert_session_tenancy(
     if session.expert_id is None:
         return session
 
-    from backend.copilot.model import upsert_chat_session
+    from backend.copilot.model import ChatDeletedError, upsert_chat_session
 
     check = await _read_private_expert_check(session.user_id, session.expert_id)
     remember_expert_check(session.user_id, session.expert_id, check)
@@ -366,7 +366,10 @@ async def _normalize_private_expert_session_tenancy(
     session.organization_id = organization_id
     session.team_id = team_id
     session.credentials = {}
-    return await upsert_chat_session(session, persist_tenancy=True)
+    try:
+        return await upsert_chat_session(session, persist_tenancy=True)
+    except ChatDeletedError as error:
+        raise RuntimeError("copilot_session_not_found") from error
 
 
 async def _wait_for_expert_setup(session: "ChatSession") -> bool:
