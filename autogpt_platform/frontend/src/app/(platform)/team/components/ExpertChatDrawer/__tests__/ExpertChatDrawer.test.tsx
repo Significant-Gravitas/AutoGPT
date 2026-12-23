@@ -645,7 +645,9 @@ describe("ExpertChatDrawer", () => {
     ).toBeDefined();
     expect(
       screen.getByRole("link", { name: "Open in Chat" }).getAttribute("href"),
-    ).toBe(`/copilot?sessionId=${SESSION_ID}`);
+    ).toBe(
+      `/copilot?sessionId=${SESSION_ID}&organizationId=__personal__&teamId=__org_home__`,
+    );
   });
 
   test("a hire's onboarding card is a live form, not a settled row", async () => {

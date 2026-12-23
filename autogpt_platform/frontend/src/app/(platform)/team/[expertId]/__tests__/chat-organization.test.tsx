@@ -256,6 +256,18 @@ test.each([
   },
 );
 
+test("Open in Chat opens the chat in its own organization", async () => {
+  workIn(PERSONAL);
+  serveAcmeChat([]);
+
+  const { panel } = await askMaria();
+
+  const link = within(panel).getByRole("link", { name: "Open in Chat" });
+  expect(link.getAttribute("href")).toBe(
+    `/copilot?sessionId=${CHAT}&organizationId=${ACME.id}&teamId=__org_home__`,
+  );
+});
+
 test("the expert's chat continues with one of two cards answered", async () => {
   workIn(ACME);
   const seen = serveAcmeChat([folder("a", "Alpha"), folder("b", "Beta")]);
