@@ -27,6 +27,9 @@ export interface SetupForm {
   seats: string;
   // The plan's last day, "YYYY-MM-DD" from the date field, or "" for none.
   endDate: string;
+  // The end the setup was saved with, kept to the second until another day is
+  // chosen.
+  savedEnd: Date | string | null;
   credits: string;
   reference: string;
   organizationName: string;
@@ -39,6 +42,7 @@ export const EMPTY_FORM: SetupForm = {
   tier: "",
   seats: "",
   endDate: "",
+  savedEnd: null,
   credits: "",
   reference: "",
   organizationName: "",
@@ -51,6 +55,7 @@ export function getSetupForm(setup: PendingCustomerSetup): SetupForm {
     tier: toTier(setup.tier ?? ""),
     seats: String(setup.seats),
     endDate: setup.ends_at ? getLastDay(setup.ends_at) : "",
+    savedEnd: setup.ends_at,
     credits: setup.credits === null ? "" : String(setup.credits),
     reference: setup.credit_reference ?? "",
     organizationName: setup.organization_id
@@ -100,7 +105,7 @@ export function toSetupTerms(form: SetupForm): ChangedCustomerSetup | null {
   return {
     tier: plan.tier,
     seats: plan.seats,
-    ends_at: plan.ends_at,
+    ends_at: keepsSavedEnd(form) ? toDate(form.savedEnd) : plan.ends_at,
     note: plan.note,
     credits: credits?.amount ?? null,
     credit_reference: credits?.reference ?? null,
@@ -109,6 +114,14 @@ export function toSetupTerms(form: SetupForm): ChangedCustomerSetup | null {
       : form.organizationName.trim() || null,
     organization_id: form.organization?.id ?? null,
   };
+}
+
+function keepsSavedEnd(form: SetupForm) {
+  return !!form.savedEnd && getLastDay(form.savedEnd) === form.endDate;
+}
+
+function toDate(value: Date | string | null) {
+  return value ? new Date(value) : null;
 }
 
 // What the choice's buttons send: the organization their label names, whatever
@@ -156,9 +169,8 @@ export function describeState(setup: PendingCustomerSetup): StateView {
       return {
         label: "Waiting for their organization",
         variant: "info",
-        detail: setup.organization_name
-          ? `Organizations are on for them. The one they create, called ${setup.organization_name}, starts with this plan.`
-          : "Organizations are on for them. The one they create starts with this plan.",
+        detail:
+          "Organizations are on for them. The one they create starts with this plan.",
       };
     case PendingCustomerSetupState.account_unavailable:
       return {
@@ -179,6 +191,13 @@ export function describeState(setup: PendingCustomerSetup): StateView {
         label: "Organization not available",
         variant: "warning",
         detail: `${setup.organization_name ?? "The organization chosen for this"} has a plan now, or isn't theirs any more. Choose where this goes again, or cancel it.`,
+      };
+    case PendingCustomerSetupState.choice_needed:
+      return {
+        label: "Choose an organization",
+        variant: "warning",
+        detail:
+          "They created several that have no plan, and nothing says which one this is for. Save it again to choose.",
       };
     case PendingCustomerSetupState.tier_unknown:
       return {
@@ -237,21 +256,30 @@ export function describeTerms(setup: PendingCustomerSetup) {
     .join(" · ");
 }
 
-export function describeResult(
-  result: CustomerSetupResult,
-  email: string,
-  hasCredits: boolean,
-) {
+interface Saved {
+  email: string;
+  hasCredits: boolean;
+  // The form was edited after it was sent.
+  hasNewerEdits: boolean;
+}
+
+// Names what was saved, as the form may say something else by now.
+export function describeResult(result: CustomerSetupResult, saved: Saved) {
   const { organization, pending } = result;
-  if (organization) {
-    return {
-      title: `${organization.name} is ready for ${email}`,
-      description: describeApplied(result, hasCredits),
-    };
-  }
+  const name = organization?.name ?? pending?.organization_name;
+  const detail = organization
+    ? describeApplied(result, saved.hasCredits)
+    : pending
+      ? describeState(pending).detail
+      : "";
+  const newer = saved.hasNewerEdits
+    ? "What you changed after that isn't saved yet."
+    : "";
   return {
-    title: `Saved the setup for ${email}`,
-    description: pending ? describeState(pending).detail : undefined,
+    title: organization
+      ? `${name} is ready for ${saved.email}`
+      : `Saved the setup for ${saved.email}${name ? ` (${name})` : ""}`,
+    description: [detail, newer].filter(Boolean).join(" ") || undefined,
   };
 }
 

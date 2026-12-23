@@ -96,6 +96,7 @@ vi.mock("@/components/molecules/Dialog/Dialog", () => ({
 }));
 
 import { PaywallGate } from "../PaywallGate";
+import { TEAM_PLAN_REFRESH_MS } from "../useWaitingTeamPlan";
 
 const PERSONAL_ORG = {
   id: "personal-org",
@@ -278,6 +279,38 @@ describe("Choose your plan, in the personal organization of someone a company's 
         for_team_plan: true,
       }),
     );
+  });
+
+  it("follows the plan while the paywall is open: a new name, then no plan", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      covering(null, true, "Acme");
+      render(<PaywallGate>protected</PaywallGate>);
+      const notice = await screen.findByText(
+        /Create your organization to start/,
+      );
+      fireEvent.click(
+        within(notice.parentElement!).getByRole("button", {
+          name: "Create organization",
+        }),
+      );
+      expect(await screen.findByDisplayValue("Acme")).toBeDefined();
+
+      covering(null, true, "Globex");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(await screen.findByDisplayValue("Globex")).toBeDefined();
+
+      covering(null);
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(
+        await screen.findByRole("dialog", { name: "Choose your plan" }),
+      ).toBeDefined();
+      expect(
+        screen.queryByText(/Create your organization to start/),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says nothing of a company to someone no company's plan covers", async () => {

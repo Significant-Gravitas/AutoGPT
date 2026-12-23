@@ -66,7 +66,11 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
       }
       if (result) {
         toast({
-          ...describeResult(result, setup.email, !!terms.credits),
+          ...describeResult(result, {
+            email: setup.email,
+            hasCredits: !!terms.credits,
+            hasNewerEdits: saved !== edits.current,
+          }),
           variant: "success",
         });
       }

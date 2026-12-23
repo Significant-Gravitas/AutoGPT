@@ -26,6 +26,7 @@ from backend.data.account_erasure.ledger import count_unscrubbed, scrub_ledger
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.skills_cache import delete_skills_cache
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.organization_access import lock_account_orgs
 from backend.data.proven_email import PROVEN_EMAILS
 from backend.data.user import _invalidate_user_caches
 
@@ -67,6 +68,9 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
 
     counts = {"executions": await _delete_executions(subject.user_id)}
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        # A customer setup is saved for the account under this lock, and not
+        # once its erasure has begun, so none can slip in behind the deletion.
+        await lock_account_orgs(tx, subject.user_id)
         counts["credit_transactions_scrubbed"] = await scrub_ledger(
             subject.user_id, client=tx
         )

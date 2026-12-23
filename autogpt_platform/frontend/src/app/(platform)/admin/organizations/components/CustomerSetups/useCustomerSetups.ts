@@ -75,7 +75,11 @@ export function useCustomerSetups() {
       setChoice(null);
       if (result) {
         toast({
-          ...describeResult(result, address, !!terms.credits),
+          ...describeResult(result, {
+            email: address,
+            hasCredits: !!terms.credits,
+            hasNewerEdits: saved !== edits.current,
+          }),
           variant: "success",
         });
       }

@@ -18,9 +18,17 @@ from backend.data.org_customer_setup import CustomerSetupTerms, same_name
 from backend.data.proven_email import accounts_with_proven_email
 from backend.util.exceptions import PrivateConflictError
 
-# Why a setup can't go where it was meant to: the chosen organization has a
-# plan now, or isn't theirs any more; or they have one of the new one's name.
-Obstacle = Literal["organization_unavailable", "name_taken"]
+PlaceKind = Literal[
+    "on_theirs",
+    "on_a_new_one",
+    "on_the_one_they_create",
+    # The rest wait for an admin. The chosen organization has a plan now, or
+    # isn't theirs any more; they have one of the new one's name; or nothing
+    # was chosen and it could go on several.
+    "organization_unavailable",
+    "name_taken",
+    "choice_needed",
+]
 
 
 class OwnedOrg(BaseModel):
@@ -68,8 +76,47 @@ class SetupChoice(BaseModel):
 
 
 class Destination(BaseModel):
+    """What the admin chose: one of the two, or neither."""
+
     organization_id: str | None = None
     organization_name: str | None = None
+
+    @classmethod
+    def of(cls, setup: OrgCustomerSetup) -> "Destination":
+        return cls(
+            organization_id=setup.organizationId,
+            organization_name=setup.organizationName,
+        )
+
+
+class Place(BaseModel):
+    """Where a setup goes now: on ``org``, on a new organization of the name it
+    gives, or on the one they create; or why it waits for an admin."""
+
+    kind: PlaceKind
+    org: OwnedOrg | None = None
+
+
+def place_of(orgs: list[OwnedOrg], chosen: Destination) -> Place:
+    """The one decision of where a setup goes, among the organizations its
+    account owns. A sign-in, an admin's save, the list of those waiting and the
+    creation of an organization all ask it, so that none of them can use up a
+    setup that another would leave to an admin."""
+    fitting = [org for org in orgs if org.takes_a_setup]
+    if chosen.organization_id is not None:
+        found = [org for org in fitting if org.id == chosen.organization_id]
+        if not found:
+            return Place(kind="organization_unavailable")
+        return Place(kind="on_theirs", org=found[0])
+    if chosen.organization_name is not None:
+        taken = any(same_name(org.name, chosen.organization_name) for org in orgs)
+        return Place(kind="name_taken" if taken else "on_a_new_one")
+    # It was saved before they had any.
+    if len(fitting) > 1:
+        return Place(kind="choice_needed")
+    if fitting:
+        return Place(kind="on_theirs", org=fitting[0])
+    return Place(kind="on_the_one_they_create")
 
 
 async def settle(
@@ -77,9 +124,9 @@ async def settle(
     request: ChangedCustomerSetup,
     instead_of: OrgCustomerSetup | None = None,
 ) -> Destination | SetupChoice:
-    """Where the setup goes, or the choice the admin has to make first. A
-    change *instead_of* a setup that leaves its place alone doesn't ask or
-    refuse again what its save settled.
+    """What to save of where the setup goes (:func:`place_of`), or the choice
+    the admin has to make first. A change *instead_of* a setup that leaves its
+    place alone doesn't ask or refuse again what its save settled.
 
     Raises:
         PrivateConflictError: the account can't have it where it asks."""
@@ -87,55 +134,32 @@ async def settle(
         organization_id=request.organization_id,
         organization_name=request.organization_name,
     )
-    stays = instead_of is not None and asked == Destination(
-        organization_id=instead_of.organizationId,
-        organization_name=instead_of.organizationName,
-    )
+    stays = instead_of is not None and asked == Destination.of(instead_of)
     if stays and asked != Destination():
         return asked
     orgs = await owned_team_orgs(user_id) if user_id is not None else []
-    if asked.organization_id is not None:
-        return _the_chosen(orgs, asked.organization_id)
     name = asked.organization_name
-    fitting = [org for org in orgs if org.takes_a_setup]
     named = [org for org in orgs if name is not None and same_name(org.name, name)]
-    meant = fitting if name is None else [org for org in named if org.takes_a_setup]
+    meant = [org for org in named if org.takes_a_setup]
+    if len(meant) == 1:
+        # They gave the name of one that is there already.
+        asked = Destination(organization_id=meant[0].id)
+    place = place_of(orgs, asked)
+    if place.org is not None:
+        return Destination(organization_id=place.org.id)
+    if place.kind == "organization_unavailable":
+        raise PrivateConflictError(_NOT_AVAILABLE)
     verified = user_id in await accounts_with_proven_email([user_id] if user_id else [])
     account = "This account" if verified else _UNVERIFIED_ACCOUNT
-    if len(meant) == 1:
-        return Destination(organization_id=meant[0].id)
-    if name is not None and named:
+    if place.kind == "name_taken":
         raise PrivateConflictError(_already_theirs(account, named))
-    if fitting and not (name is not None and request.create_another):
+    fitting = [org for org in orgs if org.takes_a_setup]
+    if fitting and not (place.kind == "on_a_new_one" and request.create_another):
         options = [OrganizationOption(id=org.id, name=org.name) for org in fitting]
         return SetupChoice(without_plan=options, named=name, email_verified=verified)
-    if name is None and orgs and not stays:
+    if place.kind == "on_the_one_they_create" and orgs and not stays:
         raise PrivateConflictError(_only_others(account, orgs))
     return asked
-
-
-def org_to_fill(orgs: list[OwnedOrg], setup: OrgCustomerSetup) -> OwnedOrg | None:
-    """Which of its account's *orgs* the setup goes on. None when it is for a
-    new one, or can't go on the one chosen (:func:`obstacle`). One that says
-    neither was saved before they had any, and goes on the only one they
-    created since that has no plan."""
-    fitting = [org for org in orgs if org.takes_a_setup]
-    if setup.organizationId is not None:
-        fitting = [org for org in fitting if org.id == setup.organizationId]
-    elif setup.organizationName is not None:
-        return None
-    return fitting[0] if len(fitting) == 1 else None
-
-
-def obstacle(orgs: list[OwnedOrg], setup: OrgCustomerSetup) -> Obstacle | None:
-    """What keeps the setup from going where it was meant to, among its
-    account's *orgs*."""
-    if setup.organizationId is not None:
-        return None if org_to_fill(orgs, setup) else "organization_unavailable"
-    name = setup.organizationName
-    if name is not None and any(same_name(org.name, name) for org in orgs):
-        return "name_taken"
-    return None
 
 
 async def owned_team_orgs(user_id: str, client: Prisma | None = None) -> list[OwnedOrg]:
@@ -152,15 +176,10 @@ async def owned_team_orgs_of(
     )
 
 
-def _the_chosen(orgs: list[OwnedOrg], org_id: str) -> Destination:
-    if not any(org.id == org_id and org.takes_a_setup for org in orgs):
-        raise PrivateConflictError(
-            "That organization can't take this setup any more: it has a plan now, "
-            "or isn't theirs. Choose again."
-        )
-    return Destination(organization_id=org_id)
-
-
+_NOT_AVAILABLE = (
+    "That organization can't take this setup any more: it has a plan now, or "
+    "isn't theirs. Choose again."
+)
 _UNVERIFIED_ACCOUNT = "This account, which hasn't verified the email,"
 
 

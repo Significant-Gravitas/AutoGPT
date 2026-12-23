@@ -536,9 +536,12 @@ describe("Set up a customer", () => {
     await fillIn();
     type(form(), "Organization name", "Acme Inc");
     fireEvent.click(submitButton());
-    await waitFor(() => expect(asked).toHaveLength(1));
-    type(form(), "Organization name", "Globex");
-    answer();
+    try {
+      await waitFor(() => expect(asked).toHaveLength(1));
+      type(form(), "Organization name", "Globex");
+    } finally {
+      answer();
+    }
 
     await waitFor(() =>
       expect(submitButton().getAttribute("aria-busy")).not.toBe("true"),
@@ -555,7 +558,138 @@ describe("Set up a customer", () => {
     );
   });
 
+  // Holds each save until it is let go, and lets go whatever the test does.
+  async function whileSaving(
+    method: "post" | "put",
+    answer: Record<string, unknown>,
+    save: () => Promise<void>,
+    edit: () => void,
+  ) {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let isAsked = false;
+    server.use(
+      http[method](
+        method === "post" ? SETUPS : `${SETUPS}/setup-1`,
+        async () => {
+          isAsked = true;
+          await held;
+          return HttpResponse.json(answer);
+        },
+      ),
+    );
+    await save();
+    try {
+      await waitFor(() => expect(isAsked).toBe(true));
+      edit();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+  }
+
+  it("names what was saved when a new setup was edited meanwhile, and keeps the edits", async () => {
+    waiting(() => []);
+    renderPage();
+
+    await whileSaving(
+      "post",
+      { pending: { ...SETUP, organization_name: "Acme" } },
+      async () => {
+        await fillIn();
+        type(form(), "Organization name", "Acme");
+        fireEvent.click(submitButton());
+      },
+      () => {
+        type(form(), "Customer email", "sam@globex.test");
+        type(form(), "Organization name", "Globex");
+        type(form(), "Seats", "99");
+      },
+    );
+
+    expect(mockToast).toHaveBeenCalledWith({
+      title: `Saved the setup for ${EMAIL} (Acme)`,
+      description: expect.stringMatching(
+        /Acme is created for them.*What you changed after that isn't saved yet\.$/,
+      ),
+      variant: "success",
+    });
+    expect(form().getByLabelText("Customer email")).toHaveProperty(
+      "value",
+      "sam@globex.test",
+    );
+    expect(form().getByLabelText("Organization name")).toHaveProperty(
+      "value",
+      "Globex",
+    );
+    expect(form().getByLabelText("Seats")).toHaveProperty("value", "99");
+  });
+
+  it("names what was saved when a change was edited meanwhile, and keeps the edits", async () => {
+    waiting(() => [SETUP]);
+    renderPage();
+    const row = await screen.findByTestId("customer-setup");
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: `Change the setup for ${EMAIL}`,
+      }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+
+    await whileSaving(
+      "put",
+      { organization: ORGANIZATION, organization_created: true },
+      async () => {
+        type(dialog, "Organization name", "Acme");
+        fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
+      },
+      () => type(dialog, "Seats", "99"),
+    );
+
+    expect(mockToast).toHaveBeenCalledWith({
+      title: `Acme is ready for ${EMAIL}`,
+      description: expect.stringMatching(/isn't saved yet\.$/),
+      variant: "success",
+    });
+    expect(dialog.getByLabelText("Seats")).toHaveProperty("value", "99");
+  });
+
+  it("keeps the end it was saved with until another day is chosen", async () => {
+    const saved: Record<string, unknown>[] = [];
+    waiting(() => [{ ...SETUP, ends_at: "2027-02-01T12:00:00Z" }]);
+    server.use(
+      http.put(`${SETUPS}/setup-1`, async ({ request }) => {
+        saved.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json({ pending: SETUP });
+      }),
+    );
+    renderPage();
+    const row = await screen.findByTestId("customer-setup");
+    for (const [label, value] of [
+      ["Seats", "12"],
+      ["Last day", "2027-02-03"],
+    ]) {
+      fireEvent.click(
+        within(row).getByRole("button", {
+          name: `Change the setup for ${EMAIL}`,
+        }),
+      );
+      const dialog = within(await screen.findByRole("dialog"));
+      type(dialog, label, value);
+      fireEvent.click(dialog.getByRole("button", { name: "Save setup" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+
+    expect(saved.map((terms) => terms.ends_at)).toEqual([
+      "2027-02-01T12:00:00.000Z",
+      "2027-02-04T00:00:00.000Z",
+    ]);
+  });
+
   it.each([
+    ["choice_needed", "Choose an organization"],
     ["access_revoked", "Access taken back"],
     ["tier_unknown", "Tier not known yet"],
   ])("says what a setup that is %s waits for", async (state, label) => {

@@ -36,10 +36,10 @@ from backend.data.organization_access import (
 from backend.data.user import is_user_refused
 
 from .customer_setup_destination import (
+    Destination,
     OwnedOrg,
-    obstacle,
-    org_to_fill,
     owned_team_orgs,
+    place_of,
 )
 from .db import check_membership_count, write_team_org
 from .rollout import organizations_forced_off
@@ -98,24 +98,27 @@ async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
         if setup is None or is_held_back(setup):
             return False, None
         orgs = await owned_team_orgs(user_id, client=tx)
-        if obstacle(orgs, setup) is not None:
-            return False, None
-        theirs = org_to_fill(orgs, setup)
-        if theirs is not None and not await _still_takes_a_setup(tx, theirs):
+        place = place_of(orgs, Destination.of(setup))
+        if place.kind == "on_the_one_they_create":
+            return await claim_setup(tx, setup, user_id), None
+        if place.org is not None:
+            if not await _still_takes_a_setup(tx, place.org):
+                return False, None
+            org_id = place.org.id
+        elif place.kind == "on_a_new_one" and setup.organizationName is not None:
+            org_id = await _create_org(tx, setup.organizationName, user_id)
+        else:
             return False, None
         claimed = await claim_setup(tx, setup, user_id)
-        if theirs is not None:
-            org_id = theirs.id
-        elif setup.organizationName is not None:
-            await check_membership_count(tx, user_id)
-            slug = await _free_slug(tx, setup.organizationName)
-            org = await write_team_org(tx, setup.organizationName, slug, user_id)
-            org_id = org.id
-        else:
-            return claimed, None
         return claimed, await apply_setup(
-            tx, setup, org_id, user_id, created=theirs is None
+            tx, setup, org_id, user_id, created=place.org is None
         )
+
+
+async def _create_org(tx: Prisma, name: str, user_id: str) -> str:
+    await check_membership_count(tx, user_id)
+    slug = await _free_slug(tx, name)
+    return (await write_team_org(tx, name, slug, user_id)).id
 
 
 async def _still_takes_a_setup(tx: Prisma, org: OwnedOrg) -> bool:

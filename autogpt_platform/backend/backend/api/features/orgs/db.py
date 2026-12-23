@@ -28,7 +28,6 @@ from backend.data.db import (
 )
 from backend.data.org_access import forget_org_access_best_effort, holds_grant
 from backend.data.org_credit import forget_personal_org_owner
-from backend.data.org_customer_setup import fill_new_org
 from backend.data.org_migration import (
     _sanitize_slug,
     _soft_delete_blocking_orphan,
@@ -46,6 +45,7 @@ from backend.data.tenancy import (
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 
 from . import general_team, team_use
+from .customer_setup_creation import fill_new_org
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
 from .roles import require_owner_for_role_change, require_owner_for_role_holder

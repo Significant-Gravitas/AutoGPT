@@ -1,10 +1,8 @@
 import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { TEAM_PLAN_REFRESH_MS } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useState } from "react";
 import { useFrozenPerUser } from "./useFrozenPerUser";
-
-// How soon the waiting page notices that an admin changed or canceled the plan.
-const WAITING_REFRESH_MS = 15_000;
 
 const NO_COVER = {
   coveringOrgID: null,
@@ -51,7 +49,7 @@ export function useCoveringOrganization(
       retry: false,
       refetchInterval: ({ state }) =>
         state.data?.status === 200 && state.data.data.team_plan_waiting
-          ? WAITING_REFRESH_MS
+          ? TEAM_PLAN_REFRESH_MS
           : false,
       select: (res) =>
         res.status === 200

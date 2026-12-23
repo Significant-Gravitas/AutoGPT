@@ -8,8 +8,9 @@ from datetime import datetime
 from typing import Literal
 
 import prisma.types
+from prisma import Prisma
 from prisma.errors import UniqueViolationError
-from prisma.models import Organization, OrgCustomerSetup
+from prisma.models import AccountDeletionRequest, Organization, OrgCustomerSetup
 from pydantic import BaseModel, Field, field_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
@@ -44,10 +45,11 @@ from backend.util.text_limits import MAX_EMAIL_LENGTH
 from .customer_setup import apply_customer_setup
 from .customer_setup_destination import (
     ChangedCustomerSetup,
+    Destination,
     OwnedOrg,
     SetupChoice,
-    obstacle,
     owned_team_orgs_of,
+    place_of,
     settle,
 )
 from .model import one_email_address
@@ -68,6 +70,7 @@ SetupState = Literal[
     "account_unavailable",
     "organization_unavailable",
     "name_taken",
+    "choice_needed",
     "ended",
 ]
 
@@ -137,8 +140,9 @@ async def set_up_customer(
     account allows, unless the admin has to choose an organization first.
 
     Raises:
-        ConflictError: one already waits for that address, or the account's
-            own organizations leave it unclear where this one goes.
+        ConflictError: one already waits for that address, the account is
+            being erased, or its own organizations leave it unclear where this
+            one goes.
         ValueError: the last day has passed.
     """
     _refuse_a_past_end(request)
@@ -149,6 +153,7 @@ async def set_up_customer(
     terms = request.model_copy(update=place.model_dump())
     try:
         async with transaction() as tx:
+            await _hold_account(tx, user_id)
             setup = await OrgCustomerSetup.prisma(tx).create(
                 data={
                     **terms.columns(),
@@ -176,24 +181,47 @@ async def change_setup(
     if isinstance(place, SetupChoice):
         return CustomerSetupResult(choice=place)
     terms = request.model_copy(update=place.model_dump())
+    # A closed or banned account gets nothing, its access included.
+    refused = user_id is not None and await is_user_refused(user_id)
+    restored: str | None = None
     async with transaction() as tx:
-        if user_id is not None:
-            await lock_account_orgs(tx, user_id)
+        await _hold_account(tx, user_id)
         before = await OrgCustomerSetup.prisma(tx).find_unique(where={"id": setup_id})
         changed = await OrgCustomerSetup.prisma(tx).update_many(
             where={"id": setup_id},
             data={
                 **terms.columns(),
                 "setByUserId": admin_user_id,
-                "accessRevoked": False,
+                **({} if refused else {"accessRevoked": False}),
             },
         )
         if before is None or changed != 1:
             raise NotFoundError(_GONE)
-        if before.accessRevoked and before.claimedByUserId is not None:
-            await give_access(tx, before, before.claimedByUserId, admin_user_id)
+        if before.accessRevoked and not refused:
+            restored = before.claimedByUserId
+        if restored is not None:
+            await give_access(tx, before, restored, admin_user_id)
         await audit(tx, admin_user_id, setup_id, "change", _audited(terms))
+    if restored is not None:
+        await forget_org_access_best_effort(restored)
     return await _applied_or_pending(setup_id, user_id)
+
+
+async def _hold_account(tx: Prisma, user_id: str | None) -> None:
+    """The transaction's first call: hold the account a setup is saved for, so
+    its erasure (``account_erasure/database.py``), which takes the same lock,
+    either finds the setup or has begun and is seen here."""
+    if user_id is None:
+        return
+    await lock_account_orgs(tx, user_id)
+    erasing = await AccountDeletionRequest.prisma(tx).find_first(
+        where={"userId": user_id, "NOT": [{"startedAt": None}]}
+    )
+    if erasing is not None:
+        raise ConflictError(
+            "This account is being erased, so nothing was saved. Save it again "
+            "once that is done."
+        )
 
 
 async def cancel_setup(setup_id: str, admin_user_id: str) -> None:
@@ -341,17 +369,20 @@ def _state(
         return "ended"
     if known_tier(setup) is None:
         return "tier_unknown"
+    if user_id in refused:
+        return "account_unavailable"
     if setup.accessRevoked:
         return "access_revoked"
     if user_id is None:
         return "no_account"
-    if user_id in refused:
-        return "account_unavailable"
     if setup.claimedByUserId is None and user_id not in proven:
         return "email_not_verified"
-    if (blocked := obstacle(orgs, setup)) is not None:
-        return blocked
-    return "next_sign_in" if setup.claimedByUserId is None else "organization"
+    kind = place_of(orgs, Destination.of(setup)).kind
+    if kind == "on_theirs" or kind == "on_a_new_one":
+        return "next_sign_in"
+    if kind == "on_the_one_they_create":
+        return "next_sign_in" if setup.claimedByUserId is None else "organization"
+    return kind
 
 
 _GONE = "This setup isn't waiting any more: it was applied or canceled."

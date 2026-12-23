@@ -64,7 +64,10 @@ after the buyer signs up, and they never hold an organization without its plan:
   setup keeps that choice, the organization's id or the new one's name, and is
   checked against it when it is applied: if the organization has a plan by then
   or isn't theirs, or they have one of the new one's name, it waits for an admin
-  and never goes on another.
+  and never goes on another. One with neither goes on the only organization they
+  created that has no plan, or on the one they create; with several, an admin
+  chooses. A sign-in, an admin's save, the list and the creation of an
+  organization all ask the same function (`customer_setup_destination.place_of`).
 - **Any other organization they own is never touched:** one with a plan, ended
   or canceled ones included, or one that someone else created and handed over.
   The form refuses and points to **Team plans**, unless it names a new one.
@@ -109,6 +112,9 @@ address is kept after it. The applying code locks the account, then the row
   older one doesn't know the table: it would erase an account without its setup,
   or give access by hand that canceling the setup then takes back. Before going
   back to an older version, cancel the setups that wait.
+- **An account being erased takes no setup.** Saving one holds the account's
+  lock, as its erasure does: it is refused once the erasure has begun, and one
+  saved before goes with the account.
 - **A closed or banned account** gets nothing, and the page says so. Erasing a
   closed account deletes a setup it claimed or whose address it proved.
 - **With organizations forced off** (`FORCE_FLAG_SHOW_ORG_SETTINGS=false`),

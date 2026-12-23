@@ -9,7 +9,7 @@ has reached the same point, or Postgres shows it waiting for a lock.
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,17 +21,23 @@ import pytest_asyncio
 from autogpt_libs.auth.dependencies import get_unbanned_jwt_payload
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
-from backend.api.features.orgs import customer_setup, customer_setup_admin
+from backend.api.features.orgs import (
+    customer_setup,
+    customer_setup_admin,
+    customer_setup_creation,
+)
 from backend.api.features.orgs import db as org_db
 from backend.api.features.orgs import routes as org_routes
 from backend.api.request_path.conftest import USER_HEADER, Accounts
 from backend.api.rest_api import app
-from backend.data import org_customer_setup, org_plan, org_plan_admin
+from backend.data import org_plan, org_plan_admin
 from backend.data.account_erasure import database
 from backend.data.account_erasure.preflight import load_subject
+from backend.data.account_erasure.request import claim_request
 from backend.data.db import execute_raw_with_schema, prisma
 from backend.data.org_access import forget_org_access
 from backend.data.user import forget_refusal
+from backend.util.testing import cancel_left_running
 
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
@@ -358,6 +364,34 @@ async def test_creating_an_organization_asks_for_the_same_address_too(
     assert await shop.waiting(buyer) is not None
 
 
+async def _together(*sides: Coroutine[Any, Any, Any]) -> list[Any]:
+    """Both sides of a race at once. One that fails stops the other, so neither
+    runs on into the next test."""
+    tasks = [asyncio.create_task(side) for side in sides]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        await cancel_left_running(*tasks)
+
+
+async def _one_then_other(
+    first: Coroutine[Any, Any, Any],
+    reached: asyncio.Event,
+    second: Callable[[], Coroutine[Any, Any, Any]],
+    others: list[asyncio.Task[Any]],
+) -> list[Any]:
+    """Start *first*, and *second* once *first* has *reached* its point; the
+    task of the second is put in *others*, for the first to watch."""
+    tasks = [asyncio.create_task(first)]
+    try:
+        await asyncio.wait_for(reached.wait(), WAIT_S)
+        others.append(asyncio.create_task(second()))
+        tasks.append(others[0])
+        return await asyncio.gather(*tasks)
+    finally:
+        await cancel_left_running(*tasks)
+
+
 async def _until(tx: Any, reached: Callable[[], bool]) -> str | None:
     """Wait for the other side of a race to reach its point, or to be held back
     on the way there by a lock *tx* holds; the kind of lock, if so. A race that
@@ -390,7 +424,7 @@ def _race_for_the_setup(monkeypatch: pytest.MonkeyPatch, sign_ins: int) -> list[
     looked = asyncio.Barrier(max(sign_ins, 1))
     found: list[str] = []
     held_by: list[str] = []
-    look, lock = customer_setup.setup_to_take, org_customer_setup.lock_setup
+    look, lock = customer_setup.setup_to_take, customer_setup.lock_setup
 
     async def look_together(user_id: str) -> Any:
         setup = await look(user_id)
@@ -405,7 +439,7 @@ def _race_for_the_setup(monkeypatch: pytest.MonkeyPatch, sign_ins: int) -> list[
         return setup
 
     monkeypatch.setattr(customer_setup, "setup_to_take", look_together)
-    for module in (org_customer_setup, customer_setup):
+    for module in (customer_setup_creation, customer_setup):
         monkeypatch.setattr(module, "lock_setup", find_together)
     return held_by
 
@@ -419,7 +453,7 @@ async def test_a_change_waits_for_the_setup_being_applied(
     await shop.sign_in(buyer)
     held = asyncio.Event()
     changes: list[asyncio.Task[httpx.Response]] = []
-    lock = org_customer_setup.lock_setup
+    lock = customer_setup_creation.lock_setup
 
     async def hold(tx: Any, user_id: str) -> Any:
         found = await lock(tx, user_id)
@@ -428,22 +462,15 @@ async def test_a_change_waits_for_the_setup_being_applied(
             await _until(tx, lambda: bool(changes) and changes[0].done())
         return found
 
-    monkeypatch.setattr(org_customer_setup, "lock_setup", hold)
-    creating = asyncio.create_task(shop.create_org(buyer))
-    await asyncio.wait_for(held.wait(), WAIT_S)
-    changes.append(
-        asyncio.create_task(
-            shop.send(
-                shop.staff,
-                "PUT",
-                f"{SETUPS}/{setup['id']}",
-                json={"tier": "MAX", "seats": 8},
-            )
-        )
+    monkeypatch.setattr(customer_setup_creation, "lock_setup", hold)
+    created, changed = await _one_then_other(
+        shop.create_org(buyer),
+        held,
+        lambda: shop.change(setup, tier="MAX", seats=8),
+        changes,
     )
 
-    assert (await creating).status_code == 200
-    assert (await changes[0]).status_code == 404
+    assert (created.status_code, changed.status_code) == (200, 404)
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
@@ -455,7 +482,7 @@ async def test_two_tabs_creating_organizations_apply_it_once(
     await shop.sign_in(buyer)
     held_by = _race_for_the_setup(monkeypatch, sign_ins=0)
 
-    tabs = await asyncio.gather(
+    tabs = await _together(
         shop.create_org(buyer, "First"), shop.create_org(buyer, "Second")
     )
 
@@ -474,7 +501,7 @@ async def test_two_sign_ins_at_once_make_one_named_organization(
     await shop.saved(buyer, organization_name="Acme")
     held_by = _race_for_the_setup(monkeypatch, sign_ins=2)
 
-    await asyncio.gather(shop.sign_in(buyer), shop.sign_in(buyer))
+    await _together(shop.sign_in(buyer), shop.sign_in(buyer))
 
     assert held_by == [ADVISORY_LOCK]
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
@@ -492,7 +519,7 @@ async def test_creating_one_while_signing_in_applies_it_once(
     await prisma.authuser.update(where={"id": buyer}, data={"emailVerified": True})
     held_by = _race_for_the_setup(monkeypatch, sign_ins=1)
 
-    created, _ = await asyncio.gather(
+    created, _ = await _together(
         shop.create_org(buyer, "Their own"), shop.sign_in(buyer)
     )
 
@@ -542,10 +569,12 @@ async def test_a_plan_being_set_by_hand_is_not_overwritten(
         )
 
     monkeypatch.setattr(org_plan_admin, "write_org_plan", write_then_hold)
-    setting = asyncio.create_task(_set_plan_by_hand(shop, org_id))
-    await asyncio.wait_for(written.wait(), WAIT_S)
-    signing_in.append(asyncio.create_task(shop.sign_in(buyer)))
-    await asyncio.gather(setting, signing_in[0])
+    await _one_then_other(
+        _set_plan_by_hand(shop, org_id),
+        written,
+        lambda: shop.sign_in(buyer),
+        signing_in,
+    )
 
     assert [_plan(org) for org in await shop.orgs(buyer)] == [("PRO", 9, 0, True)]
     waiting = await shop.waiting(buyer)
@@ -569,10 +598,12 @@ async def test_a_plan_set_by_hand_waits_for_the_setup_being_applied(
         return await claim(tx, *args)
 
     monkeypatch.setattr(customer_setup, "claim_setup", hold_then_claim)
-    signing_in = asyncio.create_task(shop.sign_in(buyer))
-    await asyncio.wait_for(chosen.wait(), WAIT_S)
-    setting.append(asyncio.create_task(_set_plan_by_hand(shop, org_id)))
-    await asyncio.gather(signing_in, setting[0])
+    await _one_then_other(
+        shop.sign_in(buyer),
+        chosen,
+        lambda: _set_plan_by_hand(shop, org_id),
+        setting,
+    )
 
     assert [_plan(org) for org in await shop.orgs(buyer)] == [("PRO", 9, 5000, True)]
     assert await shop.waiting(buyer) is None
@@ -1066,6 +1097,210 @@ async def test_a_sign_in_says_when_the_credits_were_there_already(shop: Shop) ->
     applied = await customer_setup.apply_customer_setup(buyer)
 
     assert applied and (applied.created, applied.credits_skipped) == (False, True)
+
+
+class Door:
+    """The three ways a waiting setup can be taken: they sign in, an admin
+    saves it, or they create one more organization."""
+
+    async def sign_in(self, shop: Shop, buyer: str, setup: dict[str, Any]) -> None:
+        await shop.sign_in(buyer)
+
+    async def save(self, shop: Shop, buyer: str, setup: dict[str, Any]) -> None:
+        place = {
+            key: setup[key]
+            for key in ("organization_id", "organization_name")
+            if setup[key] and not (setup["organization_id"] and key.endswith("name"))
+        }
+        await shop.change(setup, **place)
+
+    async def create(self, shop: Shop, buyer: str, setup: dict[str, Any]) -> None:
+        name = setup["organization_name"] or "One more"
+        assert (await shop.create_org(buyer, name)).status_code == 200
+
+
+@pytest.mark.parametrize("door", ["sign_in", "save", "create"])
+@pytest.mark.parametrize(
+    "why", ["choice_needed", "name_taken", "organization_unavailable"]
+)
+async def test_a_setup_that_waits_for_an_admin_waits_at_every_door(
+    shop: Shop, why: str, door: str
+) -> None:
+    buyer = await _team_owner(shop)
+    await shop.sign_in(buyer, proven=False)
+    if why == "organization_unavailable":
+        assert (await shop.create_org(buyer, "Acme")).status_code == 200
+    named = {"organization_name": "Acme"} if why != "choice_needed" else {}
+    setup = (await shop.saved(buyer, **named))["pending"]
+    if why == "organization_unavailable":
+        await _set_plan_by_hand(shop, setup["organization_id"])
+    else:
+        # Theirs since, before they proved the address.
+        names = ("Acme", "Beta") if why == "choice_needed" else ("ACME",)
+        for name in names:
+            assert (await shop.create_org(buyer, name)).status_code == 200
+    await prisma.authuser.update(where={"id": buyer}, data={"emailVerified": True})
+    before = await _plans_by_id(shop, buyer)
+
+    await getattr(Door(), door)(shop, buyer, setup)
+
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["state"] == why
+    after = await _plans_by_id(shop, buyer)
+    assert {org_id: after.pop(org_id) for org_id in before} == before
+    assert list(after.values()) == ([BARE] if door == "create" else [])
+    default = (await shop.send(buyer, "GET", "/api/orgs/default")).json()
+    assert default["team_plan_waiting"] is False
+
+
+@pytest.mark.parametrize(
+    "why", ["choice_needed", "name_taken", "organization_unavailable", None]
+)
+async def test_they_are_asked_to_create_one_only_when_the_plan_would_start_there(
+    shop: Shop, why: str | None
+) -> None:
+    """Claimed already, so the page would ask them if that were all it took."""
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    where = {"id": setup["id"]}
+    await prisma.orgcustomersetup.update(
+        where=where, data={"organizationName": "Elsewhere"}
+    )
+    for name in ("Acme", "Beta"):
+        assert (await shop.create_org(buyer, name)).status_code == 200
+    place = {
+        "choice_needed": {"organizationName": None},
+        "name_taken": {"organizationName": "acme"},
+        "organization_unavailable": {"organizationName": None, "organizationId": "x"},
+        None: {"organizationName": "Elsewhere"},
+    }[why]
+    await prisma.orgcustomersetup.update(where=where, data=place)
+
+    default = (await shop.send(buyer, "GET", "/api/orgs/default")).json()
+
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["state"] == (why or "next_sign_in")
+    assert default["can_create_organization"] is True
+    assert default["team_plan_waiting"] is (why is None)
+
+
+@pytest.mark.parametrize("door", ["sign_in", "save", "create"])
+async def test_the_only_organization_they_could_mean_gets_it_at_every_door(
+    shop: Shop, door: str
+) -> None:
+    """One more organization doesn't use it up either: it is still for the
+    first, which gets it at the next sign-in."""
+    buyer = await _team_owner(shop)
+    await shop.sign_in(buyer, proven=False)
+    setup = (await shop.saved(buyer))["pending"]
+    first = (await shop.create_org(buyer, "Acme")).json()["id"]
+    await prisma.authuser.update(where={"id": buyer}, data={"emailVerified": True})
+
+    await getattr(Door(), door)(shop, buyer, setup)
+
+    plans = await _plans_by_id(shop, buyer)
+    if door == "create":
+        assert list(plans.values()) == [BARE, BARE]
+    else:
+        assert plans == {first: (*WHOLE[:2], 5000 if door == "sign_in" else 0, True)}
+
+
+@pytest.mark.parametrize("erased_first", [True, False])
+async def test_no_setup_outlives_the_erasure_it_was_saved_during(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, erased_first: bool
+) -> None:
+    buyer = str(uuid.uuid4())
+    shop.accounts._user_ids.append(buyer)
+    await _signed_up_without_a_sign_in(buyer, proven=True)
+    await prisma.accountdeletionrequest.create(
+        data={
+            "userId": buyer,
+            "source": "SETTINGS",
+            "eraseAfter": datetime.now(timezone.utc) - timedelta(minutes=1),
+        }
+    )
+    subject = await load_subject(buyer)
+    reached, others = asyncio.Event(), list[asyncio.Task[Any]]()
+    held_by: list[str | None] = []
+
+    async def hold(tx: Any) -> None:
+        reached.set()
+        held_by.append(await _until(tx, lambda: bool(others) and others[0].done()))
+
+    async def erase() -> None:
+        assert await claim_request(buyer) is not None
+        await database.delete_rows(subject, dry_run=False)
+
+    try:
+        if erased_first:
+            scrub = database.scrub_ledger
+
+            async def scrub_then_hold(user_id: str, *, client: Any) -> int:
+                await hold(client)
+                return await scrub(user_id, client=client)
+
+            monkeypatch.setattr(database, "scrub_ledger", scrub_then_hold)
+            _, saved = await _one_then_other(
+                erase(), reached, lambda: shop.set_up(buyer), others
+            )
+            assert saved.status_code == 409
+            assert "being erased" in saved.json()["detail"]
+        else:
+            audit = customer_setup_admin.audit
+
+            async def audit_then_hold(tx: Any, *args: Any) -> None:
+                await audit(tx, *args)
+                await hold(tx)
+
+            monkeypatch.setattr(customer_setup_admin, "audit", audit_then_hold)
+            saved, _ = await _one_then_other(shop.set_up(buyer), reached, erase, others)
+    finally:
+        await prisma.accountdeletionrequest.delete_many(where={"userId": buyer})
+        forget_refusal(buyer)
+
+    assert held_by == [ADVISORY_LOCK]
+    assert await prisma.authuser.find_unique(where={"id": buyer}) is None
+    assert await shop.waiting(buyer) is None
+
+
+async def test_a_closed_account_gets_no_access_back(shop: Shop) -> None:
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    await shop.switch_access(buyer, on=False)
+    await prisma.accountdeletionrequest.create(
+        data={
+            "userId": buyer,
+            "source": "SETTINGS",
+            "eraseAfter": datetime.now(timezone.utc) + timedelta(days=14),
+        }
+    )
+    forget_refusal(buyer)
+    try:
+        saved = (await shop.change(setup, seats=5)).json()["pending"]
+        grants = await prisma.orgaccessgrant.count(where={"userId": buyer})
+    finally:
+        await prisma.accountdeletionrequest.delete_many(where={"userId": buyer})
+        forget_refusal(buyer)
+
+    assert (saved["state"], saved["seats"]) == ("account_unavailable", 5)
+    assert (grants, saved["gave_access"]) == (0, False)
+    # They kept the account: an admin still has to save it again.
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["state"] == "access_revoked"
+
+
+async def test_access_given_back_counts_at_once(shop: Shop) -> None:
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    await shop.switch_access(buyer, on=False)
+    assert await shop.can_create(buyer) is False
+
+    await shop.change(setup)
+
+    assert await shop.can_create(buyer) is True
 
 
 async def _setup_past_its_last_day(shop: Shop, buyer: str, days: int = 1) -> None:

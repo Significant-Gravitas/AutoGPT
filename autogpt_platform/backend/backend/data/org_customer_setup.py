@@ -7,7 +7,7 @@ yet. The setup is put on their team organization as a whole, in one
 transaction, so they never hold an organization without its plan:
 
 - in the transaction that creates the organization, or converts their personal
-  one (:func:`fill_new_org`);
+  one (``orgs/customer_setup_creation.py``);
 - or when they sign in, which gives them organization access and, when the
   setup names an organization, creates it (``orgs/customer_setup.py``).
 
@@ -35,7 +35,7 @@ from typing import Any
 
 import prisma.types
 from prisma import Prisma
-from prisma.models import AuditLog, Organization, OrgCustomerSetup
+from prisma.models import AuditLog, OrgCustomerSetup
 from pydantic import BaseModel, Field, model_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
@@ -147,21 +147,6 @@ async def lock_setup(tx: Prisma, user_id: str) -> OrgCustomerSetup | None:
     return setup
 
 
-async def fill_new_org(tx: Prisma, org_id: str, user_id: str) -> bool:
-    """Put the setup waiting for *user_id* on the team organization *tx* just
-    made for them; False when none waits, or it isn't meant for this one."""
-    setup = await lock_setup(tx, user_id)
-    if setup is None or is_held_back(setup) or setup.organizationId is not None:
-        return False
-    if setup.organizationName is not None:
-        org = await Organization.prisma(tx).find_unique_or_raise(where={"id": org_id})
-        if not same_name(org.name, setup.organizationName):
-            return False
-    await claim_setup(tx, setup, user_id)
-    await apply_setup(tx, setup, org_id, user_id, created=True)
-    return True
-
-
 async def claim_setup(tx: Prisma, setup: OrgCustomerSetup, user_id: str) -> bool:
     """Give *user_id* organization access through *setup*, once: an admin who
     takes that access back later isn't overruled by the next sign-in. False
@@ -260,13 +245,11 @@ def same_name(one: str, other: str) -> bool:
     return one.strip().casefold() == other.strip().casefold()
 
 
-async def setup_waiting_for_org(user_id: str) -> OrgCustomerSetup | None:
-    """The setup whose team plan starts once *user_id* creates their
-    organization, under the name it gives, if any (:func:`fill_new_org`)."""
-    setup = await OrgCustomerSetup.prisma().find_first(
+async def claimed_setup(user_id: str) -> OrgCustomerSetup | None:
+    """The setup *user_id* claimed that still waits."""
+    return await OrgCustomerSetup.prisma().find_first(
         where={"claimedByUserId": user_id}
     )
-    return None if setup is None or is_held_back(setup) else setup
 
 
 async def audit(
