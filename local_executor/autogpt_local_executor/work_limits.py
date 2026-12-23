@@ -120,6 +120,14 @@ class CpuLoad:
         # First counters sample has nothing to compare with; that is not
         # "can't be read".
         self._awaiting_second_sample = False
+        # Set by `invalidate`, cleared by the next usable reading: until then
+        # the mean is the one from before.
+        self._stale = False
+
+    @property
+    def stale(self) -> bool:
+        """Whether no usable reading has been taken since `invalidate`."""
+        return self._stale
 
     def percent(self) -> float | None:
         """The smoothed load now. A reading is taken here if the last is old;
@@ -130,11 +138,14 @@ class CpuLoad:
             self._last_taken_at = now
             if reading is not None:
                 self._readings.append((now, reading))
+                self._stale = False
         while self._readings and now - self._readings[0][0] > SMOOTH_SECONDS:
             self._readings.popleft()
         if not self._readings:
             if self._awaiting_second_sample:
                 return None
+            # Nothing to wait for where the load can't be read at all.
+            self._stale = False
             if not self._warned:
                 self._warned = True
                 logger.warning(
@@ -145,8 +156,10 @@ class CpuLoad:
         return sum(value for _, value in self._readings) / len(self._readings)
 
     def invalidate(self) -> None:
-        """Take the next reading even if the last is still fresh."""
+        """Take the next reading even if the last is still fresh, and say
+        (`stale`) that the mean is not to be trusted until one is usable."""
         self._last_taken_at = None
+        self._stale = True
 
     def _read_once(self) -> float | None:
         counters = self._counters()
@@ -164,10 +177,13 @@ class CpuLoad:
                 return None
             self._awaiting_second_sample = False
             return average
-        self._awaiting_second_sample = False
         busy, total = counters[0] - previous[0], counters[1] - previous[1]
         if total <= 0:
+            # No time passed on the counters: not a reading, and not
+            # "can't be read" either if the first sample was still to be
+            # compared with.
             return None
+        self._awaiting_second_sample = False
         return max(0.0, min(100.0, busy / total * 100.0))
 
 
@@ -210,6 +226,9 @@ class WorkLimits:
         self._load_line: collections.deque[tuple[int, object]] = collections.deque()
         self._line_moved = asyncio.Event()
         self._next_arrival = 0
+        # When the last command was let through the load wait: the next is
+        # held a poll, so that its reading can show that command at work.
+        self._last_admitted: float | None = None
 
     @property
     def waiting(self) -> int:
@@ -231,12 +250,18 @@ class WorkLimits:
 
         `max_wait` caps the owner's wait for this command: the caller has a
         deadline of its own and is owed an answer before it."""
+        turned, _ = await self.admit(max_wait)
+        return turned
+
+    async def admit(self, max_wait: float | None = None) -> tuple[Turned | None, bool]:
+        """`acquire`, and whether the command had to wait for its turn."""
         loop = asyncio.get_running_loop()
         wait = self.wait_seconds if max_wait is None else min(self.wait_seconds, max_wait)
         give_up = loop.time() + max(wait, 0.0)
         arrival = self._next_arrival
         self._next_arrival += 1
-        if not await self._take_a_place(give_up):
+        got_a_place, queued = await self._take_a_place(give_up)
+        if not got_a_place:
             if (
                 self.max_cpu_percent is not None
                 and self._waiting_for_load
@@ -244,45 +269,57 @@ class WorkLimits:
             ):
                 load = self._load.percent()
                 shown = "" if load is None else f" (the processor is at {load:.0f}%)"
-                return Turned(
-                    "load",
-                    "This computer is busy: its owner set commands to wait while the "
-                    f"processor is over {self.max_cpu_percent}%{shown}. Try again shortly.",
+                return (
+                    Turned(
+                        "load",
+                        "This computer is busy: its owner set commands to wait while "
+                        f"the processor is over {self.max_cpu_percent}%{shown}. "
+                        "Try again shortly.",
+                    ),
+                    queued,
                 )
-            return Turned(
-                "commands",
-                "This computer is already running as many commands as it is set "
-                f"to ({self.limit}). Try again shortly.",
+            return (
+                Turned(
+                    "commands",
+                    "This computer is already running as many commands as it is set "
+                    f"to ({self.limit}). Try again shortly.",
+                ),
+                queued,
             )
         try:
-            admitted = await self._wait_for_load(give_up, arrival)
+            admitted, load_queued = await self._wait_for_load(give_up, arrival)
+            queued = queued or load_queued
         except BaseException:
             # Cancelled while waiting for the load: the place is not the
             # caller's to release, as it was never handed over.
             self.release()
             raise
         if admitted:
-            return None
+            return None, queued
         self.release()
         load = self._load.percent()
         shown = "" if load is None else f" (the processor is at {load:.0f}%)"
-        return Turned(
-            "load",
-            "This computer is busy: its owner set commands to wait while the "
-            f"processor is over {self.max_cpu_percent}%{shown}. Try again shortly.",
+        return (
+            Turned(
+                "load",
+                "This computer is busy: its owner set commands to wait while the "
+                f"processor is over {self.max_cpu_percent}%{shown}. Try again shortly.",
+            ),
+            True,
         )
 
     def release(self) -> None:
         self.running = max(self.running - 1, 0)
         self._wake()
 
-    async def _take_a_place(self, give_up: float) -> bool:
+    async def _take_a_place(self, give_up: float) -> tuple[bool, bool]:
+        """(whether a place was taken, whether it was waited for)."""
         if self.running < self.limit and not self._waiters:
             self.running += 1
-            return True
+            return True, False
         loop = asyncio.get_running_loop()
         if give_up - loop.time() <= 0:
-            return False
+            return False, False
         waiter: asyncio.Future[None] = loop.create_future()
         self._waiters.append(waiter)
         try:
@@ -291,8 +328,8 @@ class WorkLimits:
         except TimeoutError:
             if waiter.done() and not waiter.cancelled():
                 # Handed a place just as the time ran out: it is the command's.
-                return True
-            return False
+                return True, True
+            return False, True
         except BaseException:
             if waiter.done() and not waiter.cancelled():
                 # Handed a place just as the wait ended: pass it on.
@@ -301,7 +338,7 @@ class WorkLimits:
         finally:
             with contextlib.suppress(ValueError):
                 self._waiters.remove(waiter)
-        return True
+        return True, True
 
     def _wake(self) -> None:
         while self._waiters and self.running < self.limit:
@@ -310,10 +347,11 @@ class WorkLimits:
                 self.running += 1
                 waiter.set_result(None)
 
-    async def _wait_for_load(self, give_up: float, arrival: int) -> bool:
+    async def _wait_for_load(self, give_up: float, arrival: int) -> tuple[bool, bool]:
+        """(whether the command may start, whether it had to wait)."""
         cap = self.max_cpu_percent
         if cap is None:
-            return True
+            return True, False
         loop = asyncio.get_running_loop()
         # One line for the load as for the places: a command starts only when
         # every one that came before it has started or given up, so a later
@@ -321,20 +359,37 @@ class WorkLimits:
         ticket = (arrival, object())
         self._insert_load_ticket(ticket)
         self._waiting_for_load += 1
-        admitted = False
+        waited = False
         try:
             while True:
                 moved = self._line_moved
-                if self._load_line[0] is ticket:
-                    load = self._load.percent()
-                    if load is None or load <= cap:
-                        admitted = True
-                        return True
                 left = give_up - loop.time()
+                # A command that will wait is held until a poll has passed
+                # since the last one started and the load shows it: the
+                # reading that let that one through can't yet see it, so a
+                # backlog would all start on it. One that won't wait looks at
+                # the load as it is.
+                patient = left > 0
+                hold = 0.0
+                if self._load_line[0] is ticket:
+                    hold = self._hold_after_last_start(loop.time()) if patient else 0.0
+                    if hold <= 0:
+                        load = self._load.percent()
+                        stale = patient and getattr(self._load, "stale", False)
+                        if not stale and (load is None or load <= cap):
+                            self._last_admitted = loop.time()
+                            invalidate = getattr(self._load, "invalidate", None)
+                            if callable(invalidate):
+                                invalidate()
+                            return True, waited
                 if left <= 0:
-                    return False
+                    return False, waited
+                waited = True
+                pause = min(self._poll, left)
+                if hold > 0:
+                    pause = min(pause, hold)
                 try:
-                    async with asyncio.timeout(min(self._poll, left)):
+                    async with asyncio.timeout(pause):
                         await moved.wait()
                 except TimeoutError:
                     pass
@@ -342,14 +397,14 @@ class WorkLimits:
             self._waiting_for_load -= 1
             with contextlib.suppress(ValueError):
                 self._load_line.remove(ticket)
-            invalidate = getattr(self._load, "invalidate", None)
-            if admitted and callable(invalidate):
-                # The next in line must not start on the reading that let
-                # this one through: that sample cannot yet see this command.
-                invalidate()
             # The next in line looks at the load now, not at its next poll.
             moved, self._line_moved = self._line_moved, asyncio.Event()
             moved.set()
+
+    def _hold_after_last_start(self, now: float) -> float:
+        if self._last_admitted is None:
+            return 0.0
+        return max(self._last_admitted + self._poll - now, 0.0)
 
     def _insert_load_ticket(self, ticket: tuple[int, object]) -> None:
         items = list(self._load_line)

@@ -292,9 +292,12 @@ async def test_a_granted_waiter_is_not_overtaken_by_a_later_spare_slot() -> None
 
     first = asyncio.create_task(command("a"))
     await asyncio.sleep(0.02)
-    limits.release()
-    limits.release()
+    # "c" is made before the places are given back, so it runs before "a"
+    # wakes and reaches the load line first: only the sorted insert keeps "a"
+    # ahead of it.
     second = asyncio.create_task(command("c"))
+    limits.release()
+    limits.release()
     await asyncio.sleep(0.02)
     assert started == []
     load.value = 10
@@ -305,27 +308,71 @@ async def test_a_granted_waiter_is_not_overtaken_by_a_later_spare_slot() -> None
 
 
 @pytest.mark.asyncio
-async def test_the_next_command_does_not_start_on_the_reading_that_admitted_the_last() -> None:
-    class _Climbing:
-        def __init__(self) -> None:
-            self.value = 10.0
+async def test_a_backlog_is_let_through_a_poll_apart_when_the_load_is_just_under_the_cap() -> None:
+    """The reading that lets one command through can't see it yet, so the
+    commands behind it must not all start on that same reading."""
+    limits = WorkLimits(6, wait_seconds=5, max_cpu_percent=80, poll_seconds=0.05)
+    limits._load = _Fixed(79)
+    started: list[float] = []
 
-        def percent(self) -> float:
-            return self.value
+    async def command() -> None:
+        assert await limits.acquire() is None
+        started.append(asyncio.get_running_loop().time())
 
-        def invalidate(self) -> None:
-            self.value = 95.0
+    await asyncio.wait_for(asyncio.gather(*(command() for _ in range(4))), 5)
+    gaps = [later - earlier for earlier, later in zip(started, started[1:])]
+    assert all(gap >= 0.04 for gap in gaps), gaps
 
-    load = _Climbing()
-    limits = _limits(2, wait_seconds=5, max_cpu_percent=80, load=load)
+
+@pytest.mark.asyncio
+async def test_a_command_that_will_not_wait_does_not_wait_for_a_poll() -> None:
+    limits = WorkLimits(4, wait_seconds=0, max_cpu_percent=80, poll_seconds=5)
+    limits._load = _Fixed(10)
     assert await limits.acquire() is None
-    waiting = asyncio.create_task(limits.acquire())
-    await asyncio.sleep(0.05)
-    assert not waiting.done()
-    load.value = 10.0
-    assert await asyncio.wait_for(waiting, 2) is None
+    assert await asyncio.wait_for(limits.acquire(), 1) is None
+
+
+@pytest.mark.asyncio
+async def test_a_command_is_not_queued_when_it_starts_at_once() -> None:
+    limits = WorkLimits(1, wait_seconds=5, poll_seconds=0.01)
+    assert await limits.admit() == (None, False)
+    waiting = asyncio.create_task(limits.admit())
+    await asyncio.sleep(0.02)
     limits.release()
+    assert await asyncio.wait_for(waiting, 2) == (None, True)
     limits.release()
+
+
+def test_the_load_is_stale_until_a_reading_after_invalidate_is_usable() -> None:
+    clock = _Clock()
+    samples = iter([(0.0, 0.0), (10.0, 100.0), (10.0, 100.0), (60.0, 200.0)])
+    load = CpuLoad(counters=lambda: next(samples), average=lambda: None, clock=clock)
+    load.percent()  # the first sample has nothing to compare with
+    clock.now += 1
+    assert load.percent() == pytest.approx(10.0)
+    load.invalidate()
+    assert load.stale
+    clock.now += 1
+    load.percent()  # the counters did not advance: not a reading
+    assert load.stale
+    clock.now += 1
+    assert load.percent() == pytest.approx(30.0)
+    assert not load.stale
+
+
+def test_invalidate_before_the_second_sample_does_not_warn_the_load_is_unreadable(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = _Clock()
+    samples = iter([(0.0, 0.0), (0.0, 0.0), (5.0, 50.0)])
+    load = CpuLoad(counters=lambda: next(samples), average=lambda: None, clock=clock)
+    assert load.percent() is None  # first sample, Windows has no average
+    load.invalidate()
+    clock.now += 1
+    assert load.percent() is None  # the counters have not moved yet
+    assert "can't be read" not in caplog.text
+    clock.now += 1
+    assert load.percent() == pytest.approx(10.0)
 
 
 @pytest.mark.asyncio

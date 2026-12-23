@@ -806,7 +806,17 @@ class CommandHandler:
         reads[read] = proc
         read.add_done_callback(lambda done: reads.pop(done, None))
 
-    async def handle(self, msg: ExecuteCommandMessage) -> CommandResultMessage | ErrorMessage:
+    async def handle(
+        self,
+        msg: ExecuteCommandMessage,
+        *,
+        received_at: float | None = None,
+        in_slot: Callable[[Callable[[bool], Awaitable[Any]]], Awaitable[Any]] | None = None,
+    ) -> CommandResultMessage | ErrorMessage:
+        """Run a command. `received_at` is when the daemon got it (loop time),
+        where the command's time starts. `in_slot`, if given, runs the work
+        in one of the machine's request slots, taking it only once the command
+        has its place: it calls the work with whether the slot was waited for."""
         if not self.config.enable_shell:
             return make_error(
                 msg.id,
@@ -832,11 +842,12 @@ class CommandHandler:
             msg.payload.timeout_seconds or self.config.command_timeout_seconds,
             self.config.command_timeout_seconds,
         )
-        arrived = time.monotonic()
+        loop = asyncio.get_running_loop()
+        arrived = loop.time() if received_at is None else received_at
         wait_budget = float(budget)
         if self._concurrency.wait_seconds > 0:
-            wait_budget = max(budget - MIN_COMMAND_RUN_SECONDS, 0.0)
-        turned = await self._concurrency.acquire(max_wait=wait_budget)
+            wait_budget = max(budget - MIN_COMMAND_RUN_SECONDS - (loop.time() - arrived), 0.0)
+        turned, queued = await self._concurrency.admit(max_wait=wait_budget)
         if turned is not None:
             await self._audit(
                 msg.id,
@@ -850,29 +861,36 @@ class CommandHandler:
                 turned.message,
                 details={"reason": f"command_{turned.reason}_limit"},
             )
-        waited = time.monotonic() - arrived if self._concurrency.wait_seconds > 0 else 0.0
-        if waited > 0:
-            left = budget - waited
-            if left < MIN_COMMAND_RUN_SECONDS:
-                self._concurrency.release()
-                await self._audit(
-                    msg.id,
-                    msg.payload,
-                    cwd=msg.payload.cwd or str(self.config.allowed_root),
-                    result=_err_result(0, ErrorCode.SHIM_OVERLOADED.value),
+
+        async def run(slot_waited: bool) -> CommandResultMessage | ErrorMessage:
+            command = msg
+            # Only a command that waited (for its turn or a slot) has had its
+            # time cut: one that started at once runs for all of it.
+            if self._concurrency.wait_seconds > 0 and (queued or slot_waited):
+                left = budget - (loop.time() - arrived)
+                if left < MIN_COMMAND_RUN_SECONDS:
+                    await self._audit(
+                        command.id,
+                        command.payload,
+                        cwd=command.payload.cwd or str(self.config.allowed_root),
+                        result=_err_result(0, ErrorCode.SHIM_OVERLOADED.value),
+                    )
+                    return make_error(
+                        command.id,
+                        ErrorCode.SHIM_OVERLOADED,
+                        "This computer held the command until too little of its "
+                        "time limit remained to run it. Try again shortly.",
+                        details={"reason": "command_wait_limit"},
+                    )
+                command = command.model_copy(
+                    update={"payload": command.payload.model_copy(update={"timeout_seconds": left})}
                 )
-                return make_error(
-                    msg.id,
-                    ErrorCode.SHIM_OVERLOADED,
-                    "This computer held the command until too little of its "
-                    "time limit remained to run it. Try again shortly.",
-                    details={"reason": "command_wait_limit"},
-                )
-            msg = msg.model_copy(
-                update={"payload": msg.payload.model_copy(update={"timeout_seconds": left})}
-            )
+            return await self._execute(command)
+
         try:
-            return await self._execute(msg)
+            if in_slot is None:
+                return await run(False)
+            return await in_slot(run)
         finally:
             self._concurrency.release()
 

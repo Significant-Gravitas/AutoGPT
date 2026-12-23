@@ -1367,13 +1367,55 @@ async def test_a_command_is_turned_away_when_the_wait_leaves_too_little_time(
     config.command_wait_seconds = 5
     handler = CommandHandler(config)
 
+    async def slow_slot(work):
+        await asyncio.sleep(1.2)  # the wait for a machine slot
+        return await work(True)
+
     with patch.object(handler, "_execute") as execute:
-        response = await handler.handle(_cmd_msg(argv=["make"], timeout_seconds=1))
+        response = await handler.handle(
+            _cmd_msg(argv=["make"], timeout_seconds=2), in_slot=slow_slot
+        )
 
     execute.assert_not_called()
     assert isinstance(response, ErrorMessage)
     assert response.payload.code == ErrorCode.SHIM_OVERLOADED
     assert response.payload.details == {"reason": "command_wait_limit"}
+    assert handler._concurrency.running == 0
+
+
+@pytest.mark.asyncio
+async def test_a_one_second_command_that_starts_at_once_runs(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+
+    with patch.object(handler, "_execute", return_value=_ok_result("x")) as execute:
+        await handler.handle(_cmd_msg(argv=["make"], timeout_seconds=1))
+
+    execute.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_the_command_time_starts_when_the_daemon_received_it(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    config.command_wait_seconds = 5
+    handler = CommandHandler(config)
+    asked: list[float | None] = []
+    real_admit = handler._concurrency.admit
+
+    async def admit(max_wait=None):
+        asked.append(max_wait)
+        return await real_admit(max_wait)
+
+    received_at = asyncio.get_running_loop().time() - 20
+    with (
+        patch.object(handler._concurrency, "admit", side_effect=admit),
+        patch.object(handler, "_execute", return_value=_ok_result("x")),
+    ):
+        await handler.handle(_cmd_msg(argv=["make"], timeout_seconds=30), received_at=received_at)
+
+    # 30 s in all, 20 already gone, and a second kept back to run in.
+    assert asked == [pytest.approx(9.0, abs=0.5)]
 
 
 @pytest.mark.asyncio
