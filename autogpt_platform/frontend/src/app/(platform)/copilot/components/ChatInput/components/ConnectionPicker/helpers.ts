@@ -141,14 +141,19 @@ export function isLinkedAccount(offer: AIConnectionOffer): boolean {
  *
  * Advanced stays visible and locked rather than hidden: the row is the
  * upgrade reason, and hiding it would remove the thing it exists to create.
+ * In a team organization there is no plan to pick, so it links nowhere.
  */
 export function tierLock(
   offer: AIConnectionOffer | undefined,
   tier: string,
+  offersPlans = true,
 ): { reason: string; href: string | null } | undefined {
   const match = tierOf(offer, tier);
   if (!match?.lock_reason) return undefined;
-  return { reason: match.lock_reason, href: "/settings/billing" };
+  return {
+    reason: match.lock_reason,
+    href: offersPlans ? "/settings/billing" : null,
+  };
 }
 
 /**

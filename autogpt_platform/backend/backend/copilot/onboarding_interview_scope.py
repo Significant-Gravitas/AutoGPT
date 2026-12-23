@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.expert_kickoff import is_hidden_chat_message
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.onboarding_interview import InterviewEndReason
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ def recent_turns(session: "ChatSession") -> list[ScopedTurn]:
     hidden rows, tool rows and empty replies are left out."""
     turns: list[ScopedTurn] = []
     otto = ""
-    for row in session.messages:
+    for row in visible_to_model(session.messages):
         if row.role == "assistant" and (row.content or "").strip():
             otto = row.content or ""
         elif row.role == "user" and not is_hidden_chat_message(row.metadata):

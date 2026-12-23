@@ -2,7 +2,8 @@
 membership the caller has now. Someone whose role was taken away meanwhile is
 told their role doesn't allow it, since they are still a member; someone
 removed from the organization meanwhile is told their access is gone; and
-someone whose role changed but still allows the request gets their answer.
+someone whose role changed but still allows the request gets their answer,
+with only what the role they have now may see.
 End to end through the real app and Postgres, for each kind of check a role
 reaches under the locks: the organization's own (renaming it, inviting,
 listing its invitations, its avatar), a team's manager's (renaming the team),
@@ -16,6 +17,7 @@ the locks, what it has now.
 """
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import httpx
@@ -33,6 +35,7 @@ from backend.api.request_path.conftest import (
 from backend.data import execution as execution_db
 from backend.data.db import prisma
 from backend.data.tenancy import ORG_ROLE_REFUSAL, TEAM_ROLE_REFUSAL
+from backend.util import platform_payment
 from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -249,7 +252,70 @@ async def test_a_request_that_waited_for_the_locks_is_answered_by_the_membership
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     expected = CASES[case]
     scene = await _scene(accounts, expected)
-    kind, data = expected.meanwhile
+
+    response = await _answer_after(api, scene, expected.request, expected.meanwhile)
+
+    assert response.status_code == expected.status, response.text
+    if expected.detail is not None:
+        assert response.json()["detail"] == expected.detail, response.text
+
+
+@pytest.mark.parametrize("meanwhile", ["demoted", "still an admin"])
+async def test_the_plan_shows_what_the_role_the_caller_has_now_may_see(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: Literal["demoted", "still an admin"],
+) -> None:
+    """An admin made a plain member while their request waited still reads the
+    plan, as members do, without the seats and coming last day an admin sees."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    monkeypatch.setattr(
+        platform_payment.settings.config, "enable_platform_payment", True
+    )
+    request = Request(method="GET", path="/api/orgs/{org_id}/plan")
+    case = Case(
+        caller="org admin",
+        request=request,
+        meanwhile=("org", DEMOTED if meanwhile == "demoted" else STILL_ADMIN),
+        status=200,
+    )
+    scene = await _scene(accounts, case)
+    ends_at = datetime.now(timezone.utc) + timedelta(days=60)
+    await prisma.organizationsubscription.create(
+        data={
+            "organizationId": scene.org_id,
+            "planTier": "BUSINESS",
+            "status": "active",
+            "seats": 6,
+            "endsAt": ends_at,
+        }
+    )
+
+    response = await _answer_after(api, scene, request, case.meanwhile)
+
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert (plan["state"], plan["tier"]) == ("active", "BUSINESS")
+    # The owner and the caller.
+    seats = (plan["can_renew"], plan["seats"], plan["seats_in_use"])
+    dates = (plan["ends_at"] is None, plan["full_access_until"] is None)
+    if meanwhile == "demoted":
+        assert (seats, dates) == ((False, None, None), (True, True))
+    else:
+        assert (seats, dates) == ((True, 6, 2), (False, False))
+
+
+async def _answer_after(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    request: Request,
+    meanwhile: tuple[Membership, dict],
+) -> httpx.Response:
+    """The answer to *request*, whose caller's membership is changed as
+    *meanwhile* says after their old role let it in and before its check under
+    the locks."""
+    kind, data = meanwhile
     changed, commit = asyncio.Event(), asyncio.Event()
 
     async def change_the_membership() -> None:
@@ -278,28 +344,24 @@ async def test_a_request_that_waited_for_the_locks_is_answered_by_the_membership
             await commit.wait()
 
     changing = asyncio.create_task(change_the_membership())
-    request: asyncio.Task[httpx.Response] | None = None
+    sent: asyncio.Task[httpx.Response] | None = None
     try:
         async with asyncio.timeout(LOCK_WAIT):
             await changed.wait()
-        request = asyncio.create_task(_send(api, scene, expected.request))
+        sent = asyncio.create_task(_send(api, scene, request))
         await waiting_on([f"tenancy:org-user:{scene.org_id}:{scene.caller.user_id}"])
         commit.set()
         await changing
         async with asyncio.timeout(LOCK_WAIT):
-            response = await request
+            return await sent
     finally:
         commit.set()
         try:
             await changing
         finally:
             # A request the test stopped waiting for ends with the test.
-            if request is not None:
-                await cancel_left_running(request)
-
-    assert response.status_code == expected.status, response.text
-    if expected.detail is not None:
-        assert response.json()["detail"] == expected.detail, response.text
+            if sent is not None:
+                await cancel_left_running(sent)
 
 
 async def _scene(accounts: Accounts, case: Case) -> Scene:

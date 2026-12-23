@@ -20,10 +20,8 @@ export async function GET(
     return workspaceDownloadRefusal("Not a file ID", 400);
   }
   const token = await getServerAuthToken();
-  const backendUrl = new URL(
-    `/api/workspace/files/${encodeURIComponent(fileId)}/download`,
-    environment.getAGPTServerBaseUrl(),
-  );
+  // Appended, so a backend served under a path keeps it.
+  const backendUrl = `${environment.getAGPTServerBaseUrl()}/api/workspace/files/${encodeURIComponent(fileId)}/download`;
   const headers = new Headers({
     Accept: request.headers.get("accept") ?? "*/*",
   });
@@ -40,7 +38,7 @@ export async function GET(
   // followed by hand, a passing failure tried again, and the answer relayed
   // by the same rules (`relayWorkspaceDownload`).
   const response = await fetchWorkspaceDownloadWithRetry(
-    backendUrl.toString(),
+    backendUrl,
     headers,
     2,
     500,

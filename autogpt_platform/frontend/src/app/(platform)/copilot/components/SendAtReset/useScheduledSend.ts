@@ -11,6 +11,7 @@ import {
 import type { AtResetTurn } from "@/app/api/__generated__/models/atResetTurn";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { describeSendFailure } from "../ChatInput/helpers";
 import { useChatDraftAccess } from "../ChatInput/useChatDraft";
@@ -52,6 +53,7 @@ function findSend(jobs: AtResetTurn[]) {
 
 export function useScheduledSend({ sessionId, onSendNow, inputId }: Args) {
   const queryClient = useQueryClient();
+  const organizationId = useChatUsageOrganization();
   const { jobs, writeJobs } = useAtResetJobs(sessionId);
   const draft = useChatDraftAccess(
     sessionId ? sessionDraftKey(sessionId) : undefined,
@@ -149,6 +151,7 @@ export function useScheduledSend({ sessionId, onSendNow, inputId }: Args) {
         title: sendAtResetFailureTitle(error),
         error,
         recovery: "your message is back in the composer",
+        organizationId,
       });
     }
   }
