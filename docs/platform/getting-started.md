@@ -263,6 +263,31 @@ By default the application for different services run on the following ports:
 - Backend Websocket Server: 8001
 - Execution API Rest Server: 8006
 
+### Upgrading from a release before v0.12.7
+
+Upgrade an install older than `autogpt-platform-beta-v0.12.7` in steps, each
+step through the upgrade sections below that apply to it: first to
+`autogpt-platform-beta-v0.12.12`, then to the release you want, so that
+[the data check](#upgrading-check-your-data-before-the-tenancy-keys) can read
+its data before that second upgrade. `git describe --tags` names the release
+you run.
+
+An install from before `autogpt-platform-beta-v0.6.67` has no organizations
+yet. Before any newer version or any of its migrations, start
+`autogpt-platform-beta-v0.12.4` once (`git checkout
+autogpt-platform-beta-v0.12.4`, then `docker compose up -d --build`, and stop
+it once it's up): its startup gives every account the personal organization
+that later releases need. Without one, an upgrade to
+`autogpt-platform-beta-v0.12.6` or later stops at
+`20261211120100_org_tenancy_required` with "Rows without an organization
+remain", whatever migrations ran before it. If yours already stopped there,
+mark that migration rolled back with the newer version still checked out,
+then start `autogpt-platform-beta-v0.12.4` once and upgrade again:
+
+```bash
+docker compose run --rm migrate prisma migrate resolve --rolled-back 20261211120100_org_tenancy_required
+```
+
 ### Upgrading: secrets are generated per install
 
 `ENCRYPTION_KEY`, `UNSUBSCRIBE_SECRET_KEY` and `BETTER_AUTH_SECRET` used to
@@ -650,14 +675,12 @@ docker compose exec -T db psql -U postgres -d postgres -c "SELECT migration_name
 ```
 
 Without `20261219120000_base_keys_and_views`, the install is from before
-`autogpt-platform-beta-v0.12.7`, whose data the check can't read. Upgrade it
-to `autogpt-platform-beta-v0.12.12` first, then come back to this version and
-run the check. Without `20260404000000_add_org_team_tables` too, it is from
-before `autogpt-platform-beta-v0.6.67` and has no organizations yet: before
-that upgrade, start `autogpt-platform-beta-v0.12.4` once, so that its startup
-gives every account the personal organization that later releases need.
-Without them, an upgrade to `autogpt-platform-beta-v0.12.6` or later stops at
-`20261211120100_org_tenancy_required`.
+`autogpt-platform-beta-v0.12.7`, whose data the check can't read: upgrade it
+in steps, as
+[Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
+says, then come back to this version and run the check. Without
+`20260404000000_add_org_team_tables` too, it is from before
+`autogpt-platform-beta-v0.6.67`, and that section's first step is for it.
 
 Each line it prints is a section, a description and a count. Every line whose
 description starts with `must be 0:` has to be 0 before you upgrade. If one
