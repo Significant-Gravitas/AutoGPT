@@ -27,6 +27,7 @@ from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import member_removal, team_db
 from backend.data import shared_credential_access as access
 from backend.data import tenancy
+from backend.data.account_erasure.testing import erase_account_rows
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.shared_credentials import (
     get_near_expiry_shared_oauth_credentials,
@@ -49,7 +50,7 @@ from backend.util.exceptions import (
     NotFoundError,
 )
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer, erase_account_rows
+from backend.util.test import SpinTestServer
 
 SECRET = "sk-team-secret-1234"
 

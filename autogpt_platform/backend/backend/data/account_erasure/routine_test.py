@@ -21,6 +21,7 @@ from backend.data.account_erasure.models import (
     Subject,
 )
 from backend.data.account_erasure.shared_agents import TransferPlan
+from backend.data.account_erasure.testing import ROW_STEPS
 
 USER_ID = "3f0b8c1e-4c2a-4f7e-9a51-0c6f2d8e1a77"
 REQUEST_ID = "9d4f6a2b-1c3e-4b5a-8f7d-2e6c0a9b1d34"
@@ -139,6 +140,29 @@ def account(monkeypatch):
     monkeypatch.setattr(routine, "find_blockers", AsyncMock(return_value=[]))
     monkeypatch.setattr(routine, "claim_request", AsyncMock(return_value=REQUEST_ID))
     return subject
+
+
+def test_each_erasure_step_changes_only_rows_here_or_is_named_as_not():
+    """Tests clean up with `erase_account_rows` (`account_erasure.testing`),
+    which runs the steps that change only this database's rows
+    (`ROW_STEPS`) in the routine's order. Every other step is named here, so
+    a new step fails this until it is one or the other."""
+    not_row_steps = {
+        "stop_work",  # the scheduler
+        "confirmation",  # email
+        "subscriptions",  # Stripe
+        "files",  # the buckets
+        "memory",  # FalkorDB
+        "mailerlite",
+        "ban_record",  # kept on purpose
+        "posthog",
+        "request",  # records the erasure
+    }
+    names = [name for name, _ in routine._erasure_steps()]
+
+    assert len(names) == len(set(names))
+    assert set(names) == ROW_STEPS | not_row_steps
+    assert not ROW_STEPS & not_row_steps
 
 
 @pytest.mark.asyncio

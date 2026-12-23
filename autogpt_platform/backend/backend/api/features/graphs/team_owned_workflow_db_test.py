@@ -23,11 +23,12 @@ from backend.api.model import CreateGraph
 from backend.blocks.text import FillTextTemplateBlock
 from backend.copilot.model import get_or_create_builder_session
 from backend.data import graph as graph_db
+from backend.data.account_erasure.testing import erase_account_rows
 from backend.data.graph import validate_graph_execution_permissions
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.exceptions import GraphNotAccessibleError, NotFoundError
-from backend.util.test import SpinTestServer, erase_account_rows, wait_execution
+from backend.util.test import SpinTestServer, wait_execution
 
 
 @pytest.mark.asyncio(loop_scope="session")

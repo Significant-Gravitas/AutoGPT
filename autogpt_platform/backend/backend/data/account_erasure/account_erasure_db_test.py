@@ -86,13 +86,14 @@ from backend.data.account_erasure.sole_orgs import (
     check_sole_orgs,
 )
 from backend.data.account_erasure.storage import kept_media
+from backend.data.account_erasure.testing import erase_account_rows
 from backend.data.auth.oauth import create_access_token
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.data.graph import get_graph, move_graph_to_organization
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import find_orphaned_auth_identities, get_or_create_user
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer, erase_account_rows
+from backend.util.test import SpinTestServer
 
 # Every account `_account` made in the running test, in order.
 _made: list[str] = []
