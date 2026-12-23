@@ -926,8 +926,10 @@ class TestAppendGapToBuilder:
         }
         msgs = [ChatMessage(role="assistant", content=None, tool_calls=[tool_call])]
         _append_gap_to_builder(msgs, builder)
+        assert builder.entry_count == 2
         jsonl = builder.to_jsonl()
         assert '"input":{}' in jsonl
+        assert jsonl.count(INTERRUPTED_TOOL_RESULT) == 1
 
     def test_assistant_empty_content_and_no_tools_uses_fallback(self):
         """Assistant with no content and no tool_calls gets a fallback empty text block."""
@@ -968,8 +970,10 @@ class TestAppendGapToBuilder:
             ChatMessage(role="assistant", content=None, tool_calls=[{"id": "tc-x"}])
         ]
         _append_gap_to_builder(msgs, builder)
+        assert builder.entry_count == 2
         jsonl = builder.to_jsonl()
         assert "unknown" in jsonl
+        assert jsonl.count(INTERRUPTED_TOOL_RESULT) == 1
 
     @pytest.mark.parametrize(
         "transcript_results, gap_results, expected",

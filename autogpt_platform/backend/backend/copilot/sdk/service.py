@@ -1938,7 +1938,9 @@ class _InterruptedAttempt:
         ):
             tail.pop()
         self.partial = tail
-        session.messages = session.messages[:pre_attempt_msg_count]
+        # In place: the executor's own session shares this list (a save can hand
+        # the turn a shallow copy), and it reads what the turn read off it.
+        del session.messages[pre_attempt_msg_count:]
         transcript_builder.restore(transcript_snap)
 
     def clear(self) -> None:

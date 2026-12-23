@@ -15,6 +15,7 @@ is made from the typed failure rather than assumed.
 from typing import Any
 
 from backend.copilot.constants import (
+    CANCELLED_MESSAGE,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
     COPILOT_SYSTEM_PREFIX,
@@ -32,6 +33,14 @@ def is_error_marker(message: ChatMessage) -> bool:
         return False
     return message.content.startswith(
         (COPILOT_ERROR_PREFIX, COPILOT_RETRYABLE_ERROR_PREFIX)
+    )
+
+
+def is_stopped_marker(message: ChatMessage) -> bool:
+    """True for the marker of a Stop. An error can mention a cancel too, so its
+    text has to match in full."""
+    return is_error_marker(message) and (
+        message.content == f"{COPILOT_ERROR_PREFIX} {CANCELLED_MESSAGE}"
     )
 
 

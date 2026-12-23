@@ -1577,6 +1577,8 @@ class TestSessionMessagesToTranscript:
         result = _session_messages_to_transcript(messages)
         entries = self._parse_jsonl(result)
 
+        # user + assistant + the call's one result
+        assert len(entries) == 3
         assistant_entry = entries[1]
         assert assistant_entry["type"] == "assistant"
         blocks = assistant_entry["message"]["content"]
@@ -1676,6 +1678,7 @@ class TestSessionMessagesToTranscript:
         ]
         entries = self._parse_jsonl(_session_messages_to_transcript(messages))
 
+        assert len(entries) == 4
         content = [entry["message"]["content"] for entry in entries]
         assert [block["id"] for block in content[0]] == ["a", "b"]
         results = [(b["tool_use_id"], b["content"]) for [b] in content[1:3]]
@@ -1724,6 +1727,7 @@ class TestSessionMessagesToTranscript:
         ]
         result = _session_messages_to_transcript(messages)
         entries = self._parse_jsonl(result)
+        assert len(entries) == 2
         blocks = entries[0]["message"]["content"]
         tu = next(b for b in blocks if b.get("type") == "tool_use")
         assert tu["input"] == {}

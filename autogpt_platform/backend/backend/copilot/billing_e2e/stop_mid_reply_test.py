@@ -29,7 +29,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.executor import processor
 from backend.copilot.gate import policy as gate_policy
 from backend.copilot.gate.policy import Effect
-from backend.copilot.markers import is_error_marker
+from backend.copilot.markers import is_stopped_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.sdk import service as sdk_service
@@ -209,10 +209,7 @@ async def _send(turns: SdkTurnsViaExecutor, session: ChatSession, text: str) -> 
 
 
 def _stopped_markers(session: ChatSession) -> int:
-    return sum(
-        is_error_marker(row) and CANCELLED_MESSAGE in (row.content or "")
-        for row in session.messages
-    )
+    return sum(is_stopped_marker(row) for row in session.messages)
 
 
 class _StoppedExecutor(Executor):

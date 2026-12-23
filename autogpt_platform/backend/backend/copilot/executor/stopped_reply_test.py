@@ -22,7 +22,11 @@ from redis.exceptions import RedisError
 
 from backend.copilot import model, stream_registry
 from backend.copilot.executor import processor, stopped_reply
-from backend.copilot.markers import append_error_marker, is_error_marker
+from backend.copilot.markers import (
+    append_error_marker,
+    is_error_marker,
+    is_stopped_marker,
+)
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import (
     StreamBaseResponse,
@@ -93,7 +97,7 @@ async def test_a_stopped_reply_is_saved_with_its_marker(between_events, monkeypa
     )
 
     assert rows[-2].content == "partial"
-    assert _is_stopped_marker(rows[-1])
+    assert is_stopped_marker(rows[-1])
     assert len([row for row in rows if is_error_marker(row)]) == 1
 
 
@@ -124,7 +128,29 @@ async def test_a_stopped_reply_makes_up_no_result_the_engine_did_not_save(
     called = [call["id"] for row in rows for call in row.tool_calls or []]
     answered = [row.tool_call_id for row in rows if row.role == "tool"]
     assert (called, answered) == (saved_calls, results)
-    assert _is_stopped_marker(rows[-1])
+    assert is_stopped_marker(rows[-1])
+
+
+async def test_the_marker_is_saved_before_the_turn_reads_as_ended(monkeypatch):
+    """What waits for the turn, such as a parent chat, reads it right after."""
+    steps: list[str] = []
+    save_marker = stopped_reply.StoppedReply.save_marker
+
+    async def saved(self) -> None:
+        await save_marker(self)
+        steps.append("marker")
+
+    monkeypatch.setattr(stopped_reply.StoppedReply, "save_marker", saved)
+    completed = stream_registry.mark_session_completed
+    assert isinstance(completed, AsyncMock)
+    completed.side_effect = lambda *_, **__: steps.append("ended")
+
+    rows = await _rows_of_a_turn_stopped_at(
+        StreamTextDelta, monkeypatch, _PARTIAL, between_events=True
+    )
+
+    assert steps == ["marker", "ended"]
+    assert is_stopped_marker(rows[-1])
 
 
 async def test_a_finished_reply_is_saved_whole_and_not_as_stopped(monkeypatch):
@@ -145,7 +171,7 @@ async def test_a_reply_that_ends_on_its_own_error_keeps_only_that_marker(monkeyp
 
     markers = [row for row in rows if is_error_marker(row)]
     assert len(markers) == 1
-    assert not _is_stopped_marker(markers[0])
+    assert not is_stopped_marker(markers[0])
 
 
 async def test_a_reply_whose_user_lost_access_is_not_marked(monkeypatch):
@@ -198,7 +224,7 @@ async def test_a_reply_already_reported_as_ended_is_marked_until_the_next_send(
 
     await reply.save_marker()
 
-    assert _is_stopped_marker(store.rows[-1]) is marked
+    assert is_stopped_marker(store.rows[-1]) is marked
 
 
 @pytest.mark.parametrize("registry", ["emptied by the rollback", "not reached"])
@@ -233,7 +259,7 @@ async def test_a_reply_stopped_after_it_read_a_follow_up_is_marked(monkeypatch):
 
     await reply.save_marker()
 
-    assert _is_stopped_marker(store.rows[-1])
+    assert is_stopped_marker(store.rows[-1])
 
 
 async def test_the_marker_is_saved_as_the_person_the_reply_acts_for(monkeypatch):
@@ -248,7 +274,7 @@ async def test_the_marker_is_saved_as_the_person_the_reply_acts_for(monkeypatch)
 
     await stopped_reply.StoppedReply(chat, "turn-1").save_marker()
 
-    assert _is_stopped_marker(store.rows[-1])
+    assert is_stopped_marker(store.rows[-1])
     assert store.saved_as == [
         {
             "user_id": "user-1",
@@ -299,7 +325,7 @@ async def test_a_final_save_still_running_is_waited_for(monkeypatch):
 
     for rows in (store.rows, store.cached.messages):
         assert [row.role for row in rows] == ["user", "assistant", "assistant"]
-        assert _is_stopped_marker(rows[-1])
+        assert is_stopped_marker(rows[-1])
 
 
 async def _rows_of_a_turn_stopped_at(
@@ -417,12 +443,6 @@ def _result() -> ResultMessage:
         is_error=False,
         num_turns=1,
         session_id="cli-session",
-    )
-
-
-def _is_stopped_marker(row: ChatMessage) -> bool:
-    return is_error_marker(row) and stream_registry.CANCELLED_MESSAGE in (
-        row.content or ""
     )
 
 

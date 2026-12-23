@@ -216,9 +216,10 @@ def mock_model(monkeypatch):
     monkeypatch.setattr(
         "backend.copilot.tools.run_sub_session.get_chat_session", fake_get
     )
-    monkeypatch.setattr(
-        "backend.copilot.tools.get_sub_session_result.get_chat_session", fake_get
-    )
+    for module in ("get_sub_session_result", "stopped_sub_session"):
+        monkeypatch.setattr(
+            f"backend.copilot.tools.{module}.get_chat_session", fake_get
+        )
     return {"created": created, "get": fake_get}
 
 
@@ -928,19 +929,23 @@ class TestGetSubSessionResult:
         assert r.response == "done"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("waits", [False, True])
     @pytest.mark.parametrize(
         "ended_with, status, response",
         [
             (CANCELLED_MESSAGE, "cancelled", "Looking\n\nFound one so far"),
+            (f"{CANCELLED_MESSAGE} by upstream", "error", None),
             ("The model is overloaded", "error", None),
         ],
     )
     async def test_a_sub_that_ended_on_a_marker_is_not_completed(
-        self, ended_with, status, response, monkeypatch, mock_waiter
+        self, ended_with, status, response, waits, monkeypatch, mock_waiter
     ):
         """Its last row is the marker of the card in its own chat, which is no
-        answer to hand back. A stopped one gives back what it had written."""
+        answer to hand back. A stopped one gives back what it had written, also
+        to a parent that was already waiting for it."""
         sub = MagicMock(
+            session_id="inner-stopped",
             user_id="alice",
             organization_id=None,
             team_id=None,
@@ -957,11 +962,24 @@ class TestGetSubSessionResult:
             ],
         )
         sub.metadata.delegated_by_session_id = None
-        append_error_marker(sub, ended_with, retryable=False)
-        tool = "backend.copilot.tools.get_sub_session_result"
-        monkeypatch.setattr(f"{tool}.get_chat_session", AsyncMock(return_value=sub))
+        ended = sub.messages.copy()
+        append_error_marker(MagicMock(messages=ended), ended_with, retryable=False)
+
+        async def ends(**_):
+            sub.messages = ended
+            return "failed", SessionResult()
+
+        mock_waiter.result_mock.side_effect = ends
+        if not waits:
+            sub.messages = ended
+        tools = "backend.copilot.tools"
+        load = AsyncMock(return_value=sub)
+        monkeypatch.setattr(f"{tools}.get_sub_session_result.get_chat_session", load)
+        monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", load)
+        registered = MagicMock(status="running") if waits else None
         monkeypatch.setattr(
-            f"{tool}.stream_registry.get_session", AsyncMock(return_value=None)
+            f"{tools}.get_sub_session_result.stream_registry.get_session",
+            AsyncMock(return_value=registered),
         )
 
         r = await GetSubSessionResultTool()._execute(
@@ -973,9 +991,86 @@ class TestGetSubSessionResult:
 
         assert isinstance(r, SubSessionStatusResponse)
         assert (r.status, r.response) == (status, response)
-        assert ("stopped" in r.message) is (status == "cancelled")
+        assert ("was stopped" in r.message) is (status == "cancelled")
         assert "COPILOT" not in r.model_dump_json()
-        mock_waiter.result_mock.assert_not_awaited()
+        assert mock_waiter.result_mock.await_count == int(waits)
+
+    @pytest.mark.asyncio
+    async def test_a_background_sub_that_ran_out_of_time_is_not_called_stopped(
+        self, monkeypatch, mock_waiter
+    ):
+        """It can end on the same marker; its record knows which it was."""
+        sub = _session("alice", "inner-background")
+        sub.messages = [ChatMessage(role="user", content="look into Nova")]
+
+        async def times_out(**_):
+            append_error_marker(sub, CANCELLED_MESSAGE, retryable=False)
+            return "failed", SessionResult()
+
+        mock_waiter.result_mock.side_effect = times_out
+        tools = "backend.copilot.tools"
+        load = AsyncMock(return_value=sub)
+        monkeypatch.setattr(f"{tools}.get_sub_session_result.get_chat_session", load)
+        monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", load)
+        monkeypatch.setattr(
+            f"{tools}.get_sub_session_result.stream_registry.get_session",
+            AsyncMock(return_value=MagicMock(status="running")),
+        )
+        records = MagicMock(
+            background_child_result=AsyncMock(return_value=MagicMock(outcome=None))
+        )
+        monkeypatch.setattr(
+            f"{tools}.get_sub_session_result.background_task_db", lambda: records
+        )
+
+        r = await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            sub_session_id="inner-background",
+            wait_if_running=30,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert r.status == "error"
+        assert "stopped" not in r.message
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "outcome, told",
+        [("cancelled", "Subtask cancelled"), ("timed_out", "Subtask timed out")],
+    )
+    async def test_a_background_subs_record_says_how_it_ended(
+        self, outcome, told, monkeypatch, mock_waiter
+    ):
+        """Its record comes before its chat, which ends on the same marker after
+        a Stop and, on the SDK engine, after running out of time."""
+        sub = _session("alice", "inner-background")
+        sub.messages = [
+            ChatMessage(role="user", content="look into Nova"),
+            ChatMessage(role="assistant", content="Looking"),
+        ]
+        append_error_marker(sub, CANCELLED_MESSAGE, retryable=False)
+        tool = "backend.copilot.tools.get_sub_session_result"
+        monkeypatch.setattr(f"{tool}.get_chat_session", AsyncMock(return_value=sub))
+        monkeypatch.setattr(
+            f"{tool}.stream_registry.get_session", AsyncMock(return_value=None)
+        )
+        record = MagicMock(outcome=outcome)
+        monkeypatch.setattr(
+            f"{tool}.background_task_db",
+            lambda: MagicMock(background_child_result=AsyncMock(return_value=record)),
+        )
+
+        r = await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            sub_session_id="inner-background",
+            wait_if_running=30,
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert (r.status, r.response) == ("error", None)
+        assert r.message.startswith(f"{told} before it could report a result")
 
     @pytest.mark.asyncio
     async def test_progress_leaves_the_marker_of_an_earlier_stop_out(self, monkeypatch):
@@ -1115,6 +1210,10 @@ class TestGetSubSessionResult:
         mock_waiter.result_mock.return_value = ("failed", SessionResult())
 
         with (
+            patch(
+                "backend.copilot.tools.stopped_sub_session.get_chat_session",
+                AsyncMock(return_value=sub),
+            ),
             patch(
                 "backend.copilot.tools.get_sub_session_result.get_chat_session",
                 AsyncMock(return_value=sub),
@@ -1619,6 +1718,36 @@ class TestRefusedSpawnCleanup:
         )
 
         deleted.assert_not_awaited()
+
+    @pytest.mark.parametrize("reload_fails", [False, True])
+    async def test_a_sub_stopped_while_its_parent_waits(
+        self, reload_fails, mock_queue, mock_waiter, mock_model, monkeypatch
+    ):
+        async def stopped(**_):
+            [sub] = mock_model["created"]
+            sub.messages = [
+                ChatMessage(role="user", content="do it"),
+                ChatMessage(role="assistant", content="Half an answer"),
+            ]
+            append_error_marker(sub, CANCELLED_MESSAGE, retryable=False)
+            return "failed", SessionResult()
+
+        mock_waiter.side_effect = stopped
+        if reload_fails:
+            monkeypatch.setattr(
+                "backend.copilot.tools.stopped_sub_session.get_chat_session",
+                AsyncMock(side_effect=ConnectionError("down")),
+            )
+
+        r = await RunSubSessionTool()._execute(
+            user_id="alice", session=_session("alice", "s1"), prompt="do it"
+        )
+
+        assert isinstance(r, SubSessionStatusResponse)
+        assert r.sub_session_id == "inner-1"
+        assert (r.status, r.response) == (
+            ("error", None) if reload_fails else ("cancelled", "Half an answer")
+        )
 
     async def test_a_refused_resume_keeps_the_prior_thread(
         self, mock_queue, mock_waiter, mock_model, monkeypatch

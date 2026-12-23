@@ -17,7 +17,7 @@ from aiohttp import web
 
 from backend.copilot import stream_registry
 from backend.copilot.baseline import service as baseline
-from backend.copilot.markers import is_error_marker
+from backend.copilot.markers import is_stopped_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import StreamBaseResponse, StreamTextDelta
 from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
@@ -33,7 +33,7 @@ from .stop_mid_reply_test import _paying_user
 from .thread_billing_test import _config, _session
 from .wire import TOOL_NAME
 
-StoppedAt = Literal["before any text", "in its text", "in a tool"]
+StoppedAt = Literal["before any text", "in its text", "in a tool", "between two words"]
 _TEXT = "Looking at your calendar"
 
 paying_user = _paying_user
@@ -50,8 +50,7 @@ async def test_a_stopped_reply_keeps_its_text_and_says_it_was_stopped(
         await ledger.settle()
 
     *reply, marker = chat.session.messages[1:]
-    assert is_error_marker(marker)
-    assert stream_registry.CANCELLED_MESSAGE in (marker.content or "")
+    assert is_stopped_marker(marker)
     assert chat.shown.strip() == ("" if stopped_at == "before any text" else _TEXT)
     assert "".join(row.content or "" for row in reply) == chat.shown
     # The tool's call is kept, without a result it never gave.
@@ -81,6 +80,23 @@ async def test_the_next_message_is_answered_without_the_marker_in_its_history(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_a_stop_between_two_words_keeps_what_was_shown(
+    ledger: PlatformLedger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is cancelled here: the executor finds the Stop at the next event
+    and closes the engine, which saves its text before the marker."""
+    async with _HangingProvider("between two words") as provider:
+        chat = _Chat(provider, monkeypatch)
+        await chat.send("plan my week", stop_at="between two words")
+        await ledger.settle()
+
+    _asked, reply, marker = chat.session.messages
+    assert chat.shown.startswith(_TEXT)
+    assert reply.content == chat.shown
+    assert is_stopped_marker(marker)
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_a_reply_that_finished_is_not_marked(
     ledger: PlatformLedger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -94,7 +110,8 @@ async def test_a_reply_that_finished_is_not_marked(
 
 class _HangingProvider(FakeProvider):
     """Stops answering its first request at *hangs_at*, for good; the tool it
-    calls never returns either. Later requests get the usual greeting."""
+    calls never returns either. "between two words" it never stops: more words
+    keep coming. Later requests get the usual greeting."""
 
     def __init__(self, hangs_at: StoppedAt) -> None:
         super().__init__()
@@ -121,9 +138,11 @@ class _HangingProvider(FakeProvider):
             await response.write(b"data: [DONE]\n\n")
             return response
         self.hangs.set()
+        writes_on = self._hangs_at == "between two words"
+        more = _chunk({"content": "more "}) if writes_on else b": waiting\n\n"
         with contextlib.suppress(ConnectionResetError):
             while True:
-                await response.write(b": waiting\n\n")
+                await response.write(more)
                 await asyncio.sleep(0.05)
         return response
 
@@ -164,14 +183,15 @@ class _Chat:
             if stop_at is not None:
                 await asyncio.wait_for(self._reaches(stop_at), timeout=20)
                 cancel.set()
-                turn.cancel()
+                if stop_at != "between two words":
+                    turn.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait_for(turn, timeout=20)
         finally:
             await cancel_left_running(turn)
 
     async def _reaches(self, stop_at: StoppedAt) -> None:
-        """The provider hangs there, and the page has the text sent before it."""
+        """The provider is there, and the page has the text sent before it."""
         assert isinstance(self._provider, _HangingProvider)
         await self._provider.hangs.wait()
         if stop_at != "before any text":
