@@ -78,7 +78,7 @@ class Ledger(BaseModel):
 
 
 @pytest.fixture
-async def owner() -> AsyncIterator[Owner]:
+async def owner(server) -> AsyncIterator[Owner]:
     """A user in a card-verified trial; deleting it afterwards cascades to
     its trial, its activation, its passes and its cost rows."""
     user_id = str(uuid.uuid4())

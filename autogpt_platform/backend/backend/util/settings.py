@@ -362,6 +362,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "is paywalled and the billing pages offer plans. Off for self-hosted "
         "installs; the hosted platform sets it.",
     )
+    org_plan_grace_days: int = Field(
+        default=0,
+        ge=0,
+        le=365,
+        description="Days a team organization keeps full access after its "
+        "plan's end date, under a banner saying until when. 0 makes it "
+        "read-only at the end date.",
+    )
     mobile_min_app_version: str = Field(
         default="",
         description="Oldest mobile app version (MAJOR.MINOR.PATCH) still allowed "
@@ -1019,6 +1027,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "private_user_data_bucket.",
     )
 
+    media_storage_dir: str = Field(
+        default="",
+        description="Local media directory used when GCS is not configured",
+    )
+
     public_site_media_bucket: str = Field(
         default="",
         description="GCS bucket for approved marketplace media and OAuth app logos",
@@ -1507,6 +1520,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description=(
             "Hours between periodic Stripe subscription-tier reconciliation "
             "sweeps (1-168 hours)"
+        ),
+    )
+
+    stripe_top_up_reconcile_interval_minutes: int = Field(
+        default=15,
+        ge=1,
+        le=1440,
+        description=(
+            "Minutes between runs of the job that finishes paid top-ups whose "
+            "credits were never activated (1-1440 minutes)"
         ),
     )
 

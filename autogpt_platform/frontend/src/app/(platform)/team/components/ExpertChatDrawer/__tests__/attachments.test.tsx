@@ -17,6 +17,7 @@ import {
 } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   createStreamHold,
@@ -110,17 +111,27 @@ function deferred() {
 interface Recorder {
   streamBodies: Array<Record<string, unknown>>;
   uploadSessionIds: Array<string | null>;
+  uploadScopes: Array<[string | null, string | null]>;
   pendingPosts: number;
 }
 
 function newRecorder(): Recorder {
-  return { streamBodies: [], uploadSessionIds: [], pendingPosts: 0 };
+  return {
+    streamBodies: [],
+    uploadSessionIds: [],
+    uploadScopes: [],
+    pendingPosts: 0,
+  };
 }
 
 function uploadHandler(recorder: Recorder) {
   return http.post(
     `${TEST_BACKEND_BASE_URL}/api/workspace/files/upload`,
     ({ request }) => {
+      recorder.uploadScopes.push([
+        request.headers.get("X-Org-Id"),
+        request.headers.get("X-Team-Id"),
+      ]);
       recorder.uploadSessionIds.push(
         new URL(request.url).searchParams.get("session_id"),
       );
@@ -165,10 +176,16 @@ function streamHandler(
   );
 }
 
-function sessionHandler(sessionId: string) {
+function sessionHandler(
+  sessionId: string,
+  organizationId: string | null = null,
+  teamId: string | null = null,
+) {
   return getGetV2GetSessionMockHandler200(
     getGetV2GetSessionResponseMock200({
       id: sessionId,
+      organization_id: organizationId,
+      team_id: teamId,
       expert_id: EXPERT_ID,
       messages: [],
       active_stream: null,
@@ -301,6 +318,10 @@ function pendingBubble() {
 
 beforeEach(() => {
   window.localStorage.clear();
+  useOrgTeamStore.getState().clearContext();
+  // OrgTeamProvider resolves the workspace before any screen mounts, and a new
+  // task waits on it; tests that need a specific org set one themselves.
+  useOrgTeamStore.setState({ isLoaded: true });
   useCopilotStreamStore.getState().resetAll();
   server.use(backendSocket.addEventListener("connection", () => {}));
   useAuthStore.setState({
@@ -311,11 +332,17 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useOrgTeamStore.getState().clearContext();
   useAuthStore.setState({ user: null, hasLoadedUser: false });
 });
 
 describe("ExpertChatDrawer attachments", () => {
-  test("shows the message at once and sends a local file in a new thread", async () => {
+  test("shows the message at once and uploads to the new thread's saved org after navigation changes", async () => {
+    useOrgTeamStore.setState({
+      activeOrgID: "org-a",
+      activeTeamID: "team-a",
+      isLoaded: true,
+    });
     markKickoffDone(USER_ID, EXPERT_ID, markKickoffPending(USER_ID, EXPERT_ID));
     const user = userEvent.setup();
     const recorder = newRecorder();
@@ -325,10 +352,14 @@ describe("ExpertChatDrawer attachments", () => {
       http.post("/api/proxy/api/chat/sessions", async () => {
         await createRequest.promise;
         return HttpResponse.json(
-          getPostV2CreateSessionResponseMock200({ id: FRESH_SESSION_ID }),
+          getPostV2CreateSessionResponseMock200({
+            id: FRESH_SESSION_ID,
+            organization_id: "org-a",
+            team_id: "team-a",
+          }),
         );
       }),
-      sessionHandler(FRESH_SESSION_ID),
+      sessionHandler(FRESH_SESSION_ID, "org-a", "team-a"),
       uploadHandler(recorder),
       streamHandler(recorder, FRESH_SESSION_ID),
     );
@@ -353,10 +384,16 @@ describe("ExpertChatDrawer attachments", () => {
     expect(screen.queryByText("What can I do for you?")).toBeNull();
     expect(recorder.uploadSessionIds).toEqual([]);
 
+    useOrgTeamStore.setState({
+      activeOrgID: "org-b",
+      activeTeamID: "team-b",
+      isLoaded: true,
+    });
     createRequest.resolve();
 
     await waitFor(() => expect(recorder.streamBodies.length).toBe(1));
     expect(recorder.uploadSessionIds).toEqual([FRESH_SESSION_ID]);
+    expect(recorder.uploadScopes).toEqual([["org-a", "team-a"]]);
     expect(recorder.streamBodies[0]).toMatchObject({
       message: "what is this",
       file_ids: [UPLOADED_FILE_ID],

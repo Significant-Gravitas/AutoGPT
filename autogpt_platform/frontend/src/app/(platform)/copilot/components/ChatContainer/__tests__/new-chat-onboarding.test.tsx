@@ -33,6 +33,10 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
 });
 
 const props: ChatContainerProps = {
+  createTeamId: null,
+  onCreateTeamChange: () => {},
+  isTeamContextReady: true,
+  canSelectCreateTeam: false,
   messages: [],
   status: "ready",
   error: undefined,
@@ -116,7 +120,18 @@ describe("new full-page expert chats", () => {
 
   test("keeps the home hero when an expert is picked before a chat exists", async () => {
     const request = mockOnboarding();
-    render(<ChatContainer {...props} sessionId={null} />);
+    render(
+      <ChatContainer
+        {...{
+          createTeamId: null,
+          onCreateTeamChange: () => {},
+          isTeamContextReady: true,
+          canSelectCreateTeam: false,
+        }}
+        {...props}
+        sessionId={null}
+      />,
+    );
     expect(await screen.findByRole("textbox")).toBeDefined();
     expect(request).not.toHaveBeenCalled();
   });
@@ -125,6 +140,12 @@ describe("new full-page expert chats", () => {
     const request = mockOnboarding();
     render(
       <ChatContainer
+        {...{
+          createTeamId: null,
+          onCreateTeamChange: () => {},
+          isTeamContextReady: true,
+          canSelectCreateTeam: false,
+        }}
         {...props}
         sessionId="existing-session"
         messages={[

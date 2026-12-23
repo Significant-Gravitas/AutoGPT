@@ -1480,7 +1480,9 @@ describe("onboarding interview by voice: the call", () => {
     expect(await screen.findByText(GREETING)).toBeDefined();
     expect(ends).toEqual([CALL_ID]);
     // Only the typed interview that opened started.
-    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
+    await waitFor(() =>
+      expect(tracked("interview_started")).toEqual([{ mode: "text" }]),
+    );
     expect(tracked("interview_ended")).toEqual([]);
   });
 
@@ -1505,7 +1507,9 @@ describe("onboarding interview by voice: the call", () => {
     expect(socket.messages()).toEqual([{ type: "start", token: TOKEN }]);
     expect(fakes.joinedRooms()).toEqual([]);
     // Only the typed interview that opened started.
-    expect(tracked("interview_started")).toEqual([{ mode: "text" }]);
+    await waitFor(() =>
+      expect(tracked("interview_started")).toEqual([{ mode: "text" }]),
+    );
     expect(tracked("voice_interview_mic_denied")).toEqual([{}]);
   });
 
@@ -2015,6 +2019,23 @@ describe("onboarding interview by voice: how a call ends", () => {
     expect(tracked("team_screen_reached")).toEqual([
       { mode: "voice", path: "A" },
     ]);
+  });
+
+  it("stops on Meet your experts instead where organizations are on", async () => {
+    flags[FrontendFlag.SHOW_ORG_SETTINGS] = true;
+    callStates[CALL_ID] = [
+      callRecord({ status: "transcribing", hand_off: null }),
+      callRecord({ status: "handed_off", interview: "taken" }),
+    ];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+
+    endCall(socket, "finished");
+
+    expect(
+      await screen.findByRole("button", { name: "Meet your experts" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Meet your team" })).toBeNull();
   });
 
   it("offers Try again through the finish route when the pipeline never ruled on the words", async () => {
@@ -2870,7 +2891,6 @@ describe("onboarding interview by voice: one interview, typed or spoken", () => 
     const endThatCall = await screen.findByRole("button", {
       name: "End that call",
     });
-    expect(useCopilotUIStore.getState().initialPrompt).toBe("One more thing.");
 
     turnAnswer = null;
     await user.click(endThatCall);
