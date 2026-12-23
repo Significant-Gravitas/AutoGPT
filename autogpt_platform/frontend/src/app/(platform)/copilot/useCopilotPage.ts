@@ -167,6 +167,8 @@ function useCopilotPageSession() {
     chatLlmAuthProvider,
     sessionExpertId,
     sessionOrganizationId,
+    usageOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId,
     sessionTenantScope,
     isAdoptingExpertSession,
@@ -326,6 +328,8 @@ function useCopilotPageSession() {
     streamArgs,
     expertId,
     sessionOrganizationId,
+    usageOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId,
     sessionTenantScope,
     createOrganizationId,
@@ -386,6 +390,8 @@ function useCopilotPageChat(
     isExpertSendLocked,
     expertId,
     sessionOrganizationId,
+    usageOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId,
     sessionTenantScope,
     createOrganizationId,
@@ -597,6 +603,7 @@ function useCopilotPageChat(
       ? sessionOrganizationId
       : createOrganizationId,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
+    usageOrganizationId,
     sendMessage: sendTimedMessage,
     createSession,
     isUserStoppingRef,
@@ -698,7 +705,9 @@ function useCopilotPageChat(
         workspaceFiles,
         metadata,
         timing,
-      ).catch((err: unknown) => recoverFailedDeferredSend(trimmed, [], err));
+      ).catch((err: unknown) =>
+        recoverFailedDeferredSend(trimmed, [], err, usageOrganizationId),
+      );
       return;
     }
     return await sendNewMessage(
@@ -778,6 +787,8 @@ function useCopilotPageChat(
     sessionOrganizationId: sessionId
       ? sessionOrganizationId
       : createOrganizationId,
+    usageOrganizationId,
+    isUsageOrganizationPending,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
     messages: displayMessages,
     status,
@@ -790,6 +801,7 @@ function useCopilotPageChat(
     activeStreamStartedAt,
     isUserStopping,
     isLoadingSession,
+    isSessionLoaded: sessionTenantScope !== undefined,
     isSessionError,
     isSessionNotFound,
     removedChat,

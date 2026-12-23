@@ -11,7 +11,7 @@ from backend.util.exceptions import SubGraphsTooLargeError
 
 from ._schedule_info import _fetch_schedule_info
 from .db import _fetch_execution_counts, _fetch_store_listing, _library_agent_scope_key
-from .shared_entries import deletable_entry_ids
+from .shared_entries import deletable_entries
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ async def get_library_agents_by_ids(
         # total, counted per graph version and tenant scope.
         _fetch_execution_counts(user_id, rows),
         asyncio.gather(*(_load_details(row, limit) for row in rows)),
-        deletable_entry_ids(rows, user_id),
+        deletable_entries(rows, user_id),
     )
 
     by_id: dict[str, library_model.LibraryAgent] = {}
@@ -80,7 +80,7 @@ async def get_library_agents_by_ids(
                 execution_count_override=execution_counts.get(
                     _library_agent_scope_key(detail.row)
                 ),
-                can_delete=detail.row.id in deletable,
+                can_delete=deletable.get(detail.row.id),
             )
         except Exception as e:
             logger.error(f"Error parsing LibraryAgent #{detail.row.id}: {e}")
