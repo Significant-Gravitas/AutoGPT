@@ -6,7 +6,7 @@ This guide provides context for coding agents when updating the **autogpt_platfo
 
 This repository intentionally keeps detailed guidance in stacked `AGENTS.md` files, and the longest root-to-leaf chain is about 104 KiB (106 KB). OpenAI Codex concatenates those files for the current directory and truncates the combined instructions at `project_doc_max_bytes = 32768` (32 KiB) by default, which silently drops nested subdirectory rules.
 
-When using Codex in this repository, raise the limit in `~/.codex/config.toml`. Put `project_doc_max_bytes` at the root of the file, before any `[table]` headers (appending it after a table such as `[mcp_servers.autogpt-docs]` makes it a key of that table instead):
+This repository sets the limit in `.codex/config.toml` for trusted Codex projects. When using Codex in this repository, raise the limit in `~/.codex/config.toml` as well if the project is untrusted or your session does not load project config. Put `project_doc_max_bytes` at the root of the file, before any `[table]` headers (appending it after a table such as `[mcp_servers.autogpt-docs]` makes it a key of that table instead):
 
 ```toml
 project_doc_max_bytes = 131072
