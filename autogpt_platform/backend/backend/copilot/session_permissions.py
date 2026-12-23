@@ -90,8 +90,8 @@ def resolve_session_permissions(
     (unrestricted) for an ordinary chat.
 
     An onboarding interview gets the :data:`ONBOARDING_INTERVIEW_ALLOWED_TOOLS`
-    whitelist, a chat with a team's expert :data:`TEAM_EXPERT_ALLOWED_TOOLS`; a builder-bound session gets the :data:`BUILDER_BLOCKED_TOOLS`
-    blacklist. Reads ``metadata`` only — works on either the bare
+    whitelist, a chat with a team's expert :data:`TEAM_EXPERT_ALLOWED_TOOLS`; a
+    builder-bound session gets the :data:`BUILDER_BLOCKED_TOOLS` blacklist. Reads ``metadata`` only — works on either the bare
     ``ChatSessionInfo`` (no messages) or the full ``ChatSession``.
     """
     if session is None:

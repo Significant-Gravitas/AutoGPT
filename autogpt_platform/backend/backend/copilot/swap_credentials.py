@@ -151,7 +151,7 @@ async def resolve_swap_credential(
     expert_id = owner_id if kind == "expert" else None
     if kind == "session":
         # A chat with a team's expert has a box of its own, which acts as it.
-        actor = await chat_actor(user_id, owner_id)
+        actor = await chat_actor(user_id, owner_id, box=sandbox_id)
         expert_id = actor.expert_id if actor else None
     else:
         actor = await team_expert_actor(user_id, expert_id)
