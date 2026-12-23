@@ -33,6 +33,7 @@ from backend.data.organization_access import (
     forget_members_best_effort,
     lock_account_orgs,
 )
+from backend.data.tenancy import lock_live_org_scope
 from backend.data.user import is_user_refused
 
 from .customer_setup_destination import (
@@ -109,6 +110,8 @@ async def _apply_once(user_id: str) -> tuple[bool, AppliedSetup | None]:
             org_id = await _create_org(tx, setup.organizationName, user_id)
         else:
             return False, None
+        # After the organization is written: its membership locks the account's
+        # row, which the grant only shares, and a share can't always be raised.
         claimed = await claim_setup(tx, setup, user_id)
         return claimed, await apply_setup(
             tx, setup, org_id, user_id, created=place.org is None
@@ -122,8 +125,10 @@ async def _create_org(tx: Prisma, name: str, user_id: str) -> str:
 
 
 async def _still_takes_a_setup(tx: Prisma, org: OwnedOrg) -> bool:
-    """Whether *org* has no plan, read again once nobody else can give it one:
-    an admin may just have set it by hand. The setup then waits, untouched."""
+    """Whether *org* still has no plan and is theirs, read again once nobody can
+    delete it, change its members or give it a plan: an admin may just have set
+    one by hand. The setup then waits, untouched."""
+    await lock_live_org_scope(tx, org.id)
     await lock_org_plan(tx, org.id)
     return any(
         now.id == org.id and now.takes_a_setup

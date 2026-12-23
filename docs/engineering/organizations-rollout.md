@@ -88,6 +88,15 @@ address is kept after it. The applying code locks the account, then the row
   doesn't verify email (`AUTH_REQUIRE_EMAIL_VERIFICATION=false`) shows a
   password sign-up as "Email not verified" and gives it nothing. An
   admin cancels the setup there and uses the steps below on the account.
+- **An account that exists already.** When the email belongs to an account that
+  signs in with a password only, the form shows when it was created and last
+  signed in, and nothing is saved until the admin confirms it is the customer's
+  (`confirmed_account_id`). One that also signs in with Google or another
+  provider goes straight through.
+- **A payment reference adds its credits once,** whichever organization they are
+  for. Saving a setup with one that an organization's credits or another waiting
+  setup has is refused, saying where it is; so is adding it by hand to a second
+  organization.
 - **When it is applied.** `POST /api/auth/user`, which every sign-in calls once
   the account and its personal organization exist. A failure there is logged,
   leaves the setup whole and never fails the sign-in; the next sign-in tries
@@ -286,8 +295,8 @@ and converting a personal organization, drop the cached copy at once.
 - "My invitations" in organization settings accepts or declines by id
   (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
   end of it. Without the link's token, the account must have proved its email
-  address is its own (a verified auth identity, or a Google sign-in); until it
-  has, its list (`GET /api/invitations/pending`) is empty.
+  address is its own (its sign-in is marked verified, and is for that address);
+  until it has, its list (`GET /api/invitations/pending`) is empty.
 
 ### Turning it off
 

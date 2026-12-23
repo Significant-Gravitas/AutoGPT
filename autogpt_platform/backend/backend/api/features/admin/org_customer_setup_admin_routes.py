@@ -44,9 +44,10 @@ async def post_customer_setup(
 ) -> CustomerSetupResult:
     """Give the buyer with this email organization access, a plan, seats and
     credits together. It applies at once to an account that has proved the
-    address, and otherwise waits for one. When the account created team
-    organizations without a plan and the request doesn't say it is for one of
-    them, nothing is saved and the answer is the choice to make. Admin-only."""
+    address, and otherwise waits for one. When the email belongs to an account
+    that has only a password, or the account created team organizations without a
+    plan and the request doesn't say it is for one of them, nothing is saved and
+    the answer is what to confirm or choose. Admin-only."""
     return await set_up_customer(admin.user_id, request)
 
 

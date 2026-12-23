@@ -103,6 +103,11 @@ export function useChangeSetupDialog(setup: PendingCustomerSetup) {
     isSaving: changeMutation.isPending,
     save: () => save(),
     choice,
+    // Kept in the form, so the admin isn't asked again for the same email.
+    confirmAccount: (accountID: string) => {
+      setForm((current) => ({ ...current, confirmedAccountID: accountID }));
+      void save({ confirmed_account_id: accountID });
+    },
     saveFor: (organization: OrganizationOption) =>
       void save(toChosen(organization)),
     saveAnother: (name: string) => void save(toNew(name)),

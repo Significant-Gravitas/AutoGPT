@@ -28,7 +28,7 @@ from backend.data.org_plan import (
     plan_from_row,
 )
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotFoundError, PrivateConflictError
 from backend.util.json import SafeJson
 
 logger = logging.getLogger(__name__)
@@ -124,9 +124,18 @@ async def write_org_plan(
 async def grant_org_credits(
     org_id: str, admin_user_id: str, amount: int, reference: str, note: str | None
 ) -> OrgCreditGrantResult:
-    """Add *amount* credits to a team organization's wallet, once per reference."""
+    """Add *amount* credits to a team organization's wallet, once per reference.
+
+    Raises:
+        PrivateConflictError: the reference added credits to another one."""
     await _team_org(org_id)
     async with transaction() as tx:
+        used_by = await credited_org(tx, reference)
+        if used_by is not None and used_by.id != org_id:
+            raise PrivateConflictError(
+                f"This payment reference was already used: its credits went to "
+                f"{used_by.name}."
+            )
         result = await add_org_credits(
             tx, org_id, admin_user_id, amount, reference, note
         )
@@ -147,7 +156,7 @@ async def add_org_credits(
     note: str | None,
 ) -> OrgCreditGrantResult:
     """:func:`grant_org_credits`'s writes, for a caller whose transaction also
-    does more."""
+    does more. Adds nothing when any organization had them before."""
     reference = reference.strip()
     metadata = {"reason": note or "Team plan credits", "reference": reference}
     balance = await _grant_once(tx, org_id, admin_user_id, amount, metadata)
@@ -170,6 +179,21 @@ async def add_org_credits(
     return OrgCreditGrantResult(
         org_id=org_id, reference=reference, granted=True, balance=balance
     )
+
+
+async def credited_org(tx: Prisma, reference: str) -> Organization | None:
+    """The organization a payment reference has added credits to, if any. Held
+    still until *tx* ends: whoever saves or uses the reference asks this first,
+    so two at once can't both find it unused."""
+    reference = reference.strip()
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"credit-reference:{reference}",
+    )
+    grant = await OrgCreditTransaction.prisma(tx).find_first(
+        where={"transactionKey": _grant_key(reference)}, include={"Org": True}
+    )
+    return grant.Org if grant is not None else None
 
 
 async def list_account_team_orgs(user_id: str) -> list[OrgPlanSummary]:
@@ -220,16 +244,13 @@ async def _grant_once(
 ) -> int | None:
     """Add the credits and record them under the reference's key; None, adding
     nothing, when that reference was granted before."""
-    key = f"admin-grant:{metadata['reference']}"
-    # Locks the wallet row, so two grants with one reference can't both find
-    # it unused.
-    await _lock_balance(tx, org_id)
-    if await _granted_before(tx, org_id, key):
+    if await credited_org(tx, metadata["reference"]) is not None:
         return None
+    await _lock_balance(tx, org_id)
     balance = await _add_to_balance(tx, org_id, amount)
     await OrgCreditTransaction.prisma(tx).create(
         data={
-            "transactionKey": key,
+            "transactionKey": _grant_key(metadata["reference"]),
             "orgId": org_id,
             "amount": amount,
             "type": CreditTransactionType.GRANT,
@@ -264,13 +285,8 @@ async def _add_to_balance(tx: Prisma, org_id: str, amount: int) -> int:
     return rows[0]["balance"]
 
 
-async def _granted_before(tx: Prisma, org_id: str, key: str) -> bool:
-    existing = await OrgCreditTransaction.prisma(tx).find_unique(
-        where={
-            "orgCreditTransactionIdentifier": {"transactionKey": key, "orgId": org_id}
-        }
-    )
-    return existing is not None
+def _grant_key(reference: str) -> str:
+    return f"admin-grant:{reference}"
 
 
 def _plan_json(plan: OrgPlan | None) -> dict[str, Any] | None:

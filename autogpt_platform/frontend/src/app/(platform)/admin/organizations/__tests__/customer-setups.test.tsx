@@ -139,6 +139,7 @@ describe("Set up a customer", () => {
           credit_reference: "INV-1042",
           organization_name: null,
           organization_id: null,
+          confirmed_account_id: null,
         },
       ]),
     );
@@ -311,6 +312,7 @@ describe("Set up a customer", () => {
           credit_reference: "INV-1042",
           organization_name: null,
           organization_id: null,
+          confirmed_account_id: null,
         },
       ]),
     );
@@ -347,32 +349,84 @@ describe("Set up a customer", () => {
     });
   });
 
-  it("warns of an unverified account when it has only one organization, as when it has several", async () => {
-    const warning =
-      /hasn't verified the email yet, so make sure the organization is the customer's/;
-    const pending = {
-      ...SETUP,
-      state: "email_not_verified",
-      organization_id: "org-acme",
-      organization_name: "Acme",
-    };
-    waiting(() => [pending]);
-    server.use(http.post(SETUPS, () => HttpResponse.json({ pending })));
-    renderPage();
+  const ACCOUNT = {
+    id: "user-1",
+    created_at: "2025-03-04T10:00:00Z",
+    sign_in_methods: ["credential"],
+    last_signed_in_at: "2026-11-05T09:00:00Z" as string | null,
+  };
 
-    const row = await screen.findByTestId("customer-setup");
-    expect(within(row).getByText(warning)).toBeDefined();
+  // Asks to confirm the account first, then which organization is meant.
+  function askAboutTheAccount(saved: Record<string, unknown>[]) {
+    return async (info: { request: Request }) => {
+      const body = (await info.request.clone().json()) as Record<
+        string,
+        unknown
+      >;
+      if (body.confirmed_account_id === ACCOUNT.id)
+        return askFirst(saved)(info);
+      saved.push(body);
+      return HttpResponse.json({ choice: { account: ACCOUNT } });
+    };
+  }
+
+  it("asks to check an account that exists already, and doesn't ask twice for one email", async () => {
+    const saved: Record<string, unknown>[] = [];
+    waiting(() => []);
+    server.use(http.post(SETUPS, askAboutTheAccount(saved)));
+    renderPage();
     await fillIn();
+    type(form(), "Organization name", "Acme Inc");
     fireEvent.click(submitButton());
 
-    await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: `Saved the setup for ${EMAIL} (Acme)`,
-          description: expect.stringMatching(warning),
-        }),
+    expect(
+      await screen.findByText(
+        "This account already exists. Check that it's the customer's before you set it up.",
       ),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "Created 4 Mar 2025. Signs in with a password. Last signed in 5 Nov 2026. Nothing is saved yet.",
+      ),
+    ).toBeDefined();
+    expect(mockToast).not.toHaveBeenCalled();
+    fireEvent.click(
+      form().getByRole("button", { name: "It's the customer's account" }),
     );
+
+    fireEvent.click(await form().findByRole("button", { name: "Use Acme" }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(saved.map((body) => body.confirmed_account_id)).toEqual([
+      null,
+      ACCOUNT.id,
+      ACCOUNT.id,
+    ]);
+    expect(saved[2]).toMatchObject({ organization_id: "org-acme" });
+  });
+
+  it("forgets the confirmation when the email changes", async () => {
+    const saved: Record<string, unknown>[] = [];
+    waiting(() => []);
+    server.use(http.post(SETUPS, askAboutTheAccount(saved)));
+    renderPage();
+    await fillIn();
+    type(form(), "Organization name", "Acme Inc");
+    fireEvent.click(submitButton());
+    fireEvent.click(
+      await form().findByRole("button", {
+        name: "It's the customer's account",
+      }),
+    );
+    await form().findByRole("button", { name: "Use Acme" });
+
+    type(form(), "Customer email", "sam@globex.test");
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(saved).toHaveLength(3));
+    expect(saved[2]).toMatchObject({
+      email: "sam@globex.test",
+      confirmed_account_id: null,
+    });
   });
 
   it("says when someone signed up without showing the email is theirs", async () => {
@@ -426,7 +480,6 @@ describe("Set up a customer", () => {
               choice: {
                 without_plan: [{ id: "org-acme", name: "Acme" }],
                 named: "Acme Inc",
-                email_verified: false,
               },
             },
       );
@@ -456,7 +509,7 @@ describe("Set up a customer", () => {
 
       expect(
         await screen.findByText(
-          "They already created Acme, which has no plan. This account hasn't verified the email yet, so make sure the organization is the customer's. Is this for that one, or for a new organization called Acme Inc? Nothing is saved yet.",
+          "They already created Acme, which has no plan. Is this for that one, or for a new organization called Acme Inc? Nothing is saved yet.",
         ),
       ).toBeDefined();
       expect(mockToast).not.toHaveBeenCalled();

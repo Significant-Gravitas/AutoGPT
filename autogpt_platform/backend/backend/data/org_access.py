@@ -25,6 +25,7 @@ from prisma.models import AuditLog, OrgAccessGrant, OrgCustomerSetup, User
 from pydantic import BaseModel, computed_field
 
 from backend.data import organization_access
+from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
 from backend.data.db import (
     execute_raw_with_schema,
     query_raw_with_schema,
@@ -403,15 +404,10 @@ _HAS_ACCESS_QUERY = (
 """
 )
 
-# Claimed by the account, or saved for the address it signs in with.
-_STOP_CUSTOMER_SETUP = """
-    UPDATE {schema_prefix}"OrgCustomerSetup"
+_STOP_CUSTOMER_SETUP = f"""
+    UPDATE {{schema_prefix}}"OrgCustomerSetup"
     SET "accessRevoked" = true, "gaveAccess" = false, "updatedAt" = NOW()
-    WHERE "claimedByUserId" = $1
-       OR ("claimedByUserId" IS NULL AND "email" = (
-            SELECT lower(i."email")
-            FROM {schema_prefix}"UserAuthIdentity" i WHERE i."id" = $1
-       ))
+    WHERE {IS_SETUP_OF_ACCOUNT}
 """
 
 _INHERITED_QUERY = (

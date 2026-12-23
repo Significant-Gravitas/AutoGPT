@@ -17,6 +17,9 @@ from backend.data.db import query_raw_with_schema
 from backend.data.org_customer_setup import CustomerSetupTerms, same_name
 from backend.data.proven_email import accounts_with_proven_email
 from backend.util.exceptions import PrivateConflictError
+from backend.util.text_limits import MAX_ID_LENGTH
+
+from .customer_setup_account import ExistingAccount
 
 PlaceKind = Literal[
     "on_theirs",
@@ -55,6 +58,14 @@ class ChangedCustomerSetup(CustomerSetupTerms):
             "created another that has no plan: the admin was asked, and chose."
         ),
     )
+    confirmed_account_id: str | None = Field(
+        default=None,
+        max_length=MAX_ID_LENGTH,
+        description=(
+            "The account that already uses the email, when the admin was asked "
+            "and confirmed that it is the customer's."
+        ),
+    )
 
 
 class OrganizationOption(BaseModel):
@@ -63,16 +74,17 @@ class OrganizationOption(BaseModel):
 
 
 class SetupChoice(BaseModel):
-    """The account created team organizations that have no plan, and the setup
-    doesn't say it is for one of them. The admin saves it again with the id of
-    one of them, or with ``create_another``."""
+    """What the admin has to settle before the setup is saved, one thing at a
+    time. Either the email belongs to an account that has only a password
+    (``account``), and they save it again with ``confirmed_account_id``. Or the
+    account created team organizations that have no plan, and the setup doesn't
+    say it is for one of them: they save it again with the id of one of them, or
+    with ``create_another``."""
 
-    without_plan: list[OrganizationOption]
+    account: ExistingAccount | None = None
+    without_plan: list[OrganizationOption] = []
     # What the setup called the organization, if anything.
-    named: str | None
-    # Whether the account has shown the address is its own. Until it has, these
-    # may be someone else's organizations.
-    email_verified: bool
+    named: str | None = None
 
 
 class Destination(BaseModel):
@@ -128,6 +140,10 @@ async def settle(
     the admin has to make first. A change *instead_of* a setup that leaves its
     place alone doesn't ask or refuse again what its save settled.
 
+    Only an account that has proved the address, or claimed the setup, settles
+    it: another's organizations may have nothing to do with the customer. The
+    place is then left as the admin gave it, and decided when it is applied.
+
     Raises:
         PrivateConflictError: the account can't have it where it asks."""
     asked = Destination(
@@ -137,7 +153,11 @@ async def settle(
     is_unchanged = instead_of is not None and asked == Destination.of(instead_of)
     if is_unchanged and asked != Destination():
         return asked
-    orgs = await owned_team_orgs(user_id) if user_id is not None else []
+    if user_id is None or not await _is_theirs(user_id, instead_of):
+        if asked.organization_id is not None:
+            raise PrivateConflictError(_NOT_AVAILABLE)
+        return asked
+    orgs = await owned_team_orgs(user_id)
     name = asked.organization_name
     of_that_name = [
         org for org in orgs if name is not None and same_name(org.name, name)
@@ -147,12 +167,8 @@ async def settle(
         return Destination(organization_id=place.org.id)
     if place.kind == "organization_unavailable":
         raise PrivateConflictError(_NOT_AVAILABLE)
-    is_verified = user_id is not None and user_id in await accounts_with_proven_email(
-        [user_id]
-    )
-    account = "This account" if is_verified else _UNVERIFIED_ACCOUNT
     if place.kind == "name_taken":
-        raise PrivateConflictError(_already_theirs(account, of_that_name))
+        raise PrivateConflictError(_already_theirs(of_that_name))
     # A new one, or one they create: is it plain that none of these is meant?
     without_plan = [org for org in orgs if org.takes_a_setup]
     is_chosen = place.kind == "on_a_new_one" and request.create_another
@@ -162,11 +178,16 @@ async def settle(
                 OrganizationOption(id=o.id, name=o.name) for o in without_plan
             ],
             named=name,
-            email_verified=is_verified,
         )
     if place.kind == "on_the_one_they_create" and orgs and not is_unchanged:
-        raise PrivateConflictError(_only_others(account, orgs))
+        raise PrivateConflictError(_only_others(orgs))
     return asked
+
+
+async def _is_theirs(user_id: str, setup: OrgCustomerSetup | None) -> bool:
+    if setup is not None and setup.claimedByUserId == user_id:
+        return True
+    return user_id in await accounts_with_proven_email([user_id])
 
 
 def _by_id_if_theirs(asked: Destination, of_that_name: list[OwnedOrg]) -> Destination:
@@ -194,29 +215,28 @@ _NOT_AVAILABLE = (
     "That organization can't take this setup any more: it has a plan now, or "
     "isn't theirs. Choose again."
 )
-_UNVERIFIED_ACCOUNT = "This account, which hasn't verified the email,"
 
 
-def _already_theirs(account: str, called_that: list[OwnedOrg]) -> str:
+def _already_theirs(called_that: list[OwnedOrg]) -> str:
     name = called_that[0].name
     with_plan = any(org.has_plan for org in called_that)
     what = "Change it" if with_plan else "Set its plan"
     return (
-        f"{account} already owns {name}{', with a plan' if with_plan else ''}. "
+        f"This account already owns {name}{', with a plan' if with_plan else ''}. "
         f"{what} under Team plans, or give another name."
     )
 
 
-def _only_others(account: str, orgs: list[OwnedOrg]) -> str:
+def _only_others(orgs: list[OwnedOrg]) -> str:
     planned = [org.name for org in orgs if org.has_plan]
     if planned:
         return (
-            f"{account} owns {', '.join(planned)}, which already has a plan. "
+            f"This account owns {', '.join(planned)}, which already has a plan. "
             "Change that plan under Team plans, or give an organization name to "
             "set up another one."
         )
     return (
-        f"{account} owns {', '.join(org.name for org in orgs)}, which someone "
+        f"This account owns {', '.join(org.name for org in orgs)}, which someone "
         "else created. Set its plan under Team plans, or give an organization "
         "name to set up another one."
     )

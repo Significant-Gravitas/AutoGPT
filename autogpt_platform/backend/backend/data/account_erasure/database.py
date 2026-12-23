@@ -25,8 +25,8 @@ from pydantic import BaseModel
 from backend.data.account_erasure.ledger import count_unscrubbed, scrub_ledger
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.skills_cache import delete_skills_cache
+from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
-from backend.data.org_customer_setup import IS_SETUP_OF_ACCOUNT
 from backend.data.organization_access import lock_account_orgs
 from backend.data.user import _invalidate_user_caches
 

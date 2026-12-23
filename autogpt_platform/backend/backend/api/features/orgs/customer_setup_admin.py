@@ -14,7 +14,7 @@ from prisma.models import AccountDeletionRequest, Organization, OrgCustomerSetup
 from pydantic import BaseModel, Field, field_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
-from backend.data.db import transaction
+from backend.data.db import execute_raw_with_schema, transaction
 from backend.data.org_access import (
     forget_org_access_best_effort,
     remove_grant,
@@ -28,6 +28,7 @@ from backend.data.org_customer_setup import (
     known_tier,
 )
 from backend.data.org_plan import end_has_passed
+from backend.data.org_plan_admin import credited_org
 from backend.data.org_plan_summary import OrgPlanSummary, org_plan_summary
 from backend.data.organization_access import (
     forget_members_best_effort,
@@ -39,10 +40,11 @@ from backend.data.proven_email import (
     accounts_with_proven_email,
 )
 from backend.data.user import is_user_refused
-from backend.util.exceptions import ConflictError, NotFoundError
+from backend.util.exceptions import ConflictError, NotFoundError, PrivateConflictError
 from backend.util.text_limits import MAX_EMAIL_LENGTH
 
 from .customer_setup import apply_customer_setup
+from .customer_setup_account import account_to_confirm
 from .customer_setup_destination import (
     ChangedCustomerSetup,
     Destination,
@@ -137,15 +139,18 @@ async def set_up_customer(
     admin_user_id: str, request: NewCustomerSetup
 ) -> CustomerSetupResult:
     """Save a setup for *request.email*, and apply it at once as far as the
-    account allows, unless the admin has to choose an organization first.
+    account allows, unless the admin has to confirm the account or choose an
+    organization first.
 
     Raises:
         ConflictError: one already waits for that address, the account is
-            being erased, or its own organizations leave it unclear where this
-            one goes.
+            being erased, its own organizations leave it unclear where this one
+            goes, or the payment reference was used before.
         ValueError: the last day has passed.
     """
     _refuse_a_past_end(request)
+    if account := await account_to_confirm(request.email, request.confirmed_account_id):
+        return CustomerSetupResult(choice=SetupChoice(account=account))
     user_id = (await accounts_signing_in_with([request.email])).get(request.email)
     place = await settle(user_id, request)
     if isinstance(place, SetupChoice):
@@ -154,6 +159,7 @@ async def set_up_customer(
     try:
         async with transaction() as tx:
             await _hold_account(tx, user_id)
+            await _refuse_a_used_reference(tx, terms, request.email)
             setup = await OrgCustomerSetup.prisma(tx).create(
                 data={
                     **terms.columns(),
@@ -176,6 +182,11 @@ async def change_setup(
     that stopped when the account lost its access goes on, access included."""
     _refuse_a_past_end(request)
     setup = await _waiting(setup_id)
+    # One that was claimed belongs to that account already.
+    if setup.claimedByUserId is None and (
+        account := await account_to_confirm(setup.email, request.confirmed_account_id)
+    ):
+        return CustomerSetupResult(choice=SetupChoice(account=account))
     user_id = await _account_of(setup)
     place = await settle(user_id, request, instead_of=setup)
     if isinstance(place, SetupChoice):
@@ -186,7 +197,9 @@ async def change_setup(
     restored: str | None = None
     async with transaction() as tx:
         await _hold_account(tx, user_id)
-        before = await OrgCustomerSetup.prisma(tx).find_unique(where={"id": setup_id})
+        before = await _hold_setup(tx, setup_id)
+        if before is not None and before.creditReference != terms.credit_reference:
+            await _refuse_a_used_reference(tx, terms, before.email)
         changed = await OrgCustomerSetup.prisma(tx).update_many(
             where={"id": setup_id},
             data={
@@ -221,6 +234,40 @@ async def _hold_account(tx: Prisma, user_id: str | None) -> None:
         raise ConflictError(
             "This account is being erased, so nothing was saved. Save it again "
             "once that is done."
+        )
+
+
+async def _hold_setup(tx: Prisma, setup_id: str) -> OrgCustomerSetup | None:
+    """The setup as it is, held until *tx* ends. Before its payment reference,
+    as applying it holds the two in that order."""
+    await execute_raw_with_schema(
+        'SELECT 1 FROM {schema_prefix}"OrgCustomerSetup" WHERE "id" = $1 FOR UPDATE',
+        setup_id,
+        client=tx,
+    )
+    return await OrgCustomerSetup.prisma(tx).find_unique(where={"id": setup_id})
+
+
+async def _refuse_a_used_reference(
+    tx: Prisma, terms: CustomerSetupTerms, email: str
+) -> None:
+    """A payment adds its credits once, whatever it is saved for: refuse a
+    reference that an organization's credits or a setup waiting for an address
+    other than *email* has."""
+    if terms.credit_reference is None:
+        return
+    org = await credited_org(tx, terms.credit_reference)
+    if org is not None:
+        raise PrivateConflictError(
+            f"This payment reference was already used: its credits went to {org.name}."
+        )
+    waiting = await OrgCustomerSetup.prisma(tx).find_first(
+        where={"creditReference": terms.credit_reference, "NOT": [{"email": email}]}
+    )
+    if waiting is not None:
+        raise PrivateConflictError(
+            "This payment reference is already on the setup waiting for "
+            f"{waiting.email}."
         )
 
 
@@ -400,7 +447,7 @@ def _refuse_a_past_end(terms: CustomerSetupTerms) -> None:
         raise ValueError("The plan's last day has already passed")
 
 
-def _audited(terms: CustomerSetupTerms) -> dict[str, object]:
+def _audited(terms: ChangedCustomerSetup) -> dict[str, object]:
     """What was sold. Of the text an admin typed, which can name a person, only
     whether there was any: the entry outlives the account's erasure."""
     return {
@@ -410,4 +457,5 @@ def _audited(terms: CustomerSetupTerms) -> dict[str, object]:
         "note_set": terms.note is not None,
         "organization_named": terms.organization_name is not None,
         "organization_id": terms.organization_id,
+        "confirmed_account_id": terms.confirmed_account_id,
     }

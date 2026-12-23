@@ -12,7 +12,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import fastapi
 import httpx
@@ -94,7 +94,26 @@ class Shop:
             "credit_reference": f"INV-{buyer}",
             **terms,
         }
-        return await self.send(self.staff, "POST", SETUPS, json=body)
+        return await self.confirmed("POST", SETUPS, body)
+
+    async def confirmed(
+        self, method: str, url: str, body: dict[str, Any]
+    ) -> httpx.Response:
+        """Send a save, and confirm the account that has the address already
+        when that is asked."""
+        answer = await self.send(self.staff, method, url, json=body)
+        choice = answer.json().get("choice") if answer.is_success else None
+        if not choice or not choice["account"]:
+            return answer
+        body = {**body, "confirmed_account_id": choice["account"]["id"]}
+        return await self.send(self.staff, method, url, json=body)
+
+    async def saved_not_applied(self, buyer: str, **terms: Any) -> dict[str, Any]:
+        """Saved for an account that can take it, whose next sign-in does: what
+        an attempt that failed as it was saved leaves."""
+        failing = AsyncMock(side_effect=OSError("applied later"))
+        with patch.object(customer_setup_admin, "apply_customer_setup", failing):
+            return (await self.saved(buyer, **terms))["pending"]
 
     async def saved(self, buyer: str, **terms: Any) -> dict[str, Any]:
         response = await self.set_up(buyer, **terms)
@@ -129,7 +148,7 @@ class Shop:
 
     async def change(self, setup: dict[str, Any], **terms: Any) -> httpx.Response:
         body = {"tier": "BUSINESS", "seats": 3, **terms}
-        return await self.send(self.staff, "PUT", f"{SETUPS}/{setup['id']}", json=body)
+        return await self.confirmed("PUT", f"{SETUPS}/{setup['id']}", body)
 
     async def switch_access(self, buyer: str, on: bool) -> None:
         method, url = "PUT" if on else "DELETE", f"/api/admin/org-access/users/{buyer}"
@@ -551,8 +570,7 @@ async def _stuck_buyer_with_a_setup(shop: Shop) -> tuple[str, str]:
     next sign-in applies; with the organization's id."""
     buyer = await _team_owner(shop, "Acme")
     (org,) = await shop.orgs(buyer)
-    await shop.sign_in(buyer, proven=False)
-    await shop.saved(buyer)
+    await shop.saved_not_applied(buyer)
     return buyer, org["org_id"]
 
 
@@ -742,11 +760,8 @@ async def test_a_name_taken_since_waits_for_an_admin(shop: Shop) -> None:
     assert [_plan(org) for org in await shop.orgs(buyer)] == [("PRO", 2, 0, True)]
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["state"] == "name_taken"
-    renamed = await shop.send(
-        shop.staff,
-        "PUT",
-        f"{SETUPS}/{setup['id']}",
-        json={"tier": "BUSINESS", "seats": 3, "organization_name": "Acme Labs"},
+    renamed = await shop.change(
+        setup, **{"tier": "BUSINESS", "seats": 3, "organization_name": "Acme Labs"}
     )
     assert renamed.json()["organization_created"] is True
 
@@ -837,28 +852,19 @@ async def test_a_setup_of_a_tier_this_server_does_not_know_waits(
 
 async def test_changing_a_setup_asks_for_the_same_choice(shop: Shop) -> None:
     buyer = await _team_owner(shop, "Acme")
-    await shop.sign_in(buyer, proven=False)
-    setup = (await shop.saved(buyer))["pending"]
+    setup = await shop.saved_not_applied(buyer)
 
-    asked = await shop.send(
-        shop.staff,
-        "PUT",
-        f"{SETUPS}/{setup['id']}",
-        json={"tier": "MAX", "seats": 8, "organization_name": "Acme Inc"},
-    )
+    asked = await shop.change(setup, organization_name="Acme Inc")
 
     assert asked.json()["choice"]["named"] == "Acme Inc"
     assert [o["name"] for o in asked.json()["choice"]["without_plan"]] == ["Acme"]
-    assert asked.json()["choice"]["email_verified"] is False
     assert await shop.waiting(buyer) == setup
 
 
 async def _two_stuck_organizations(shop: Shop) -> tuple[str, str, str]:
-    """A buyer who created two that have no plan and hasn't proved the address
-    yet, so that a setup saved now is applied later; with both ids."""
+    """A buyer who created two that have no plan; with both ids."""
     buyer = await _team_owner(shop, "Acme", "Beta")
     acme, beta = await shop.orgs(buyer)
-    await shop.sign_in(buyer, proven=False)
     return buyer, acme["org_id"], beta["org_id"]
 
 
@@ -871,11 +877,8 @@ async def test_a_setup_goes_on_the_very_organization_the_admin_chose(
 ) -> None:
     """Whatever the two are called by the time it is applied."""
     buyer, acme, beta = await _two_stuck_organizations(shop)
-    saved = await shop.saved(buyer, organization_id=beta)
-    assert (
-        saved["pending"]["organization_id"],
-        saved["pending"]["organization_name"],
-    ) == (beta, "Beta")
+    saved = await shop.saved_not_applied(buyer, organization_id=beta)
+    assert (saved["organization_id"], saved["organization_name"]) == (beta, "Beta")
     await prisma.organization.update(where={"id": beta}, data={"name": "Gamma"})
     await prisma.organization.update(where={"id": acme}, data={"name": "Beta"})
 
@@ -889,7 +892,7 @@ async def test_a_setup_whose_organization_is_gone_never_goes_on_another(
     shop: Shop, why: str
 ) -> None:
     buyer, acme, beta = await _two_stuck_organizations(shop)
-    setup = (await shop.saved(buyer, organization_id=acme))["pending"]
+    setup = await shop.saved_not_applied(buyer, organization_id=acme)
     if why == "has a plan":
         await _set_plan_by_hand(shop, acme)
     elif why == "handed over":
@@ -955,8 +958,8 @@ async def test_taking_access_back_stops_the_setup_until_it_is_saved_again(
         setup = (await shop.saved(buyer))["pending"]
         await shop.sign_in(buyer)
     else:
-        await shop.sign_in(buyer, proven=False)
-        setup = (await shop.saved(buyer))["pending"]
+        await shop.sign_in(buyer)
+        setup = await shop.saved_not_applied(buyer)
     await shop.switch_access(buyer, on=False)
 
     await shop.sign_in(buyer)
@@ -1098,15 +1101,8 @@ async def test_access_a_creation_gave_counts_at_once(
 async def test_a_sign_in_says_when_the_credits_were_there_already(shop: Shop) -> None:
     buyer = await _team_owner(shop, "Acme")
     (org,) = await shop.orgs(buyer)
-    await shop.send(
-        shop.staff,
-        "POST",
-        f"/api/admin/org-plans/orgs/{org['org_id']}/credits",
-        json={"amount": 5000, "reference": f"INV-{buyer}"},
-    )
-    await shop.sign_in(buyer, proven=False)
-    await shop.saved(buyer)
-    await prisma.authuser.update(where={"id": buyer}, data={"emailVerified": True})
+    await shop.saved_not_applied(buyer)
+    await _add_credits(shop, org["org_id"], f"INV-{buyer}")
 
     applied = await customer_setup.apply_customer_setup(buyer)
 
@@ -1141,15 +1137,15 @@ async def test_a_setup_that_waits_for_an_admin_waits_at_every_door(
     shop: Shop, why: str, door: str
 ) -> None:
     buyer = await _team_owner(shop)
-    await shop.sign_in(buyer, proven=False)
     if why == "organization_unavailable":
         assert (await shop.create_org(buyer, "Acme")).status_code == 200
     named = {"organization_name": "Acme"} if why != "choice_needed" else {}
-    setup = (await shop.saved(buyer, **named))["pending"]
+    setup = await shop.saved_not_applied(buyer, **named)
     if why == "organization_unavailable":
         await _set_plan_by_hand(shop, setup["organization_id"])
     else:
-        # Theirs since, before they proved the address.
+        # Theirs since. Not taken as they create them: they show no proof yet.
+        await shop.sign_in(buyer, proven=False)
         names = ("Acme", "Beta") if why == "choice_needed" else ("ACME",)
         for name in names:
             assert (await shop.create_org(buyer, name)).status_code == 200
@@ -1360,19 +1356,34 @@ async def test_converting_one_that_has_a_plan_leaves_the_plan(shop: Shop) -> Non
     assert await shop.waiting(buyer) is not None
 
 
-async def test_the_only_organization_of_an_unverified_account_is_flagged(
+async def test_an_account_without_the_proof_settles_and_stops_nothing(
     shop: Shop,
 ) -> None:
-    buyer = await _team_owner(shop, "Acme")
-    await shop.sign_in(buyer, proven=False)
+    """It signs in with the address, and isn't the customer. They sign up once
+    it has moved on, and get what was saved for them."""
+    buyer, other = shop.buyer(), await _team_owner(shop, "Not theirs")
+    (org,) = await shop.orgs(other)
 
+    async def move_to(address: str, proven: bool) -> None:
+        await prisma.authuser.update(
+            where={"id": other}, data={"email": address, "emailVerified": proven}
+        )
+        await prisma.user.update(where={"id": other}, data={"email": address})
+
+    await move_to(f"{buyer}@example.com", proven=False)
+    chosen = await shop.set_up(buyer, organization_id=org["org_id"])
     pending = (await shop.saved(buyer))["pending"]
+    await shop.switch_access(other, on=False)
+    waiting = await shop.waiting(buyer)
+    await move_to(f"{other}@example.com", proven=True)
+    await shop.sign_in(buyer)
 
-    assert (pending["state"], pending["organization_name"]) == (
-        "email_not_verified",
-        "Acme",
-    )
-    assert pending["organization_id"] is not None
+    assert chosen.status_code == 409
+    assert (pending["organization_id"], pending["organization_name"]) == (None, None)
+    assert waiting and waiting["state"] == "email_not_verified"
+    assert (await shop.create_org(buyer)).status_code == 200
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
+    assert _plan((await shop.orgs(other))[0])[:3] == BARE[:3]
 
 
 async def test_access_given_back_counts_at_once(shop: Shop) -> None:
@@ -1503,7 +1514,7 @@ async def test_an_admin_who_names_another_organization_chooses(shop: Shop) -> No
     assert asked["choice"] == {
         "without_plan": [option],
         "named": "Acme Inc",
-        "email_verified": True,
+        "account": None,
     }
     assert (asked["organization"], asked["pending"]) == (None, None)
     assert await shop.waiting(buyer) is None
@@ -1608,7 +1619,6 @@ async def test_an_admin_picks_between_several_organizations_without_a_plan(
     options = [(o["id"], o["name"]) for o in asked["choice"]["without_plan"]]
     assert options == [(o["org_id"], o["name"]) for o in await shop.orgs(buyer)]
     assert [name for _, name in options] == ["Acme", "Beta"]
-    assert asked["choice"]["email_verified"] is True
     assert again["choice"] == asked["choice"]
     assert await shop.waiting(buyer) is None
     assert [_plan(org) for org in await shop.orgs(buyer)] == [BARE, BARE]
@@ -1711,7 +1721,7 @@ async def test_a_closed_accounts_setup_says_so_and_is_not_applied(shop: Shop) ->
 async def test_the_answer_is_about_the_setup_just_saved(shop: Shop) -> None:
     """An account that still holds one saved under an address it had before."""
     buyer = shop.buyer()
-    older = (await shop.saved(buyer))["pending"]
+    older = (await shop.saved(buyer, credit_reference=f"INV-older-{buyer}"))["pending"]
     await shop.sign_in(buyer)
     await prisma.orgcustomersetup.update(
         where={"id": older["id"]},
@@ -1746,23 +1756,309 @@ async def test_a_sign_in_that_applies_it_first_still_answers_the_admin(
     assert _plan(saved["organization"]) == WHOLE
 
 
-async def test_credits_of_a_reference_used_there_before_are_reported(
-    shop: Shop,
-) -> None:
-    buyer = await _team_owner(shop, "Acme")
-    (org,) = await shop.orgs(buyer)
-    granted = await shop.send(
+async def _add_credits(shop: Shop, org_id: str, reference: str) -> httpx.Response:
+    return await shop.send(
         shop.staff,
         "POST",
-        f"/api/admin/org-plans/orgs/{org['org_id']}/credits",
-        json={"amount": 5000, "reference": f"INV-{buyer}"},
+        f"/api/admin/org-plans/orgs/{org_id}/credits",
+        json={"amount": 5000, "reference": reference},
     )
-    assert granted.status_code == 200, granted.text
 
-    saved = await shop.saved(buyer)
 
-    assert saved["credits_skipped"] is True
-    assert _plan(saved["organization"]) == WHOLE
+async def test_a_payment_reference_adds_its_credits_once_whoever_it_is_for(
+    shop: Shop,
+) -> None:
+    buyer, other = shop.buyer(), await _team_owner(shop, "Globex")
+    await shop.sign_in(buyer)
+    reference = {"credit_reference": f"INV-{buyer}"}
+    await shop.saved(buyer, organization_name="Acme")
+    (acme,), (globex,) = await shop.orgs(buyer), await shop.orgs(other)
+
+    again = await shop.set_up(buyer, organization_name="Beta")
+    for_another = await shop.set_up(other, **reference)
+    by_hand = await _add_credits(shop, globex["org_id"], f"INV-{buyer}")
+    repeated = await _add_credits(shop, acme["org_id"], f"INV-{buyer}")
+
+    for refused in (again, for_another, by_hand):
+        assert refused.status_code == 409
+        assert "went to Acme" in refused.json()["detail"]
+    assert repeated.json()["granted"] is False
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
+    assert [_plan(org) for org in await shop.orgs(other)] == [BARE]
+
+
+async def test_a_payment_reference_of_a_waiting_setup_is_taken(shop: Shop) -> None:
+    first, second, third = shop.buyer(), shop.buyer(), shop.buyer()
+    setup = (await shop.saved(first))["pending"]
+    reference = {"credits": 5000, "credit_reference": f"INV-{first}"}
+
+    saved = await shop.set_up(second, **reference)
+    changing = (await shop.saved(third))["pending"]
+    changed = await shop.change(changing, **reference)
+    itself = await shop.change(setup, seats=9, **reference)
+
+    for refused in (saved, changed):
+        assert refused.status_code == 409
+        assert f"waiting for {first}@example.com" in refused.json()["detail"]
+    assert itself.json()["pending"]["seats"] == 9
+
+
+async def test_two_saves_at_once_with_one_payment_reference_leave_one(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first has checked the reference and not written its setup yet."""
+    one, two = shop.buyer(), shop.buyer()
+    reference = f"INV-SHARED-{one}"
+    check, checked = customer_setup_admin.credited_org, asyncio.Event()
+    others: list[asyncio.Task[Any]] = []
+    held_by: list[str | None] = []
+
+    async def check_then_hold(tx: Any, asked: str) -> Any:
+        used = await check(tx, asked)
+        if not checked.is_set():
+            checked.set()
+            held_by.append(await _until(tx, lambda: bool(others) and others[0].done()))
+        return used
+
+    monkeypatch.setattr(customer_setup_admin, "credited_org", check_then_hold)
+    answers = await _one_then_other(
+        shop.set_up(one, credit_reference=reference),
+        checked,
+        lambda: shop.set_up(two, credit_reference=reference),
+        others,
+    )
+
+    assert [answer.status_code for answer in answers] == [200, 409]
+    assert held_by == [await _lock(f"credit-reference:{reference}")]
+    assert await shop.waiting(two) is None
+
+
+async def _sign_in_methods(user_id: str, *providers: str) -> None:
+    for provider in providers:
+        await prisma.authaccount.create(
+            data={
+                "id": str(uuid.uuid4()),
+                "accountId": f"{provider}-{user_id}",
+                "providerId": provider,
+                "userId": user_id,
+            }
+        )
+
+
+async def _ask(shop: Shop, buyer: str, **more: Any) -> dict[str, Any]:
+    """A save as the form first sends it, with no confirmation of its own."""
+    body = {"email": f"{buyer}@example.com", "tier": "BUSINESS", "seats": 3, **more}
+    answer = await shop.send(shop.staff, "POST", SETUPS, json=body)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+@pytest.mark.parametrize("proven", [True, False])
+async def test_an_account_with_only_a_password_is_confirmed_first(
+    shop: Shop, proven: bool
+) -> None:
+    buyer = shop.buyer()
+    await shop.sign_in(buyer, proven=proven)
+    await _sign_in_methods(buyer, "credential")
+    seen = datetime(2026, 11, 5, 9, tzinfo=timezone.utc)
+    await prisma.authipevent.create(
+        data={
+            "userId": buyer,
+            "kind": "SIGN_IN",
+            "ipAddress": "192.0.2.1",
+            "createdAt": seen,
+        }
+    )
+    named = {"organization_name": "Acme"}
+
+    asked = await _ask(shop, buyer, **named)
+    # Another account's id is no confirmation of this one.
+    wrong = await _ask(shop, buyer, **named, confirmed_account_id=shop.staff)
+
+    account = asked["choice"]["account"]
+    assert (account["id"], account["sign_in_methods"]) == (buyer, ["credential"])
+    assert datetime.fromisoformat(account["last_signed_in_at"]) == seen
+    assert account["created_at"]
+    assert wrong["choice"] == asked["choice"]
+    assert (asked["organization"], asked["pending"]) == (None, None)
+    assert await shop.waiting(buyer) is None
+    await shop.sign_in(buyer, proven=proven)
+    assert await shop.orgs(buyer) == []
+
+    confirmed = await _ask(shop, buyer, **named, confirmed_account_id=buyer)
+
+    if proven:
+        assert confirmed["organization_created"] is True
+        return
+    assert confirmed["pending"]["state"] == "email_not_verified"
+    # A change of one nobody claimed asks as well, and changes nothing.
+    url = f"{SETUPS}/{confirmed['pending']['id']}"
+    terms = {"tier": "MAX", "seats": 8}
+    changed = await shop.send(shop.staff, "PUT", url, json=terms)
+    assert changed.json()["choice"]["account"]["id"] == buyer
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["seats"] == 3
+
+
+@pytest.mark.parametrize("provider", ["google", "microsoft"])
+async def test_an_account_with_another_sign_in_goes_straight_through(
+    shop: Shop, provider: str
+) -> None:
+    buyer = shop.buyer()
+    await shop.sign_in(buyer)
+    await _sign_in_methods(buyer, "credential", provider)
+
+    saved = await _ask(shop, buyer, organization_name="Acme")
+
+    assert saved["organization_created"] is True
+
+
+async def test_an_account_that_takes_the_address_later_has_to_prove_it(
+    shop: Shop,
+) -> None:
+    """Nobody had it when it was saved, so nobody was asked. An older account
+    that changes to it gets nothing until it has opened the link sent there."""
+    buyer, older = shop.buyer(), shop.buyer()
+    await shop.sign_in(older)
+    await _sign_in_methods(older, "credential")
+    await shop.saved(buyer, organization_name="Acme")
+
+    async def moves_to_the_address(proven: bool) -> None:
+        address = f"{buyer}@example.com"
+        await prisma.authuser.update(
+            where={"id": older}, data={"email": address, "emailVerified": proven}
+        )
+        await prisma.user.update(where={"id": older}, data={"email": address})
+        await customer_setup.apply_customer_setup(older)
+
+    await moves_to_the_address(proven=False)
+    assert await shop.orgs(older) == []
+    assert await shop.waiting(buyer) is not None
+    await moves_to_the_address(proven=True)
+    assert [_plan(org) for org in await shop.orgs(older)] == [WHOLE]
+
+
+async def test_two_accounts_on_one_address_are_refused(shop: Shop) -> None:
+    buyer, twin = shop.buyer(), shop.buyer()
+    for user_id, email in (
+        (buyer, f"{buyer}@example.com"),
+        (twin, f"{buyer}@EXAMPLE.com"),
+    ):
+        await shop.sign_in(user_id)
+        await prisma.authuser.update(where={"id": user_id}, data={"email": email})
+
+    refused = await shop.set_up(buyer)
+
+    assert refused.status_code == 409
+    assert "More than one account" in refused.json()["detail"]
+    assert await shop.waiting(buyer) is None
+
+
+async def test_an_organization_deleted_as_the_setup_goes_on_it_keeps_the_setup(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delete is under way as the buyer signs in: they wait for it, and
+    find the organization gone."""
+    buyer, org_id = await _stuck_buyer_with_a_setup(shop)
+    lock, locked = org_db._lock_authorized_org_action, asyncio.Event()
+    others: list[asyncio.Task[Any]] = []
+    held_by: list[str | None] = []
+
+    async def lock_then_hold(tx: Any, *args: Any) -> Any:
+        actor = await lock(tx, *args)
+        locked.set()
+        held_by.append(await _until(tx, lambda: bool(others) and others[0].done()))
+        return actor
+
+    monkeypatch.setattr(org_db, "_lock_authorized_org_action", lock_then_hold)
+    deleted, _ = await _one_then_other(
+        shop.send(buyer, "DELETE", f"/api/orgs/{org_id}", org_id),
+        locked,
+        lambda: shop.sign_in(buyer),
+        others,
+    )
+
+    assert deleted.status_code == 204
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["state"] == "organization_unavailable"
+    assert held_by == [await _lock(f"tenancy:org:{org_id}")]
+    balance = await prisma.orgbalance.find_unique(where={"orgId": org_id})
+    assert balance is None or balance.balance == 0
+
+
+async def test_a_delete_waits_for_the_setup_going_on_the_organization(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buyer, org_id = await _stuck_buyer_with_a_setup(shop)
+    claim, chosen = customer_setup.claim_setup, asyncio.Event()
+    others: list[asyncio.Task[Any]] = []
+    held_by: list[str | None] = []
+
+    async def hold_then_claim(tx: Any, *args: Any) -> bool:
+        chosen.set()
+        held_by.append(await _until(tx, lambda: bool(others) and others[0].done()))
+        return await claim(tx, *args)
+
+    monkeypatch.setattr(customer_setup, "claim_setup", hold_then_claim)
+    _, deleted = await _one_then_other(
+        shop.sign_in(buyer),
+        chosen,
+        lambda: shop.send(buyer, "DELETE", f"/api/orgs/{org_id}", org_id),
+        others,
+    )
+
+    assert deleted.status_code == 204
+    assert held_by == [await _lock(f"tenancy:org:{org_id}")]
+
+
+async def test_a_role_change_elsewhere_and_a_named_setup_both_go_through(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner of another organization changes the buyer's role there as their
+    sign-in creates the named one and gives them their access."""
+    host = await _team_owner(shop, "Host")
+    (hosting,) = await shop.orgs(host)
+    buyer = shop.buyer()
+    await shop.sign_in(buyer)
+    await prisma.orgmember.create(
+        data={"orgId": hosting["org_id"], "userId": buyer, "status": "ACTIVE"}
+    )
+    await shop.saved_not_applied(buyer, organization_name="Acme")
+    count, counting = customer_setup.check_membership_count, asyncio.Event()
+    claim = customer_setup.claim_setup
+    others: list[asyncio.Task[Any]] = []
+
+    async def hold(tx: Any) -> None:
+        counting.set()
+        await _until(tx, lambda: bool(others) and others[0].done())
+
+    async def hold_then_count(tx: Any, user_id: str) -> None:
+        await hold(tx)
+        await count(tx, user_id)
+
+    async def claim_then_hold(tx: Any, *args: Any) -> bool:
+        claimed = await claim(tx, *args)
+        await hold(tx)
+        return claimed
+
+    monkeypatch.setattr(customer_setup, "check_membership_count", hold_then_count)
+    monkeypatch.setattr(customer_setup, "claim_setup", claim_then_hold)
+    _, changed = await _one_then_other(
+        shop.sign_in(buyer),
+        counting,
+        lambda: shop.send(
+            host,
+            "PATCH",
+            f"/api/orgs/{hosting['org_id']}/members/{buyer}",
+            hosting["org_id"],
+            json={"is_admin": True},
+        ),
+        others,
+    )
+
+    assert changed.status_code == 200, changed.text
+    mine = [o for o in await shop.orgs(buyer) if o["org_id"] != hosting["org_id"]]
+    assert [_plan(org) for org in mine] == [WHOLE]
 
 
 async def test_the_note_stays_with_the_plan(shop: Shop) -> None:
@@ -1946,11 +2242,8 @@ async def test_a_setup_whose_last_day_passed_waits_for_an_admin(shop: Shop) -> N
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["state"] == "ended"
     assert await shop.orgs(buyer) == []
-    renewed = await shop.send(
-        shop.staff,
-        "PUT",
-        f"{SETUPS}/{setup['id']}",
-        json={"tier": "PRO", "seats": 2, "organization_name": "Acme"},
+    renewed = await shop.change(
+        setup, **{"tier": "PRO", "seats": 2, "organization_name": "Acme"}
     )
     assert renewed.json()["organization_created"] is True
 
@@ -2010,6 +2303,7 @@ async def test_no_record_keeps_what_the_admin_typed_after_an_erasure(
         "note_set": True,
         "organization_named": applied,
         "organization_id": None,
+        "confirmed_account_id": None,
     }
     assert await prisma.orgcustomersetup.find_unique(where={"id": setup["id"]}) is None
 

@@ -47,6 +47,7 @@ export function useCustomerSetups() {
   function changeEmail(value: string) {
     edits.current += 1;
     setEmail(value);
+    setForm((current) => ({ ...current, confirmedAccountID: null }));
     setChoice(null);
     setError(null);
   }
@@ -104,6 +105,11 @@ export function useCustomerSetups() {
     isSaving: saveMutation.isPending,
     save: () => save(),
     choice,
+    // Kept in the form, so the admin isn't asked again for the same email.
+    confirmAccount: (accountID: string) => {
+      setForm((current) => ({ ...current, confirmedAccountID: accountID }));
+      void save({ confirmed_account_id: accountID });
+    },
     saveFor: (organization: OrganizationOption) =>
       void save(toChosen(organization)),
     saveAnother: (name: string) => void save(toNew(name)),

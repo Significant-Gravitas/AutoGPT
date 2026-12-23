@@ -39,6 +39,7 @@ from prisma.models import AuditLog, OrgCustomerSetup
 from pydantic import BaseModel, Field, model_validator
 
 from backend.copilot.rate_limit import SubscriptionTier
+from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
 from backend.data.db import query_raw_with_schema
 from backend.data.org_access import add_grant
 from backend.data.org_plan import end_has_passed
@@ -49,7 +50,6 @@ from backend.data.org_plan_admin import (
     write_org_plan,
 )
 from backend.data.organization_access import enable_for_owner
-from backend.data.proven_email import select_proven_emails
 from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
@@ -274,18 +274,6 @@ async def audit(
         data["afterJson"] = SafeJson(after)
     await AuditLog.prisma(tx).create(data=data)
 
-
-# Which setups are account $1's: one it claimed, whatever its address is now and
-# whether it is still proved, or one nobody claimed that was saved under the
-# address it proved. A sign-in takes these, and the account's erasure deletes
-# them (``account_erasure/database.py``).
-IS_SETUP_OF_ACCOUNT = f"""(
-    "claimedByUserId" = $1
-    OR ("claimedByUserId" IS NULL AND "email" IN (
-        SELECT proven.email
-        FROM ({select_proven_emails('account."id" = $1')}) proven
-    ))
-)"""
 
 # One claimed already comes first.
 _SETUP_OF_USER = f"""

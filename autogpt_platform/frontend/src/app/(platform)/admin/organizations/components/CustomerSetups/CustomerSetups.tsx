@@ -7,7 +7,7 @@ import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import type { FormEvent } from "react";
 import { PaginationControls } from "@/components/molecules/PaginationControls/PaginationControls";
 import { CustomerSetupFields } from "./components/CustomerSetupFields/CustomerSetupFields";
-import { OrganizationChoice } from "./components/OrganizationChoice";
+import { SetupChoiceNotice } from "./components/SetupChoiceNotice";
 import { WaitingSetups } from "./components/WaitingSetups";
 import { useCustomerSetups } from "./useCustomerSetups";
 
@@ -45,9 +45,10 @@ export function CustomerSetups() {
           </Alert>
         ) : null}
         {customer.choice ? (
-          <OrganizationChoice
+          <SetupChoiceNotice
             choice={customer.choice}
             isSaving={customer.isSaving}
+            onConfirmAccount={customer.confirmAccount}
             onUse={customer.saveFor}
             onCreate={customer.saveAnother}
           />

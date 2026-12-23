@@ -5,6 +5,7 @@ import {
 import type { ChangedCustomerSetup } from "@/app/api/__generated__/models/changedCustomerSetup";
 import type { CustomerSetupResult } from "@/app/api/__generated__/models/customerSetupResult";
 import type { OrganizationOption } from "@/app/api/__generated__/models/organizationOption";
+import type { ExistingAccount } from "@/app/api/__generated__/models/existingAccount";
 import { OrgPlanInputStatus } from "@/app/api/__generated__/models/orgPlanInputStatus";
 import type { PendingCustomerSetup } from "@/app/api/__generated__/models/pendingCustomerSetup";
 import { PendingCustomerSetupState } from "@/app/api/__generated__/models/pendingCustomerSetupState";
@@ -13,6 +14,7 @@ import type { SubscriptionTier } from "@/app/api/__generated__/models/subscripti
 import type { QueryClient } from "@tanstack/react-query";
 import { getPlanName, pluralize } from "../../../users/helpers";
 import { toCreditsInput } from "../TeamPlans/components/AddCreditsDialog/helpers";
+import { formatGrantDate } from "../../helpers";
 import {
   type PlanForm,
   toPlanInput,
@@ -35,6 +37,8 @@ export interface SetupForm {
   organizationName: string;
   // One of theirs that was chosen, instead of a name for a new one.
   organization: OrganizationOption | null;
+  // The account that has the email already, once the admin confirmed it.
+  confirmedAccountID: string | null;
   note: string;
 }
 
@@ -47,6 +51,7 @@ export const EMPTY_FORM: SetupForm = {
   reference: "",
   organizationName: "",
   organization: null,
+  confirmedAccountID: null,
   note: "",
 };
 
@@ -67,6 +72,7 @@ export function getSetupForm(setup: PendingCustomerSetup): SetupForm {
           name: setup.organization_name ?? "An organization that is gone",
         }
       : null,
+    confirmedAccountID: null,
     note: setup.note ?? "",
   };
 }
@@ -113,6 +119,7 @@ export function toSetupTerms(form: SetupForm): ChangedCustomerSetup | null {
       ? null
       : form.organizationName.trim() || null,
     organization_id: form.organization?.id ?? null,
+    confirmed_account_id: form.confirmedAccountID,
   };
 }
 
@@ -138,11 +145,6 @@ export function toNew(name: string) {
   };
 }
 
-// Beside the name of any organization of an account that hasn't shown the
-// email is its own.
-const UNVERIFIED_OWNER =
-  "This account hasn't verified the email yet, so make sure the organization is the customer's.";
-
 interface StateView {
   label: string;
   variant: "info" | "warning";
@@ -162,9 +164,7 @@ export function describeState(setup: PendingCustomerSetup): StateView {
       return {
         label: "Email not verified",
         variant: "warning",
-        detail: setup.organization_id
-          ? `${UNVERIFIED_OWNER} Once they verify it, ${gets}.`
-          : `They signed up but haven't shown this email is theirs. Once they verify it, ${gets}.`,
+        detail: `They signed up but haven't shown this email is theirs. Once they verify it, ${gets}.`,
       };
     case PendingCustomerSetupState.next_sign_in:
       return {
@@ -300,19 +300,37 @@ function describeApplied(result: CustomerSetupResult, hasCredits: boolean) {
     : `They had already created it without a plan, so the ${given} went there.`;
 }
 
-export function describeChoice({
-  without_plan,
-  named,
-  email_verified,
-}: SetupChoice) {
+const SIGN_IN_METHODS: Record<string, string> = {
+  credential: "a password",
+  google: "Google",
+  microsoft: "Microsoft",
+  apple: "Apple",
+};
+
+export function describeAccount(account: ExistingAccount) {
+  const methods = account.sign_in_methods.map(
+    (method) => SIGN_IN_METHODS[method] ?? method,
+  );
+  return [
+    `Created ${formatGrantDate(account.created_at)}.`,
+    methods.length ? `Signs in with ${methods.join(" and ")}.` : null,
+    account.last_signed_in_at
+      ? `Last signed in ${formatGrantDate(account.last_signed_in_at)}.`
+      : "No recent sign-in on record.",
+    "Nothing is saved yet.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export function describeChoice({ without_plan = [], named }: SetupChoice) {
   const names = without_plan.map((organization) => organization.name);
   const others = names.slice(1);
   const theirs = `${names.join(", ")}, which ${others.length ? "have" : "has"} no plan`;
-  const unverified = email_verified ? "" : ` ${UNVERIFIED_OWNER}`;
   const question = named
     ? `Is this for ${others.length ? "one of them" : "that one"}, or for a new organization called ${named}?`
     : "Which one is this for? For a new one, enter its name above.";
-  return `They already created ${theirs}.${unverified} ${question} Nothing is saved yet.`;
+  return `They already created ${theirs}. ${question} Nothing is saved yet.`;
 }
 
 export function refreshSetups(queryClient: QueryClient) {

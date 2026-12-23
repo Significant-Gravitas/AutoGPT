@@ -3249,7 +3249,7 @@
       "post": {
         "tags": ["admin", "admin"],
         "summary": "Set up a customer",
-        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. When the account created team\norganizations without a plan and the request doesn't say it is for one of\nthem, nothing is saved and the answer is the choice to make. Admin-only.",
+        "description": "Give the buyer with this email organization access, a plan, seats and\ncredits together. It applies at once to an account that has proved the\naddress, and otherwise waits for one. When the email belongs to an account\nthat has only a password, or the account created team organizations without a\nplan and the request doesn't say it is for one of them, nothing is saved and\nthe answer is what to confirm or choose. Admin-only.",
         "operationId": "postAdminSet up a customer",
         "security": [{ "HTTPBearerJWT": [] }],
         "requestBody": {
@@ -26416,6 +26416,14 @@
             "title": "Create Another",
             "description": "Create the named organization although the account already created another that has no plan: the admin was asked, and chose.",
             "default": false
+          },
+          "confirmed_account_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Confirmed Account Id",
+            "description": "The account that already uses the email, when the admin was asked and confirmed that it is the customer's."
           }
         },
         "type": "object",
@@ -30946,6 +30954,36 @@
         "type": "object",
         "required": ["executors"],
         "title": "ExecutorsResponse"
+      },
+      "ExistingAccount": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "sign_in_methods": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Sign In Methods"
+          },
+          "last_signed_in_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Last Signed In At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "sign_in_methods",
+          "last_signed_in_at"
+        ],
+        "title": "ExistingAccount"
       },
       "Experiment": {
         "type": "string",
@@ -37371,6 +37409,14 @@
             "description": "Create the named organization although the account already created another that has no plan: the admin was asked, and chose.",
             "default": false
           },
+          "confirmed_account_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
+            "title": "Confirmed Account Id",
+            "description": "The account that already uses the email, when the admin was asked and confirmed that it is the customer's."
+          },
           "email": {
             "type": "string",
             "maxLength": 320,
@@ -42650,21 +42696,26 @@
       },
       "SetupChoice": {
         "properties": {
+          "account": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExistingAccount" },
+              { "type": "null" }
+            ]
+          },
           "without_plan": {
             "items": { "$ref": "#/components/schemas/OrganizationOption" },
             "type": "array",
-            "title": "Without Plan"
+            "title": "Without Plan",
+            "default": []
           },
           "named": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Named"
-          },
-          "email_verified": { "type": "boolean", "title": "Email Verified" }
+          }
         },
         "type": "object",
-        "required": ["without_plan", "named", "email_verified"],
         "title": "SetupChoice",
-        "description": "The account created team organizations that have no plan, and the setup\ndoesn't say it is for one of them. The admin saves it again with the id of\none of them, or with ``create_another``."
+        "description": "What the admin has to settle before the setup is saved, one thing at a\ntime. Either the email belongs to an account that has only a password\n(``account``), and they save it again with ``confirmed_account_id``. Or the\naccount created team organizations that have no plan, and the setup doesn't\nsay it is for one of them: they save it again with the id of one of them, or\nwith ``create_another``."
       },
       "SetupInfo": {
         "properties": {

@@ -25,7 +25,7 @@ export function OrganizationChoice({
         <span className="flex flex-col items-start gap-3">
           <span>{describeChoice(choice)}</span>
           <span className="flex flex-wrap gap-2">
-            {choice.without_plan.map((organization) => (
+            {choice.without_plan?.map((organization) => (
               <Button
                 key={organization.id}
                 type="button"
