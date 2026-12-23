@@ -46,6 +46,7 @@ from backend.data.account_erasure.models import (
     AccountErasureBlocked,
     Blocker,
     ErasureReport,
+    ReportableStepError,
     StepReport,
     StepStatus,
     Subject,
@@ -65,6 +66,7 @@ from backend.data.account_erasure.shared_agents import (
     plan_transfer,
     transfer_shared_agents,
 )
+from backend.data.account_erasure.stops import clear_stop, record_stop
 from backend.data.account_erasure.storage import delete_files
 from backend.data.account_erasure.subscriptions import cancel_subscriptions
 from backend.data.account_erasure.third_parties import (
@@ -211,12 +213,24 @@ async def _run(
         report.steps.append(result)
         if result.status == StepStatus.FAILED and not dry_run:
             break
+    await _keep_where_it_stopped(report)
     logger.info(
         f"Account erasure of {subject.user_id}: dry_run={dry_run}, "
         f"complete={report.complete}, not_claimed={report.not_claimed}, "
         f"failed={report.failed}"
     )
     return report
+
+
+async def _keep_where_it_stopped(report: ErasureReport) -> None:
+    """For the page about an erasure that started and did not finish
+    (`stops.py`): the step an --apply stopped at, with its note, until a run
+    finishes the erasure."""
+    if report.complete:
+        await clear_stop(report.user_id)
+    elif not report.dry_run and report.failed:
+        stop = report.steps[-1]
+        await record_stop(report.user_id, f"{stop.name}: {stop.note}")
 
 
 async def _claim(subject: Subject, report: ErasureReport) -> bool:
@@ -292,23 +306,31 @@ def _repair_steps() -> list[tuple[str, Step]]:
 async def _run_step(
     name: str, step: Step, subject: Subject, dry_run: bool
 ) -> StepReport:
-    """One step. A failure is reported by its exception type only: messages
-    can carry an email or a path, and the report is printed and logged."""
+    """One step. A failure is reported by its exception type only, as
+    messages can carry an email or a path, and the report is printed and
+    logged; a `ReportableStepError`'s message, which can't, is quoted too."""
     try:
         return await step(subject, dry_run=dry_run)
+    except ReportableStepError as e:
+        _log_step_failure(name, subject, e)
+        detail = f"{type(e).__name__}: {e}"
     except Exception as e:
-        trace = (
-            "\n" + "".join(traceback.format_exception(e))
-            if name in _TRACEBACK_STEPS
-            else ""
-        )
-        logger.error(
-            f"Account erasure step {name} failed for {subject.user_id}: "
-            f"{type(e).__name__}{trace}"
-        )
-        return StepReport(
-            name=name,
-            status=StepStatus.FAILED,
-            note=f"{type(e).__name__}; the log has the details. Run again to "
-            "retry from here.",
-        )
+        _log_step_failure(name, subject, e)
+        detail = f"{type(e).__name__}; the log has the details"
+    return StepReport(
+        name=name,
+        status=StepStatus.FAILED,
+        note=f"{detail}. Run again to retry from here.",
+    )
+
+
+def _log_step_failure(name: str, subject: Subject, e: Exception) -> None:
+    trace = (
+        "\n" + "".join(traceback.format_exception(e))
+        if name in _TRACEBACK_STEPS
+        else ""
+    )
+    logger.error(
+        f"Account erasure step {name} failed for {subject.user_id}: "
+        f"{type(e).__name__}{trace}"
+    )

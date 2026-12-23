@@ -114,6 +114,16 @@ def lease(monkeypatch):
     return held
 
 
+@pytest.fixture(autouse=True)
+def stops(monkeypatch):
+    """Where an --apply stopped, as the page about stalled erasures reads it
+    (Redis in `stops.py`)."""
+    record = SimpleNamespace(record=AsyncMock(), clear=AsyncMock())
+    monkeypatch.setattr(routine, "record_stop", record.record)
+    monkeypatch.setattr(routine, "clear_stop", record.clear)
+    return record
+
+
 @pytest.fixture
 def unused_services(monkeypatch):
     services: list[str] = []
@@ -231,6 +241,30 @@ async def test_a_failed_step_stops_the_apply_and_keeps_the_rows(monkeypatch, acc
     # The exception type only: its message carried an email.
     assert "sam@example.com" not in failed.note
     assert "RuntimeError" in failed.note
+
+
+@pytest.mark.asyncio
+async def test_an_apply_records_where_it_stopped_until_a_run_finishes(
+    monkeypatch, account, stops
+):
+    """The step a failed --apply stopped at, with its note, is recorded for
+    the page about stalled erasures; a dry run records nothing, and the run
+    that finishes the erasure clears the record."""
+    Steps(monkeypatch, failing="files")
+    await routine.erase_account(USER_ID)
+    stops.record.assert_not_called()
+
+    report = await routine.erase_account(USER_ID, dry_run=False)
+
+    stops.record.assert_awaited_once_with(USER_ID, f"files: {report.steps[-1].note}")
+    assert "sam@example.com" not in stops.record.call_args.args[1]
+    stops.clear.assert_not_called()
+
+    Steps(monkeypatch)
+    await routine.erase_account(USER_ID, dry_run=False)
+
+    stops.clear.assert_awaited_once_with(USER_ID)
+    stops.record.assert_awaited_once()
 
 
 @pytest.mark.asyncio

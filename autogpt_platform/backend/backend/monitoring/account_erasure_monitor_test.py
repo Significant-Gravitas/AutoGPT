@@ -1,16 +1,24 @@
 """The stalled-erasure check: quiet while every claimed erasure finished,
-pages with user IDs only for one claimed hours ago and not finished, and
-pages for each one at most once a day."""
+pages with user IDs only for one claimed hours ago and not finished, naming
+where each stopped as its last run recorded, and pages for each one at most
+once a day."""
 
 from unittest.mock import MagicMock
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from backend.monitoring import account_erasure_monitor as monitor
 from backend.util.settings import Config
 
 STALLED = "3f0b8c1e-4c2a-4f7e-9a51-0c6f2d8e1a77"
 ALSO_STALLED = "9d4f6a2b-1c3e-4b5a-8f7d-2e6c0a9b1d34"
+STOP = (
+    "other_members: StoredFilesNotDeletedError: 1 of 2 stored files of member "
+    "5b1e9c2d-7a4f-4e3b-8c6d-1f0a2b3c4d5e in organization "
+    "8e2d4c6b-3a1f-4b5e-9d7c-0e1f2a3b4c5d are still in storage. Run again to "
+    "retry from here."
+)
 
 
 @pytest.fixture
@@ -22,6 +30,7 @@ def wiring(mocker):
     mocker.patch.object(
         monitor, "get_notification_manager_client", return_value=notifications
     )
+    mocker.patch.object(monitor, "recorded_stops", return_value={})
     sentry = mocker.patch.object(monitor, "sentry_capture_error")
     mocker.patch.dict(monitor._paged_at, clear=True)
     mocker.patch.object(monitor.config, "account_erasure_stall_alert_secs", 3 * 3600)
@@ -58,6 +67,37 @@ def test_a_stalled_erasure_pages_with_its_user_id(wiring):
     assert message.startswith("2 account erasure(s) started over 3h ago")
     assert STALLED in message and ALSO_STALLED in message
     assert "@" not in message
+
+
+def test_the_page_says_where_each_erasure_stopped(wiring, mocker):
+    """A file storage can never delete stops every run at the same step: the
+    page names that step and how many files are left, from the record the
+    last run left, and an ID without one stays bare."""
+    db, notifications, sentry = wiring
+    db.stalled_account_erasures.return_value = [STALLED, ALSO_STALLED]
+    stops = mocker.patch.object(monitor, "recorded_stops", return_value={STALLED: STOP})
+
+    result = monitor.report_stalled_account_erasures()
+
+    stops.assert_called_once_with([STALLED, ALSO_STALLED])
+    message = notifications.discord_system_alert.call_args.args[0]
+    assert message.endswith(f"User IDs: {STALLED} (stopped at {STOP}), {ALSO_STALLED}")
+    assert f"{STALLED} (stopped at {STOP})" in result
+    assert "other_members" not in str(sentry.call_args.args[0])
+
+
+def test_the_page_goes_out_when_redis_cant_say_where_they_stopped(wiring, mocker):
+    db, notifications, sentry = wiring
+    db.stalled_account_erasures.return_value = [STALLED]
+    mocker.patch.object(
+        monitor, "recorded_stops", side_effect=RedisConnectionError("down")
+    )
+
+    monitor.report_stalled_account_erasures()
+
+    sentry.assert_called_once()
+    message = notifications.discord_system_alert.call_args.args[0]
+    assert message.endswith(f"User IDs: {STALLED}")
 
 
 def test_the_same_stall_pages_once_a_day_and_a_new_one_pages_again(wiring, mocker):
