@@ -210,6 +210,12 @@ _ROWS: list[tuple[str, str, str]] = [
 ]
 
 
+class StoredFilesNotDeletedError(Exception):
+    """Some of a member's workspace files' contents couldn't be deleted from
+    storage, so account erasure stops before their rows go: the next run
+    finds those files again and tries once more."""
+
+
 async def delete_org_segment(
     user_id: str,
     organization_id: str,
@@ -219,12 +225,25 @@ async def delete_org_segment(
 ) -> dict[str, int]:
     """Delete what the member still has in the organization, or in *team_id*
     there, once what others use has been handed over. Returns how much went,
-    by kind. *hold* starts each transaction here, the runs' batches and the
-    rows': account erasure's check that the organization still goes with the
-    account."""
+    by kind.
+
+    *hold* is account erasure's check that the organization still goes with
+    the account. It starts each transaction here, the runs' batches and the
+    rows', and runs on its own once more right before the stored files go,
+    which no transaction holds. A member active again between that check and
+    the files' deletion still has their files deleted: only the next
+    transaction's check sees them. With *hold*, a file whose contents can't
+    be deleted also stops the erasure before the rows go
+    (`StoredFilesNotDeletedError`), where a removal goes on without it."""
+    memory_graphs = await _delete_memory(user_id, organization_id, team_id)
+    if hold is not None:
+        async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
+            await hold(tx)
     counts = {
-        "memory_graphs": await _delete_memory(user_id, organization_id, team_id),
-        "stored_files": await _delete_stored_files(user_id, organization_id, team_id),
+        "memory_graphs": memory_graphs,
+        "stored_files": await _delete_stored_files(
+            user_id, organization_id, team_id, strict=hold is not None
+        ),
         "runs": await _delete_runs(user_id, organization_id, team_id, hold),
     }
     async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
@@ -262,11 +281,14 @@ async def _delete_memory(
 
 
 async def _delete_stored_files(
-    user_id: str, organization_id: str, team_id: str | None
+    user_id: str, organization_id: str, team_id: str | None, *, strict: bool
 ) -> int:
     """Their workspace files' contents, before the rows that point at them.
-    One that can't be deleted is logged and left: the removal goes on, as
-    deleting a single file does."""
+    Each storage counts contents already gone as deleted (GCS's 404,
+    `is_not_found_error`). One that can't be deleted is logged; a removal
+    goes on without it, as deleting a single file does, while with *strict*
+    the rest are tried and then `StoredFilesNotDeletedError` stops the
+    caller before the rows that would find it again go."""
     files = await query_raw_with_schema(_FILES, user_id, organization_id, team_id)
     if not files:
         return 0
@@ -281,6 +303,11 @@ async def _delete_stored_files(
                 f"Could not delete workspace file {file['id']} of removed member "
                 f"{user_id} from storage: {type(e).__name__}"
             )
+    if strict and deleted < len(files):
+        raise StoredFilesNotDeletedError(
+            f"{len(files) - deleted} of {len(files)} stored files of member "
+            f"{user_id} in organization {organization_id} are still in storage"
+        )
     return deleted
 
 

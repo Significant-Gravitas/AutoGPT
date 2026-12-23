@@ -1798,6 +1798,95 @@ async def test_an_inactive_members_part_of_a_sole_org_goes_as_their_removal_woul
         await erase_account_rows(other)
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """An account is the only active member of a team organization where a
+    suspended member has two workspace files. Storage deletes one file's
+    contents and fails on the other's: the step clearing the other members'
+    parts stops before their rows go, so both files' rows are still there to
+    find, the organization stays and the request stays open. The next run,
+    with storage back, deletes both (the contents already gone count as
+    deleted) and finishes."""
+    user_id, member_id = await _account(), await _account()
+    org = await _org(user_id, (member_id, "ACTIVE"))
+    workspace = await prisma.models.UserWorkspace.prisma().upsert(
+        where={"userId": member_id},
+        data={"create": {"userId": member_id}, "update": {}},
+    )
+    files = [
+        await prisma.models.UserWorkspaceFile.prisma().create(
+            data={
+                "workspaceId": workspace.id,
+                "name": name,
+                "path": f"/erasure-{uuid.uuid4()}/{name}",
+                "storagePath": f"gcs://erasure-test/{uuid.uuid4()}/{name}",
+                "mimeType": "text/plain",
+                "sizeBytes": 5,
+                "organizationId": org,
+            }
+        )
+        for name in ("deleted.txt", "stuck.txt")
+    ]
+    file_ids = [file.id for file in files]
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": org, "userId": member_id},
+        data={"status": prisma.enums.OrgMemberStatus.SUSPENDED},
+    )
+    assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
+    await _past_the_14_days(user_id)
+    storage = _Storage(stuck=files[1].storagePath)
+    monkeypatch.setattr(
+        org_segment, "get_workspace_storage", AsyncMock(return_value=storage)
+    )
+
+    first = await routine.erase_account(user_id, dry_run=False)
+
+    assert not first.complete
+    (step,) = [s for s in first.steps if s.name == "other_members"]
+    assert step.status == StepStatus.FAILED
+    assert step.note.startswith("StoredFilesNotDeletedError")
+    assert storage.deleted == [files[0].storagePath]
+    assert await prisma.models.UserWorkspaceFile.prisma().count(
+        where={"id": {"in": file_ids}}
+    ) == len(files)
+    assert await prisma.models.Organization.prisma().count(where={"id": org})
+    request = await prisma.models.AccountDeletionRequest.prisma().find_unique_or_raise(
+        where={"userId": user_id}
+    )
+    assert request.completedAt is None
+
+    storage.stuck = None
+    second = await routine.erase_account(user_id, dry_run=False)
+
+    assert second.complete, second
+    assert sorted(storage.deleted) == sorted(
+        [files[0].storagePath, files[0].storagePath, files[1].storagePath]
+    )
+    assert not await prisma.models.UserWorkspaceFile.prisma().count(
+        where={"id": {"in": file_ids}}
+    )
+    assert not await prisma.models.Organization.prisma().count(where={"id": org})
+    await erase_account_rows(member_id)
+
+
+class _Storage:
+    """Stands in for workspace storage: it records each path it deletes, and
+    fails on *stuck* while that names one."""
+
+    def __init__(self, stuck: str | None) -> None:
+        self.stuck = stuck
+        self.deleted: list[str] = []
+
+    async def delete(self, storage_path: str) -> None:
+        if storage_path == self.stuck:
+            raise ConnectionError("storage unreachable")
+        self.deleted.append(storage_path)
+
+
 async def _held_inside(
     graph: prisma.models.AgentGraph, team_id: str, *, account: str, member: str
 ) -> dict[str, tuple[str, str]]:
@@ -2182,10 +2271,12 @@ async def test_a_kept_workflow_keeps_the_sub_workflow_another_member_made(
 # there.
 _ACTIVE_AGAIN_AT = [
     "before the step",
+    "before their runs stop",
     "after the work stops",
     "after the holders go",
     "after the hand-over",
     "after the apps move",
+    "after their memory goes",
     "after their files go",
     "after their runs go",
 ]
@@ -2195,6 +2286,7 @@ _RIGHT_AFTER = {
     "after the holders go": (other_members, "_delete_holders"),
     "after the hand-over": (other_members, "hand_over_from_leaving_org"),
     "after the apps move": (other_members, "_keep_apps_others_use"),
+    "after their memory goes": (org_segment, "_delete_memory"),
     "after their files go": (org_segment, "_delete_stored_files"),
     "after their runs go": (org_segment, "_delete_runs"),
 }
@@ -2267,17 +2359,30 @@ async def test_a_member_active_again_mid_erasure_stops_it_before_the_next_change
             data={"status": prisma.enums.OrgMemberStatus.ACTIVE},
         )
 
-    stops, memory = AsyncMock(), AsyncMock(return_value=0)
+    memory = AsyncMock(return_value=0)
+    work_stopped: list[str] = []
     runs_stopped: list[str] = []
+    file_deletions: list[str] = []
+    delete_stored_files = org_segment._delete_stored_files
+
+    async def stop_work(member: str, org_id: str, team_id: str | None = None):
+        work_stopped.append(member)
+        if when == "before their runs stop" and member == member_id:
+            await come_back()
 
     async def stop_runs(org_id: str, member: str, team_id: str | None = None):
         runs_stopped.append(member)
         if when == "after the work stops" and member == returning_id:
             await come_back()
 
-    monkeypatch.setattr(other_members, "stop_member_work_in_org", stops)
+    async def delete_files(member: str, *args: object, **kwargs: object) -> int:
+        file_deletions.append(member)
+        return await delete_stored_files(member, *args, **kwargs)
+
+    monkeypatch.setattr(other_members, "stop_member_work_in_org", stop_work)
     monkeypatch.setattr(other_members, "stop_member_runs", stop_runs)
     monkeypatch.setattr(org_segment, "_delete_memory", memory)
+    monkeypatch.setattr(org_segment, "_delete_stored_files", delete_files)
     if when in _RIGHT_AFTER:
         module, name = _RIGHT_AFTER[when]
         done = getattr(module, name)
@@ -2294,27 +2399,37 @@ async def test_a_member_active_again_mid_erasure_stops_it_before_the_next_change
     with pytest.raises(MemberActiveAgainError):
         await clear_other_members(subject, dry_run=False)
 
-    reached = _ACTIVE_AGAIN_AT.index(when)
-    stopped = [member_id, returning_id] if reached >= 1 else []
-    assert runs_stopped == stopped and stops.await_count == len(stopped)
+    def reached(point: str) -> bool:
+        return _ACTIVE_AGAIN_AT.index(when) >= _ACTIVE_AGAIN_AT.index(point)
+
+    both = [member_id, returning_id]
+    assert work_stopped == (
+        both
+        if reached("after the work stops")
+        else [member_id] if reached("before their runs stop") else []
+    )
+    assert runs_stopped == (both if reached("after the work stops") else [])
     assert await prisma.models.LibraryAgent.prisma().count(where={"id": entry.id}) == (
-        0 if reached >= 2 else 1
+        0 if reached("after the holders go") else 1
     )
     member_home, member_team = await tenancy_for_new_row(member_id, None)
     workflow = await prisma.models.AgentGraph.prisma().find_first_or_raise(
         where={"id": used.id}
     )
     assert (workflow.organizationId, workflow.teamId) == (
-        (member_home, member_team) if reached >= 3 else (org, team)
+        (member_home, member_team) if reached("after the hand-over") else (org, team)
     )
     kept_app = await prisma.models.OAuthApplication.prisma().find_unique_or_raise(
         where={"id": app}
     )
-    assert kept_app.organizationId == (member_home if reached >= 4 else org)
-    assert memory.await_count == (1 if reached >= 5 else 0)
+    assert kept_app.organizationId == (
+        member_home if reached("after the apps move") else org
+    )
+    assert memory.await_count == (1 if reached("after their memory goes") else 0)
+    assert file_deletions == ([member_id] if reached("after their files go") else [])
     assert await prisma.models.AgentGraphExecution.prisma().count(
         where={"id": run.id}
-    ) == (0 if reached >= 6 else 1)
+    ) == (0 if reached("after their runs go") else 1)
     assert await prisma.models.AgentGraph.prisma().count(where={"id": unused.id})
     assert org not in (await load_subject(user_id)).sole_org_ids
     # The library entries first: they hold the workflow (RESTRICT).

@@ -1,10 +1,13 @@
-"""Finishes saving a reply that a Stop closed between two of its events.
+"""Marks a reply that a Stop ended, where its engine didn't.
 
-A Stop that lands while the SDK engine waits cancels that wait, and the engine
-saves the "Task stopped" marker, with a result for each open tool call. One that
-lands between two events only closes the engine, which then saves what it has,
-as for any reader that goes away. The executor knows it was a Stop, so it adds
-what is missing once the engine is done.
+The SDK engine saves the "Task stopped" marker only when the Stop cancels one of
+its waits. One that lands between two events just closes it, as for any reader
+that goes away. The baseline engine saves what it has and never a marker. The
+executor knows it was a Stop, so it adds the marker once the engine is done.
+
+A tool call the Stop left open stays open. An empty result would read as one the
+tool gave, while an open call can still be told apart: a request to a model says
+it was interrupted (``session_cleanup.with_paired_tool_results``).
 """
 
 import logging
@@ -12,7 +15,6 @@ import logging
 from backend.copilot.markers import append_error_marker, has_trailing_marker
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
-    ChatMessage,
     ChatSession,
     extend_saved_session,
 )
@@ -34,12 +36,6 @@ class StoppedReply:
     def __init__(self, session: ChatSession, turn_id: str) -> None:
         self._session = session
         self._turn_id = turn_id
-        # The reply's rows come after this one: a user row can't tell where it
-        # starts, as a follow-up read mid-reply is saved in the middle of it.
-        self._last_row_before = max(
-            (row.sequence for row in session.messages if row.sequence is not None),
-            default=-1,
-        )
         self._finished = False
 
     def observe(self, event: StreamBaseResponse) -> None:
@@ -60,50 +56,40 @@ class StoppedReply:
             with acting_for(
                 chat.user_id, chat.organization_id, chat.team_id, "execute"
             ):
-                await extend_saved_session(chat.session_id, self._add_what_is_missing)
+                await extend_saved_session(chat.session_id, self._add_marker)
         except Exception as e:
             logger.warning(
                 f"Failed to mark the reply in {chat.session_id} as stopped: {e}"
             )
 
-    async def _add_what_is_missing(self, saved: ChatSession) -> None:
+    async def _add_marker(self, saved: ChatSession) -> None:
         if has_trailing_marker(saved):
             return
         # Past the worker's grace for a Stop the chat's next turn can start
         # before this one is cleaned up, and the last rows are then its own.
+        # A send that fails to start takes its own turn out of the registry again,
+        # which leaves the chat without any.
         turn = await get_session(saved.session_id)
-        if turn is not None and turn.turn_id != self._turn_id:
+        if turn is None or turn.turn_id != self._turn_id:
             return
         # A send takes the chat before it saves its message, and registers its
         # turn only after that. The stopped turn's own hold on the chat reads the
         # same until it is released, a moment after its status changes: nothing is
         # added then either. A turn without a user never took the chat, which is
         # idle.
-        if turn is not None and turn.status != "running":
+        if turn.status != "running":
             status = await chat_db().get_chat_session_status(saved.session_id)
             if status != CHAT_STATUS_IDLE:
                 return
-        reply = [
-            row
-            for row in saved.messages
-            if row.sequence is None or row.sequence > self._last_row_before
-        ]
-        saved.messages.extend(_results_of_open_calls(reply))
+        if self._ends_on_a_newer_message(saved):
+            return
         append_error_marker(saved, CANCELLED_MESSAGE, retryable=False)
 
-
-def _results_of_open_calls(reply: list[ChatMessage]) -> list[ChatMessage]:
-    """An empty result for each of the reply's tool calls that has none, as the
-    engine gives them: a model request with an unanswered call is refused."""
-    answered = {row.tool_call_id for row in reply}
-    return [
-        ChatMessage(
-            role="tool",
-            content="",
-            tool_call_id=call["id"],
-            name=call["function"]["name"],
-        )
-        for row in reply
-        for call in row.tool_calls or []
-        if call["id"] not in answered
-    ]
+    def _ends_on_a_newer_message(self, saved: ChatSession) -> bool:
+        """Whether *saved* ends on a user message this turn never read: one whose
+        send was refused before it registered a turn left the chat idle again.
+        The turn's own session holds its message and each follow-up it read."""
+        last = saved.messages[-1] if saved.messages else None
+        if last is None or last.role != "user":
+            return False
+        return last.sequence not in {row.sequence for row in self._session.messages}
