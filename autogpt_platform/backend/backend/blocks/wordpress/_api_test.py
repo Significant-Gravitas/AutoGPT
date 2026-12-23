@@ -1,3 +1,4 @@
+import traceback
 from unittest.mock import MagicMock
 
 import pytest
@@ -42,6 +43,15 @@ SITE = "saoirse-stitch.wordpress.com"
         # Protocol-relative URLs
         (f"//{SITE}", SITE),
         (f"//{SITE}/2026/12/night-post-101/?p=101#top", SITE),
+        # Single trailing DNS dot and IDN hosts (canonicalized to ASCII punycode)
+        ("example.com.", "example.com"),
+        (f"https://{SITE}./", SITE),
+        ("https://bücher.example/", "xn--bcher-kva.example"),
+        ("https://BÜCHER.EXAMPLE/", "xn--bcher-kva.example"),
+        ("https://bücher.example./", "xn--bcher-kva.example"),
+        ("https://xn--bcher-kva.example/", "xn--bcher-kva.example"),
+        ("127.0.0.1", "127.0.0.1"),
+        ("127.0.0.1.", "127.0.0.1"),
     ],
 )
 def test_normalize_site_accepts_valid_inputs(raw_site: str, expected: str):
@@ -74,6 +84,20 @@ def test_normalize_site_accepts_valid_inputs(raw_site: str, expected: str):
         "https://exam\tple.com/",
         "https://exam\rple.com/",
         f"https://{SITE}/\x7fpath",
+        ".",
+        "..",
+        "https://./",
+        "example.com..",
+        f"https://{SITE}../",
+        "123456789.",
+        "https://bücher..example/",
+        "https://-bücher.example/",
+        "https://bücher-.example/",
+        "https://\ufffd.example/",
+        "https://example.com\u3002/",
+        "https://bücher_1.example/",
+        f"https://{'a' * 64}.example/",
+        f"https://{'ä' * 64}.example/",
     ],
 )
 def test_normalize_site_rejects_invalid_inputs(raw_site: str):
@@ -83,14 +107,32 @@ def test_normalize_site_rejects_invalid_inputs(raw_site: str):
         normalize_site(raw_site)
 
 
-def test_normalize_site_error_does_not_echo_raw_input():
-    secret = "super-secret-password"
+@pytest.mark.parametrize(
+    "raw_site, leaked_fragment",
+    [
+        (f"https://user:super-secret-password@{SITE}/", "super-secret-password"),
+        (
+            "https://user:super-secret-password@exam\uff0fple.com/",
+            "super-secret-password",
+        ),
+        ("https://user:super-secret-password@\ufffd.example/", "super-secret-password"),
+        ("https://\ufffd.example/", "\ufffd"),
+    ],
+)
+def test_normalize_site_error_does_not_echo_raw_input(
+    raw_site: str, leaked_fragment: str
+):
     with pytest.raises(ValueError) as exc_info:
-        normalize_site(f"https://user:{secret}@{SITE}/")
-    message = str(exc_info.value)
+        normalize_site(raw_site)
+    exc = exc_info.value
+    message = str(exc)
+    formatted_tb = "".join(traceback.format_exception(exc_info.type, exc, exc_info.tb))
     assert "Expected a site domain, URL, or numeric site ID" in message
-    assert secret not in message
+    assert exc.__cause__ is None
+    assert leaked_fragment not in message
+    assert leaked_fragment not in formatted_tb
     assert "user:" not in message
+    assert "user:" not in formatted_tb
 
 
 class _RecordingResponse:
