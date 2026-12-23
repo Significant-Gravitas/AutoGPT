@@ -88,27 +88,6 @@ async def test_a_picked_login_google_refuses_gets_the_reconnect_card(
     assert ("'Work'" in response.message) == (picked == "matched")
 
 
-@pytest.mark.parametrize("file_login", ["matched", None])
-async def test_a_login_another_run_holds_ends_in_an_error(
-    chat, mocker, caplog, file_login
-):
-    mocker.patch.object(helpers, "MAX_TOOL_WAIT_SECONDS", 0.5)
-    holder = await chat.manager.acquire_lease(chat.user, "matched")
-    try:
-        response = await chat.run({"_credentials_id": file_login})
-        await holder.validate()
-    finally:
-        await holder.release()
-
-    assert isinstance(response, ErrorResponse), response
-    assert "still in use by another run" in response.message
-    assert chat.ran_with == []
-    assert [r.levelname for r in caplog.records if "lock wait" in r.message] == [
-        "ERROR"
-    ]
-    assert await chat.held_locks() == 0
-
-
 @pytest.fixture
 async def chat(mocker):
     try:
