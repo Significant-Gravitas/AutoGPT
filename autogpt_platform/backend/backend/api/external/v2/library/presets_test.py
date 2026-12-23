@@ -1,7 +1,7 @@
 """What the v2 preset routes do beyond the tenant check: webhook upkeep, the
 expert a preset runs for, and what a response leaves out."""
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -100,8 +100,9 @@ async def test_a_new_trigger_config_re_registers_the_webhook_with_saved_credenti
     assert update.await_args.kwargs["credentials"] == current.credentials
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["deleted", "delete fails"])
 async def test_deleting_a_trigger_cleans_up_its_webhook(
-    mocker: pytest_mock.MockFixture,
+    mocker: pytest_mock.MockFixture, fails: bool
 ):
     preset = _preset(webhook=True)
     mocker.patch(
@@ -111,9 +112,11 @@ async def test_deleting_a_trigger_cleans_up_its_webhook(
     )
     steps: list[str] = []
 
-    async def detached(**_kwargs) -> str:
-        steps.append("deleted")
-        return "hook-1"
+    async def detach(*, detached: list[str], **_kwargs) -> None:
+        detached.append("hook-1")
+        steps.append("detached")
+        if fails:
+            raise RuntimeError("delete failed")
 
     async def pruned(*_args) -> None:
         steps.append("pruned")
@@ -121,7 +124,7 @@ async def test_deleting_a_trigger_cleans_up_its_webhook(
     delete = mocker.patch(
         "backend.api.features.library.triggers.delete_preset_detaching_webhook",
         new_callable=AsyncMock,
-        side_effect=detached,
+        side_effect=detach,
     )
     prune = mocker.patch(
         "backend.api.features.library.triggers._prune_dangling_webhook",
@@ -132,27 +135,32 @@ async def test_deleting_a_trigger_cleans_up_its_webhook(
     @asynccontextmanager
     async def allowed(*_args, **_kwargs):
         steps.append("checked")
-        yield
-        steps.append("let go")
+        try:
+            yield
+        finally:
+            steps.append("let go")
 
     mocker.patch(
         "backend.api.external.v2.library.presets.live_resource_delete_barrier",
         allowed,
     )
 
-    await presets.delete_preset(preset_id="p-1", auth=_key())
+    with pytest.raises(RuntimeError, match="delete failed") if fails else nullcontext():
+        await presets.delete_preset(preset_id="p-1", auth=_key())
 
     # Deleted where the preset lives, checked there as the web app checks it;
-    # its webhook pruned once the check has let go of the scope's locks.
+    # its webhook pruned once the check has let go of the scope's locks, also
+    # when the delete failed, whose error is then raised.
     delete.assert_awaited_once_with(
         user_id=USER_ID,
         preset_id="p-1",
+        detached=["hook-1"],
         organization_id=preset.organization_id,
         team_id=preset.team_id,
         enforce_team_scope=True,
     )
     prune.assert_awaited_once_with(USER_ID, "hook-1")
-    assert steps == ["checked", "deleted", "let go", "pruned"]
+    assert steps == ["checked", "detached", "let go", "pruned"]
 
 
 async def test_a_run_from_an_expert_preset_counts_against_that_expert(

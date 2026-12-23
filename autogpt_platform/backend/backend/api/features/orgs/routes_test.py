@@ -2517,7 +2517,7 @@ class TestInvitationListPending:
         mocker.patch("backend.api.features.orgs.invitation_routes.prisma", self.prisma)
         self.prisma.user.find_first = AsyncMock(return_value=None)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
-        self.prisma.orginvitation.find_first = AsyncMock(return_value=None)
+        self.prisma.orginvitation.find_many = AsyncMock(return_value=[])
         self.proven = mocker.patch(
             "backend.api.features.orgs.invitation_routes.has_proven_email",
             AsyncMock(return_value=True),
@@ -4352,7 +4352,7 @@ class TestInvitationSeeding:
         )
         self.prisma.user.find_first = AsyncMock(return_value=None)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
-        self.prisma.orginvitation.find_first = AsyncMock(return_value=None)
+        self.prisma.orginvitation.find_many = AsyncMock(return_value=[])
 
     @pytest.mark.asyncio
     async def test_a_personal_organization_cannot_invite(self):

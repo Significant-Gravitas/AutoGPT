@@ -220,6 +220,11 @@ and converting a personal organization, drop the cached copy at once.
   expired invitation takes a seat again, since expiring gave its seat back.
 - Only the owner makes someone an admin or billing manager, or takes that away,
   on a member or on an invitation. Admins still invite and remove plain members.
+- One invitation to an address is pending at a time; creating another is
+  refused. The exception: the owner's invitation of a plain member revokes a
+  pending one that makes the same address an admin or billing manager, and takes
+  its place and its seat. Accepting such a role needs a proved address, so
+  this lets someone who can't prove theirs join and be given the role after.
 
 ### Joining
 
