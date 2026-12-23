@@ -11,7 +11,7 @@ import { expertPastel } from "./colors";
 import { cn } from "@/lib/utils";
 import { useContext, type CSSProperties } from "react";
 import { getManagedAvatar, resolveExpertAvatarUrl } from "./helpers";
-import { OutsidePicturesContext } from "./KnownPicturesOnly";
+import { OutsidePicturesContext } from "@/providers/known-pictures/known-pictures";
 
 import { ManagedExpertImage } from "./components/ManagedExpertImage";
 
