@@ -228,7 +228,7 @@ class TestByID:
         )
         self.proven = mocker.patch.object(
             invitee_routes,
-            "get_user_email_verification",
+            "has_proven_email",
             AsyncMock(return_value=True),
         )
         self.join = mocker.patch.object(

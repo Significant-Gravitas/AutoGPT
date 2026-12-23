@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -72,10 +73,13 @@ vi.mock("@/app/api/__generated__/endpoints/credits/credits", async (orig) => {
 function MockDialog({
   title,
   children,
+  controlled,
 }: {
   title: string;
   children: ReactNode;
+  controlled?: { isOpen: boolean };
 }) {
+  if (controlled && !controlled.isOpen) return null;
   return (
     <div role="dialog" aria-label={title}>
       {children}
@@ -92,6 +96,7 @@ vi.mock("@/components/molecules/Dialog/Dialog", () => ({
 }));
 
 import { PaywallGate } from "../PaywallGate";
+import { TEAM_PLAN_REFRESH_MS } from "../useWaitingTeamPlan";
 
 const PERSONAL_ORG = {
   id: "personal-org",
@@ -110,7 +115,11 @@ const COMPANY_ORG = {
   memberCount: 12,
 };
 
-function covering(orgID: string | null) {
+function covering(
+  orgID: string | null,
+  teamPlanWaiting: boolean | null = false,
+  teamPlanName = "Acme",
+) {
   server.use(
     getGetPlatformConfigMockHandler({ payment_enabled: true }),
     http.get("*/api/orgs/default", () =>
@@ -119,6 +128,8 @@ function covering(orgID: string | null) {
           id: PERSONAL_ORG.id,
           is_personal: true,
           covering_org_id: orgID,
+          team_plan_waiting: teamPlanWaiting,
+          team_plan_organization_name: teamPlanWaiting ? teamPlanName : null,
         }),
       ),
     ),
@@ -194,6 +205,137 @@ describe("Choose your plan, in the personal organization of someone a company's 
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
   });
 
+  it("opens the organization form, under the plan's name, for a buyer whose team plan waits", async () => {
+    covering(null, true);
+    render(<PaywallGate>protected</PaywallGate>);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Your team plan is ready" }),
+    ).toBeDefined();
+    const notice = screen.getByText(
+      "Create your organization to start using it.",
+    );
+    // Nothing to buy beside it.
+    expect(screen.queryByText("Choose your plan")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start Pro" })).toBeNull();
+    expect(
+      screen.queryByRole("dialog", { name: "Create organization" }),
+    ).toBeNull();
+    fireEvent.click(
+      within(notice.parentElement!).getByRole("button", {
+        name: "Create organization",
+      }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Create organization" }),
+    );
+    const name = dialog.getByLabelText("Name");
+    expect(name).toHaveProperty("value", "Acme");
+    expect(name).toHaveProperty("readOnly", true);
+    expect(dialog.getByLabelText("URL slug")).toHaveProperty("value", "acme");
+  });
+
+  it("creates the organization of a plan whose name has no Latin letters", async () => {
+    covering(null, true, "東京商事");
+    let created: unknown = null;
+    server.use(
+      http.post("*/api/orgs", async ({ request }) => {
+        created = await request.json();
+        return HttpResponse.json({
+          id: "tokyo-org",
+          name: "東京商事",
+          slug: "team",
+          avatar_url: null,
+          description: null,
+          is_personal: false,
+          member_count: 1,
+          created_at: "2026-12-22T10:00:00Z",
+        });
+      }),
+    );
+    render(<PaywallGate>protected</PaywallGate>);
+    const notice = await screen.findByText(/Create your organization to start/);
+    fireEvent.click(
+      within(notice.parentElement!).getByRole("button", {
+        name: "Create organization",
+      }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Create organization" }),
+    );
+    fireEvent.click(
+      dialog.getByRole("button", { name: "Create organization" }),
+    );
+
+    await waitFor(() =>
+      expect(created).toEqual({
+        name: "東京商事",
+        slug: expect.stringMatching(/^team-[0-9a-f]{8}$/),
+        description: null,
+        for_team_plan: true,
+      }),
+    );
+  });
+
+  it("follows the plan while the paywall is open: a new name, a look that fails, then no plan", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      covering(null, true, "Acme");
+      render(<PaywallGate>protected</PaywallGate>);
+      const notice = await screen.findByText(
+        /Create your organization to start/,
+      );
+      fireEvent.click(
+        within(notice.parentElement!).getByRole("button", {
+          name: "Create organization",
+        }),
+      );
+      expect(await screen.findByDisplayValue("Acme")).toBeDefined();
+
+      covering(null, true, "Globex");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(await screen.findByDisplayValue("Globex")).toBeDefined();
+
+      let failed = 0;
+      for (const answer of [
+        () =>
+          HttpResponse.json(
+            getGetV2GetPersonalOrganizationContextResponseMock({
+              id: PERSONAL_ORG.id,
+              is_personal: true,
+              covering_org_id: null,
+              team_plan_waiting: null,
+              team_plan_organization_name: null,
+            }),
+          ),
+        () => HttpResponse.json({ detail: "Away" }, { status: 400 }),
+      ]) {
+        const before = failed;
+        server.use(
+          http.get("*/api/orgs/default", () => {
+            failed += 1;
+            return answer();
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+        await waitFor(() => expect(failed).toBeGreaterThan(before));
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(screen.getByDisplayValue("Globex")).toBeDefined();
+      }
+
+      covering(null);
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(
+        await screen.findByRole("dialog", { name: "Choose your plan" }),
+      ).toBeDefined();
+      expect(
+        screen.queryByText(/Create your organization to start/),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says nothing of a company to someone no company's plan covers", async () => {
     covering(null);
     render(<PaywallGate>protected</PaywallGate>);
@@ -201,9 +343,13 @@ describe("Choose your plan, in the personal organization of someone a company's 
     expect(
       await screen.findByRole("dialog", { name: "Choose your plan" }),
     ).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Start Pro" }),
+    ).toBeDefined();
     await waitFor(() =>
       expect(screen.queryByText(/plan covers your work there/)).toBeNull(),
     );
     expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    expect(screen.queryByText(/Create your organization/)).toBeNull();
   });
 });

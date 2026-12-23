@@ -78,8 +78,10 @@ def _sanitize_slug(raw: str) -> str:
     return slug or "user"
 
 
-async def _resolve_unique_slug(desired: str) -> str:
-    """Return *desired* if no Organization or alias uses it yet, else a suffixed one."""
+async def _resolve_unique_slug(desired: str, client: Prisma | None = None) -> str:
+    """Return *desired* if no Organization or alias uses it yet, else a suffixed
+    one. Inside a transaction, give it the transaction's *client*."""
+    db = client or prisma
     candidates = [
         desired,
         *(f"{desired}-{i}" for i in range(1, _NUMBERED_SLUG_ATTEMPTS + 1)),
@@ -87,10 +89,8 @@ async def _resolve_unique_slug(desired: str) -> str:
         f"{desired}-{uuid4().hex[:8]}",
     ]
     for candidate in candidates:
-        org = await prisma.organization.find_unique(where={"slug": candidate})
-        alias = await prisma.organizationalias.find_unique(
-            where={"aliasSlug": candidate}
-        )
+        org = await db.organization.find_unique(where={"slug": candidate})
+        alias = await db.organizationalias.find_unique(where={"aliasSlug": candidate})
         if org is None and alias is None:
             return candidate
 

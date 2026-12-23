@@ -11,6 +11,7 @@ from autogpt_libs.auth.permissions import OrgAction
 from prisma import Json, Prisma
 from prisma.enums import OrgMemberStatus
 from prisma.errors import UniqueViolationError
+from prisma.models import Organization
 from prisma.types import (
     OrgMemberInclude,
     OrgMemberWhereInput,
@@ -26,6 +27,7 @@ from backend.data.db import (
     transaction,
 )
 from backend.data.expert_access import owned_rows_where
+from backend.data.org_access import forget_org_access_best_effort, holds_grant
 from backend.data.org_credit import forget_personal_org_owner
 from backend.data.org_migration import (
     _sanitize_slug,
@@ -44,9 +46,11 @@ from backend.data.tenancy import (
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 
 from . import general_team, team_use
+from .customer_setup_creation import fill_new_org
 from .memory_model import SharedMemoryOrgAccess, SharedMemoryTeamAccess
 from .model import OrgAliasResponse, OrgMemberResponse, OrgResponse, UpdateOrgData
 from .roles import require_owner_for_role_change, require_owner_for_role_holder
+from .rollout import CREATION_REFUSED
 from .team_model import TeamResponse
 
 logger = logging.getLogger(__name__)
@@ -513,8 +517,13 @@ async def create_org(
     slug: str,
     user_id: str,
     description: str | None = None,
+    *,
+    needs_grant: bool = False,
+    for_team_plan: bool = False,
 ) -> OrgResponse:
-    """Create a team organization and make the user the owner.
+    """Create a team organization and make the user the owner. With
+    *needs_grant*, only an admin's grant lets them, and it still has to. With
+    *for_team_plan*, only together with the plan an admin set up for them.
 
     The organizations journey makes its team organizations with the same rows
     (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
@@ -522,6 +531,8 @@ async def create_org(
 
     Raises:
         ValueError: If the slug is already taken by another org or alias.
+        NotAuthorizedError: The grant was taken back since it was asked for.
+        ConflictError: The plan can't start with this organization any more.
     """
     existing_org = await prisma.organization.find_unique(where={"slug": slug})
     if existing_org:
@@ -533,75 +544,97 @@ async def create_org(
         raise ValueError(f"Slug '{slug}' is already in use as an alias")
 
     # One transaction: a failure partway must not leave an org without its
-    # default workspace, owner membership, profile, seat, or balance row.
+    # default workspace, owner membership, profile, seat, or balance row, nor
+    # without the plan and credits an admin set up for its buyer.
     async with transaction() as tx:
         await check_membership_count(tx, user_id)
-        org = await tx.organization.create(
-            data={
-                "name": name,
-                "slug": slug,
-                "description": description,
-                "isPersonal": False,
-                "bootstrapUserId": user_id,
-                "settings": "{}",
-            }
-        )
-
-        await tx.orgmember.create(
-            data={
-                "orgId": org.id,
-                "userId": user_id,
-                "isOwner": True,
-                "isAdmin": True,
-                "status": "ACTIVE",
-            }
-        )
-
-        workspace = await tx.team.create(
-            data={
-                "name": general_team.GENERAL_TEAM_NAME,
-                "orgId": org.id,
-                "isDefault": True,
-                "joinPolicy": "OPEN",
-                "createdByUserId": user_id,
-            }
-        )
-
-        await tx.teammember.create(
-            data={
-                "teamId": workspace.id,
-                "userId": user_id,
-                "isAdmin": True,
-                "status": "ACTIVE",
-            }
-        )
-
-        await tx.organizationprofile.create(
-            data={
-                "organizationId": org.id,
-                "username": slug,
-                "displayName": name,
-            }
-        )
-
-        await tx.organizationseatassignment.create(
-            data={
-                "organizationId": org.id,
-                "userId": user_id,
-                "seatType": "FREE",
-                "status": "ACTIVE",
-                "assignedByUserId": user_id,
-            }
-        )
-
-        # Create zero-balance row so credit operations don't need upsert
-        await tx.orgbalance.create(data={"orgId": org.id, "balance": 0})
-
+        if needs_grant and not await holds_grant(tx, user_id):
+            raise NotAuthorizedError(CREATION_REFUSED)
+        org = await write_team_org(tx, name, slug, user_id, description)
         # A granted creator's organization passes access on to its members
         # and invitees, whoever owns it later.
         await enable_for_owner_grant(tx, org.id, user_id)
+        has_team_plan = await fill_new_org(tx, org.id, user_id)
+        if for_team_plan and not has_team_plan:
+            raise ConflictError(TEAM_PLAN_NOT_READY)
+    if has_team_plan:
+        await forget_org_access_best_effort(user_id)
 
     return OrgResponse.from_db(org, member_count=1)
+
+
+TEAM_PLAN_NOT_READY = (
+    "Your team plan can't start with this organization any more, so it wasn't "
+    "created. Reload the page to see what changed."
+)
+
+
+async def write_team_org(
+    tx: Prisma, name: str, slug: str, user_id: str, description: str | None = None
+) -> Organization:
+    """A team organization's rows, *user_id* its owner. The caller has counted
+    their memberships (`check_membership_count`) in this transaction."""
+    org = await tx.organization.create(
+        data={
+            "name": name,
+            "slug": slug,
+            "description": description,
+            "isPersonal": False,
+            "bootstrapUserId": user_id,
+            "settings": "{}",
+        }
+    )
+
+    await tx.orgmember.create(
+        data={
+            "orgId": org.id,
+            "userId": user_id,
+            "isOwner": True,
+            "isAdmin": True,
+            "status": "ACTIVE",
+        }
+    )
+
+    workspace = await tx.team.create(
+        data={
+            "name": general_team.GENERAL_TEAM_NAME,
+            "orgId": org.id,
+            "isDefault": True,
+            "joinPolicy": "OPEN",
+            "createdByUserId": user_id,
+        }
+    )
+
+    await tx.teammember.create(
+        data={
+            "teamId": workspace.id,
+            "userId": user_id,
+            "isAdmin": True,
+            "status": "ACTIVE",
+        }
+    )
+
+    await tx.organizationprofile.create(
+        data={
+            "organizationId": org.id,
+            "username": slug,
+            "displayName": name,
+        }
+    )
+
+    await tx.organizationseatassignment.create(
+        data={
+            "organizationId": org.id,
+            "userId": user_id,
+            "seatType": "FREE",
+            "status": "ACTIVE",
+            "assignedByUserId": user_id,
+        }
+    )
+
+    # Create zero-balance row so credit operations don't need upsert
+    await tx.orgbalance.create(data={"orgId": org.id, "balance": 0})
+    return org
 
 
 async def list_user_orgs(user_id: str) -> list[OrgResponse]:
@@ -820,6 +853,8 @@ async def convert_personal_org(org_id: str, user_id: str) -> OrgResponse:
     # and its own plan, not its owner's, decides what its members may use.
     forget_personal_org_owner(org_id)
     forget_org_plan(org_id)
+    # A setup that went on it may have given them their access.
+    await forget_org_access_best_effort(user_id)
 
     return await get_org(org_id)
 
@@ -851,12 +886,14 @@ async def _check_conversion(tx: Prisma, org_id: str, user_id: str) -> None:
 
 async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
     """What the conversion writes with the flip. A granted owner's access
-    passes on, as a new team org's would. The default team becomes General,
+    passes on, as a new team org's would, and so does the plan an admin set
+    up for them. The default team becomes General,
     and everyone active in the organization is in it with their organization
     role (`general_team`), as a personal organization's members from before
     that rule may not be: two statements, however many members there are.
     `_check_conversion` took their locks."""
     await enable_for_owner_grant(tx, org_id, user_id)
+    await fill_new_org(tx, org_id, user_id)
     await general_team.name_default_team_general(tx, org_id)
     member_ids = await _active_member_ids(tx, org_id)
     await general_team.add_to_default_teams(tx, org_id, member_ids)

@@ -25,7 +25,9 @@ from pydantic import BaseModel
 from backend.data.account_erasure.ledger import count_unscrubbed, scrub_ledger
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.skills_cache import delete_skills_cache
+from backend.data.customer_setup_owner import IS_SETUP_OF_ACCOUNT
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.organization_access import lock_account_orgs
 from backend.data.user import _invalidate_user_caches
 
 # Executions hold most of an active account's rows (node executions and their
@@ -66,6 +68,9 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
 
     counts = {"executions": await _delete_executions(subject.user_id)}
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        # A customer setup is saved for the account under this lock, and not
+        # once its erasure has begun, so none can slip in behind the deletion.
+        await lock_account_orgs(tx, subject.user_id)
         counts["credit_transactions_scrubbed"] = await scrub_ledger(
             subject.user_id, client=tx
         )
@@ -90,6 +95,7 @@ def planned_deletions(subject: Subject) -> list[Deletion]:
     return [
         *_by_user(subject.user_id, _BEFORE_ORGS),
         *_invitation_deletions(subject),
+        _customer_setup_deletion(subject),
         *_by_user(subject.user_id, _BEFORE_ACCOUNT),
         _verification_deletion(subject),
         *_by_user(subject.user_id, _LAST),
@@ -184,6 +190,20 @@ def _invitation_deletions(subject: Subject) -> list[Deletion]:
             ("team_invitations", "TeamInvite"),
         )
     ]
+
+
+def _customer_setup_deletion(subject: Subject) -> Deletion:
+    """A team plan an admin set up for this account that still waits for it:
+    one it claimed, or one nobody claimed that was saved under the address it
+    proved is its own. One under an address it never proved, or that another
+    account claimed, is someone else's and stays. Runs while the account and
+    its sign-in identity, which say so, are still there."""
+    return Deletion(
+        label="org_customer_setups",
+        table="OrgCustomerSetup",
+        condition=IS_SETUP_OF_ACCOUNT,
+        args=[subject.user_id],
+    )
 
 
 def _verification_deletion(subject: Subject) -> Deletion:
