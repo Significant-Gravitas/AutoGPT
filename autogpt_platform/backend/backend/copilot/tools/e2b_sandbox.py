@@ -77,7 +77,7 @@ import math
 from asyncio import sleep
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from time import time
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from e2b import (
     AsyncSandbox,
@@ -577,6 +577,30 @@ class SandboxLookupError(Exception):
     Distinct from "none": for an expert the box *is* the state, so a failed
     lookup must not be read as "no box" and answered with a fresh one.
     """
+
+
+_FORGET_BOX_SCRIPT = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
+
+
+async def forget_ended_box(sandbox_id: str, metadata: Mapping[str, str]) -> None:
+    """Drop the record of a box that is gone, found by its own stamp, unless its
+    chat or expert has another box on record by now. A workflow step's box has
+    no record."""
+    stamped = SandboxMetadata.parse(metadata)
+    kind, _, owner_id = stamped.owner.partition(":") if stamped else ("", "", "")
+    if kind == "session":
+        owner = SandboxOwner(kind="session", id=owner_id)
+    elif kind == "expert":
+        owner = SandboxOwner(kind="expert", id=owner_id)
+    else:
+        return
+    redis = await get_redis_async()
+    await cast(Any, redis.eval(_FORGET_BOX_SCRIPT, 1, owner.key(), sandbox_id))
 
 
 async def count_recorded_boxes(owners: Sequence[SandboxOwner]) -> int:

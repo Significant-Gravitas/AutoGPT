@@ -67,6 +67,7 @@ from backend.copilot.tools.e2b_sandbox import SandboxOwner
 from backend.data.account_deletion import ReopenOutcome, close_account, reopen_account
 from backend.data.account_erasure import (
     ban_record,
+    computers,
     org_segment,
     other_members,
     request,
@@ -469,7 +470,8 @@ async def test_the_accounts_cloud_computers_end_with_it(
     """Running and paused. With E2B down the account stays, and its request open,
     for a later run to finish."""
     user_id, other_id = await _account(), await _account()
-    e2b = FakeE2B.install(monkeypatch)
+    # The two keys are one E2B team's, so both list each computer.
+    e2b = FakeE2B.install(monkeypatch, key="chats", steps_key="steps")
 
     def made_for(person: str, owner: str) -> dict[str, str]:
         return SandboxMetadata.for_copilot(owner, "shell", user_id=person).as_e2b()
@@ -513,6 +515,40 @@ async def test_the_accounts_cloud_computers_end_with_it(
     assert set(e2b.boxes) == {"another account's", "another deployment's"}
     assert (await _left_of(user_id))["user"] == 0
     assert user_id not in await request.pending_user_ids()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_erasure_tried_again_without_the_key_isnt_held_by_one_that_ended(
+    server: SpinTestServer,
+    outside_services: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user_id = await _account()
+    ended, replaced = [
+        SandboxOwner(kind="session", id=await _chat(user_id)) for _ in range(2)
+    ]
+    redis = await get_redis_async()
+    await redis.set(ended.key(), "ended", ex=600)
+    # Its chat has had another since, which this list doesn't have.
+    await redis.set(replaced.key(), "newer", ex=600)
+    e2b = FakeE2B.install(monkeypatch)
+    e2b.boxes = {
+        box: (SandboxState.PAUSED, owner.creation_metadata(user_id=user_id))
+        for box, owner in (("ended", ended), ("older", replaced))
+    }
+    subject = await load_subject(user_id)
+
+    await computers.end_computers(subject, dry_run=False)
+    assert not e2b.boxes
+    assert await redis.get(ended.key()) is None
+    assert await redis.get(replaced.key()) == "newer"
+
+    FakeE2B.install(monkeypatch, key="")
+    held = await computers.end_computers(subject, dry_run=False)
+    assert (held.status, held.counts) == (StepStatus.SKIPPED, {"computers": 1})
+    await redis.delete(replaced.key())
+    passed = await computers.end_computers(subject, dry_run=False)
+    assert passed.status == StepStatus.DONE
 
 
 @pytest.mark.asyncio(loop_scope="session")

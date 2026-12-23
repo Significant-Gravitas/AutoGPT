@@ -27,7 +27,14 @@ class FakeE2B:
         self.down = False
 
     @classmethod
-    def install(cls, monkeypatch: pytest.MonkeyPatch, *, key: str = "key") -> "FakeE2B":
+    def install(
+        cls,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        key: str = "key",
+        steps_key: str | None = None,
+    ) -> "FakeE2B":
+        """*steps_key* is the workflow steps' key, where it isn't the chats'."""
         fake = cls()
         monkeypatch.setattr(computers, "AsyncSandbox", fake)
         monkeypatch.setattr(
@@ -36,7 +43,11 @@ class FakeE2B:
         monkeypatch.setattr(
             computers,
             "Settings",
-            lambda: SimpleNamespace(secrets=SimpleNamespace(e2b_api_key=key)),
+            lambda: SimpleNamespace(
+                secrets=SimpleNamespace(
+                    e2b_api_key=key if steps_key is None else steps_key
+                )
+            ),
         )
         return fake
 
@@ -58,7 +69,7 @@ class FakeE2BPages:
         self.has_next = True
         self._e2b = e2b
         self._left = [
-            box
+            SimpleNamespace(sandbox_id=box, metadata=metadata)
             for box, (state, metadata) in e2b.boxes.items()
             if state in (query.state or []) and wanted <= metadata.items()
         ]
@@ -67,7 +78,7 @@ class FakeE2BPages:
         self._e2b.refuse_when_down()
         page, self._left = self._left[:2], self._left[2:]
         self.has_next = bool(self._left)
-        return [SimpleNamespace(sandbox_id=box) for box in page]
+        return page
 
 
 async def erase_account_rows(user_id: str) -> Subject:

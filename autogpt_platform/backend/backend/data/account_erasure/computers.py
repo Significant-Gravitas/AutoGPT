@@ -4,10 +4,14 @@ paused, with what is on it, and stays until it is ended."""
 
 import asyncio
 
-from e2b import AsyncSandbox, SandboxQuery, SandboxState
+from e2b import AsyncSandbox, SandboxInfo, SandboxQuery, SandboxState
 
 from backend.copilot.config import ChatConfig
-from backend.copilot.tools.e2b_sandbox import SandboxOwner, count_recorded_boxes
+from backend.copilot.tools.e2b_sandbox import (
+    SandboxOwner,
+    count_recorded_boxes,
+    forget_ended_box,
+)
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.db import query_raw_with_schema
 from backend.util.sandbox_metadata import (
@@ -27,32 +31,41 @@ async def end_computers(subject: Subject, *, dry_run: bool) -> StepReport:
     can't be listed or ended fails the step, and a later run goes on from there.
 
     A stack with no E2B key has none to end. Skipped only when it still has one
-    of the account's on record, from a time when it had a key."""
+    of the account's on record, from a time when it had a key.
+
+    Two installations with one E2B key and the same `APP_ENV` count as the same
+    deployment here. If one runs on a copy of the other's database, erasing an
+    account in either ends that person's computers in both."""
     keys = sorted({ChatConfig().e2b_api_key or "", Settings().secrets.e2b_api_key})
     keys = [key for key in keys if key]
     if not keys:
         return await _without_a_key(subject, dry_run=dry_run)
-    count = 0
+    # By id: two keys of one E2B team list the same computers.
+    found: dict[str, tuple[SandboxInfo, str]] = {}
     for key in keys:
-        found = await _computers_of(subject.user_id, key)
-        count += len(found)
-        if not dry_run:
-            for sandbox_id in found:
-                # False when it is gone already.
-                await asyncio.wait_for(
-                    AsyncSandbox.kill(sandbox_id, api_key=key), _CALL_TIMEOUT_SECONDS
-                )
-    return _report(count, dry_run=dry_run)
+        for computer in await _computers_of(subject.user_id, key):
+            found.setdefault(computer.sandbox_id, (computer, key))
+    if not dry_run:
+        for computer, key in found.values():
+            await _end(computer, key)
+    return _report(len(found), dry_run=dry_run)
 
 
-async def _computers_of(user_id: str, api_key: str) -> list[str]:
+async def _end(computer: SandboxInfo, api_key: str) -> None:
+    # False when it is gone already.
+    await asyncio.wait_for(
+        AsyncSandbox.kill(computer.sandbox_id, api_key=api_key), _CALL_TIMEOUT_SECONDS
+    )
+    await forget_ended_box(computer.sandbox_id, computer.metadata)
+
+
+async def _computers_of(user_id: str, api_key: str) -> list[SandboxInfo]:
     """Listing never connects, so a paused one isn't woken."""
     pages = AsyncSandbox.list(
         query=SandboxQuery(
             metadata={
                 SERVICE_FIELD: SERVICE,
-                # Two deployments can share a key, and a copy of the database
-                # its accounts' IDs.
+                # Production and dev never end each other's.
                 f"{METADATA_PREFIX}env": deployment_env(),
                 f"{METADATA_PREFIX}user": user_id,
             },
@@ -60,10 +73,9 @@ async def _computers_of(user_id: str, api_key: str) -> list[str]:
         ),
         api_key=api_key,
     )
-    found: list[str] = []
+    found: list[SandboxInfo] = []
     while pages.has_next:
-        page = await asyncio.wait_for(pages.next_items(), _CALL_TIMEOUT_SECONDS)
-        found += [info.sandbox_id for info in page]
+        found += await asyncio.wait_for(pages.next_items(), _CALL_TIMEOUT_SECONDS)
     return found
 
 
