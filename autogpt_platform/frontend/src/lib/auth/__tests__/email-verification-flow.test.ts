@@ -1,4 +1,5 @@
 import { Resolver } from "node:dns/promises";
+import { signJWT } from "better-auth/crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isWaitlistError } from "@/app/api/auth/utils";
 import { AUTH_EMAILS_PER_IP } from "../auth-email-cooldown";
@@ -1650,6 +1651,44 @@ describe("opening an emailed link while signed in", () => {
 
     expect(response.headers.get("location")).toBe(OTHER_ACCOUNT_PATH);
     expect(db).toEqual(before);
+  });
+
+  it("doesn't ask for a sign-out when another account's link has expired", async () => {
+    const { handler, api, db, session, link } = await signedInBesideASignUp();
+    const before = structuredClone(db);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+
+    const response = await handler(openedBy(session, link));
+
+    expect(response.headers.get("location")).toBe(
+      `${callbackURL}&error=TOKEN_EXPIRED`,
+    );
+    expect(db).toEqual(before);
+    const current = await api.getSession({ headers: session });
+    expect(current?.user.email).toBe("me@example.com");
+  });
+
+  it("doesn't ask for a sign-out when we didn't sign the link", async () => {
+    const { handler, api, db, session, link } = await signedInBesideASignUp();
+    const before = structuredClone(db);
+    const unsigned = new URL(link);
+    unsigned.searchParams.set(
+      "token",
+      await signJWT(
+        { email: "other@example.com", userId: idOf(db, "other@example.com") },
+        "another-secret-of-at-least-32-characters",
+      ),
+    );
+
+    const response = await handler(openedBy(session, unsigned.href));
+
+    expect(response.headers.get("location")).toBe(
+      `${callbackURL}&error=INVALID_TOKEN`,
+    );
+    expect(db).toEqual(before);
+    const current = await api.getSession({ headers: session });
+    expect(current?.user.email).toBe("me@example.com");
   });
 
   it("verifies the address of the account that's signed in, on every click", async () => {

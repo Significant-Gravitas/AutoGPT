@@ -42,7 +42,11 @@ import { isAwaitingEmailVerification } from "./email-verification";
 import { emailRepeatSignUp } from "./existing-user-sign-up";
 import { capAuthEmailsPerIP, IP_CAPPED_PATHS } from "./ip-email-cap";
 import { recordAuthIP } from "./ip-log";
-import { isLinkForAnotherAccount, OTHER_ACCOUNT_PATH } from "./link-account";
+import {
+  isLinkForAnotherAccount,
+  OTHER_ACCOUNT_PATH,
+  readVerificationLink,
+} from "./link-account";
 import { assertFollowedAsPage } from "./page-loads";
 import {
   AUTH_PASSWORD_BCRYPT_COST,
@@ -194,11 +198,14 @@ export const auth = betterAuth({
     before: createAuthMiddleware(async (ctx) => {
       assertFollowedAsPage(ctx.path, ctx.headers ?? ctx.request?.headers);
       // Before the endpoint reads the link, so it still works after a sign-out.
-      if (
-        ctx.path === "/verify-email" &&
-        isLinkForAnotherAccount(ctx.query?.token, await readSession(ctx))
-      ) {
-        throw ctx.redirect(OTHER_ACCOUNT_PATH);
+      if (ctx.path === "/verify-email") {
+        const link = await readVerificationLink(
+          ctx.query?.token,
+          ctx.context.secret,
+        );
+        if (link && isLinkForAnotherAccount(link, await readSession(ctx))) {
+          throw ctx.redirect(OTHER_ACCOUNT_PATH);
+        }
       }
       // Before the lookups, so a sign-up is answered alike with or without an account.
       assertProfileFieldsFit(ctx.body);
