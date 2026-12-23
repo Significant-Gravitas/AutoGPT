@@ -4,6 +4,7 @@ again, with the database and Redis real.
 """
 
 import uuid
+from collections.abc import AsyncIterator, Callable
 from unittest.mock import AsyncMock
 
 import httpx
@@ -15,7 +16,7 @@ from backend.api.features.graph_executions.review import service as review_servi
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import gate, transports
 from backend.copilot.context import set_execution_context
-from backend.copilot.gate import Decision, chat_rules, check_action
+from backend.copilot.gate import Decision, chat_rules, check_action, held
 from backend.copilot.model import (
     AutopilotMode,
     get_chat_session,
@@ -64,6 +65,33 @@ def an_enforcing_gate(monkeypatch: pytest.MonkeyPatch) -> None:
         "wake_for_held_calls",
         AsyncMock(return_value=True),
     )
+
+
+@pytest_asyncio.fixture(autouse=True, loop_scope="session")
+async def rules_go_with_the_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[None]:
+    """Deletes every rule and held call the test could have written."""
+    keys: set[str] = set()
+
+    def record(make: Callable[..., str]) -> Callable[..., str]:
+        def recorded(*parts: str | None) -> str:
+            keys.add(key := make(*parts))
+            return key
+
+        return recorded
+
+    for module, name in (
+        (chat_rules, "_key"),
+        (chat_rules, "_unnamed_key"),
+        (chat_rules, "_scoped_key"),
+        (held, "_key"),
+    ):
+        monkeypatch.setattr(module, name, record(vars(module)[name]))
+    yield
+    redis = await get_redis_async()
+    for key in keys:
+        await redis.delete(key)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -154,30 +182,41 @@ async def test_a_deleted_chats_rule_is_not_the_next_persons_under_its_id(
     assert not (await _propose(second, chat_id)).allowed
 
 
-async def test_a_rule_that_names_nobody_counts_in_the_chat_it_was_stored_in(
+async def test_a_decline_that_names_nobody_asks_in_the_chat_it_was_stored_in(
     api: httpx.AsyncClient, accounts: Accounts
 ) -> None:
-    """Rules stored before they named a person, on the real Redis."""
+    """Rules stored before they named a person, on the real Redis. The chats'
+    mode would run the action, so what asks is the decline."""
     first, second = await accounts.personal(), await accounts.personal()
-    chat_id = await _own_chat(api, first)
+    chat_id = await _own_chat(api, first, mode="unsupervised")
     redis = await get_redis_async()
-    await redis.setex(f"copilot:gate:ask:{chat_id}:{TOOL}", 90 * 24 * 3600, "allow")
-    assert (await _propose(first, chat_id)).allowed
+    key = chat_rules._unnamed_key(chat_id, TOOL)
+    # Stored a minute after the chat was made, by the time it has left.
+    await redis.set(key, "ask", ex=90 * 24 * 3600 + 60)
+
+    asked = await _propose(first, chat_id)
+    assert not asked.allowed and asked.reason == chat_rules.DECLINED
 
     gone = await api.delete(f"{SESSIONS}/{chat_id}", headers=first.headers())
     assert gone.status_code == 204, gone.text
-    await _own_chat(api, second, chat_id)
+    await _own_chat(api, second, chat_id, mode="unsupervised")
+    # A minute before this one was.
+    await redis.expire(key, 90 * 24 * 3600 - 60)
 
-    assert not (await _propose(second, chat_id)).allowed
+    assert (await _propose(second, chat_id)).allowed
 
 
 async def _own_chat(
-    api: httpx.AsyncClient, person: Account, chat_id: str | None = None
+    api: httpx.AsyncClient,
+    person: Account,
+    chat_id: str | None = None,
+    mode: AutopilotMode = "ask_first",
 ) -> str:
-    """A chat of *person*'s own that asks before every outward action."""
+    """A chat of *person*'s own, which by default asks before every outward
+    action."""
     chat_id = chat_id or str(uuid.uuid4())
     await _start(api, chat_id, person.headers())
-    await update_session_autopilot_mode(chat_id, person.user_id, "ask_first")
+    await update_session_autopilot_mode(chat_id, person.user_id, mode)
     return chat_id
 
 

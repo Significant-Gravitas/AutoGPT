@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from prisma.enums import ReviewStatus
@@ -81,6 +81,7 @@ async def test_a_chat_rule_counts_only_for_who_gave_it(redis):
 
 _CREATED = datetime(2026, 12, 1, tzinfo=UTC)
 _BEFORE, _AFTER = _CREATED - timedelta(minutes=1), _CREATED + timedelta(minutes=1)
+_NOW = _CREATED + timedelta(days=1)
 
 
 @pytest.mark.parametrize(
@@ -114,13 +115,16 @@ async def test_what_a_rule_from_before_they_named_a_person_means(
     key = "copilot:gate:ask:s:mcp:h/t"
     redis.data[key] = stored
     if stored_at is not None:
-        left = stored_at + timedelta(days=90) - datetime.now(UTC)
+        left = stored_at + timedelta(days=90) - _NOW
         redis.left[key] = int(left.total_seconds() * 1000)
     chat = SimpleNamespace(
         user_id="u", started_at=_CREATED, is_multiplayer=others_in_it
     )
-    with patch.object(
-        chat_rules, "get_chat_session_metadata", AsyncMock(return_value=chat)
+    with (
+        patch.object(chat_rules, "datetime", Mock(now=Mock(return_value=_NOW))),
+        patch.object(
+            chat_rules, "get_chat_session_metadata", AsyncMock(return_value=chat)
+        ),
     ):
         hit = await chat_rules.rule_for("s", "mcp:h/t", asker, None)
         assert (hit.rule if hit else None) == means
@@ -195,7 +199,7 @@ async def test_every_level_is_read_in_one_call(redis):
     reason="local redis cluster not reachable",
 )
 async def test_the_narrowest_rule_decides_on_a_real_cluster():
-    """The four keys hash to different slots, which only a real cluster refuses
+    """The keys hash to different slots, which only a real cluster refuses
     to read together."""
     user, chat, key = (f"u-{uuid.uuid4()}", f"s-{uuid.uuid4()}", "mcp:h/t")
     keys = [

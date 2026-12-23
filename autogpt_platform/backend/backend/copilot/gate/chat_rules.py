@@ -31,7 +31,9 @@ _WIDER: tuple[Literal["expert", "team"], ...] = ("expert", "team")
 
 # Outlives any chat anyone is still in; dead chats expire out of Redis.
 _TTL_SECONDS = 90 * 24 * 60 * 60
-# What rules that name no person were stored with, which dates them.
+# How long rules that name no person were stored for, which dates them: it must
+# stay as it was then, whatever _TTL_SECONDS becomes. The last one expires 90
+# days after the upgrade that named them; then this and _unnamed_rule can go.
 _UNNAMED_TTL_SECONDS = 90 * 24 * 60 * 60
 _ASK_KEY = "copilot:gate:ask:"
 # Otto's own chats have no expert id; their rules share one key.
@@ -196,17 +198,17 @@ async def _unnamed_rule(
     It is theirs when they made the chat and nobody else has been in it. One
     stored before the chat was made is nobody's here. Where that can't be told,
     one that asks still asks, without claiming that this person said no, and one
-    that runs or judges is dropped. None is left 90 days after the last was
-    stored, and this can go.
+    that runs or judges is dropped.
     """
     # Rows written before rules had decisions hold "1", which meant ask.
     rule = _RULES.get(stored, "ask")
     redis = await get_redis_async()
     left = await redis.pttl(_unnamed_key(session_id, rule_key))
+    now = datetime.now(UTC)
     chat = await get_chat_session_metadata(session_id)
     if chat is not None and left >= 0:
         age = timedelta(seconds=_UNNAMED_TTL_SECONDS) - timedelta(milliseconds=left)
-        if datetime.now(UTC) - age < chat.started_at:
+        if now - age < chat.started_at:
             return None
         if chat.user_id == user_id and not chat.is_multiplayer:
             return RuleHit(rule=rule)
