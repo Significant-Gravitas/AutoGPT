@@ -1158,7 +1158,7 @@ Before an upgrade:
        --host=/run/postgresql --dbname=postgres --set=ON_ERROR_STOP=1
    ```
 
-   Every line whose description starts with `must be 0` has to be 0. If one
+   Every line whose description starts with `must be 0:` has to be 0. If one
    isn't, stop here and keep the version you have; see
    [Upgrading: check your data before the tenancy keys](getting-started.md#upgrading-check-your-data-before-the-tenancy-keys)
    for what to do.

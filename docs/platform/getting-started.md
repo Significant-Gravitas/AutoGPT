@@ -567,14 +567,20 @@ Remove the override once it has started.
 Stop the stack and back up the database before you upgrade. This upgrade's
 clean-up deletes leftover rows for good, and once a newer version's
 migrations have run, an older version can't run against the database: the
-backup is the only way back. With Docker Compose, from `autogpt_platform/`:
+backup is the only way back. With Docker Compose, from `autogpt_platform/`,
+this writes it to your home folder, outside the checkout, and deletes the
+copy it made in the database container:
 
 ```bash
 docker compose stop
 docker compose up -d --wait db
 docker compose exec -T db pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump
-docker compose cp db:/tmp/autogpt-before-upgrade.dump ./autogpt-before-upgrade.dump
+docker compose cp db:/tmp/autogpt-before-upgrade.dump ~/autogpt-before-upgrade.dump
+docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
 ```
+
+The backup holds everything in the database, so keep it private, and delete
+`~/autogpt-before-upgrade.dump` once the upgraded stack works.
 
 The version that adds the database migration
 `20261222120300_tenancy_keys_validate` first cleans up rows that an earlier
@@ -605,7 +611,7 @@ For the single container, see
 [Upgrade and rollback](single-container.md#upgrade-and-rollback).
 
 Each line it prints is a section, a description and a count. Every line whose
-description starts with `must be 0` has to be 0 before you upgrade. If one
+description starts with `must be 0:` has to be 0 before you upgrade. If one
 isn't, don't upgrade yet: keep running the version you have, which nothing
 has changed, and ask for help on [Discord](https://discord.gg/autogpt) or in a
 [GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues), with
@@ -619,9 +625,10 @@ Compose, stop the stack and restore it into a new, empty database:
 
 ```bash
 docker compose up -d --wait db
-docker compose cp ./autogpt-before-upgrade.dump db:/tmp/autogpt-before-upgrade.dump
+docker compose cp ~/autogpt-before-upgrade.dump db:/tmp/autogpt-before-upgrade.dump
 docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0'
 docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump
+docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
 ```
 
 If it stopped at one of `20261222120203` to `20261222120210` instead, each of
