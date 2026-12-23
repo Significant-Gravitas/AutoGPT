@@ -44,6 +44,9 @@ export function useUsageExperience(organizationId?: string | null) {
   const subscription = useGetSubscriptionStatus({
     query: {
       enabled: readsOwnPlan,
+      // The full-page plan picker goes by this answer, so a notice that
+      // appears mid-work doesn't ask for it again.
+      refetchOnMount: false,
       select: (response) =>
         response.status === 200 ? response.data : undefined,
     },
@@ -51,15 +54,8 @@ export function useUsageExperience(organizationId?: string | null) {
   const subscriptionData = readsOwnPlan ? subscription.data : undefined;
   const plan = usePlanCheck({
     enabled: readsOwnPlan,
-    organizationId,
     usageTier: usage.data?.tier,
     subscriptionTier: subscriptionData?.tier,
-    readAgain: () =>
-      Promise.all([
-        usage.refetch(),
-        subscription.refetch(),
-        ...(trialData ? [trial.refetch()] : []),
-      ]),
   });
   const payment = usePlatformPayment();
   const isBillingEnabled = payment.isPaymentEnabled;

@@ -1,54 +1,48 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getGetV2GetCopilotUsageQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 
 const NO_PLAN = "NO_TIER";
 
 interface Args {
   enabled: boolean;
-  organizationId?: string | null;
   usageTier?: string | null;
   subscriptionTier?: string | null;
-  /** Reads the usage and the plan again. */
-  readAgain: () => Promise<unknown>;
 }
 
 /**
- * The person's plan, when it ends or starts between the usage read and the
- * subscription read. Either answer can be the older one, so when only one of
- * them says there is no plan, both are read again, once. If they still
- * disagree, the usage's answer stands: it decides whether a message is sent.
+ * The person's plan, when it ends or starts while the page is open. The usage
+ * decides whether there is one: it is read every 30 seconds, the subscription
+ * rarely. Right after a purchase the usage can be the older answer, so when it
+ * says there is no plan and the subscription names one, it is read once more.
+ * The subscription isn't, because the full-page plan picker goes by it and
+ * would open over what the person is doing.
  */
-export function usePlanCheck({
-  enabled,
-  organizationId,
-  usageTier,
-  subscriptionTier,
-  readAgain,
-}: Args) {
+export function usePlanCheck({ enabled, usageTier, subscriptionTier }: Args) {
+  const queryClient = useQueryClient();
   const userID = useAuthStore((state) => state.user?.id);
   const disagrees =
     enabled &&
     Boolean(usageTier && subscriptionTier) &&
     (usageTier === NO_PLAN) !== (subscriptionTier === NO_PLAN);
-  // One check for every notice on the page. It is forgotten once the answers
-  // agree, so a later disagreement is checked again.
+  const isDoubted = disagrees && usageTier === NO_PLAN;
+  // One check for the page, which reads every copy of the usage on it.
   const check = useQuery({
-    queryKey: [
-      "plan-check",
-      userID,
-      organizationId,
-      disagrees && [usageTier, subscriptionTier],
-    ],
+    queryKey: ["plan-check", userID, isDoubted],
     queryFn: async () => {
-      await readAgain();
+      await queryClient.refetchQueries({
+        queryKey: getGetV2GetCopilotUsageQueryKey(),
+        type: "active",
+      });
       return true;
     },
-    enabled: disagrees,
+    enabled: isDoubted,
     staleTime: Infinity,
+    // Forgotten once the two agree, so a later doubt is checked again.
     gcTime: 0,
   });
   return {
     tier: disagrees ? usageTier : subscriptionTier,
-    isChecking: disagrees && check.isPending,
+    isChecking: isDoubted && check.isPending,
   };
 }

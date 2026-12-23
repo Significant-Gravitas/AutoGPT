@@ -1,3 +1,4 @@
+import { getGetV2GetCopilotUsageQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { CoPilotUsagePublic } from "@/app/api/__generated__/models/coPilotUsagePublic";
 import type { SubscriptionTier } from "@/app/api/__generated__/models/subscriptionTier";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -27,7 +28,7 @@ import {
   usage,
   workIn,
 } from "./chat-organization-helpers";
-import { TEST_BACKEND_BASE_URL } from "./sse-helpers";
+import { TEST_BACKEND_BASE_URL, waitForInputReady } from "./sse-helpers";
 
 // The usage is read every 30 seconds and the saved subscription hardly ever,
 // so when a plan ends or starts, one of them is behind for a while.
@@ -157,40 +158,63 @@ describe.each([
       within(notice).getByText("Sending needs an active plan"),
     ).toBeDefined();
     expect(within(notice).queryByText(/Pro ·|Upgrade to Max|limit/)).toBeNull();
-    fireEvent.click(within(notice).getByRole("button", { name: "Start Pro" }));
+    fireEvent.click(within(notice).getByRole("button", { name: "See plans" }));
     expect(router.push).toHaveBeenCalledWith("/settings/billing");
   });
 
   it("never says so to someone who has just bought one, on an older usage answer", async () => {
     let answer = (_: CoPilotUsagePublic) => {};
-    const now = account("PRO", NO_PLAN_USAGE);
+    const now = account("PRO", usage("PRO", 0));
     workIn(PERSONAL);
-    // The page's first usage read was answered before the plan started; the
-    // one it makes to check is still on its way.
-    const first = now.usage;
-    const later = new Promise<CoPilotUsagePublic>((resolve) => {
+    const client = openChat(PERSONAL_CHAT, { link });
+    await waitForInputReady();
+    await waitFor(() => expect(now.subscriptionReads).toBe(1));
+    await settle();
+
+    // An answer from before the purchase lands, and the read that checks it
+    // is still on its way.
+    now.usage = new Promise<CoPilotUsagePublic>((resolve) => {
       answer = resolve;
     });
-    Object.defineProperty(now, "usage", {
-      get: () => (now.subscriptionReads < 2 ? first : later),
-    });
-    const client = openChat(PERSONAL_CHAT, { link });
-
+    const readsBefore = now.usageReads;
     try {
-      await waitFor(() => expect(now.subscriptionReads).toBe(2));
+      act(() => {
+        client.setQueriesData(
+          { queryKey: getGetV2GetCopilotUsageQueryKey() },
+          { status: 200, data: NO_PLAN_USAGE },
+        );
+      });
+      await waitFor(() => expect(now.usageReads).toBeGreaterThan(readsBefore));
       await settle();
       expect(queryNotice()).toBeNull();
     } finally {
       answer(usage("PRO", 0));
     }
 
-    await waitFor(() =>
-      expect(
-        client.getQueryData(getOrganizationUsageQueryKey(PERSONAL.id)),
-      ).toMatchObject({ data: { tier: "PRO" } }),
-    );
+    // Every copy of the usage on the page has the new answer.
+    await waitFor(() => {
+      const copies = client.getQueriesData<{ data: CoPilotUsagePublic }>({
+        queryKey: getGetV2GetCopilotUsageQueryKey(),
+      });
+      expect(copies.length).toBeGreaterThan(0);
+      expect(copies.every(([, copy]) => copy?.data.tier === "PRO")).toBe(true);
+    });
     await settle();
     expect(queryNotice()).toBeNull();
+  });
+
+  it("goes by the usage when the saved subscription is from before the purchase", async () => {
+    const now = account("NO_TIER", usage("PRO", 100));
+    workIn(PERSONAL);
+    openChat(PERSONAL_CHAT, { link });
+
+    const notice = await findNotice();
+    await waitFor(() => expect(now.subscriptionReads).toBe(1));
+    await settle();
+    expect(within(notice).getByText("Pro · daily usage reached")).toBeDefined();
+    expect(
+      within(notice).queryByText("Sending needs an active plan"),
+    ).toBeNull();
   });
 
   it("checks once when the two keep disagreeing, and goes by the usage", async () => {
@@ -201,10 +225,10 @@ describe.each([
     expect(
       within(await findNotice()).getByText("Sending needs an active plan"),
     ).toBeDefined();
-    expect(now.subscriptionReads).toBe(2);
+    expect(now.usageReads).toBe(2);
 
     await pollUsage(client);
-    expect(now.subscriptionReads).toBe(2);
+    expect(now.usageReads).toBe(3);
     expect(queryNotice()).not.toBeNull();
   });
 });

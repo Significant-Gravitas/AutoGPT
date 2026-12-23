@@ -133,6 +133,7 @@ export function getUsageExperience(
     // with payments off it asks for none.
     needsTeamPlan: isTeamPlan && isPlanRequired && tier === "NO_TIER",
     needsPlan:
+      isPlanRequired &&
       offersUpgrade &&
       tier === "NO_TIER" &&
       !inactiveTrialStatus &&
@@ -251,6 +252,7 @@ export function getUsageOfferAction(
   experience: UsageExperience,
   offer: { price?: number; currency?: string },
 ) {
+  if (experience.needsPlan) return "See plans";
   if (experience.targetTier === "MAX") return "Upgrade to Max";
   if (experience.freshProUsage) {
     const amount = formatOfferPrice(offer.price, offer.currency);
