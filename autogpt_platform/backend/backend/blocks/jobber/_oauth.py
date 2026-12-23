@@ -95,14 +95,11 @@ class JobberOAuthHandler(BaseOAuthHandler):
             )
         access_token = SecretStr(tokens.access_token)
         # The account query works whatever scopes the app has, and its id is
-        # what ties the tokens to one Jobber account.
-        try:
-            data = await JobberAPI(access_token).read("query { account { id name } }")
-            account = parse(_AccountReply, data).account
-        except Exception:
-            # The tokens are dropped, so leave no connected app behind in Jobber.
-            await _disconnect(access_token)
-            raise
+        # what ties the tokens to one Jobber account. If it fails, the tokens
+        # are dropped without appDisconnect, which would end every other
+        # connection to that account.
+        data = await JobberAPI(access_token).read("query { account { id name } }")
+        account = parse(_AccountReply, data).account
         return OAuth2Credentials(
             provider=self.PROVIDER_NAME,
             title=account.name or None,

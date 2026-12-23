@@ -17,7 +17,7 @@ Add a client to Jobber, with their service address as a property. It first looks
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Needs a first, last or company name and an email or phone number. It first searches Jobber for an active client with the same email (ignoring case), then the same phone number (comparing the last ten digits), checking the first 20 results of each search; a match is returned with `created` false and their name and contact details unchanged, while archived clients are ignored. An address given for an existing client is matched by street, unit and postal code, or by city when either has no postal code, among their first 100 properties, and is added if none matches and a street was given. Each addition is sent once and never retried, so if Jobber does not answer, check Jobber before running it again.
+Needs a first, last or company name and an email or phone number. It first searches Jobber for an active client with the same email (ignoring case), then the same phone number (comparing the last ten digits), checking the first 20 results of each search; a match is returned with `created` false and their name and contact details unchanged, while archived clients are ignored. A street address given for an existing client is matched against all their properties by street, unit and postal code, or by city when either has no postal code, and is added if none matches; without a street, no property is looked up, added or returned. Each addition is sent once and never retried, so if Jobber does not answer or its reply is incomplete, check Jobber before running it again.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -44,7 +44,7 @@ Needs a first, last or company name and an email or phone number. It first searc
 | client_id | ID of the client | str |
 | client_url | The client's page in Jobber | str |
 | created | False when a client with this email or phone already existed, and was returned instead of adding a duplicate | bool |
-| property_id | ID of the service address given. For a client already in Jobber, that is the matching property they have, or one added to them when the street is new. With no address given, the client's only property, if they have exactly one. | str |
+| property_id | ID of the service address given. For a client already in Jobber, that is the matching property they have, or one added to them when the address is new. Left out when no street is given. | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
@@ -64,7 +64,7 @@ Add a service address (property) to an existing Jobber client. An address the cl
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Checks the client's first 100 properties for the same street, unit and postal code, or the same city when either has no postal code, ignoring case, spacing, periods and commas. A match is returned with `created` false; otherwise the address is added. Another unit in the same building is a separate property, and spellings such as `St` and `Street` count as different streets. The addition is sent once and never retried, and the block fails if the account has no client with that ID.
+Checks all the client's properties for the same street, unit and postal code, or the same city when either has no postal code, ignoring case, spacing, periods and commas. A match is returned with `created` false; otherwise the address is added. Another unit in the same building is a separate property, and spellings such as `St` and `Street` count as different streets. The addition is sent once and never retried, and the block fails if the account has no client with that ID.
 <!-- END MANUAL -->
 
 ### Inputs

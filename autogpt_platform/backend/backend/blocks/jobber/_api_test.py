@@ -123,7 +123,7 @@ async def test_a_throttled_read_waits_for_its_points_and_tries_once_more(http):
         reply({"data": {"account": {"id": "a1"}}}),
     ]
 
-    with patch("backend.blocks.jobber._api.asyncio.sleep", AsyncMock()) as sleep:
+    with patch("backend.blocks.jobber._api.sleep", AsyncMock()) as sleep:
         data = await api().read(QUERY)
 
     assert data == {"account": {"id": "a1"}}
@@ -134,7 +134,7 @@ async def test_a_throttled_read_waits_for_its_points_and_tries_once_more(http):
 async def test_a_long_throttle_says_how_long_to_wait(http):
     http.post.return_value = throttled(requested=9000, available=0)
 
-    with patch("backend.blocks.jobber._api.asyncio.sleep", AsyncMock()) as sleep:
+    with patch("backend.blocks.jobber._api.sleep", AsyncMock()) as sleep:
         with pytest.raises(JobberError, match="Wait about 19 seconds") as caught:
             await api().read(QUERY)
 
@@ -311,6 +311,26 @@ async def test_unexpected_cost_metadata_never_fails_a_good_reply(http, extension
     assert await api().read(QUERY) == {"account": {"id": "a1"}}
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        reply(["not an object"]),
+        reply({"data": None}),
+        reply({"errors": [{"message": "The API is temporarily unavailable"}]}),
+    ],
+    ids=["unreadable", "no_data", "unavailable"],
+)
+async def test_an_unclear_answer_to_a_write_says_to_check_jobber_first(http, answer):
+    http.post.return_value = answer
+
+    with pytest.raises(HTTPServerError, match="Check Jobber"):
+        await api().write(MUTATION, {}, "appDisconnect")
+
+    with pytest.raises(HTTPServerError) as caught:
+        await api().read(QUERY)
+    assert "Check Jobber" not in str(caught.value)
+
+
 async def test_a_throttle_without_readable_cost_says_to_wait_a_minute(http):
     http.post.return_value = reply(
         {
@@ -319,7 +339,7 @@ async def test_a_throttle_without_readable_cost_says_to_wait_a_minute(http):
         }
     )
 
-    with patch("backend.blocks.jobber._api.asyncio.sleep", AsyncMock()) as sleep:
+    with patch("backend.blocks.jobber._api.sleep", AsyncMock()) as sleep:
         with pytest.raises(JobberError, match="Wait a minute"):
             await api().read(QUERY)
 

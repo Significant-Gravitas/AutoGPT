@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from backend.util.request import HTTPServerError
 
+from ._api import CHECK_BEFORE_RETRY
+
 CLIENT_FIELDS = (
     "id name companyName isLead isArchived balance jobberWebUri "
     "emails { address primary } phones { number primary }"
@@ -216,12 +218,15 @@ def last_page(nodes: list[Record]) -> Page[Record]:
     )
 
 
-def parse(model: type[Record], data: Any) -> Record:
+def parse(model: type[Record], data: Any, *, write: bool = False) -> Record:
+    """Reads a record from a reply; `write` for one a mutation returned, which
+    may exist even though its reply is incomplete."""
     try:
         return model.model_validate(data)
     except ValidationError:
+        advice = CHECK_BEFORE_RETRY if write else "Try again shortly."
         raise HTTPServerError(
-            "Jobber sent an incomplete reply. Try again shortly.", 502
+            f"Jobber sent an incomplete reply. {advice}", 502
         ) from None
 
 

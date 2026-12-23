@@ -123,32 +123,17 @@ async def test_sign_in_without_a_refresh_token_fails(post):
     post.assert_awaited_once()
 
 
-async def test_sign_in_fails_when_jobber_names_no_account_and_disconnects(post):
-    post.side_effect = [
-        reply(TOKENS),
-        reply({"data": {"account": None}}),
-        reply({"data": {"appDisconnect": {"userErrors": []}}}),
-    ]
+async def test_a_failed_sign_in_leaves_the_accounts_other_connections_alone(post):
+    """appDisconnect would sign out everyone connected to that Jobber account."""
+    post.side_effect = [reply(TOKENS), reply({"data": {"account": None}})]
 
     with pytest.raises(HTTPServerError, match="incomplete"):
         await handler().exchange_code_for_tokens("code-1", [], "verifier")
 
-    disconnect = post.await_args_list[-1]
-    assert "appDisconnect" in disconnect.kwargs["json"]["query"]
-    assert disconnect.kwargs["headers"]["Authorization"] == "Bearer new-access"
-
-
-async def test_a_failed_disconnect_after_a_failed_sign_in_keeps_the_first_error(
-    post,
-):
-    post.side_effect = [
-        reply(TOKENS),
-        reply({"data": {"account": None}}),
-        reply({}, 500),
-    ]
-
-    with pytest.raises(HTTPServerError, match="incomplete"):
-        await handler().exchange_code_for_tokens("code-1", [], "verifier")
+    assert all(
+        "appDisconnect" not in str(call.kwargs.get("json"))
+        for call in post.await_args_list
+    )
 
 
 @pytest.mark.parametrize("rotated", [True, False])

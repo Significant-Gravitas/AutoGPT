@@ -15,6 +15,7 @@ from backend.blocks.jobber.clients import (
     JobberCreatePropertyBlock,
     JobberListClientPropertiesBlock,
     JobberSearchClientsBlock,
+    _client_input,
 )
 from backend.blocks.jobber.work import (
     JobberCreateRequestBlock,
@@ -22,6 +23,7 @@ from backend.blocks.jobber.work import (
     JobberListClientJobsBlock,
 )
 from backend.util import json
+from backend.util.request import HTTPServerError
 
 CLIENT = {
     "id": "client-1",
@@ -289,18 +291,18 @@ async def test_an_existing_client_at_an_address_they_have_gets_that_property(job
     assert all("propertyCreate" not in body["query"] for body in sent(jobber))
 
 
-async def test_an_existing_client_given_no_street_gets_no_guessed_property(jobber):
+@pytest.mark.parametrize("city", ["Denver", "Tulsa", ""])
+async def test_an_existing_client_given_no_street_gets_no_guessed_property(
+    jobber, city
+):
     one_place = {**EXISTING, "clientProperties": {"nodes": [{"id": "property-1"}]}}
-    jobber.side_effect = [
-        reply({"clients": {"nodes": [one_place]}}),
-        reply({"client": {"clientProperties": page(PROPERTY)}}),
-    ]
+    jobber.return_value = reply({"clients": {"nodes": [one_place]}})
 
     result = await run(
         JobberCreateClientBlock(),
         first_name="Sam",
         email="sam@example.com",
-        city="Denver",
+        city=city,
     )
 
     assert "property_id" not in result
@@ -329,6 +331,17 @@ def test_a_client_needs_a_name_and_a_way_to_reach_them():
         JobberCreateClientBlock.Input(
             credentials=TEST_CREDENTIALS_INPUT, company_name="Acme"
         )
+
+
+def test_a_blank_first_name_does_not_make_a_named_contact_a_company():
+    data = JobberCreateClientBlock.Input(
+        credentials=TEST_CREDENTIALS_INPUT,
+        first_name=" ",
+        last_name="Patel",
+        company_name="Acme",
+        email="a@example.com",
+    )
+    assert "isCompany" not in _client_input(data, "a@example.com", "")
 
 
 async def test_a_company_without_a_contact_name_is_added_as_a_company(jobber):
@@ -464,6 +477,70 @@ async def test_another_unit_in_the_same_building_is_its_own_property(
         postal_code="74103",
     )
     assert (result["property_id"], result["created"]) == ("property-1", True)
+
+
+@pytest.mark.parametrize("creating_client", [False, True], ids=["property", "client"])
+async def test_an_address_beyond_the_first_page_is_still_found(jobber, creating_client):
+    other = {**PROPERTY, "id": "property-2", "address": {**ADDRESS, "street1": "9 Elm"}}
+    pages = [
+        reply({"client": {"clientProperties": page(other, cursor="more")}}),
+        reply({"client": {"clientProperties": page(PROPERTY)}}),
+    ]
+    address = {"street": "123 Main St", "postal_code": "74103"}
+    if creating_client:
+        jobber.side_effect = [reply({"clients": {"nodes": [EXISTING]}}), *pages]
+        result = await run(
+            JobberCreateClientBlock(),
+            first_name="Sam",
+            email="sam@example.com",
+            **address,
+        )
+    else:
+        jobber.side_effect = pages
+        result = await run(JobberCreatePropertyBlock(), client_id="client-1", **address)
+
+    assert (result["property_id"], result["created"]) == ("property-1", False)
+    assert sent(jobber)[-1]["variables"]["after"] == "more"
+
+
+@pytest.mark.parametrize(
+    "block, inputs, field, payload",
+    [
+        (
+            JobberCreateRequestBlock,
+            {"client_id": "client-1", "title": "Leak"},
+            "requestCreate",
+            {"request": {"id": "request-1"}},
+        ),
+        (
+            JobberCreatePropertyBlock,
+            {"client_id": "client-1", "street": "123 Main St"},
+            "propertyCreate",
+            {"properties": [{"id": "property-1"}]},
+        ),
+        (
+            JobberCreateClientBlock,
+            {"first_name": "Sam", "email": "sam@example.com"},
+            "clientCreate",
+            {"client": None},
+        ),
+    ],
+    ids=["request", "property", "client"],
+)
+async def test_an_incomplete_reply_to_a_create_says_to_check_jobber_first(
+    jobber, block, inputs, field, payload
+):
+    lookup = {
+        "clients": {"nodes": []},
+        "client": {"clientProperties": page()},
+    }
+    answers = [created(field, **payload)]
+    if block is not JobberCreateRequestBlock:
+        answers.insert(0, reply(lookup))
+    jobber.side_effect = answers
+
+    with pytest.raises(HTTPServerError, match="Check Jobber"):
+        await run(block(), **inputs)
 
 
 async def test_a_new_address_is_added_as_a_property(jobber):

@@ -5,9 +5,9 @@ Versions: https://developer.getjobber.com/docs/using_jobbers_api/api_versioning/
 Limits: https://developer.getjobber.com/docs/using_jobbers_api/api_rate_limits/
 """
 
-import asyncio
 import logging
 import math
+from asyncio import sleep
 from typing import Any, Sequence, TypeVar
 
 from aiohttp import ClientError
@@ -56,7 +56,7 @@ class JobberAPI:
         reply = await self._post(document, variables, write=False)
         wait = reply.throttle_wait()
         if wait is not None and wait <= MAX_THROTTLE_WAIT_SECONDS:
-            await asyncio.sleep(wait)
+            await sleep(wait)
             reply = await self._post(document, variables, write=False)
         return reply.data_or_raise(write=False)
 
@@ -72,9 +72,7 @@ class JobberAPI:
             payload = _Payload.model_validate(data.get(field))
         except ValidationError:
             raise HTTPServerError(
-                "Jobber sent an incomplete reply. Check Jobber to see whether "
-                "the change was made before trying again.",
-                502,
+                f"Jobber sent an incomplete reply. {CHECK_BEFORE_RETRY}", 502
             ) from None
         if payload.user_errors:
             raise JobberError(
@@ -105,13 +103,19 @@ class JobberAPI:
             reply = _Reply.model_validate_json(response.content)
         except ValidationError:
             raise HTTPServerError(
-                "Jobber sent a reply that could not be read. Try again shortly.", 502
+                "Jobber sent a reply that could not be read. "
+                f"{CHECK_BEFORE_RETRY if write else 'Try again shortly.'}",
+                502,
             ) from None
         if warning := reply.version_warning():
             logger.warning("Jobber API version warning: %s", warning)
         return reply
 
 
+# For a write whose outcome is unknown: running it again could do it twice.
+CHECK_BEFORE_RETRY = (
+    "Check Jobber to see whether the change was made before trying again."
+)
 _UNANSWERED_READ = "Jobber did not answer. Try again in a minute."
 _UNANSWERED_WRITE = (
     "Jobber did not answer, so the change may or may not have been made. "
@@ -150,13 +154,12 @@ def _raise_for_status(response: Response, *, write: bool) -> None:
             body=response.content,
         )
     if status >= 500:
-        message = f"Jobber's API failed (HTTP {status})."
-        message += (
-            " Check Jobber to see whether the change was made before trying again."
-            if write
-            else " Try again in a few minutes."
+        advice = CHECK_BEFORE_RETRY if write else "Try again in a few minutes."
+        raise HTTPServerError(
+            f"Jobber's API failed (HTTP {status}). {advice}",
+            status,
+            body=response.content,
         )
-        raise HTTPServerError(message, status, body=response.content)
     raise JobberError(f"Jobber refused the request (HTTP {status}).", status)
 
 
@@ -236,16 +239,17 @@ class _Reply(BaseModel):
         if any("disconnected this app" in m for m in messages):
             raise JobberError(_SIGNED_OUT, 401)
         if any("temporarily unavailable" in m for m in messages):
+            advice = CHECK_BEFORE_RETRY if write else "Try again in a few minutes."
             raise HTTPServerError(
-                "Jobber's API is temporarily unavailable. Try again in a few minutes.",
-                503,
+                f"Jobber's API is temporarily unavailable. {advice}", 503
             )
         if self.errors:
             raise JobberError(
                 f"Jobber could not run the request: {_join(self.errors)}", 400
             )
         if self.data is None:
-            raise HTTPServerError("Jobber sent a reply without data.", 502)
+            advice = CHECK_BEFORE_RETRY if write else "Try again shortly."
+            raise HTTPServerError(f"Jobber sent a reply without data. {advice}", 502)
         return self.data
 
     def _throttled_message(self, write: bool) -> str:

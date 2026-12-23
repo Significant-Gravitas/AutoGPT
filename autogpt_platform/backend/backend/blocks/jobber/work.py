@@ -129,7 +129,7 @@ class JobberCreateRequestBlock(Block):
             {"input": request},
             "requestCreate",
         )
-        return parse(JobberRequest, payload.get("request"))
+        return parse(JobberRequest, payload.get("request"), write=True)
 
     async def run(
         self, input_data: Input, *, credentials: JobberCredentials, **kwargs

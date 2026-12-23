@@ -1,6 +1,7 @@
 """Find and add Jobber clients and their service addresses (properties)."""
 
 import re
+from collections.abc import Awaitable, Callable
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -218,8 +219,8 @@ class JobberCreateClientBlock(Block):
             description=(
                 "ID of the service address given. For a client already in "
                 "Jobber, that is the matching property they have, or one added "
-                "to them when the street is new. With no address given, the "
-                "client's only property, if they have exactly one."
+                "to them when the address is new. Left out when no street is "
+                "given."
             ),
             default="",
         )
@@ -308,7 +309,7 @@ class JobberCreateClientBlock(Block):
             {"input": client},
             "clientCreate",
         )
-        return parse(_Candidate, payload.get("client")).as_new_client()
+        return parse(_Candidate, payload.get("client"), write=True).as_new_client()
 
     async def run(
         self, input_data: Input, *, credentials: JobberCredentials, **kwargs
@@ -322,28 +323,23 @@ class JobberCreateClientBlock(Block):
         yield "client_url", client.url
         yield "created", existing is None
         address = input_data.address()
-        if existing and address:
-            if property_id := await self._existing_clients_property(
+        if not address.get("street1"):
+            return
+        if existing:
+            yield "property_id", await self._existing_clients_property(
                 credentials, client.id, address
-            ):
-                yield "property_id", property_id
+            )
         elif len(client.property_ids) == 1:
             yield "property_id", client.property_ids[0]
 
     async def _existing_clients_property(
         self, credentials: JobberCredentials, client_id: str, address: dict[str, str]
     ) -> str:
-        """The property at the address given, added when the client has no
-        property on that street; empty when the address names no street."""
-        places = await self.list_properties(
-            credentials, client_id, {"first": MAX_PAGE_SIZE, "after": None}
-        )
-        if match := _matching_place(places.nodes, address):
-            return match.id
-        if not address.get("street1"):
-            return ""
-        added = await self.create_property(credentials, client_id, address)
-        return added.id
+        """The client's property at this address, added if they have none."""
+        place = await _find_place(
+            self.list_properties, credentials, client_id, address
+        ) or await self.create_property(credentials, client_id, address)
+        return place.id
 
     @staticmethod
     async def list_properties(
@@ -519,7 +515,7 @@ class JobberCreatePropertyBlock(Block):
             {"clientId": client_id, "input": {"properties": [{"address": address}]}},
             "propertyCreate",
         )
-        created = parse(_CreatedProperties, payload).properties
+        created = parse(_CreatedProperties, payload, write=True).properties
         if not created:
             raise JobberError("Jobber did not add the property.", 422)
         return created[0]
@@ -529,14 +525,32 @@ class JobberCreatePropertyBlock(Block):
     ) -> BlockOutput:
         client_id = input_data.client_id.strip()
         address = input_data.address()
-        existing = await self.list_properties(
-            credentials, client_id, {"first": MAX_PAGE_SIZE, "after": None}
-        )
-        match = _matching_place(existing.nodes, address)
+        match = await _find_place(self.list_properties, credentials, client_id, address)
         place = match or await self.create_property(credentials, client_id, address)
         yield "service_address", place
         yield "property_id", place.id
         yield "created", match is None
+
+
+async def _find_place(
+    list_properties: Callable[
+        [JobberCredentials, str, dict[str, object]], Awaitable[Page[JobberProperty]]
+    ],
+    credentials: JobberCredentials,
+    client_id: str,
+    address: dict[str, str],
+) -> JobberProperty | None:
+    """The client's property at this address, looking through every page."""
+    cursor = None
+    while True:
+        places = await list_properties(
+            credentials, client_id, {"first": MAX_PAGE_SIZE, "after": cursor}
+        )
+        if match := _matching_place(places.nodes, address):
+            return match
+        if not places.next_cursor or places.next_cursor == cursor:
+            return None
+        cursor = places.next_cursor
 
 
 def _matching_place(
@@ -644,7 +658,9 @@ def _client_input(
         )
         if value.strip()
     }
-    if data.company_name.strip() and not (data.first_name or data.last_name).strip():
+    if data.company_name.strip() and not (
+        data.first_name.strip() or data.last_name.strip()
+    ):
         client["isCompany"] = True
     if email:
         client["emails"] = [{"address": email, "description": "MAIN", "primary": True}]
