@@ -49,7 +49,7 @@ test("a send after the plan lapses offers one way to upgrade and keeps the messa
 
   // The plan ends while the page is open: a cancelled plan or a lapsed trial
   // drops the account to NO_TIER. The page would learn it from its next usage
-  // read and pause sending, so that read waits until the message is refused.
+  // read and pause sending, so that read waits until Billing is open.
   const releaseUsageReads = await holdUsageReads(page);
   await cancelPlan(page);
 
@@ -69,10 +69,10 @@ test("a send after the plan lapses offers one way to upgrade and keeps the messa
     composer,
     "the unsent message stays in the composer",
   ).toHaveValue(message);
-  releaseUsageReads();
 
   await upgrade.click();
   await expect(page).toHaveURL(/\/settings\/billing/);
+  releaseUsageReads();
   await expect(page.getByRole("heading", { name: "Billing" })).toBeVisible();
   await expect(toasts).toHaveCount(0);
 });
