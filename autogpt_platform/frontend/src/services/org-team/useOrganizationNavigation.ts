@@ -6,6 +6,7 @@ import {
   emptyScopedQueries,
   refreshFlags,
 } from "./scoped-queries";
+import { insistOnHome } from "./insist-on-home";
 import { useOrgTeamStore } from "./store";
 import { whenOrganizationOpens } from "./when-organization-opens";
 
@@ -47,6 +48,10 @@ export function useOrganizationNavigation() {
       emptyScopedQueries();
     }
     router.replace(HOME_PATH);
+    insistOnHome({
+      isWanted: isStillWanted,
+      goHome: () => router.replace(HOME_PATH),
+    });
 
     await refreshed;
     if (areOrganizationsOff()) return false;
