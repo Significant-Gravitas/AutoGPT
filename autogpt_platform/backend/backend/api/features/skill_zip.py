@@ -25,6 +25,7 @@ from backend.util.zip_member import (
     UnsupportedZipCompression,
     ZipMemberError,
     ZipMemberTooLarge,
+    check_members_disjoint,
     open_zip,
     read_member,
 )
@@ -47,6 +48,12 @@ def package_from_zip(data: bytes) -> SkillPackage:
     except ZipMemberError as exc:
         raise SkillPackageError(f"{exc}; zip the folder again and upload it") from exc
     with archive:
+        try:
+            check_members_disjoint(archive)
+        except ZipMemberError as exc:
+            raise SkillPackageError(
+                f"{exc}; zip the folder again and upload it"
+            ) from exc
         members = _unwrapped(_checked_members(archive.infolist()))
         root = members.pop(ROOT_SKILL_MD)
         # The declared sizes are the archive's own claim, so the package total

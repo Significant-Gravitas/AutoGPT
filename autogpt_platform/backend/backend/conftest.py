@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
-from backend.data import redis_client, versioned_cache
+from backend.data import redis_client, request_slots, versioned_cache
 from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_pending_cache import PENDING_CHANGES
@@ -53,6 +53,10 @@ os.environ["DATABASE_URL"] = _with_query_param(
     "application_name",
     f"autogpt-tests-{uuid4().hex[:8]}",
 )
+# The server fixture's service processes refuse a task that asks for a request
+# slot while its request holds one, as this process does (see
+# nested_request_slot_waits_fail).
+os.environ["FAIL_NESTED_REQUEST_SLOT_WAITS"] = "true"
 
 #  NOTE: You can run tests like with the --log-cli-level=INFO to see the logs
 # Set up logging
@@ -95,6 +99,28 @@ async def server():
     async with SpinTestServer() as server:
         async with _track_test_graphs(server):
             yield server
+
+
+@pytest.fixture(autouse=True)
+def no_org_access_grants(request: pytest.FixtureRequest, monkeypatch):
+    """No account holds an admin's organization grant unless a test asks.
+
+    The grant is a database read on the organization gate's path; a unit
+    test without a database would wait on the DatabaseManager for it. A
+    test marked ``real_org_access`` reads the real grants.
+    """
+    if request.node.get_closest_marker("real_org_access"):
+        return
+    # Imported here, like SpinTestServer above: the gate's modules read
+    # DATABASE_URL on import, before load_dotenv has run at the top.
+    from backend.api.features.orgs import rollout
+
+    async def no_grant(_user_id: str) -> bool:
+        return False
+
+    monkeypatch.setattr(rollout, "org_access_granted", no_grant)
+    monkeypatch.setattr(rollout, "org_access_granted_now", no_grant)
+    monkeypatch.setattr(rollout, "own_org_access_granted", no_grant)
 
 
 async def _require_test_stack() -> None:
@@ -196,13 +222,7 @@ def patient_shared_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 _HTTPX_CLIENTS = HttpxClientGuard()
-# A test fails for leaving the shared cache's client open. One made through
-# backend.data.redis_client is reported instead: closing a loop without
-# shutdown_asyncgens() still leaks those (#17087), and its fix makes the guard
-# enforce for them too.
-_REDIS_CLIENTS = RedisClientGuard(
-    enforced=lambda client: isinstance(client, cache_redis._AsyncRedisCluster)
-)
+_REDIS_CLIENTS = RedisClientGuard()
 _TOLERATED_REDIS_LEAKS: list[str] = []
 
 
@@ -281,6 +301,27 @@ def no_force_all_flags(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def no_given_up_alerts(monkeypatch: pytest.MonkeyPatch):
+    """A service call that gives up at its deadline posts a critical alert,
+    from a thread of its own through a real notification client, and counts
+    it in the process's alert limit (`backend.util.service._report_given_up`).
+    A test leaves neither behind: its alerts go nowhere, and the limit starts
+    fresh. Tests of the alerts collect them themselves."""
+    from backend.util import retry, service
+
+    monkeypatch.setattr(service, "_send_critical_alert", lambda _message: None)
+    monkeypatch.setattr(retry, "_alert_rate_limiter", {})
+
+
+@pytest.fixture(autouse=True)
+def nested_request_slot_waits_fail(monkeypatch: pytest.MonkeyPatch):
+    """A task that asks for a request slot while its request holds one fails
+    its test (`backend.data.request_slots.nested_slot_wait`), where
+    production only counts it."""
+    monkeypatch.setattr(request_slots, "FAIL_NESTED_SLOT_WAITS", True)
+
+
+@pytest.fixture(autouse=True)
 def no_sandbox_limits(monkeypatch: pytest.MonkeyPatch):
     """The running-box limits list E2B and write Redis on every box start, so a
     test that fakes a create would reach both; ``sandbox_limits_test`` sets them."""
@@ -322,6 +363,26 @@ def isolated_versioned_caches(monkeypatch: pytest.MonkeyPatch):
             "_unconfirmed",
             UnconfirmedInvalidations(lifetime=cache.ttl_seconds + 1),
         )
+
+
+@pytest.fixture
+def round_trips(monkeypatch: pytest.MonkeyPatch):
+    """Count a block's database round trips, as ``with round_trips() as
+    counted:`` (`backend.data.round_trip_count`). Imported here, not at the
+    top, to keep Prisma out of unit-only runs."""
+    from prisma.engine._http import AsyncHTTPEngine
+
+    from backend.data import round_trip_count
+
+    # The counter reads each call's body from its `content` keyword; a
+    # client that renamed it would leave every call unnamed.
+    assert "content" in inspect.signature(AsyncHTTPEngine.request).parameters
+    monkeypatch.setattr(
+        AsyncHTTPEngine,
+        "request",
+        round_trip_count.counting_engine_request(AsyncHTTPEngine.request),
+    )
+    return round_trip_count.count_round_trips
 
 
 @pytest.fixture
@@ -407,23 +468,16 @@ def sentry_transactions() -> Iterator[list[dict]]:
 async def _create_user_with_loop_retry(user_data: dict) -> None:
     """Create a user, retrying once on a transient ``Event loop is closed``.
 
-    Fire-and-forget background tasks elsewhere can leave the Prisma pool
-    bound to a now-closed test function loop. The first session-loop DB
-    call after that surfaces as ``RuntimeError: Event loop is closed``;
-    the pool re-establishes itself on the retry.
+    See ``retry_once_on_closed_loop`` for why this guard exists and when it
+    can be removed.
 
     Uncached on purpose: the cached lookup is shared through Redis for five
     minutes, so on a fresh database it can return a user without writing the row.
     """
     from backend.data.user import get_or_create_user_with_status
-    from backend.util.exceptions import DatabaseError
+    from backend.util.test import retry_once_on_closed_loop
 
-    try:
-        await get_or_create_user_with_status(user_data)
-    except DatabaseError as e:
-        if "Event loop is closed" not in str(e):
-            raise
-        await get_or_create_user_with_status(user_data)
+    await retry_once_on_closed_loop(lambda: get_or_create_user_with_status(user_data))
 
 
 @pytest.fixture

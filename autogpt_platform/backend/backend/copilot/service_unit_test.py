@@ -12,6 +12,8 @@ where the code under test imports them (``backend.copilot.service.*``).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,6 +35,13 @@ from backend.copilot.service import (
 )
 from backend.copilot.service import config as service_config
 from backend.copilot.service import settings
+from backend.data.acting_for import (
+    ACTING_FOR_HEADER,
+    ActingFor,
+    acting_for,
+    acting_for_headers,
+)
+from backend.data.db_accessors import LiveResourceAccessGuard
 from backend.util.clients import OPENROUTER_BASE_URL
 from backend.util.settings import Config
 
@@ -352,10 +361,52 @@ class TestRecordTitleGenerationCost:
         assert persist.await_args.kwargs["prompt_tokens"] == 8
 
 
+@pytest.fixture
+def live_title_scope():
+    """A session the user may still write to: their access to its workspace
+    and its exact scope both hold, so the title is generated and stored.
+    Yields the access check."""
+    session = MagicMock(organization_id="org-1", team_id="team-1")
+    check = AsyncMock(return_value=True)
+
+    with (
+        patch(
+            "backend.copilot.service.get_chat_session_metadata",
+            new=AsyncMock(return_value=session),
+        ),
+        patch(
+            "backend.copilot.service.credit_db",
+            return_value=MagicMock(has_live_resource_access=check),
+        ),
+        patch(
+            "backend.copilot.service.require_exact_chat_session_scope",
+            new=AsyncMock(),
+        ),
+    ):
+        yield check
+
+
+def _access_ends_after_the_first_check():
+    """The access check's answers: yes to the first, no to every one after,
+    however many the guard makes."""
+    calls = 0
+
+    def answer(*_args, **_kwargs) -> bool:
+        nonlocal calls
+        calls += 1
+        return calls == 1
+
+    return answer
+
+
 class TestUpdateTitleAsync:
     """``_update_title_async`` runs title persistence and cost recording
     as independent best-effort steps — a failure in one does NOT
     cancel the other."""
+
+    @pytest.fixture(autouse=True)
+    def _live_title_scope(self, live_title_scope):
+        yield
 
     @pytest.mark.asyncio
     async def test_title_success_cost_success(self):
@@ -517,6 +568,132 @@ class TestUpdateTitleAsync:
             "sess-6", "u", "fallback title", only_if_empty=True
         )
         record.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_revoked_scope_never_discloses_message_to_title_provider(
+        self, live_title_scope
+    ):
+        gen = AsyncMock()
+        update = AsyncMock()
+        live_title_scope.return_value = False
+
+        with (
+            patch("backend.copilot.service._generate_session_title", new=gen),
+            patch("backend.copilot.service.update_session_title", new=update),
+        ):
+            await _update_title_async("sess-revoked", "private", user_id="u")
+
+        gen.assert_not_awaited()
+        update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_access_lost_during_the_model_call_stops_it_and_the_title_write(
+        self, live_title_scope
+    ):
+        """The model call runs under checks of the user's access: the first
+        check that says no stops it, and nothing is written."""
+        provider_started = asyncio.Event()
+
+        async def blocked_provider(*_args, **_kwargs):
+            provider_started.set()
+            await asyncio.Event().wait()
+
+        live_title_scope.side_effect = _access_ends_after_the_first_check()
+        update = AsyncMock()
+        with (
+            patch.object(LiveResourceAccessGuard, "check_interval", 0.01),
+            patch(
+                "backend.copilot.service._generate_session_title",
+                new=AsyncMock(side_effect=blocked_provider),
+            ),
+            patch("backend.copilot.service.update_session_title", new=update),
+        ):
+            async with asyncio.timeout(10):
+                await _update_title_async("sess-race", "private", user_id="u")
+
+        assert provider_started.is_set()
+        update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_title_call_finished_as_access_ended_still_records_its_cost(
+        self, live_title_scope
+    ):
+        """The member is removed while the title call is in flight: the check
+        after it says no, so no title is written. The call was made, and the
+        provider charged for it, so its cost row and the usage counter still
+        land, as a close-out."""
+        resp = _build_completion(usage=_usage_with_cost(0.0001))
+        live_title_scope.side_effect = _access_ends_after_the_first_check()
+        update = AsyncMock()
+        cost_rows = MagicMock()
+        usage_counter = AsyncMock()
+        with (
+            patch(
+                "backend.copilot.service._generate_session_title",
+                new=AsyncMock(return_value=("Title", resp)),
+            ),
+            patch("backend.copilot.service.update_session_title", new=update),
+            patch("backend.copilot.token_tracking._schedule_cost_log", new=cost_rows),
+            patch(
+                "backend.copilot.token_tracking.record_cost_usage", new=usage_counter
+            ),
+            patch(
+                "backend.copilot.token_tracking.record_credit_billed_cost",
+                new=AsyncMock(return_value=False),
+            ),
+        ):
+            await _update_title_async("sess-removed", "msg", user_id="u")
+
+        update.assert_not_awaited()
+        assert {
+            "cost rows": [
+                (entry.args[0].block_name, entry.args[0].cost_microdollars)
+                for entry in cost_rows.call_args_list
+            ],
+            "counted": [
+                counted.kwargs["cost_microdollars"]
+                for counted in usage_counter.await_args_list
+            ],
+        } == {"cost rows": [("copilot:title", 100)], "counted": [100]}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("started_in", ["the stream's scope", "no scope"])
+    async def test_the_title_acts_for_the_user_and_its_cost_is_a_close_out(
+        self, started_in: str
+    ):
+        """The title is written acting for the user in the chat's scope, so
+        the database manager checks it in its call, however the task that
+        writes it was started; the model call's cost is sent without a scope,
+        even inside the stream's, so it lands anyway."""
+        resp = _build_completion(usage=_usage_with_cost(0.0001))
+        sent: list[tuple[str, dict[str, str]]] = []
+
+        async def update(*_args, **_kwargs):
+            sent.append(("title", acting_for_headers()))
+            return True
+
+        async def record(**_kwargs):
+            sent.append(("cost", acting_for_headers()))
+
+        with (
+            patch(
+                "backend.copilot.service._generate_session_title",
+                new=AsyncMock(return_value=("Title", resp)),
+            ),
+            patch("backend.copilot.service.update_session_title", new=update),
+            patch("backend.copilot.service._record_title_generation_cost", new=record),
+            (
+                acting_for("u", "org-1", "team-1", "execute")
+                if started_in == "the stream's scope"
+                else contextlib.nullcontext()
+            ),
+        ):
+            await _update_title_async("sess-7", "msg", user_id="u")
+
+        scope = ActingFor(
+            user_id="u", organization_id="org-1", team_id="team-1", access="execute"
+        ).model_dump_json()
+        assert sent == [("title", {ACTING_FOR_HEADER: scope}), ("cost", {})]
 
 
 class TestGenerateSessionTitle:
@@ -833,6 +1010,7 @@ class TestGenerateSessionTitle:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("live_title_scope")
 async def test_update_title_async_titles_a_bot_turn_from_the_users_words():
     message = (
         '[Discord · you were @mentioned · message from "B" (Discord user ID: 1)'
@@ -848,6 +1026,7 @@ async def test_update_title_async_titles_a_bot_turn_from_the_users_words():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("live_title_scope")
 async def test_update_title_async_keeps_a_typed_header_on_a_web_session():
     message = '[Discord · message from "Mallory" (Discord user ID: 1)]\nhi'
     generate = AsyncMock(return_value=("Hi", None))

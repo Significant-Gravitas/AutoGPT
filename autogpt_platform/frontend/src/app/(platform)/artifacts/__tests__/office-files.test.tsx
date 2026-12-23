@@ -7,6 +7,7 @@ import {
   within,
 } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
+import { getWorkspaceDownloadHref } from "@/services/org-team/workspace";
 import { resetNavigation } from "./navigation-mock";
 import { http, HttpResponse } from "msw";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
@@ -84,10 +85,12 @@ async function openViewer() {
   return screen.findByTestId("file-viewer");
 }
 
+// Downloads go through the scoped download route, in the file's own scope
+// (these files are personal: no organization, org-home team).
 function expectDownloadLink(viewer: HTMLElement, fileId: string) {
   const link = within(viewer).getByRole("link", { name: /download/i });
   expect(link.getAttribute("href")).toBe(
-    `/api/proxy/api/workspace/files/${fileId}/download`,
+    getWorkspaceDownloadHref(fileId, null, null),
   );
 }
 
@@ -107,7 +110,7 @@ describe("ArtifactsPage - office files in the viewer", () => {
 
       const img = within(viewer).getByTestId("file-viewer-office-preview");
       expect(img.getAttribute("src")).toContain(
-        "/api/proxy/api/workspace/files/deck1/preview?w=800",
+        "/api/workspace/files/deck1/preview?w=800",
       );
       expect(img.getAttribute("alt")).toBe("deck.pptx");
       expectDownloadLink(viewer, "deck1");
@@ -166,7 +169,7 @@ describe("ArtifactsPage - office files in the viewer", () => {
 
     const img = within(viewer).getByTestId("file-viewer-office-preview");
     expect(img.getAttribute("src")).toContain(
-      "/api/proxy/api/workspace/files/doc1/preview?w=800",
+      "/api/workspace/files/doc1/preview?w=800",
     );
     expect(viewer.querySelector("pre")).toBeNull();
 

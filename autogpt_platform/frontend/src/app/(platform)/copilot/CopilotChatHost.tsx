@@ -1,5 +1,6 @@
 "use client";
 import { ChatContainer } from "./components/ChatContainer/ChatContainer";
+import { InterviewSurfaceContext } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import type { FloatingControls } from "./components/ChatMessagesContainer/components/ThreadHeader";
 import { LocalPCBadge } from "./components/LocalPCBadge/LocalPCBadge";
 import { LocalPCComputerUseConsent } from "./components/LocalPCComputerUseConsent/LocalPCComputerUseConsent";
@@ -7,6 +8,9 @@ import { ProviderLimitDialog } from "./components/ProviderLimitDialog/ProviderLi
 import { RateLimitGate } from "./components/RateLimitResetDialog/RateLimitGate";
 import { RecordWorkflow } from "./components/RecordWorkflow/RecordWorkflow";
 import { useCopilotPage, useCopilotRuntimePage } from "./useCopilotPage";
+import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
+import { ConversationOrganization } from "./components/ConversationOrganization/ConversationOrganization";
+import { CopilotTenantScopeProvider } from "./CopilotTenantScopeContext";
 import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
@@ -81,6 +85,8 @@ function ChatHostView({
   const isRecordingEnabled = useGetFlag(Flag.WORKFLOW_RECORDING);
   const {
     sessionId,
+    sessionOrganizationId,
+    sessionTeamId,
     messages,
     status,
     error,
@@ -118,11 +124,16 @@ function ChatHostView({
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    isInterviewSession,
     chatLlmAuthProvider,
     expertIdentity,
     isResolvingExpertIdentity,
     isAdoptingExpertSession,
     isKickoffStarting,
+    createTeamId,
+    setCreateTeamId,
+    isTeamContextReady,
+    canSelectCreateTeam,
     followBackendTurn,
   } = page;
   const isLocalSession =
@@ -133,7 +144,18 @@ function ChatHostView({
   }
 
   return (
-    <>
+    <CopilotTenantScopeProvider
+      organizationId={sessionOrganizationId}
+      teamId={sessionTeamId}
+    >
+      {/* The chat's own organization's plan, as its composer reads it. Under
+          the page's other notices, or in their place, clearing the floating
+          controls, while there are none. */}
+      <OrgPlanBanner
+        organizationId={sessionOrganizationId}
+        className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
+      />
+      <ConversationOrganization organizationId={sessionOrganizationId} />
       {isLocalSession ? (
         <>
           <div className="flex flex-wrap items-center gap-2 px-4 pt-1.5">
@@ -162,54 +184,62 @@ function ChatHostView({
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-hidden">
-        <ChatContainer
-          isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}
-          usageFailure={platformLimitFailure}
-          onDismissUsage={dismissAfterProviderChange}
-          usageRefresh={usageRefresh}
-          usage={usage}
-          chatAuthProvider={chatLlmAuthProvider}
-          messages={messages}
-          status={status}
-          error={error}
-          sessionId={sessionId}
-          sessionChatStatus={sessionChatStatus}
-          sessionSentFrom={sessionSentFrom}
-          sessionAutopilotMode={sessionAutopilotMode}
-          isLoadingSession={isLoadingSession}
-          isSessionError={isSessionError}
-          isSessionNotFound={isSessionNotFound}
-          removedChat={removedChat}
-          isCreatingSession={isCreatingSession}
-          isReconnecting={isReconnecting}
-          isFinishProbing={isFinishProbing}
-          isRestoringActiveSession={isRestoringActiveSession}
-          restoreStatusMessage={restoreStatusMessage}
-          activeStreamStartedAt={activeStreamStartedAt}
-          isUserStopping={isUserStopping}
-          onCreateSession={createSession}
-          onSend={onSend}
-          onStartTask={onStartTask}
-          onResendUnconfirmed={onResendUnconfirmed}
-          onStop={stop}
-          onEnqueue={onEnqueue}
-          queuedMessages={queuedMessages}
-          isUploadingFiles={isUploadingFiles}
-          pendingSend={pendingSend}
-          hasMoreMessages={hasMoreMessages}
-          isLoadingMore={isLoadingMore}
-          onLoadMore={loadMore}
-          droppedFiles={droppedFiles}
-          onDroppedFilesConsumed={onDroppedFilesConsumed}
-          turnStats={turnStats}
-          expertIdentity={expertIdentity}
-          isResolvingExpertIdentity={isResolvingExpertIdentity}
-          isAdoptingExpertSession={isAdoptingExpertSession}
-          isKickoffStarting={isKickoffStarting}
-          onBackendTurn={followBackendTurn}
-          floatingControls={floatingControls}
-          isLocalSession={isLocalSession}
-        />
+        <InterviewSurfaceContext value={isInterviewSession}>
+          <ChatContainer
+            isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}
+            usageFailure={platformLimitFailure}
+            onDismissUsage={dismissAfterProviderChange}
+            usageRefresh={usageRefresh}
+            usage={usage}
+            chatAuthProvider={chatLlmAuthProvider}
+            messages={messages}
+            status={status}
+            error={error}
+            sessionId={sessionId}
+            sessionOrganizationId={sessionOrganizationId}
+            sessionTeamId={sessionTeamId}
+            sessionChatStatus={sessionChatStatus}
+            sessionSentFrom={sessionSentFrom}
+            sessionAutopilotMode={sessionAutopilotMode}
+            isLoadingSession={isLoadingSession}
+            isSessionError={isSessionError}
+            isSessionNotFound={isSessionNotFound}
+            removedChat={removedChat}
+            isCreatingSession={isCreatingSession}
+            isReconnecting={isReconnecting}
+            isFinishProbing={isFinishProbing}
+            isRestoringActiveSession={isRestoringActiveSession}
+            restoreStatusMessage={restoreStatusMessage}
+            activeStreamStartedAt={activeStreamStartedAt}
+            isUserStopping={isUserStopping}
+            onCreateSession={createSession}
+            onSend={onSend}
+            onStartTask={onStartTask}
+            onResendUnconfirmed={onResendUnconfirmed}
+            onStop={stop}
+            onEnqueue={onEnqueue}
+            queuedMessages={queuedMessages}
+            isUploadingFiles={isUploadingFiles}
+            pendingSend={pendingSend}
+            hasMoreMessages={hasMoreMessages}
+            isLoadingMore={isLoadingMore}
+            onLoadMore={loadMore}
+            droppedFiles={droppedFiles}
+            onDroppedFilesConsumed={onDroppedFilesConsumed}
+            turnStats={turnStats}
+            expertIdentity={expertIdentity}
+            isResolvingExpertIdentity={isResolvingExpertIdentity}
+            isAdoptingExpertSession={isAdoptingExpertSession}
+            isKickoffStarting={isKickoffStarting}
+            createTeamId={createTeamId}
+            onCreateTeamChange={setCreateTeamId}
+            isTeamContextReady={isTeamContextReady}
+            canSelectCreateTeam={canSelectCreateTeam}
+            onBackendTurn={followBackendTurn}
+            floatingControls={floatingControls}
+            isLocalSession={isLocalSession}
+          />
+        </InterviewSurfaceContext>
       </div>
       <RateLimitGate
         refreshState={usageRefresh}
@@ -224,6 +254,6 @@ function ChatHostView({
         sessionId={sessionId}
         onDismiss={dismissProviderLimit}
       />
-    </>
+    </CopilotTenantScopeProvider>
   );
 }

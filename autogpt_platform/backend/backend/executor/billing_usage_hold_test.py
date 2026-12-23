@@ -31,6 +31,7 @@ from backend.blocks.zerobounce.validate_emails import ValidateEmailsBlock
 from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
 from backend.data.model import APIKeyCredentials, NodeExecutionStats
+from backend.executor import billing
 from backend.executor import utils as executor_utils
 from backend.executor.billing import (
     DEFAULT_USAGE_HOLD,
@@ -103,7 +104,9 @@ class _Wallet:
     def __init__(self, balance: int) -> None:
         self.balance = balance
 
-    def spend_credits(self, user_id: str, cost: int, metadata) -> int:
+    def spend_credits(
+        self, user_id: str, cost: int, metadata, transaction_key: str | None = None
+    ) -> int:
         if cost > self.balance:
             raise InsufficientBalanceError(
                 user_id=user_id, message="no", balance=self.balance, amount=cost
@@ -127,7 +130,11 @@ def _node_exec(block_id: str, inputs: dict | None = None) -> NodeExecutionEntry:
 
 
 @pytest.mark.usefixtures("usd_priced_search")
-def test_each_hold_is_taken_from_the_balance_and_refused_when_it_cant_be():
+def test_each_hold_is_taken_from_the_balance_and_refused_when_it_cant_be(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Nothing is charged where credits are off.
+    monkeypatch.setattr(billing.settings.config, "enable_credit", True)
     wallet = _Wallet(balance=DEFAULT_USAGE_HOLD + 1)
     charged: list[int | None] = []
     with (
@@ -235,11 +242,12 @@ async def test_a_block_priced_by_its_inputs_holds_what_its_run_charges(case):
 def test_a_node_saved_on_a_retired_codex_model_holds_what_its_replacement_holds():
     inputs = {"prompt": "write a function", "credentials": _OPENAI}
 
-    retired = usage_hold(CodeGenerationBlock(), {**inputs, "model": "gpt-5.1-codex"})
+    for model in ("gpt-5.1-codex", "gpt-5.3-codex"):
+        retired = usage_hold(CodeGenerationBlock(), {**inputs, "model": model})
 
-    assert retired == usage_hold(
-        CodeGenerationBlock(), {**inputs, "model": CodexModel.GPT5_3_CODEX}
-    )
+        assert retired == usage_hold(
+            CodeGenerationBlock(), {**inputs, "model": CodexModel.GPT6_2_SOL}
+        )
 
 
 @pytest.mark.parametrize("timeout", [60, 600])

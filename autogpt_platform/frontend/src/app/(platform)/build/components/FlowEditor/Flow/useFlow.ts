@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useGetV2GetSpecificBlocks } from "@/app/api/__generated__/endpoints/default/default";
 import {
+  getGetV1GetExecutionDetailsQueryKey,
+  getGetV1GetSpecificGraphQueryKey,
+  getGetV1ListUserGraphsQueryKey,
   useGetV1GetExecutionDetails,
   useGetV1GetSpecificGraph,
   useGetV1ListUserGraphs,
@@ -23,6 +26,12 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useRouter } from "next/navigation";
 import { useIsReadOnlyGraph } from "../../../hooks/useIsReadOnlyGraph";
+import { useBuilderTenantScope } from "../../../hooks/useBuilderTenantScope";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+
 import {
   getGraphLoadErrorToast,
   retryUnlessClientError,
@@ -46,6 +55,7 @@ export const useFlow = () => {
   const { isReadOnly } = useIsReadOnlyGraph();
   const { toast } = useToast();
   const router = useRouter();
+  const tenantScope = useBuilderTenantScope();
   const [isLockedState, setIsLockedState] = useState(false);
   const [hasAutoFramed, setHasAutoFramed] = useState(false);
   const [isInitialLoadComplete, setIsInitialLoadComplete] = useState(false);
@@ -90,7 +100,15 @@ export const useFlow = () => {
     useGetV1GetExecutionDetails(flowID || "", flowExecutionID || "", {
       query: {
         select: (res) => res.data as GraphExecution | GraphExecutionWithNodes,
-        enabled: !!flowID && !!flowExecutionID,
+        enabled: !!flowID && !!flowExecutionID && tenantScope.isReady,
+        queryKey: getTeamScopedQueryKey(
+          getGetV1GetExecutionDetailsQueryKey(
+            flowID || "",
+            flowExecutionID || "",
+          ),
+          tenantScope.organizationId,
+          tenantScope.teamId,
+        ),
         // Poll every second while the graph is running until the server
         // acknowledges the WebSocket subscription (race condition on fast
         // executions like dry-runs); useFlowRealtime refetches once on that
@@ -103,11 +121,29 @@ export const useFlow = () => {
             : POLL_INTERVAL_MS
           : false,
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
     });
 
   // Fetch all available graphs for sub-agent update detection
   const { data: availableGraphs } = useGetV1ListUserGraphs({
-    query: { select: okData },
+    query: {
+      enabled: tenantScope.isReady,
+      queryKey: getTeamScopedQueryKey(
+        getGetV1ListUserGraphsQueryKey(),
+        tenantScope.organizationId,
+        tenantScope.teamId,
+      ),
+      select: okData,
+    },
+    request: getTenantRequestInit(
+      tenantScope.organizationId,
+      tenantScope.teamId,
+      tenantScope.isReady,
+    ),
   });
 
   const {
@@ -121,9 +157,22 @@ export const useFlow = () => {
     {
       query: {
         select: (res) => res.data as GraphModel,
-        enabled: !!flowID,
+        enabled: !!flowID && tenantScope.isReady,
+        queryKey: getTeamScopedQueryKey(
+          getGetV1GetSpecificGraphQueryKey(
+            flowID ?? "",
+            flowVersion !== null ? { version: flowVersion } : {},
+          ),
+          tenantScope.organizationId,
+          tenantScope.teamId,
+        ),
         retry: retryUnlessClientError,
       },
+      request: getTenantRequestInit(
+        tenantScope.organizationId,
+        tenantScope.teamId,
+        tenantScope.isReady,
+      ),
     },
   );
 
@@ -177,9 +226,8 @@ export const useFlow = () => {
   // load graph schemas
   useEffect(() => {
     if (graph) {
-      setQueryStates({
-        flowVersion: graph.version ?? 1,
-      });
+      const version = graph.version ?? 1;
+      if (version !== flowVersion) setQueryStates({ flowVersion: version });
       setGraphSchemas(
         graph.input_schema as Record<string, any> | null,
         graph.credentials_input_schema as Record<string, any> | null,

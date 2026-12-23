@@ -1,5 +1,7 @@
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import {
   getGetV2GetSessionQueryKey,
+  getGetV2ListSessionsQueryKey,
   type postV2CreateSessionResponse,
   useGetV2ListChatTransports,
   useGetV2GetSession,
@@ -23,7 +25,7 @@ import {
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import * as Sentry from "@sentry/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
-import { parseAsString, useQueryState } from "nuqs";
+import { parseAsString, useQueryState, useQueryStates } from "nuqs";
 import { v4 as uuidv4 } from "uuid";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -47,11 +49,22 @@ import {
 } from "./autopilotModeStore";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import { latestExpertSessionParams } from "./expertSessionQuery";
+import { decodeBuilderTenantScope } from "@/services/org-team/builder";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import {
   compareShadowWithSession,
   setStreamShadowRate,
 } from "./stream/turnShadow";
 import { ReportedSendError } from "./helpers/reportedSendError";
+import {
+  isOnboardingInterviewSession,
+  isRememberedInterviewSession,
+  rememberInterviewSession,
+} from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import { getRemovedChat } from "./helpers/removedChat";
 import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
@@ -59,6 +72,7 @@ interface UseChatSessionOptions {
   dryRun?: boolean;
   executionTarget?: NewChatExecutionTarget;
   expertId?: string | null;
+  createRequestInit?: RequestInit;
   /** Off = keep the fresh new-task state addressed to the expert instead of
    *  jumping into their latest thread (``/copilot?expertId=…&new=1``). */
   adoptLatestExpertThread?: boolean;
@@ -143,9 +157,23 @@ export function useChatSession({
   dryRun = false,
   executionTarget,
   expertId = null,
+  createRequestInit,
   adoptLatestExpertThread = true,
 }: UseChatSessionOptions = {}) {
   const [sessionId, setSessionId] = useQueryState("sessionId", parseAsString);
+  const [{ organizationId, teamId }] = useQueryStates({
+    organizationId: parseAsString,
+    teamId: parseAsString,
+  });
+  const explicitScope = decodeBuilderTenantScope(organizationId, teamId);
+  const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
+  const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
+  const isOrgTeamLoaded = useOrgTeamStore(isWorkspaceOpen);
+  const requestOrganizationId = explicitScope
+    ? explicitScope.organizationId
+    : activeOrgID;
+  const requestTeamId = explicitScope ? explicitScope.teamId : activeTeamID;
+  const isRequestScopeReady = explicitScope !== null || isOrgTeamLoaded;
   const queryClient = useQueryClient();
   const setExecutionTargetPickerOpen = useCopilotUIStore(
     (state) => state.setExecutionTargetPickerOpen,
@@ -169,9 +197,15 @@ export function useChatSession({
     if (!sessionId) clearNewChatChoice();
   }, [sessionId, expertId, clearNewChatChoice]);
 
+  const transportsScope = useOrgConnectionScope(
+    "transports",
+    requestOrganizationId,
+  );
   const transportQuery = useGetV2ListChatTransports({
+    request: transportsScope.request,
     query: {
-      enabled: !sessionId,
+      queryKey: transportsScope.queryKey,
+      enabled: transportsScope.ready && !sessionId,
       refetchOnWindowFocus: true,
       staleTime: 0,
     },
@@ -183,7 +217,12 @@ export function useChatSession({
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
     query: {
-      enabled: !!sessionId,
+      enabled: !!sessionId && isRequestScopeReady,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetSessionQueryKey(sessionId ?? ""),
+        requestOrganizationId,
+        requestTeamId,
+      ),
       refetchOnWindowFocus: false,
       refetchOnReconnect: true,
       refetchOnMount: true,
@@ -196,6 +235,11 @@ export function useChatSession({
       retry: (failureCount, error) =>
         !isDefinitiveSessionFailure(error) && failureCount < 3,
     },
+    request: getTenantRequestInit(
+      requestOrganizationId,
+      requestTeamId,
+      isRequestScopeReady,
+    ),
   });
 
   // When dry-run mode is toggled, discard the current session so the next
@@ -267,9 +311,19 @@ export function useChatSession({
     latestExpertSessionParams(expertId),
     {
       query: {
-        enabled: canAdoptExpertSession,
+        enabled: canAdoptExpertSession && isRequestScopeReady,
+        queryKey: getTeamScopedQueryKey(
+          getGetV2ListSessionsQueryKey(latestExpertSessionParams(expertId)),
+          requestOrganizationId,
+          requestTeamId,
+        ),
         refetchOnWindowFocus: false,
       },
+      request: getTenantRequestInit(
+        requestOrganizationId,
+        requestTeamId,
+        isRequestScopeReady,
+      ),
     },
   );
 
@@ -369,10 +423,18 @@ export function useChatSession({
         retry: retryLostCreateResponse,
         retryDelay: CREATE_SESSION_RETRY_DELAY_MS,
       },
+      request: explicitScope
+        ? getTenantRequestInit(
+            explicitScope.organizationId,
+            explicitScope.teamId,
+          )
+        : createRequestInit,
     });
 
   async function createSession(options?: { expertKickoff?: boolean }) {
     if (sessionId) return sessionId;
+    if (!isRequestScopeReady)
+      throw new ReportedSendError("Organization is still loading");
     // Latched for the life of this mount, including on failure: once the user
     // has asked for a new thread, auto-navigating them into an old one is
     // never the right recovery.
@@ -569,16 +631,52 @@ export function useChatSession({
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.expert_id ?? null)
       : null;
+  const sessionOrganizationId =
+    sessionQuery.data?.status === 200
+      ? (sessionQuery.data.data.organization_id ?? null)
+      : null;
+  const sessionTeamId =
+    sessionQuery.data?.status === 200
+      ? (sessionQuery.data.data.team_id ?? null)
+      : null;
+  const sessionTenantScope =
+    sessionQuery.data?.status === 200
+      ? {
+          organizationId: sessionQuery.data.data.organization_id ?? null,
+          teamId: sessionQuery.data.data.team_id ?? null,
+        }
+      : undefined;
 
   const sessionAutopilotMode =
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.metadata?.autopilot_mode ?? null)
       : null;
 
+  const isInterviewRead =
+    sessionQuery.data?.status === 200 &&
+    isOnboardingInterviewSession(sessionQuery.data.data.metadata);
+  const interviewReadId =
+    isInterviewRead && sessionQuery.data?.status === 200
+      ? sessionQuery.data.data.id
+      : null;
+  // A read that says the session is an interview is remembered, so the tab
+  // still knows after the read itself is dropped from the cache.
+  useEffect(() => {
+    if (interviewReadId) rememberInterviewSession(interviewReadId);
+  }, [interviewReadId]);
+  const isInterviewSession =
+    isRememberedInterviewSession(sessionId) || isInterviewRead;
+
   const sessionSentFrom =
     sessionQuery.data?.status === 200
       ? getSessionSentFrom(sessionQuery.data.data.metadata)
       : null;
+
+  // Several people talk in a multiplayer chat.
+  const sessionIsMultiplayer =
+    sessionQuery.data?.status === 200
+      ? !!sessionQuery.data.data.is_multiplayer
+      : false;
 
   return {
     sessionId,
@@ -589,6 +687,9 @@ export function useChatSession({
     sessionLlmCredentialId,
     chatLlmAuthProvider,
     sessionExpertId,
+    sessionOrganizationId,
+    sessionTeamId,
+    sessionTenantScope,
     isAdoptingExpertSession,
     hydratedMessages,
     rawSessionMessages,
@@ -602,7 +703,11 @@ export function useChatSession({
     // data yet). Background refetches keep the input enabled — otherwise a
     // fill+Enter race can trigger handleSend while ``disabled`` briefly
     // flips back to ``true`` mid-refetch, silently dropping the message.
-    isLoadingSession: sessionQuery.isLoading,
+    // A chat opened without its organization in the link waits for the
+    // workspace first, which the query reports as not loading.
+    isLoadingSession:
+      sessionQuery.isLoading || (!!sessionId && !isRequestScopeReady),
+    isChatTransportPending: !sessionId && transportQuery.isPending,
     isSessionError: sessionQuery.isError,
     // Another account's session and a missing one are the same 404 by design.
     isSessionNotFound: isDefinitiveSessionFailure(sessionQuery.error),
@@ -615,6 +720,8 @@ export function useChatSession({
     sessionChatStatus,
     sessionSentFrom,
     sessionAutopilotMode,
+    sessionIsMultiplayer,
+    isInterviewSession,
   };
 }
 

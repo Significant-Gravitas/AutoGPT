@@ -1,9 +1,31 @@
+import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { NodeExecutionResult } from "@/app/api/__generated__/models/nodeExecutionResult";
 import type { OutputMetadata } from "@/components/contextual/OutputRenderers";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import React from "react";
 
 export type NodeDataType = "input" | "output";
+
+export function getExecutionSummary(results: NodeExecutionResult[]) {
+  let running = 0;
+  let completed = 0;
+  let failed = 0;
+  for (const { status } of results) {
+    if (status === AgentExecutionStatus.RUNNING) running++;
+    if (status === AgentExecutionStatus.COMPLETED) completed++;
+    if (status === AgentExecutionStatus.FAILED) failed++;
+  }
+  const total = results.length;
+  const other = total - running - completed - failed;
+  const parts = [
+    `${total} ${total === 1 ? "execution" : "executions"}`,
+    `${running} running`,
+    `${completed} completed`,
+  ];
+  if (failed) parts.push(`${failed} failed`);
+  if (other) parts.push(`${other} other`);
+  return parts.join(" · ");
+}
 
 export type OutputItem = {
   key: string;
@@ -29,11 +51,18 @@ export const getExecutionData = (
   return result.output_data?.[pinName];
 };
 
-export const createOutputItems = (dataArray: unknown[]): Array<OutputItem> => {
+export const createOutputItems = (
+  dataArray: unknown[],
+  scope?: { organizationId: string | null; teamId: string | null },
+): Array<OutputItem> => {
   const items: Array<OutputItem> = [];
 
   dataArray.forEach((value, index) => {
     const metadata: OutputMetadata = {};
+    if (scope) {
+      metadata.organizationId = scope.organizationId;
+      metadata.teamId = scope.teamId;
+    }
 
     if (
       typeof value === "object" &&

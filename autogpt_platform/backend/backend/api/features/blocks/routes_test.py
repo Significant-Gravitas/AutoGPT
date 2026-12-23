@@ -1,6 +1,7 @@
 """Tests for the block and file-upload routes."""
 
 import json
+from contextlib import asynccontextmanager
 from io import BytesIO
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -16,7 +17,8 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.blocks.routes import router, upload_file
 from backend.api.rest_api import app as real_app
-from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+from backend.blocks._base import DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS, BlockSchemaInput
+from backend.blocks.llm import AITextGeneratorBlock, LLMModel
 from backend.util.exceptions import InsufficientBalanceError
 
 
@@ -39,6 +41,23 @@ app.include_router(router)
 client = fastapi.testclient.TestClient(app)
 
 pytestmark = pytest.mark.usefixtures("blocks_run_in_process")
+
+
+@pytest.fixture(autouse=True)
+def allow_live_scope(mocker: pytest_mock.MockFixture):
+    """These tests pin the routes, not the live tenancy barriers. A real
+    barrier reads memberships in a database transaction, and the sync
+    TestClient runs it on its own event loop, which leaves the shared Prisma
+    client unusable for every later test in the process."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", allowed)
+    mocker.patch(
+        "backend.api.features.blocks.routes.live_resource_permission_barrier", allowed
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -170,6 +189,7 @@ def test_execute_graph_block(
     # Mock block
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.name = "TestBlock"
 
@@ -227,6 +247,159 @@ def test_execute_graph_block(
     )
 
 
+@pytest.mark.parametrize("revoke_during_run", [False, True])
+def test_direct_block_releases_request_transactions_during_work(
+    mocker, revoke_during_run
+):
+    active = 0
+    allowed = True
+
+    @asynccontextmanager
+    async def barrier(*_args, **_kwargs):
+        nonlocal active
+        active += 1
+        try:
+            yield allowed
+        finally:
+            active -= 1
+
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", barrier)
+    mocker.patch(
+        "backend.api.features.blocks.routes.live_resource_permission_barrier", barrier
+    )
+    # A block with no credential fields: the run needs none.
+    block = Mock(disabled=False, input_schema=BlockSchemaInput)
+    block.execute.return_value = None
+    mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
+    mocker.patch(
+        "backend.api.features.blocks.routes.get_user_by_id",
+        AsyncMock(return_value=Mock(timezone="UTC")),
+    )
+
+    async def charge(**_kwargs):
+        assert active == 1
+
+    async def run(*_args, **_kwargs):
+        nonlocal allowed
+        assert active == 0
+        allowed = not revoke_during_run
+        return json.dumps({"answer": ["ok"]}).encode()
+
+    mocker.patch(
+        "backend.api.features.blocks.routes.execution_utils.charge_for_direct_block_execution",
+        AsyncMock(side_effect=charge),
+    )
+    mocker.patch(
+        "backend.api.features.blocks.routes.run_block_in_child",
+        AsyncMock(side_effect=run),
+    )
+    response = client.post("/blocks/test-block/execute", json={})
+    assert response.status_code == (403 if revoke_during_run else 200)
+    assert active == 0
+
+
+def test_execute_graph_block_refuses_someone_who_only_views_the_team(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    """Running one block is running something in the team, so it takes the
+    same role as a workflow run: someone who only views the team is refused
+    and the block never runs. A billing manager is a member like any other
+    there (`api/request_path/billing_manager_parity_test.py`).
+    """
+    from autogpt_libs.auth.dependencies import get_request_context
+
+    async def _viewer() -> RequestContext:
+        return RequestContext(
+            user_id=test_user_id,
+            org_id="test-org",
+            team_id="team-1",
+            is_org_owner=False,
+            is_org_admin=True,
+            is_org_billing_manager=True,
+            is_team_admin=False,
+            is_team_billing_manager=True,
+            seat_status="ACTIVE",
+            team_view_only=True,
+        )
+
+    app.dependency_overrides[get_request_context] = _viewer
+    get_block = mocker.patch("backend.api.features.blocks.routes.get_block")
+
+    response = client.post("/blocks/test-block/execute", json={})
+
+    assert response.status_code == 403, f"got {response.status_code}"
+    assert "role in this workspace" in response.text, response.text
+    get_block.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "owner, status, block_runs", [(False, 403, False), (True, 200, True)]
+)
+def test_execute_graph_block_checks_the_role_before_the_run(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+    owner: bool,
+    status: int,
+    block_runs: bool,
+) -> None:
+    """A run happens in a process of its own, so the role is checked before the
+    route gets there: someone who only views the team never reaches the
+    block, and an owner's run does, which is what makes "never reached" a
+    claim about this route rather than about a stub nothing calls."""
+    from autogpt_libs.auth.dependencies import get_request_context
+
+    reached: list[str] = []
+
+    async def _execute(*_args, **_kwargs):
+        reached.append("ran")
+        yield "output1", {"data": "result1"}
+
+    block = Mock()
+    block.disabled = False
+    block.input_schema = BlockSchemaInput
+    block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+    block.name = "TestBlock"
+    block.execute = _execute
+
+    async def _ctx() -> RequestContext:
+        if owner:
+            return _test_ctx(test_user_id)
+        return RequestContext(
+            user_id=test_user_id,
+            org_id="test-org",
+            team_id="team-1",
+            is_org_owner=False,
+            is_org_admin=True,
+            is_org_billing_manager=True,
+            is_team_admin=False,
+            is_team_billing_manager=True,
+            seat_status="ACTIVE",
+            team_view_only=True,
+        )
+
+    app.dependency_overrides[get_request_context] = _ctx
+    mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
+    user = Mock()
+    user.timezone = "UTC"
+    mocker.patch("backend.api.features.blocks.routes.get_user_by_id", return_value=user)
+    mocker.patch(
+        "backend.api.features.blocks.routes.execution_utils.block_usage_cost",
+        return_value=(0, {}),
+    )
+    mocker.patch(
+        "backend.executor.utils.get_user_credit_model",
+        return_value=mocker.AsyncMock(),
+    )
+
+    response = client.post("/blocks/test-block/execute", json={})
+
+    assert response.status_code == status, response.text
+    assert bool(reached) is block_runs, f"reached={reached}"
+    if block_runs:
+        assert response.json() == {"output1": [{"data": "result1"}]}, response.text
+
+
 def test_execute_graph_block_forwards_execution_context(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
@@ -239,6 +412,7 @@ def test_execute_graph_block_forwards_execution_context(
 
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.name = "TestBlock"
 
@@ -276,10 +450,14 @@ def test_execute_graph_block_forwards_execution_context(
 
 def test_execute_graph_block_charges_when_cost_positive(
     mocker: pytest_mock.MockFixture,
+    test_user_id: str,
 ) -> None:
-    """Paid blocks must charge credits before executing."""
+    """Paid blocks are charged before they run, to the wallet of the
+    organization the request runs them in (`spend_org_credits`, which bills a
+    personal organization's owner), never to the member's own."""
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.input_schema = BlockSchemaInput
     mock_block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     mock_block.id = "paid-block"
     mock_block.name = "PaidBlock"
@@ -305,10 +483,13 @@ def test_execute_graph_block_charges_when_cost_positive(
         "backend.executor.utils.block_usage_cost",
         return_value=(42, cost_filter),
     )
-    mock_credit_model = mocker.AsyncMock()
+    spend = mocker.patch(
+        "backend.executor.utils.spend_org_credits", new_callable=AsyncMock
+    )
+    own_wallet = mocker.AsyncMock()
     mocker.patch(
         "backend.executor.utils.get_user_credit_model",
-        return_value=mock_credit_model,
+        return_value=own_wallet,
     )
 
     response = client.post(
@@ -316,23 +497,32 @@ def test_execute_graph_block_charges_when_cost_positive(
     )
 
     assert response.status_code == 200
-    mock_credit_model.spend_credits.assert_awaited_once()
-    call_kwargs = mock_credit_model.spend_credits.await_args.kwargs
-    assert call_kwargs["cost"] == 42
-    metadata = call_kwargs["metadata"]
-    assert metadata.block_id == "paid-block"
-    assert metadata.block == "PaidBlock"
-    assert metadata.input == cost_filter
-    assert metadata.reason == "Direct internal block execution of PaidBlock"
+    spend.assert_awaited_once()
+    charged = spend.await_args.kwargs
+    assert (
+        charged["org_id"],
+        charged["team_id"],
+        charged["user_id"],
+        charged["amount"],
+    ) == ("test-org", None, test_user_id, 42)
+    assert charged["metadata"] == {
+        **charged["metadata"],
+        "block_id": "paid-block",
+        "block": "PaidBlock",
+        "input": cost_filter,
+        "reason": "Direct internal block execution of PaidBlock",
+    }
+    own_wallet.spend_credits.assert_not_awaited()
 
 
 def test_execute_graph_block_returns_402_on_insufficient_balance(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
 ) -> None:
-    """If spend_credits raises InsufficientBalanceError, endpoint returns 402."""
+    """A wallet that can't pay refuses the run with a 402 before it starts."""
     mock_block = Mock()
     mock_block.disabled = False
+    mock_block.input_schema = BlockSchemaInput
     mock_block.id = "paid-block"
     mock_block.name = "PaidBlock"
     mock_block.execute = AsyncMock()
@@ -352,16 +542,16 @@ def test_execute_graph_block_returns_402_on_insufficient_balance(
         return_value=(99, {}),
     )
 
-    mock_credit_model = mocker.AsyncMock()
-    mock_credit_model.spend_credits.side_effect = InsufficientBalanceError(
-        message="Insufficient balance",
-        user_id=test_user_id,
-        balance=10,
-        amount=99,
-    )
-    mocker.patch(
-        "backend.executor.utils.get_user_credit_model",
-        return_value=mock_credit_model,
+    spend = mocker.patch(
+        "backend.executor.utils.spend_org_credits",
+        AsyncMock(
+            side_effect=InsufficientBalanceError(
+                message="Insufficient balance",
+                user_id=test_user_id,
+                balance=10,
+                amount=99,
+            )
+        ),
     )
 
     response = client.post(
@@ -369,7 +559,76 @@ def test_execute_graph_block_returns_402_on_insufficient_balance(
     )
 
     assert response.status_code == 402
+    spend.assert_awaited_once()
     mock_block.execute.assert_not_called()
+
+
+def test_a_direct_run_is_admitted_charged_and_run_in_the_requests_scope(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    """The organization and team the request names are the ones the paywall
+    admits the run in, the live role check holds, the charge goes to and the
+    block runs under: the run's one context, built once."""
+    from autogpt_libs.auth.dependencies import get_request_context
+
+    async def _ctx() -> RequestContext:
+        return RequestContext(
+            user_id=test_user_id,
+            org_id="org-a",
+            team_id="team-a",
+            is_org_owner=False,
+            is_org_admin=False,
+            is_org_billing_manager=False,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            seat_status="ACTIVE",
+        )
+
+    app.dependency_overrides[get_request_context] = _ctx
+    seen: dict[str, object] = {}
+
+    async def admitted(_user_id: str, org_id: str | None, **_kwargs) -> None:
+        seen["admitted"] = org_id
+
+    @asynccontextmanager
+    async def checked(_user_id: str, org_id: str, team_id: str | None, *_args):
+        seen["checked"] = (org_id, team_id)
+        yield True
+
+    async def charged(**kwargs) -> int:
+        seen["charged"] = (kwargs["org_id"], kwargs["team_id"])
+        return 0
+
+    async def execute(*_args, execution_context, **_kwargs):
+        seen["ran"] = (execution_context.organization_id, execution_context.team_id)
+        yield "output", "ok"
+
+    mocker.patch("backend.data.entitlement.enforce_entitlement", side_effect=admitted)
+    mocker.patch(
+        "backend.api.features.blocks.routes.live_resource_permission_barrier", checked
+    )
+    mocker.patch("backend.executor.utils.spend_org_credits", side_effect=charged)
+    mocker.patch("backend.executor.utils.block_usage_cost", return_value=(4, {}))
+    block = Mock(disabled=False, input_schema=BlockSchemaInput, id="paid-block")
+    block.name = "PaidBlock"
+    block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+    block.execute = execute
+    mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
+    mocker.patch(
+        "backend.api.features.blocks.routes.get_user_by_id",
+        return_value=Mock(timezone="UTC"),
+    )
+
+    response = client.post("/blocks/paid-block/execute", json={})
+
+    assert response.status_code == 200, response.text
+    assert seen == {
+        "admitted": "org-a",
+        "checked": ("org-a", "team-a"),
+        "charged": ("org-a", "team-a"),
+        "ran": ("org-a", "team-a"),
+    }
 
 
 def test_execute_graph_block_not_found(
@@ -385,6 +644,82 @@ def test_execute_graph_block_not_found(
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"]
+
+
+def _serve_text_generator(mocker: pytest_mock.MockFixture) -> list[dict]:
+    """Serve the real AI Text Generator, whose run records its input instead of
+    calling a model."""
+    ran: list[dict] = []
+    block = AITextGeneratorBlock()
+
+    async def _execute(input_data, **_kwargs):
+        ran.append(input_data)
+        yield "response", "ok"
+
+    mocker.patch.object(block, "execute", _execute)
+    mocker.patch("backend.api.features.blocks.routes.get_block", return_value=block)
+    user = Mock()
+    user.timezone = "UTC"
+    mocker.patch("backend.api.features.blocks.routes.get_user_by_id", return_value=user)
+    return ran
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({"prompt": "hi"}, id="default-model"),
+        pytest.param(
+            {
+                "prompt": "hi",
+                "credentials": {
+                    "id": "cred-1",
+                    "provider": "openai",
+                    "type": "api_key",
+                    "title": "Mine",
+                },
+            },
+            id="credentials-given",
+        ),
+    ],
+)
+def test_execute_block_needing_credentials_is_refused_before_charging(
+    mocker: pytest_mock.MockFixture, data: dict
+) -> None:
+    """The route passes no credentials, so a block that needs one can't run:
+    it is refused before the charge, not charged and then failed."""
+    ran = _serve_text_generator(mocker)
+    charge = mocker.patch(
+        "backend.executor.utils.charge_for_direct_block_execution",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(f"/blocks/{AITextGeneratorBlock().id}/execute", json=data)
+
+    assert response.status_code == 400, response.text
+    assert "needs credentials" in response.json()["detail"]
+    assert "agent" not in response.json()["detail"].lower()
+    charge.assert_not_awaited()
+    assert ran == []
+
+
+def test_execute_block_with_a_credential_free_selection_charges_and_runs(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    """An Ollama model needs no credential, so the LLM block still runs."""
+    ran = _serve_text_generator(mocker)
+    charge = mocker.patch(
+        "backend.executor.utils.charge_for_direct_block_execution",
+        new_callable=AsyncMock,
+    )
+
+    response = client.post(
+        f"/blocks/{AITextGeneratorBlock().id}/execute",
+        json={"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
+    )
+
+    assert response.status_code == 200, response.text
+    charge.assert_awaited_once()
+    assert len(ran) == 1
 
 
 @pytest.mark.asyncio

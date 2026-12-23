@@ -141,6 +141,8 @@ async def test_fetch_graphiti_context_uses_expert_session_scope() -> None:
         "user-1",
         "first prompt",
         expert_id="expert-1",
+        organization_id=None,
+        team_id=None,
     )
 
 
@@ -162,15 +164,14 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
             session,
             "session-1",
             "private prompt",
-            "private response",
         )
 
     enqueue_mock.assert_awaited_once_with(
         "user-1",
         "session-1",
         "private prompt",
-        assistant_msg="private response",
         expert_id="expert-1",
+        organization_id=None,
         bridge_origin=False,
     )
 
@@ -1596,6 +1597,8 @@ class TestBuilderContextSplit:
 
         session = MagicMock(spec=ChatSession)
         session.session_id = "s"
+        session.organization_id = None
+        session.team_id = None
         session.metadata = MagicMock()
         session.metadata.builder_graph_id = "graph-1"
 
@@ -2622,6 +2625,15 @@ class TestBudgetExhaustedNoticeText:
         assert "tool-call budget" in _BUDGET_EXHAUSTED_FALLBACK_TEXT
         assert "follow-up" in _BUDGET_EXHAUSTED_FALLBACK_TEXT
 
+    def test_an_interview_gets_ottos_own_line(self):
+        from backend.copilot.onboarding_interview import INTERVIEW_LOST_PLACE_REPLY
+
+        assert (
+            _budget_exhausted_notice_text("", interview=True)
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+        assert _budget_exhausted_notice_text("Got it.", interview=True) is None
+
 
 class TestBuildBudgetExhaustedFallbackEvents:
     """Tests for the helper that produces the stream events + text mutation
@@ -2678,6 +2690,34 @@ class TestNaturalFinishEmptyNoticeText:
 
     def test_cards_shown_this_turn_count_as_an_answer(self):
         assert _natural_finish_empty_notice_text("", presented_cards=True) is None
+
+    def test_an_interview_keeps_what_otto_said_earlier_in_the_turn(self):
+        assert (
+            _natural_finish_empty_notice_text(
+                "", interview=True, earlier_text="Let me check that."
+            )
+            is None
+        )
+
+    def test_an_interview_turn_with_nothing_said_gets_ottos_own_line(self):
+        from backend.copilot.onboarding_interview import INTERVIEW_LOST_PLACE_REPLY
+
+        assert (
+            _natural_finish_empty_notice_text("", interview=True)
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+        assert (
+            _natural_finish_empty_notice_text(
+                " \n", interview=True, earlier_text="  \t"
+            )
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+
+    def test_earlier_text_changes_nothing_outside_an_interview(self):
+        assert (
+            _natural_finish_empty_notice_text("", earlier_text="Working on it.")
+            == EMPTY_COMPLETION_NOTICE
+        )
 
     def test_fallback_text_is_user_facing(self):
         """Guard against shipping an empty / internal string."""
@@ -3298,7 +3338,12 @@ class TestRefreshFollowUpWarmContext:
         assert out == "<temporal_context>fresh</temporal_context>"
         # The baseline cannot tell it compacted, so it never forces.
         mock_refresh.assert_awaited_once_with(
-            "u-1", "deploy the staging environment now", expert_id=None, force=False
+            "u-1",
+            "deploy the staging environment now",
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
         )
 
     @pytest.mark.asyncio
@@ -3976,7 +4021,9 @@ async def _run_baseline_turn(
     return turn
 
 
-async def _refresh_nothing(user_id, message, *, expert_id=None, force=False):
+async def _refresh_nothing(
+    user_id, message, *, expert_id=None, organization_id=None, team_id=None, force=False
+):
     return None
 
 
@@ -4022,7 +4069,15 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
         fact is in nothing turn 2 sends the model, nor in what it uploads."""
         forgotten: list[bool] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             if forgotten:
                 return _block(_NOVA_KEPT)
             return _block(_NOVA_FORGOTTEN, _NOVA_KEPT)
@@ -4267,10 +4322,6 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
                 dict(new=AsyncMock(return_value=skills_context)),
             ),
             (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
-            (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=AsyncMock(return_value=found)),
             ),
@@ -4308,10 +4359,6 @@ async def test_a_command_runs_with_the_turns_sandbox_bound():
                 dict(new=AsyncMock(return_value=sandbox)),
             ),
             (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
-            (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=AsyncMock(side_effect=resolve)),
             ),
@@ -4342,10 +4389,6 @@ async def test_retry_keeps_persisted_skill_in_model_and_transcript(
         first_block=None,
         refresh=_refresh_nothing,
         extra=[
-            (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
             (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=resolve),

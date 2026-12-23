@@ -1,13 +1,21 @@
 """Tests for AskQuestionTool."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.copilot.model import ChatSession, clear_pending_question
+from backend.copilot.model import (
+    ONBOARDING_INTERVIEW_KIND,
+    PENDING_QUESTION_MAX_LENGTH,
+    ChatSession,
+    clear_pending_question,
+)
 from backend.copilot.tools.ask_question import (
+    MAX_KEYWORD_LENGTH,
     MAX_OPTION_LENGTH,
     MAX_OPTIONS,
+    MAX_QUESTION_LENGTH,
     MAX_QUESTIONS,
     AskQuestionTool,
 )
@@ -22,6 +30,12 @@ def tool() -> AskQuestionTool:
 @pytest.fixture()
 def session() -> ChatSession:
     return ChatSession.new(user_id="test-user", dry_run=False)
+
+
+@pytest.fixture(autouse=True)
+def fake_question_persistence(monkeypatch):
+    db = MagicMock(set_session_pending_question=AsyncMock())
+    monkeypatch.setattr("backend.copilot.tools.ask_question.chat_db", lambda: db)
 
 
 # ── Happy paths ──────────────────────────────────────────────────────
@@ -41,6 +55,48 @@ async def test_single_question(tool: AskQuestionTool, session: ChatSession):
     assert len(result.questions) == 1
     assert result.questions[0].question == "Which channel?"
     assert result.questions[0].keyword == "channel"
+
+
+TWO_LINES = "Which channel?\nPick the one you check daily."
+
+
+@pytest.mark.asyncio
+async def test_an_interview_s_question_is_asked_on_one_line(
+    tool: AskQuestionTool, session: ChatSession
+):
+    """The card's answer quotes a question by its first line; in an interview
+    the rest would be read as the person's own words."""
+    session.metadata.kind = ONBOARDING_INTERVIEW_KIND
+
+    with patch("backend.copilot.tools.ask_question.chat_db", MagicMock()) as db:
+        db.return_value.set_session_pending_question = AsyncMock()
+        result = await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[{"question": TWO_LINES, "keyword": "channel"}],
+        )
+
+    assert isinstance(result, ClarificationNeededResponse)
+    assert result.questions[0].question == (
+        "Which channel? Pick the one you check daily."
+    )
+    assert "\n" not in result.message
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_chat_s_question_keeps_its_lines(
+    tool: AskQuestionTool, session: ChatSession
+):
+    with patch("backend.copilot.tools.ask_question.chat_db", MagicMock()) as db:
+        db.return_value.set_session_pending_question = AsyncMock()
+        result = await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[{"question": TWO_LINES, "keyword": "channel"}],
+        )
+
+    assert isinstance(result, ClarificationNeededResponse)
+    assert result.questions[0].question == TWO_LINES
 
 
 @pytest.mark.asyncio
@@ -357,6 +413,41 @@ async def test_questions_are_capped(tool: AskQuestionTool, session: ChatSession)
 
     assert isinstance(result, ClarificationNeededResponse)
     assert len(result.questions) == MAX_QUESTIONS
+
+
+@pytest.mark.asyncio
+async def test_question_text_and_keyword_are_capped(
+    tool: AskQuestionTool, session: ChatSession, caplog: pytest.LogCaptureFixture
+):
+    db = MagicMock()
+    db.set_session_pending_question = AsyncMock()
+    with (
+        patch("backend.copilot.tools.ask_question.chat_db", MagicMock(return_value=db)),
+        caplog.at_level(logging.ERROR, logger="backend.copilot.limit_report"),
+    ):
+        result = await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[{"question": "q" * 5_000, "keyword": "k" * 500}] * 3,
+        )
+
+    assert isinstance(result, ClarificationNeededResponse)
+    assert [q.question for q in result.questions] == ["q" * MAX_QUESTION_LENGTH] * 3
+    assert result.questions[0].keyword == "k" * MAX_KEYWORD_LENGTH
+    pending = session.metadata.pending_question
+    assert pending is not None
+    assert len(pending.text) == PENDING_QUESTION_MAX_LENGTH
+    # Every cut reaches Sentry as an ERROR, with the sizes and no question text.
+    hits = [r.json_fields for r in caplog.records if r.levelno == logging.ERROR]
+    assert sorted(hit["copilot_limit"] for hit in hits) == (
+        ["keyword_length"] * 3 + ["question_length"] * 3
+    )
+    assert {(hit["size"], hit["cap"]) for hit in hits} == {
+        (5_000, MAX_QUESTION_LENGTH),
+        (500, MAX_KEYWORD_LENGTH),
+    }
+    assert {hit["user_id"] for hit in hits} == {session.user_id}
+    assert not any("qqqq" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.asyncio

@@ -10,10 +10,15 @@ from backend.data import skill_publication as publication
 from backend.data import skill_reviews as reviews
 from backend.data import skill_use as use
 from backend.data import skill_versions as versions
-from backend.data.skill_learning_test import _cleanup, _create_user, _source
+from backend.data.skill_learning_test import (
+    _cleanup,
+    _create_user,
+    _owner_key,
+    _personal_tenancy,
+    _source,
+)
 from backend.data.skill_publication import ReviewStamp, VersionDraft
 
-OWNER = "personal"
 BEHAVIOR = deletion.DeletedBehavior(
     behavior_fingerprint="deleted-procedure", behavior_tokens=["learned", "procedure"]
 )
@@ -40,6 +45,8 @@ async def _publish(user: str, name: str, content: str, **draft):
 
 
 async def _delete(user: str, name: str, expected: str | None):
+    # As delete_user_skill does, the caller resolves the skill's org first.
+    organization_id, _ = await _personal_tenancy(user)
     return await deletion.record_skill_deletion(
         user,
         expert_id=None,
@@ -47,6 +54,7 @@ async def _delete(user: str, name: str, expected: str | None):
         expected_current_version_id=expected,
         behaviors=[BEHAVIOR, BEHAVIOR],
         actor_user_id=user,
+        organization_id=organization_id,
     )
 
 
@@ -57,6 +65,7 @@ async def test_deletion_ends_the_history_and_the_next_write_starts_a_new_chain(
     user = str(uuid4())
     await _create_user(user)
     try:
+        owner = await _owner_key(user)
         source = await _source(user)
         independent = await _publish(user, "deleted-check", "Independent procedure")
         learned = await _publish(
@@ -65,7 +74,7 @@ async def test_deletion_ends_the_history_and_the_next_write_starts_a_new_chain(
             "Learned procedure",
             sources=[{"source_id": source.id}],
         )
-        before = await versions.get_head(user, OWNER, "deleted-check")
+        before = await versions.get_head(user, owner, "deleted-check")
         proposal = await versions.create_version(
             user,
             head=before,
@@ -78,7 +87,7 @@ async def test_deletion_ends_the_history_and_the_next_write_starts_a_new_chain(
         )
         await versions.update_head_policy(
             user,
-            OWNER,
+            owner,
             "deleted-check",
             auto_improve=False,
             learning_paused=True,
@@ -100,14 +109,14 @@ async def test_deletion_ends_the_history_and_the_next_write_starts_a_new_chain(
             "",
             f"Deleted v{learned.version}",
         )
-        head = await versions.get_head(user, OWNER, "deleted-check")
+        head = await versions.get_head(user, owner, "deleted-check")
         assert head.current_version_id is None
         assert head.current_version == marker.version
         assert head.content_hash is None
         assert head.auto_improve
         assert head.learning_paused_at is None and head.use_paused_at is None
         assert await versions.latest_independent_version_id(user, head.id) is None
-        [suppressed] = await use.list_suppressions(user, OWNER, "deleted-check")
+        [suppressed] = await use.list_suppressions(user, owner, "deleted-check")
         assert suppressed.behavior_fingerprint == "deleted-procedure"
         assert suppressed.behavior_tokens == ["learned", "procedure"]
 
@@ -116,7 +125,7 @@ async def test_deletion_ends_the_history_and_the_next_write_starts_a_new_chain(
         )
         assert {v.id for v in revoked} == {learned.id, proposal.id}
         assert (
-            await versions.get_head(user, OWNER, "deleted-check")
+            await versions.get_head(user, owner, "deleted-check")
         ).current_version_id is None
 
         stale = await publication.commit_version_safe(
@@ -187,8 +196,9 @@ async def test_a_publication_landing_mid_deletion_wins_without_a_deadlock(
     user = str(uuid4())
     await _create_user(user)
     try:
+        owner = await _owner_key(user)
         current = await _publish(user, "race-check", "Current procedure")
-        head = await versions.get_head(user, OWNER, "race-check")
+        head = await versions.get_head(user, owner, "race-check")
         allocate = deletion.next_version_number
         raced = {}
 
@@ -216,9 +226,9 @@ async def test_a_publication_landing_mid_deletion_wins_without_a_deadlock(
 
         assert raced["result"].committed
         assert not result.committed
-        after = await versions.get_head(user, OWNER, "race-check")
+        after = await versions.get_head(user, owner, "race-check")
         assert after.current_version_id == raced["result"].version.id
-        assert await use.list_suppressions(user, OWNER, "race-check") == []
+        assert await use.list_suppressions(user, owner, "race-check") == []
     finally:
         await _cleanup(user)
 
@@ -270,15 +280,16 @@ async def test_a_use_pause_lands_only_while_the_head_names_the_version(server):
     user = str(uuid4())
     await _create_user(user)
     try:
+        owner = await _owner_key(user)
         current = await _publish(user, "pause-check", "Current procedure")
-        head = await versions.get_head(user, OWNER, "pause-check")
+        head = await versions.get_head(user, owner, "pause-check")
         assert await versions.pause_use_if_current(user, head.id, current.id)
-        assert (await versions.get_head(user, OWNER, "pause-check")).use_paused_at
+        assert (await versions.get_head(user, owner, "pause-check")).use_paused_at
 
-        await versions.update_head_policy(user, OWNER, "pause-check", use_paused=False)
+        await versions.update_head_policy(user, owner, "pause-check", use_paused=False)
         assert (await _delete(user, "pause-check", current.id)).committed
         assert not await versions.pause_use_if_current(user, head.id, current.id)
-        after = await versions.get_head(user, OWNER, "pause-check")
+        after = await versions.get_head(user, owner, "pause-check")
         assert after.deleted and after.use_paused_at is None
     finally:
         await _cleanup(user)
@@ -289,16 +300,17 @@ async def test_deletion_against_a_moved_head_records_nothing(server):
     user = str(uuid4())
     await _create_user(user)
     try:
+        owner = await _owner_key(user)
         current = await _publish(user, "moved-check", "Current procedure")
 
         result = await _delete(user, "moved-check", "a-version-read-earlier")
 
         assert not result.committed
-        assert await use.list_suppressions(user, OWNER, "moved-check") == []
-        head = await versions.get_head(user, OWNER, "moved-check")
+        assert await use.list_suppressions(user, owner, "moved-check") == []
+        head = await versions.get_head(user, owner, "moved-check")
         assert head.current_version_id == current.id
         assert [
-            v.id for v in await versions.list_versions(user, OWNER, "moved-check")
+            v.id for v in await versions.list_versions(user, owner, "moved-check")
         ] == [current.id]
     finally:
         await _cleanup(user)
@@ -311,6 +323,7 @@ async def test_deleting_a_skill_whose_head_never_named_a_version(server):
     user = str(uuid4())
     await _create_user(user)
     try:
+        owner = await _owner_key(user)
         head = await versions.ensure_head(user, None, "unpublished-check")
         blocked = await versions.create_version(
             user,
@@ -326,7 +339,7 @@ async def test_deleting_a_skill_whose_head_never_named_a_version(server):
 
         assert result.committed
         assert result.marker.summary == "Deleted"
-        after = await versions.get_head(user, OWNER, "unpublished-check")
+        after = await versions.get_head(user, owner, "unpublished-check")
         assert after.current_version == result.marker.version
         assert after.current_version_id is None
         assert (await versions.get_version(user, blocked.id)).state == "blocked_content"
@@ -341,13 +354,14 @@ async def test_deleting_a_skill_with_no_history_gives_it_a_deleted_head(server):
     user = str(uuid4())
     await _create_user(user)
     try:
+        owner = await _owner_key(user)
         result = await _delete(user, "never-versioned", None)
 
         assert result.committed
         assert (result.marker.version, result.marker.summary) == (1, "Deleted")
-        head = await versions.get_head(user, OWNER, "never-versioned")
+        head = await versions.get_head(user, owner, "never-versioned")
         assert head.deleted
         assert head.current_version == 1
-        assert len(await use.list_suppressions(user, OWNER, "never-versioned")) == 1
+        assert len(await use.list_suppressions(user, owner, "never-versioned")) == 1
     finally:
         await _cleanup(user)

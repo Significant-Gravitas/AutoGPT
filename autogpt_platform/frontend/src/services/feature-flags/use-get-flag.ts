@@ -29,12 +29,15 @@ const defaultFlags = {
   [Flag.SETTINGS_NOTIFICATIONS]: false,
   [Flag.DREAM_PASS_ENABLED]: false,
   [Flag.DREAM_PASS_INVALIDATE_ENTITY]: false,
+  [Flag.SHOW_ORG_SETTINGS]: false,
   [Flag.DREAM_SKILL_LEARNING_ENABLED]: false,
   [Flag.COPILOT_BOT_PLATFORMS]: {} as Record<string, boolean>,
   [Flag.COPILOT_VOICE_MODE]: false,
   [Flag.COPILOT_AUTO_MODE]: false,
   [Flag.COPILOT_STREAM_SHADOW]: 0,
   [Flag.COPILOT_STREAM_RUNTIME]: false,
+  [Flag.ONBOARDING_INTERVIEW]: false,
+  [Flag.ONBOARDING_INTERVIEW_VOICE]: false,
   // Empty keeps the default onboarding order (`resolveStepOrder`).
   [Flag.ONBOARDING_STEP_ORDER]: [] as string[],
 } satisfies Record<Flag, unknown>;
@@ -48,6 +51,12 @@ type FlagValues = typeof defaultFlags;
  * with ``-`` → ``_``, upper-cased) to bypass the flag service for that flag
  * in local dev.  Returns ``undefined`` when no override is configured so
  * the caller falls through to the flag service / ``defaultFlags``.
+ *
+ * That transform is a naming *convention*, not code: the mapping below is
+ * an explicit switch, so the env var name is whatever each ``case`` spells
+ * out. For every flag it happens to equal the enum member name — including
+ * ``SHOW_ORG_SETTINGS``, whose value is already upper-snake and so
+ * transforms to itself.
  *
  * Note: ``NEXT_PUBLIC_*`` env vars are baked into the bundle at build
  * time, so the frontend image must be rebuilt after changing them.
@@ -82,6 +91,11 @@ function readEnvOverride(flag: Flag): string | undefined {
       return process.env.NEXT_PUBLIC_FORCE_FLAG_DREAM_PASS_ENABLED;
     case Flag.DREAM_PASS_INVALIDATE_ENTITY:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_DREAM_PASS_INVALIDATE_ENTITY;
+    case Flag.SHOW_ORG_SETTINGS:
+      // Development and tests only: it shows the organization screens, but
+      // the backend's gate still answers their requests (FORCE_FLAG_SHOW_ORG_SETTINGS
+      // there), so a deployment sets only the backend's variable.
+      return process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     case Flag.DREAM_SKILL_LEARNING_ENABLED:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_DREAM_SKILL_LEARNING_ENABLED;
     case Flag.COPILOT_VOICE_MODE:
@@ -90,6 +104,10 @@ function readEnvOverride(flag: Flag): string | undefined {
       return process.env.NEXT_PUBLIC_FORCE_FLAG_COPILOT_AUTO_MODE;
     case Flag.COPILOT_STREAM_RUNTIME:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_COPILOT_STREAM_RUNTIME;
+    case Flag.ONBOARDING_INTERVIEW:
+      return process.env.NEXT_PUBLIC_FORCE_FLAG_ONBOARDING_INTERVIEW;
+    case Flag.ONBOARDING_INTERVIEW_VOICE:
+      return process.env.NEXT_PUBLIC_FORCE_FLAG_ONBOARDING_INTERVIEW_VOICE;
     case Flag.COPILOT_BOT_PLATFORMS:
     case Flag.COPILOT_STREAM_SHADOW:
     case Flag.ONBOARDING_STEP_ORDER:

@@ -13,6 +13,8 @@ import {
 import { useCopilotRuntimeStream } from "../useCopilotRuntimeStream";
 
 const SESSION_ID = "session-refused-send";
+// The chat streams once it knows the organization and team it is in.
+const SESSION_SCOPE = { organizationId: "org-1", teamId: null };
 const FIRST = "Draft this week's report";
 const SECOND = "And the monthly one";
 
@@ -67,6 +69,7 @@ function renderStream() {
     () =>
       useCopilotRuntimeStream({
         sessionId: SESSION_ID,
+        sessionTenantScope: SESSION_SCOPE,
         sessionView: null,
         hydratedMessages: [],
         refetchSession: async () => ({ data: undefined, isError: false }),
@@ -104,5 +107,40 @@ it("puts back the text of a refused send, even after a second send was refused w
   // one the chat refused while that send was out.
   await waitFor(() =>
     expect(useCopilotUIStore.getState().initialPrompt).toBe(FIRST),
+  );
+});
+
+it("publishes the chat's messages for the side panel to read", async () => {
+  const backend = holdFirstSend();
+  const { result } = renderStream();
+
+  let send: Promise<void> = Promise.resolve();
+  act(() => {
+    send = result.current.sendMessage({ text: FIRST });
+  });
+  await waitFor(() =>
+    expect(result.current.messages.length).toBeGreaterThan(0),
+  );
+
+  // The files, runs and schedules in the side panel are read from this
+  // snapshot, so a chat that never publishes one shows an empty panel.
+  await waitFor(() =>
+    expect(
+      useCopilotStreamStore.getState().getMessageSnapshot(SESSION_ID),
+    ).toEqual(result.current.messages),
+  );
+
+  await act(async () => {
+    backend.refuse();
+    await send;
+  });
+
+  // The refused send's row is dropped from the chat, and from the snapshot
+  // with it.
+  await waitFor(() => expect(result.current.messages).toEqual([]));
+  await waitFor(() =>
+    expect(
+      useCopilotStreamStore.getState().getMessageSnapshot(SESSION_ID),
+    ).toEqual([]),
   );
 });

@@ -64,14 +64,10 @@ from backend.copilot.model import (
     invalidate_session_cache,
 )
 from backend.copilot.offers import EntitlementUnavailable, advanced_tier_entitled
+from backend.copilot.onboarding_interview import analytics_surface
+from backend.copilot.org_cost_context import capture_org_cost_context
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
-from backend.copilot.rate_limit import (
-    RateLimitExceeded,
-    RateLimitUnavailable,
-    check_rate_limit,
-    get_global_rate_limits,
-    is_user_paywalled,
-)
+from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
 from backend.copilot.service import normalise_user_message
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.tracking import track_user_message
@@ -81,13 +77,17 @@ from backend.copilot.tree import (
     release_turn,
     reopen_closed_tree,
 )
-from backend.copilot.trial_cost_context import (
-    TrialCostContext,
-    capture_cost_context,
-    restore_cost_context,
-)
+from backend.copilot.trial_cost_context import TrialCostContext, restore_cost_context
 from backend.copilot.usage_state import LimitWindow
-from backend.data.db_accessors import chat_db
+from backend.data.acting_for import acting_for
+from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
+    chat_db,
+    credit_db,
+    require_exact_chat_session_scope,
+)
+from backend.data.entitlement import is_user_paywalled, org_plan_has_ended
+from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.data.user import is_user_refused
 from backend.integrations.codex.access import has_codex_access
 from backend.util import posthog_client
@@ -163,6 +163,8 @@ async def try_enqueue_turn(
     user_id: str,
     inflight_cap: int,
     session_id: str,
+    organization_id: str | None,
+    team_id: str | None,
     message: str,
     message_id: str | None = None,
     message_metadata: Mapping[str, Any] | None = None,
@@ -191,6 +193,8 @@ async def try_enqueue_turn(
     return await enqueue_turn(
         user_id=user_id,
         session_id=session_id,
+        organization_id=organization_id,
+        team_id=team_id,
         message=message,
         message_id=message_id,
         message_metadata=message_metadata,
@@ -211,6 +215,8 @@ async def enqueue_turn(
     *,
     user_id: str,
     session_id: str,
+    organization_id: str | None,
+    team_id: str | None,
     message: str,
     message_id: str | None = None,
     message_metadata: Mapping[str, Any] | None = None,
@@ -244,82 +250,97 @@ async def enqueue_turn(
         # Promotion replays this row as the turn's message and later turns
         # replay it as history, so it is normalised before it is stored.
         message = normalise_user_message(message)
-    metadata = dict(message_metadata or {})
-    metadata["cost_context"] = (await capture_cost_context(user_id)).model_dump(
-        mode="json"
-    )
-    if context is not None:
-        metadata["context"] = dict(context)
-    if file_ids is not None:
-        metadata["file_ids"] = list(file_ids)
-    if model is not None:
-        metadata["model"] = model
-    metadata["llm_auth_provider"] = llm_auth_provider
-    if llm_credential_id is not None:
-        metadata["llm_credential_id"] = llm_credential_id
-    if permissions is not None:
-        metadata["permissions"] = dict(permissions)
-    if request_arrival_at:
-        metadata["request_arrival_at"] = request_arrival_at
-    if impersonated:
-        metadata["impersonated"] = True
-    # A wake starts under the envelope its call was held under, and a spawned
-    # child under the one admitted for it, whichever turn frees the slot.
-    if envelope is not None:
-        metadata[_ENVELOPE_KEY] = envelope.model_dump(mode="json")
-        metadata[_ENVELOPE_TREE_ID_KEY] = envelope.tree_id
-    if tool_call_id is not None:
-        metadata["tool_call_id"] = tool_call_id
-    if tool_name is not None:
-        metadata["tool_name"] = tool_name
+    # Checked here. The row is written acting for the user there
+    # (`acting_for`), which the database manager checks again in its call
+    # when this process writes through it, as Otto's executor does; the chat
+    # route writes with its own Prisma client, where the scope checks
+    # nothing. The status flip isn't checked: a queued chat whose owner has
+    # lost access is put back when promoted.
+    if not await credit_db().has_live_resource_access(
+        user_id, organization_id, team_id, "execute"
+    ):
+        raise LiveResourceAccessRevoked("workspace_access_revoked")
+    with acting_for(user_id, organization_id, team_id, "execute"):
+        await require_exact_chat_session_scope(
+            session_id, user_id, organization_id, team_id
+        )
 
-    # The Redis NX session lock serialises with ``append_and_save_message``
-    # so two concurrent submits to the same session can't pick the same
-    # ``sequence`` and PK-collide on ``(sessionId, sequence)``.
-    db = chat_db()
-    async with _get_session_lock(session_id) as locked:
-        # A spawned child's row is the one promotion replays, so it claims the
-        # idle session first and is written only if it won: a lost claim leaves
-        # nothing behind. Promotion reads the row under this lock, so it never
-        # sees the claim without it, and neither proceeds without the lock.
-        if only_if_idle and not locked:
-            raise TreeRefusal(QUEUE_UNAVAILABLE)
-        if only_if_idle and not await _flip(db, session_id, user_id):
-            raise SessionNotIdle(session_id)
-        live_sequence = await db.get_next_sequence(session_id)
-        try:
-            row = await db.add_chat_message(
-                message_id=message_id or str(uuid.uuid4()),
-                session_id=session_id,
-                role="user" if is_user_message else "assistant",
-                content=message,
-                sequence=live_sequence,
-                metadata=metadata or None,
-            )
-        except BaseException as exc:
-            if only_if_idle:
-                await _unclaim(db, session_id, user_id)
-            if (
-                isinstance(exc, UniqueViolationError)
-                and message_id
-                and is_duplicate_chat_message_id_error(exc)
-            ):
-                return None
-            raise
-        # Flip the session to ``"queued"``.  CAS-gated on ``"idle"`` so a
-        # double-submit (session already queued/running) leaves the state
-        # alone; the second pending message persists as a normal ChatMessage
-        # row.  When the session eventually promotes, the dispatcher reads
-        # the most-recent user row via ``get_latest_user_message_in_session``;
-        # earlier pending rows aren't independently scheduled, they sit in
-        # the chat history and the model sees them as context.
-        if not only_if_idle:
-            await _flip(db, session_id, user_id)
-    # Invalidate the session cache so the next /chat read picks up the
-    # queued row + the session's new status (frontend renders the
-    # 'Queued' badge from ``session.chat_status``).
-    await invalidate_session_cache(session_id)
-    return row
+        metadata = dict(message_metadata or {})
+        metadata["cost_context"] = (
+            await capture_org_cost_context(user_id, organization_id)
+        ).model_dump(mode="json")
+        if context is not None:
+            metadata["context"] = dict(context)
+        if file_ids is not None:
+            metadata["file_ids"] = list(file_ids)
+        if model is not None:
+            metadata["model"] = model
+        metadata["llm_auth_provider"] = llm_auth_provider
+        if llm_credential_id is not None:
+            metadata["llm_credential_id"] = llm_credential_id
+        if permissions is not None:
+            metadata["permissions"] = dict(permissions)
+        if request_arrival_at:
+            metadata["request_arrival_at"] = request_arrival_at
+        if impersonated:
+            metadata["impersonated"] = True
+        # A wake starts under the envelope its call was held under, and a spawned
+        # child under the one admitted for it, whichever turn frees the slot.
+        if envelope is not None:
+            metadata[_ENVELOPE_KEY] = envelope.model_dump(mode="json")
+            metadata[_ENVELOPE_TREE_ID_KEY] = envelope.tree_id
+        if tool_call_id is not None:
+            metadata["tool_call_id"] = tool_call_id
+        if tool_name is not None:
+            metadata["tool_name"] = tool_name
+
+        # The Redis NX session lock serialises with ``append_and_save_message``
+        # so two concurrent submits to the same session can't pick the same
+        # ``sequence`` and PK-collide on ``(sessionId, sequence)``.
+        db = chat_db()
+        async with _get_session_lock(session_id) as locked:
+            # A spawned child's row is the one promotion replays, so it claims the
+            # idle session first and is written only if it won: a lost claim leaves
+            # nothing behind. Promotion reads the row under this lock, so it never
+            # sees the claim without it, and neither proceeds without the lock.
+            if only_if_idle and not locked:
+                raise TreeRefusal(QUEUE_UNAVAILABLE)
+            if only_if_idle and not await _flip(db, session_id, user_id):
+                raise SessionNotIdle(session_id)
+            live_sequence = await db.get_next_sequence(session_id)
+            try:
+                row = await db.add_chat_message(
+                    message_id=message_id or str(uuid.uuid4()),
+                    session_id=session_id,
+                    role="user" if is_user_message else "assistant",
+                    content=message,
+                    sequence=live_sequence,
+                    metadata=metadata or None,
+                )
+            except BaseException as exc:
+                if only_if_idle:
+                    await _unclaim(db, session_id, user_id)
+                if (
+                    isinstance(exc, UniqueViolationError)
+                    and message_id
+                    and is_duplicate_chat_message_id_error(exc)
+                ):
+                    return None
+                raise
+            # Flip the session to ``"queued"``.  CAS-gated on ``"idle"`` so a
+            # double-submit (session already queued/running) leaves the state
+            # alone; the second pending message persists as a normal ChatMessage
+            # row.  When the session eventually promotes, the dispatcher reads
+            # the most-recent user row via ``get_latest_user_message_in_session``;
+            # earlier pending rows aren't independently scheduled, they sit in
+            # the chat history and the model sees them as context.
+            if not only_if_idle:
+                await _flip(db, session_id, user_id)
+        # Invalidate the session cache so the next /chat read picks up the
+        # queued row + the session's new status (frontend renders the
+        # 'Queued' badge from ``session.chat_status``).
+        await invalidate_session_cache(session_id)
+        return row
 
 
 async def _unclaim(db: Any, session_id: str, user_id: str) -> None:
@@ -440,6 +461,41 @@ async def dispatch_next_for_user(user_id: str) -> bool:
     return promoted
 
 
+async def resume_queued_turns(organization_id: str) -> int:
+    """Give the turns queued in *organization_id* another look after its plan
+    changed: a renewal lets the ones an ended plan held start now, where the
+    queue would otherwise wait for one of each user's turns to end.
+
+    Best effort, as it runs in the background of the change: the plan has
+    changed already. It logs what it started, and returns the count."""
+    try:
+        user_ids = await chat_db().list_chat_session_users_by_status(
+            organization_id=organization_id, status=CHAT_STATUS_QUEUED
+        )
+    except Exception:
+        logger.warning(
+            f"Could not list the queued turns of org {organization_id}", exc_info=True
+        )
+        return 0
+    started = 0
+    for user_id in user_ids:
+        try:
+            # One turn a pass, as many as the user has room for.
+            while await dispatch_next_for_user(user_id):
+                started += 1
+        except Exception:
+            logger.warning(
+                f"Could not resume the queued turns of user {user_id[:8]} in "
+                f"org {organization_id}",
+                exc_info=True,
+            )
+    logger.info(
+        f"Org {organization_id}'s plan changed: started {started} queued chat "
+        f"turn(s) of {len(user_ids)} user(s)"
+    )
+    return started
+
+
 async def _promote_head(user_id: str) -> bool | None:
     """One promotion attempt: whether a session was promoted, or ``None`` when
     the head was closed as one that may never start, so the next can be tried."""
@@ -530,7 +586,9 @@ async def _promote_head(user_id: str) -> bool | None:
         if background and queued_envelope is not None:
             # Background work keeps no clock, so its tree may have expired
             # while it waited; the recheck below would refuse a closed one.
-            await reopen_closed_tree(queued_envelope, user_id=user_id)
+            await reopen_closed_tree(
+                queued_envelope, user_id=user_id, org_id=head.organization_id
+            )
         if spawned and queued_envelope is None:
             # Nothing but that envelope bounds a child its spawner admitted.
             await _refuse_queued_turn(
@@ -558,6 +616,17 @@ async def _promote_head(user_id: str) -> bool | None:
         # ``mark_session_completed`` → ``release_turn_slot``.
         slot = TurnSlot(user_id, head.session_id)
         slot.admitted = True
+        # Checked here; the turn checks again when it starts.
+        if not await credit_db().has_live_resource_access(
+            user_id, head.organization_id, head.team_id, "execute"
+        ):
+            await chat_db().update_chat_session_status(
+                session_id=head.session_id,
+                expect_status=CHAT_STATUS_RUNNING,
+                status=CHAT_STATUS_QUEUED,
+            )
+            await invalidate_session_cache(head.session_id)
+            return False
         # Missing legacy attribution must not be guessed from today's plan or
         # the completing turn's context. Keep such work queued for recovery.
         cost_context = TrialCostContext.model_validate(metadata.get("cost_context"))
@@ -652,6 +721,7 @@ async def _promote_head(user_id: str) -> bool | None:
                 expert_id=head.expert_id,
                 origin=head.metadata.origin,
                 source_platform=head.metadata.source_platform,
+                surface=analytics_surface(head),
             )
         except Exception:
             logger.warning("Failed to track promoted chat turn", exc_info=True)
@@ -705,7 +775,10 @@ class _UserGates:
 
     def __init__(self, user_id: str) -> None:
         self.user_id = user_id
-        self._refusals: dict[CopilotLlmAuthProvider, TurnRefusal | None] = {}
+        # Keyed by the organization too: queued chats can be in several.
+        self._refusals: dict[
+            tuple[CopilotLlmAuthProvider, str | None], TurnRefusal | None
+        ] = {}
         self._advanced: bool | None = None
 
     async def route_open(
@@ -716,12 +789,14 @@ class _UserGates:
 
         A usage limit keeps the turn queued; PostHog hears of it once per pass,
         for the first turn it held back."""
-        if route not in self._refusals:
-            refusal = await turn_refusal(self.user_id, route)
-            self._refusals[route] = refusal
+        key = (route, head.organization_id)
+        if key not in self._refusals:
+            check = await turn_refusal(self.user_id, route, head.organization_id)
+            refusal = check.refusal
+            self._refusals[key] = refusal
             if refusal is not None:
                 await _track_queued_refusal(self.user_id, refusal, head)
-        refusal = self._refusals[route]
+        refusal = self._refusals[key]
         if refusal is None:
             return True
         if refusal.transient:
@@ -913,14 +988,17 @@ def _promotion_permissions(
     )
 
 
-TurnRefusalKind = Literal["banned", "codex_access", "no_plan", "usage", "outage"]
+TurnRefusalKind = Literal[
+    "banned", "plan_ended", "codex_access", "no_plan", "usage", "outage"
+]
 
 
 class TurnRefusal(BaseModel):
     reason: str
     # What the owner could do about it, for callers that tell them: reconnect
     # the Codex route, choose a plan, wait for the usage window, or nothing
-    # (a banned account, or an outage on our side).
+    # (a banned account, an organization waiting for its plan's renewal, or
+    # an outage on our side).
     kind: TurnRefusalKind
     # The usage store was unreadable: an outage, not the user's state.
     transient: bool = False
@@ -931,25 +1009,72 @@ class TurnRefusal(BaseModel):
     reading: LimitReading | None = None
 
 
-async def turn_refusal(
-    user_id: str, llm_auth_provider: CopilotLlmAuthProvider
-) -> TurnRefusal | None:
-    """Why a turn billed to this route may not start for this user, if so.
+class TurnCheck(BaseModel):
+    """What :func:`turn_refusal` found for a turn."""
 
-    A ban or a closed account first, on every route; then access (Codex entitlement, the platform
+    # Why the turn may not start, or None when it may.
+    refusal: TurnRefusal | None = None
+    # The organization's plan was read and hasn't ended (or no team plan
+    # counts). False when a ban stopped the check first, the plan has ended,
+    # or the plan couldn't be read and the turn was let through anyway: the
+    # scheduler starts a held turn's 90 days over only on a real reading.
+    plan_live: bool = False
+
+
+async def turn_refusal(
+    user_id: str, llm_auth_provider: CopilotLlmAuthProvider, org_id: str | None
+) -> TurnCheck:
+    """Whether a turn billed to this route may start for this user in
+    *org_id*, and whether its organization's plan was read as live.
+
+    A ban or a closed account first, and a team organization whose plan has
+    ended, on every route; then access (Codex entitlement, the platform
     paywall), then the platform route's usage: its daily and weekly windows and
     a trial's total budget. Lookup errors propagate, so each caller decides what
-    an unknown means.
+    an unknown means, except the plan's, which lets the turn through.
     """
     if await is_user_refused(user_id):
-        return TurnRefusal(reason="is banned or closed", kind="banned")
+        return TurnCheck(
+            refusal=TurnRefusal(reason="is banned or closed", kind="banned")
+        )
+    try:
+        ended = await org_plan_has_ended(org_id)
+    except Exception as exc:
+        # As the HTTP gate does (``refuse_if_org_plan_ended``): an outage
+        # must not lock an organization out. Held instead, a queued turn
+        # would wait for another of the user's turns to end, as the queue
+        # has no retry of its own, and the error would reach callers that
+        # don't expect one from a ChatGPT or Microsoft 365 turn.
+        logger.warning(f"Could not read whether the plan of org {org_id} ended: {exc}")
+        return TurnCheck(
+            refusal=await _access_or_usage_refusal(user_id, llm_auth_provider, org_id)
+        )
+    if ended:
+        # Read-only until the plan is renewed, whatever the turn bills to.
+        return TurnCheck(
+            refusal=TurnRefusal(
+                reason="works in an organization whose plan has ended",
+                kind="plan_ended",
+            )
+        )
+    return TurnCheck(
+        refusal=await _access_or_usage_refusal(user_id, llm_auth_provider, org_id),
+        plan_live=True,
+    )
+
+
+async def _access_or_usage_refusal(
+    user_id: str, llm_auth_provider: CopilotLlmAuthProvider, org_id: str | None
+) -> TurnRefusal | None:
+    """What stops a turn once its organization isn't read-only: access to its
+    route, then the platform route's usage."""
     if llm_auth_provider == "codex":
         if await has_codex_access(user_id):
             return None
         return TurnRefusal(reason="lacks Codex entitlement", kind="codex_access")
     if llm_auth_provider != "platform":
         return None
-    if await is_user_paywalled(user_id):
+    if await is_user_paywalled(user_id, org_id):
         return TurnRefusal(reason="paywalled", kind="no_plan")
     cfg = ChatConfig()
     try:
@@ -957,12 +1082,14 @@ async def turn_refusal(
             user_id,
             cfg.daily_cost_limit_microdollars,
             cfg.weekly_cost_limit_microdollars,
+            org_id,
         )
         await check_rate_limit(
             user_id=user_id,
             daily_cost_limit=daily_limit,
             weekly_cost_limit=weekly_limit,
             expected_tier=usage_tier,
+            org_id=org_id,
         )
     except RateLimitExceeded as exc:
         return TurnRefusal(

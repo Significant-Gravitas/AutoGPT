@@ -1,10 +1,12 @@
 import type { PostV1CompleteOnboardingStepStep } from "@/app/api/__generated__/models/postV1CompleteOnboardingStepStep";
 import type { TourTarget } from "@/lib/tour-targets";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 
 export type TipID = "second-chat" | "first-cost" | "first-expert";
 
 export interface TipContext {
   isTrial: boolean;
+  expertsLabels: ExpertsLabels;
 }
 
 interface Tip {
@@ -23,7 +25,7 @@ export const TIPS: Record<TipID, Tip> = {
     step: "CHATS_TIP",
     targets: ["chats", "menu"],
     title: "You have two chats now",
-    body: "Each task keeps its own chat. Switch between them here.",
+    body: "Each chat keeps its own work. Switch between them here.",
   },
   "first-cost": {
     step: "COST_TIP",
@@ -39,7 +41,8 @@ export const TIPS: Record<TipID, Tip> = {
     step: "EXPERT_TIP",
     targets: ["team", "workspace", "menu"],
     title: "Experts can own tasks",
-    body: "Approve this expert and they join your team to take it from here. Team shows who owns what.",
+    // Names the sidebar link, so it follows that link's wording.
+    body: ({ expertsLabels }) => expertsLabels.firstExpertTip,
   },
 };
 

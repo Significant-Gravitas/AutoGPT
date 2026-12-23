@@ -64,6 +64,7 @@ def _payload(**extra: object) -> dict:
         "source_description": "User message in session s1",
         "reference_time": _NOW,
         "group_id": "user_test",
+        "_actor_user_id": "test-user",
         **extra,
     }
 
@@ -79,7 +80,7 @@ async def _run_worker(
         patch.object(ingest, "get_graphiti_client", AsyncMock(return_value=client)),
         patch.object(ingest, "ensure_indices_once", AsyncMock()),
     ):
-        worker = ingest._ingestion_worker("test-user", "user_test", queue)
+        worker = ingest._ingestion_worker("user_test", queue)
         await asyncio.wait_for(worker, 10)
 
 
@@ -301,7 +302,7 @@ class TestWriteLock:
             patch.object(ingest, "get_graphiti_client", AsyncMock(return_value=client)),
             patch.object(ingest, "ensure_indices_once", AsyncMock()),
         ):
-            worker = ingest._ingestion_worker("test-user", "user_test", queue)
+            worker = ingest._ingestion_worker("user_test", queue)
             await asyncio.wait_for(worker, 10)
 
         written = [call.kwargs["name"] for call in client.add_episode.await_args_list]

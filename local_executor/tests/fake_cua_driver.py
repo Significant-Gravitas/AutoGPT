@@ -16,6 +16,7 @@ JSON object per line, to FAKE_CUA_LOG:
   FAKE_CUA_CLIPBOARD_TYPES  comma-separated clipboard types
   FAKE_CUA_IMAGE_BYTES   size of the image get_window_state returns
   FAKE_CUA_EXIT_AT_START exit before answering initialize
+  FAKE_CUA_START_SECONDS how long initialize takes to answer (default at once)
   FAKE_CUA_RPC_ERROR     comma-separated tools answered with a JSON-RPC error
   FAKE_CUA_RPC_ERROR_CODE  those errors' code, as JSON (default -32603)
   FAKE_CUA_NESTED_LINE   comma-separated tools answered after a line nested past what
@@ -407,6 +408,8 @@ def handle(message: dict) -> None:
             "instructions": "Fake cua-driver guidance.",
         }
         initialized.update(json.loads(os.environ.get("FAKE_CUA_INITIALIZE") or "{}"))
+        if os.environ.get("FAKE_CUA_START_SECONDS"):
+            time.sleep(float(os.environ["FAKE_CUA_START_SECONDS"]))
         if os.environ.get("FAKE_CUA_STALL_AT_INITIALIZE"):
             stall_at_initialize({"jsonrpc": "2.0", "id": request_id, "result": initialized})
             return

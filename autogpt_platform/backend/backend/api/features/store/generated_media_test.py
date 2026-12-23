@@ -2,10 +2,11 @@ import asyncio
 import io
 import json
 from collections import Counter
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
+from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 from PIL import Image
 from replicate.helpers import FileOutput
@@ -13,9 +14,38 @@ from replicate.helpers import FileOutput
 from backend.api.features.library import db as library_db
 from backend.api.features.store import image_gen, local_media, media, routes
 from backend.data.graph import GraphBaseMeta
-from backend.util.exceptions import MissingConfigError
 from backend.util.request import ResponseTooLargeError
 from backend.util.settings import Settings
+
+
+def _org(user_id: str) -> str:
+    return f"personal-org-{user_id}"
+
+
+def _ctx(user_id: str) -> RequestContext:
+    """The caller in their own personal workspace."""
+    return RequestContext(
+        user_id=user_id,
+        org_id=_org(user_id),
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
+@pytest.fixture(autouse=True)
+def live_workspace(monkeypatch):
+    """The caller's workspace stays live through every write these tests make."""
+
+    def granted():
+        return MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+
+    monkeypatch.setattr(routes, "credit_db", granted)
+    monkeypatch.setattr(library_db, "credit_db", granted)
 
 
 @pytest.fixture
@@ -70,11 +100,15 @@ def graph_and_library_update(monkeypatch):
     monkeypatch.setattr(
         routes.backend.data.graph, "get_graph", AsyncMock(return_value=graph)
     )
-    update = AsyncMock(return_value=Mock())
+    update = AsyncMock(return_value=1)
     monkeypatch.setattr(
         library_db.prisma.models.LibraryAgent,
         "prisma",
-        Mock(return_value=Mock(update=update)),
+        Mock(
+            return_value=Mock(
+                find_first=AsyncMock(return_value=Mock()), update_many=update
+            )
+        ),
     )
     return graph, update
 
@@ -221,15 +255,27 @@ async def test_generated_thumbnail_upload_and_reuse(
     )
     for _ in range(2):
         if caller == "marketplace":
-            result = await routes.generate_image(graph.id, user_id="test-user")
+            result = await routes.generate_image(
+                graph.id, user_id="test-user", ctx=_ctx("test-user")
+            )
             assert result.image_url == expected_url
         else:
             result = await library_db.add_generated_agent_image(
-                graph, "test-user", "library-agent-1"
+                graph, "test-user", "library-agent-1", _org("test-user"), None
             )
             assert result is not None
             update.assert_awaited_with(
-                where={"id": "library-agent-1"}, data={"imageUrl": expected_url}
+                where={
+                    "id": "library-agent-1",
+                    # The user's entry, or their team's for a workflow it owns.
+                    "OR": [{"userId": "test-user"}, {"userId": None}],
+                    "organizationId": _org("test-user"),
+                    "teamId": None,
+                    "agentGraphId": graph.id,
+                    "agentGraphVersion": graph.version,
+                    "isDeleted": False,
+                },
+                data={"imageUrl": expected_url},
             )
 
     [(model, model_input)] = fake.creates
@@ -243,7 +289,11 @@ async def test_generated_thumbnail_upload_and_reuse(
     assert model_input["aspect_ratio"] == "16:9"
     assert model_input["output_megapixels"] == "1"
     assert model_input["output_format"] == "jpg"
-    assert f'"{graph.name}"' in model_input["prompt"]
+    prompt = model_input["prompt"]
+    assert f"depicts a {graph.name} ({graph.description})" in prompt
+    assert f'"{graph.name}"' not in prompt
+    assert "bold typography" not in prompt
+    assert "no text at all: no letters, words, numbers" in prompt
     if bucket:
         uploaded, content_type = objects[expected_path]
         assert content_type == "image/jpeg"
@@ -270,7 +320,9 @@ async def test_invalid_generated_image_is_not_uploaded(
     use_fake_replicate(monkeypatch, payload)
 
     with pytest.raises(RuntimeError):
-        await routes.generate_image(graph.id, user_id="test-user")
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
     scanner.assert_not_awaited()
     assert not objects
     assert not local_media.media_root().exists()
@@ -312,7 +364,9 @@ async def test_generate_image_regenerates_when_the_existence_check_fails(
         media, "check_media_exists", AsyncMock(side_effect=RuntimeError("GCS is down"))
     )
 
-    result = await routes.generate_image(graph.id, user_id="test-user")
+    result = await routes.generate_image(
+        graph.id, user_id="test-user", ctx=_ctx("test-user")
+    )
 
     assert len(fake.creates) == 1
     assert result.image_url.endswith("users/test-user/images/agent_graph-1.jpeg")
@@ -346,6 +400,8 @@ async def test_generated_images_stop_at_each_users_daily_limit(
             GraphBaseMeta(id=f"graph-{i}", name="Agent", description=""),
             "test-user",
             f"library-agent-{i}",
+            _org("test-user"),
+            None,
         )
         for i in range(5)
     ]
@@ -353,10 +409,12 @@ async def test_generated_images_stop_at_each_users_daily_limit(
     assert [result is not None for result in results] == [True] * 3 + [False] * 2
     assert generations() == update.await_count == 3
     with pytest.raises(HTTPException) as exc_info:
-        await routes.generate_image("graph-4", user_id="test-user")
+        await routes.generate_image(
+            "graph-4", user_id="test-user", ctx=_ctx("test-user")
+        )
     assert exc_info.value.status_code == 429
     assert generations() == 3
-    await routes.generate_image("graph-4", user_id="other-user")
+    await routes.generate_image("graph-4", user_id="other-user", ctx=_ctx("other-user"))
     assert generations() == 4
 
 
@@ -376,12 +434,14 @@ async def test_no_image_is_generated_when_the_limit_cannot_be_checked(
     )
 
     result = await library_db.add_generated_agent_image(
-        graph, "test-user", "library-agent-1"
+        graph, "test-user", "library-agent-1", _org("test-user"), None
     )
 
     assert result is None
     with pytest.raises(HTTPException) as exc_info:
-        await routes.generate_image(graph.id, user_id="test-user")
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
     assert exc_info.value.status_code == 503
     assert not fake.creates
     update.assert_not_awaited()
@@ -408,19 +468,21 @@ async def test_no_replicate_call_without_a_replicate_key(
     ]
 
     result = await library_db.add_generated_agent_image(
-        graph, "test-user", "library-agent-1"
+        graph, "test-user", "library-agent-1", _org("test-user"), None
     )
 
-    assert result is None
-    with pytest.raises(MissingConfigError):
-        await routes.generate_image(graph.id, user_id="test-user")
+    assert result is not None
+    response = await routes.generate_image(
+        graph.id, user_id="test-user", ctx=_ctx("test-user")
+    )
+    assert response.image_url
     assert not fake.creates
     client.run.assert_not_called()
-    update.assert_not_awaited()
+    update.assert_awaited_once()
     assert not objects
     monkeypatch.setattr(settings.secrets, "replicate_api_key", "test-key")
     monkeypatch.setattr(image_gen, "DAILY_LIMIT", 1)
-    await routes.generate_image(graph.id, user_id="test-user")
+    await image_gen.generate_agent_image(graph, "test-user")
     assert (len(fake.creates), client.run.call_count) == ((1, 0) if use_v2 else (0, 1))
 
 
@@ -434,7 +496,7 @@ async def test_a_stuck_prediction_gives_up_and_is_cancelled(
     fake.cancel_fails = cancel_fails
 
     result = await library_db.add_generated_agent_image(
-        graph, "test-user", "library-agent-1"
+        graph, "test-user", "library-agent-1", _org("test-user"), None
     )
 
     sends = image_gen._CANCEL_ATTEMPTS if cancel_fails else 1
@@ -442,7 +504,9 @@ async def test_a_stuck_prediction_gives_up_and_is_cancelled(
     assert fake.cancels == sends
     fake.polls = 0
     with pytest.raises(TimeoutError):
-        await routes.generate_image(graph.id, user_id="test-user")
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
     assert fake.cancels == 2 * sends
     assert fake.transport.aclose.await_count == 2
     assert not fake.downloads
@@ -469,12 +533,14 @@ async def test_a_prediction_without_a_picture_uploads_nothing(
     fake = use_fake_replicate(monkeypatch, status=status, output=output)
 
     result = await library_db.add_generated_agent_image(
-        graph, "test-user", "library-agent-1"
+        graph, "test-user", "library-agent-1", _org("test-user"), None
     )
 
     assert result is None
     with pytest.raises(RuntimeError):
-        await routes.generate_image(graph.id, user_id="test-user")
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
     assert fake.cancels == 0
     assert not fake.downloads
     update.assert_not_awaited()
@@ -489,7 +555,9 @@ async def test_a_throttled_or_failing_poll_is_sent_again(
     fake = use_fake_replicate(monkeypatch, _png())
     fake.poll_errors = [429, 503, 500]
 
-    result = await routes.generate_image(graph.id, user_id="test-user")
+    result = await routes.generate_image(
+        graph.id, user_id="test-user", ctx=_ctx("test-user")
+    )
 
     assert result.image_url.endswith("agent_graph-1.jpeg")
     assert fake.failed_polls == 3
@@ -505,7 +573,9 @@ async def test_a_poll_that_keeps_failing_gives_up_and_is_cancelled(
     fake.always_unavailable = True
 
     with pytest.raises(httpx.HTTPStatusError):
-        await routes.generate_image(graph.id, user_id="test-user")
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
 
     assert fake.failed_polls == image_gen._RETRY_MAX_ATTEMPTS
     assert fake.cancels == 1
@@ -529,7 +599,9 @@ async def test_a_provider_failure_is_a_server_error_not_a_bad_request(
         fake.download_error = ValueError("Access to blocked IP")
 
     with pytest.raises(RuntimeError) as exc_info:
-        await routes.generate_image(graph.id, user_id="test-user")
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
 
     assert not isinstance(exc_info.value, ValueError)
     assert not objects
@@ -544,7 +616,9 @@ async def test_a_throttled_cancel_is_sent_again(
     fake.cancel_errors = [429, 503]
 
     with pytest.raises(TimeoutError):
-        await routes.generate_image(graph.id, user_id="test-user")
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
 
     assert fake.cancels == 3
     assert not fake.cancel_errors
@@ -557,7 +631,9 @@ async def test_a_dropped_poll_connection_is_tried_again(
     fake = use_fake_replicate(monkeypatch, _png())
     fake.poll_drops = image_gen._POLL_ATTEMPTS - 1
 
-    result = await routes.generate_image(graph.id, user_id="test-user")
+    result = await routes.generate_image(
+        graph.id, user_id="test-user", ctx=_ctx("test-user")
+    )
 
     assert result.image_url.endswith("agent_graph-1.jpeg")
     assert fake.poll_drops == 0
@@ -572,7 +648,9 @@ async def test_a_failed_create_is_not_sent_twice(
     fake.create_status = 503
 
     with pytest.raises(httpx.HTTPStatusError):
-        await routes.generate_image(graph.id, user_id="test-user")
+        await routes.generate_image(
+            graph.id, user_id="test-user", ctx=_ctx("test-user")
+        )
 
     assert len(fake.creates) == 1
     assert fake.cancels == 0

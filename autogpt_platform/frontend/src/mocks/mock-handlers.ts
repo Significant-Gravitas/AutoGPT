@@ -5,9 +5,11 @@ import { getAuthMock } from "@/app/api/__generated__/endpoints/auth/auth.msw";
 import { getBlocksMock } from "@/app/api/__generated__/endpoints/blocks/blocks.msw";
 import {
   getCompleteBrainDumpGreetingMockHandler200,
+  getDismissOnboardingDetectedToolMockHandler200,
   getGetBrainDumpIntroMockHandler200,
   getGetBrainDumpRecommendedProvidersMockHandler200,
   getGetBrainDumpSuggestedTasksMockHandler200,
+  getGetOnboardingDetectedToolsMockHandler200,
 } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump.msw";
 import { getBriefingsMock } from "@/app/api/__generated__/endpoints/briefings/briefings.msw";
 import {
@@ -34,6 +36,7 @@ import { getGraphsMock } from "@/app/api/__generated__/endpoints/graphs/graphs.m
 import { getHealthMock } from "@/app/api/__generated__/endpoints/health/health.msw";
 import { getIntegrationsMock } from "@/app/api/__generated__/endpoints/integrations/integrations.msw";
 import { getLibraryMock } from "@/app/api/__generated__/endpoints/library/library.msw";
+import { getMemoryMock } from "@/app/api/__generated__/endpoints/memory/memory.msw";
 import { getMetricsMock } from "@/app/api/__generated__/endpoints/metrics/metrics.msw";
 import { getOauthMock } from "@/app/api/__generated__/endpoints/oauth/oauth.msw";
 import {
@@ -89,6 +92,16 @@ export const mockHandlers = [
     ready: true,
     providers: [],
   }),
+  // No inbox-detected tools unless a test explicitly provides them.
+  getGetOnboardingDetectedToolsMockHandler200({
+    ready: false,
+    mail_provider: null,
+    tools: [],
+  }),
+  getDismissOnboardingDetectedToolMockHandler200({
+    slug: "github",
+    dismissed: true,
+  }),
   ...getBriefingsMock(),
   // Nothing set to send at a budget reset unless a test sets it up; random
   // jobs would put a scheduled-message chip above every chat's composer.
@@ -115,6 +128,7 @@ export const mockHandlers = [
   ...getHealthMock(),
   ...getIntegrationsMock(),
   ...getLibraryMock(),
+  ...getMemoryMock(),
   ...getMetricsMock(),
   ...getOauthMock(),
   // Onboarded unless a test says otherwise: the paywall and the top-up prompt

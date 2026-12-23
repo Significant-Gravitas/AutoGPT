@@ -51,8 +51,10 @@ export interface TextFieldProps
   amountPrefix?: string;
   amountSuffix?: string;
   /** `body-md` sets the value at the text-body-md role (15px/1.5rem) for
-   *  sizes whose text is text-body, e.g. inside a profile tab. */
-  textSize?: "body" | "body-md";
+   *  sizes whose text is text-body, e.g. inside a profile tab. `body-lg`
+   *  sets it at 16px, the size below which iPhones zoom in on a focused
+   *  field. */
+  textSize?: "body" | "body-md" | "body-lg";
 }
 
 // `<Input bare>` renders only the element, as the deleted components/ui/input
@@ -138,6 +140,9 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
   const baseStyles = cn(
     // Base styles
     "rounded-xl border border-border-base bg-surface px-4 shadow-none w-full",
+    // agpt-border-input's 2px side margins would push a full-width field 4px
+    // past its column, where a drawer cuts off its right edge.
+    "mx-0",
     "font-normal text-foreground-base",
     "placeholder:font-normal placeholder:text-placeholder",
     // Focus and hover states
@@ -145,7 +150,12 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
     className,
   );
 
-  const bodyTextClass = textSize === "body-md" ? "text-body-md" : "text-body";
+  const bodyTextClass =
+    textSize === "body-md"
+      ? "text-body-md"
+      : textSize === "body-lg"
+        ? "text-body-lg"
+        : "text-body";
 
   const errorStyles =
     error && "!border !border-error focus:border-error focus:ring-error";
@@ -210,6 +220,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
               "h-[2.875rem]",
               "py-2.5",
               textSize === "body-md" && "text-body-md",
+              textSize === "body-lg" && "text-body-lg",
             ],
           )}
           placeholder={placeholder || label}
@@ -261,6 +272,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
             "py-2.5",
             // Medium sets no size by default; body-md is opt-in.
             textSize === "body-md" && "text-body-md",
+            textSize === "body-lg" && "text-body-lg",
           ],
         )}
         placeholder={placeholder || label}

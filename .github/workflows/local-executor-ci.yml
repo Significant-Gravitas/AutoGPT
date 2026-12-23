@@ -17,6 +17,9 @@ on:
       # The setup card, whose command tests/test_install_scripts.py holds to
       # the scripts, the proof and the README.
       - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
+      # The command at a deployment's root, and what it answers, which
+      # tests/test_install_root_command.py and the proof run.
+      - "autogpt_platform/frontend/src/app/install.sh/**"
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
@@ -26,6 +29,7 @@ on:
       - "local_executor/**"
       - "autogpt_platform/frontend/public/local-pc/**"
       - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
+      - "autogpt_platform/frontend/src/app/install.sh/**"
   workflow_dispatch:
 
 permissions:
@@ -87,7 +91,49 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install pytest pytest-asyncio pytest-mock hatchling
 
+      # tests/test_install_hint.py runs the runner's pipx with nothing
+      # fetched. From 1.19.3 on pipx wants a newer pip of its own than a
+      # Python comes with, and offline it takes one only from a wheel on the
+      # disk. So the wheel is fetched here, before the tests, and the test is
+      # told where it is.
+      - name: Download a pip wheel for pipx to take offline
+        run: |
+          python -m pip download pip --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pip-wheels"
+
+      # The same test then has pipx change the environment it installed,
+      # and a newer pipx refuses to when another account could change that
+      # environment's Python: each folder on the way to the interpreter must
+      # be writable by its owner alone, or also by macOS's admin group.
+      # setup-python's 3.11 on the macOS runners sits under
+      # /Library/Frameworks/Python.framework/Versions, which group 0 can
+      # write, so `pipx inject` failed there ("cannot trust the Python
+      # interpreter"). A computer's own Python has no such bit, so it is
+      # taken off here, after every install into that Python is done.
+      - name: Let pipx trust this Python (macOS)
+        if: runner.os == 'macOS'
+        shell: python
+        run: |
+          import grp
+          import os
+          import stat
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          admin = grp.getgrnam("admin").gr_gid
+          interpreter = Path(sys.executable).absolute()
+          resolved = Path(os.path.realpath(interpreter))
+          for path in sorted({interpreter, *interpreter.parents, resolved, *resolved.parents}):
+              status = path.lstat()
+              group = status.st_mode & stat.S_IWGRP and status.st_gid != admin
+              others = status.st_mode & stat.S_IWOTH
+              if (group or others) and not status.st_mode & stat.S_ISVTX:
+                  print(f"chmod go-w {path}")
+                  subprocess.run(["sudo", "chmod", "go-w", str(path)], check=True)
+
       - name: Run pytest
+        env:
+          AUTOGPT_SHIM_TEST_PIP_WHEELS: ${{ runner.temp }}/pip-wheels
         run: python -m pytest tests/ -v
 
   lint:
@@ -172,7 +218,14 @@ jobs:
           python -m pip install -e .
           python -m pip install pytest pytest-asyncio pytest-mock coverage hatchling
 
+      # As in the test job: the pip wheel the pipx test hands to pipx.
+      - name: Download a pip wheel for pipx to take offline
+        run: |
+          python -m pip download pip --no-deps --only-binary=:all: --dest "$RUNNER_TEMP/pip-wheels"
+
       - name: Run coverage
+        env:
+          AUTOGPT_SHIM_TEST_PIP_WHEELS: ${{ runner.temp }}/pip-wheels
         run: |
           coverage run -m pytest tests/ -v
           coverage report -m
@@ -253,19 +306,23 @@ jobs:
         with:
           persist-credentials: false
 
-      # Both linters come with the runner image.
+      # Both linters come with the runner image. The command at a
+      # deployment's root is written by the frontend: what it answers is
+      # kept as files beside the route, which its own tests hold to it.
       - name: shellcheck install.sh
         shell: bash
         run: |
           shellcheck --version
-          shellcheck --shell=sh install.sh
+          shellcheck --shell=sh install.sh ../../src/app/install.sh/__tests__/served/*.sh
 
       # People pipe the script to `sh`, whichever shell that is.
       - name: Parse install.sh with dash and with bash as sh
         shell: bash
         run: |
-          dash -n install.sh
-          bash --posix -n install.sh
+          for script in install.sh ../../src/app/install.sh/__tests__/served/*.sh; do
+            dash -n "$script"
+            bash --posix -n "$script"
+          done
 
       # Write-Host is how the script speaks to the person in the window it
       # runs in. Write-Output would put its text into the output of whatever

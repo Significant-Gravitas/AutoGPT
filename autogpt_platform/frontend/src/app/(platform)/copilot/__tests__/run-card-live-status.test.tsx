@@ -19,7 +19,9 @@ import {
 import { BuilderChatPanel } from "@/app/(platform)/build/components/BuilderChatPanel/BuilderChatPanel";
 import { useBuilderChatPanel } from "@/app/(platform)/build/components/BuilderChatPanel/useBuilderChatPanel";
 import { ChatContainer } from "../components/ChatContainer/ChatContainer";
-import { LIVE_STATUS_POLL_MS } from "../tools/RunAgent/components/ExecutionStartedCard/helpers";
+import { ChatMessagesContainer } from "../components/ChatMessagesContainer/ChatMessagesContainer";
+import { CopilotChatActionsProvider } from "../components/CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { LIVE_STATUS_POLL_MS } from "../components/ToolChain/liveRunStatus";
 
 vi.mock("@/app/(platform)/copilot/components/ChatInput/ChatInput", () => ({
   ChatInput: () => <textarea aria-label="Chat input" />,
@@ -129,6 +131,10 @@ function transcript(
 function renderMainChat(messages: Messages) {
   return render(
     <ChatContainer
+      createTeamId={null}
+      onCreateTeamChange={vi.fn()}
+      isTeamContextReady
+      canSelectCreateTeam={false}
       messages={messages}
       status="ready"
       error={undefined}
@@ -161,20 +167,38 @@ function renderBuilderChat(messages: Messages) {
     bootstrapError: null,
     retryBind: vi.fn(),
     retryBootstrap: vi.fn(),
+    tenantScope: { organizationId: null, teamId: null },
   } as unknown as ReturnType<typeof useBuilderChatPanel>);
   return render(<BuilderChatPanel />);
 }
 
+/** Mounted as the public share page mounts it: read-only, on the share surface. */
+function renderSharedChat(messages: Messages) {
+  return render(
+    <CopilotChatActionsProvider onSend={vi.fn()} chatSurface="share">
+      <ChatMessagesContainer
+        messages={messages}
+        status="idle"
+        error={undefined}
+        isLoading={false}
+        isTurnSettling={false}
+        readOnly
+      />
+    </CopilotChatActionsProvider>,
+  );
+}
+
 /** Opens the finished chain, then the run's row, the way a user reaches the
- *  run card after the turn. Returns the card. */
-function openRunCard() {
+ *  run card after the turn. Returns the card, or the schedule card a
+ *  scheduling call shows instead. */
+function openRunCard(testID = "execution-card") {
   const thread = screen.getByRole("log");
   const [chainToggle] = within(thread).getAllByRole("button", {
     expanded: false,
   });
   fireEvent.click(chainToggle);
   fireEvent.click(within(thread).getByRole("button", { expanded: false }));
-  return within(thread).getByTestId("execution-card");
+  return within(thread).getByTestId(testID);
 }
 
 class MockResizeObserver {
@@ -246,15 +270,15 @@ describe("run card in the chat thread", () => {
     expect(within(card).getByText(RUN_ERROR)).toBeDefined();
   });
 
-  it("makes no request for a scheduled run, whose id is the schedule's", async () => {
+  it("shows a scheduled run as its schedule, and asks for no run by the schedule's id", async () => {
     const requests = serveRuns([makeRun("FAILED", "should not show")]);
     renderMainChat(transcript("SCHEDULED"));
-    const card = openRunCard();
+    const card = openRunCard("schedule-card");
 
     await act(() => vi.advanceTimersByTimeAsync(LIVE_STATUS_POLL_MS * 2));
 
     expect(requests).toHaveLength(0);
-    expect(within(card).getByText("scheduled")).toBeDefined();
+    expect(within(card).getByText("Flux Image")).toBeDefined();
   });
 
   it("makes no request for a run that had already ended", async () => {
@@ -277,6 +301,37 @@ describe("run card in the chat thread", () => {
 
     expect(requests).toHaveLength(0);
     expect(within(card).getByText("queued")).toBeDefined();
+  });
+
+  it("makes no request on the public share page, which can't call the API", async () => {
+    const requests = serveRuns([makeRun("FAILED", "should not show")]);
+    renderSharedChat(transcript("QUEUED"));
+    const card = openRunCard();
+
+    await act(() => vi.advanceTimersByTimeAsync(LIVE_STATUS_POLL_MS * 2));
+
+    expect(requests).toHaveLength(0);
+    expect(within(card).getByText("queued")).toBeDefined();
+  });
+
+  it("keeps following a run through a server error", async () => {
+    let calls = 0;
+    server.use(
+      http.get(EXECUTION_URL, () => {
+        calls += 1;
+        return calls === 1
+          ? HttpResponse.json({ detail: "Bad gateway" }, { status: 502 })
+          : HttpResponse.json(makeRun("FAILED", RUN_ERROR));
+      }),
+    );
+    renderMainChat(transcript("QUEUED"));
+    const card = openRunCard();
+
+    await waitFor(() => expect(calls).toBeGreaterThanOrEqual(1));
+    await act(() => vi.advanceTimersByTimeAsync(LIVE_STATUS_POLL_MS));
+
+    expect(await within(card).findByText("failed")).toBeDefined();
+    expect(within(card).getByText(RUN_ERROR)).toBeDefined();
   });
 
   it("keeps the started status when the run can't be read", async () => {

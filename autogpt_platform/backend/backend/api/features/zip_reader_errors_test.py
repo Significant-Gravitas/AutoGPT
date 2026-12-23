@@ -10,7 +10,11 @@ from backend.api.features.skill_zip import package_from_zip
 from backend.copilot.tools.skills import SkillPackageError
 from backend.util.file_content_parser import check_xlsx_unpacked_size
 from backend.util.zip_member import ZipMemberError
-from backend.util.zip_member_errors_test import _OPEN_FAILURES, _READ_FAILURES
+from backend.util.zip_member_errors_test import (
+    _OPEN_FAILURES,
+    _READ_FAILURES,
+    _STRUCTURALLY_REFUSED,
+)
 
 
 @pytest.mark.parametrize("reader", ["skill_package", "xlsx"])
@@ -26,8 +30,6 @@ def test_corrupt_archive_is_refused(
             package_from_zip(data)
         assert not refused_package.value.over_limit
         assert "zip the folder again and upload it" in str(refused_package.value)
-        if raised is EOFError:
-            assert "the archive ends early" in str(refused_package.value)
         public_message = str(refused_package.value)
         refusal = refused_package.value.__cause__
         assert isinstance(refusal, ZipMemberError)
@@ -37,6 +39,10 @@ def test_corrupt_archive_is_refused(
         refusal = refused_member.value
         public_message = str(refusal)
         assert "zip the folder" not in public_message
+    if build in _STRUCTURALLY_REFUSED:
+        assert refusal.__cause__ is None
+        assert "entries overlap" in public_message
+        return
     assert isinstance(refusal.__cause__, raised)
 
     library_message = str(refusal.__cause__)

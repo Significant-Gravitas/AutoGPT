@@ -141,6 +141,11 @@ class RoutineNotFoundError(NotFoundError):
     """No such routine on this owner."""
 
 
+class RoutineChangingError(Exception):
+    """A delete kept finding the routine's jobs rewritten under it; trying
+    again finishes it."""
+
+
 class RoutineUnansweredAsksError(ValueError):
     """The routine still has questions nobody answered.
 
@@ -152,6 +157,10 @@ class RoutineUnansweredAsksError(ValueError):
 
 class GraphNotFoundError(NotFoundError):
     """The requested Agent Graph was not found, resulting in an error condition"""
+
+
+class SubGraphsTooLargeError(ValueError):
+    """A workflow's sub-workflows are more than one read may load."""
 
 
 class GraphInUseError(Exception):
@@ -174,6 +183,13 @@ class UserBannedError(NotAuthorizedError):
 
 class GraphNotAccessibleError(NotAuthorizedError):
     """Raised when attempting to execute a graph that is not accessible to the user."""
+
+
+class ScheduleCreatorAccessRevoked(NotAuthorizedError):
+    """The scheduler refused a new schedule because its creator may no longer
+    run workflows where it is made (`scheduler._require_creator_may_run_it`).
+    Its message is written for the person who asked for the schedule; other
+    refusals while scheduling are not, so callers tell this one apart."""
 
 
 class GraphNotInLibraryError(GraphNotAccessibleError):
@@ -203,6 +219,15 @@ class InsufficientBalanceError(ValueError):
         return self.message
 
 
+class TopUpActivationUnconfirmedError(Exception):
+    """A top-up's payment went through, but whether its credits were made
+    active could not be confirmed: the database stayed out of reach for every
+    try (`backend.data.credit`), and a try whose connection was lost may have
+    made them active all the same. The message names the payment and the
+    transaction, for whoever settles them. Never sent again: a call that
+    raised it has already been given every try it gets."""
+
+
 class UserPaywalledError(Exception):
     """User has no entitlement to run a paywalled feature (NO_TIER tier
     + ``ENABLE_PLATFORM_PAYMENT`` on).
@@ -213,13 +238,33 @@ class UserPaywalledError(Exception):
     gate without each one having to remember a route-level dependency.
     Routes wrap this into HTTP 402; background tasks log and abandon
     the run.
+
+    The message is for the person refused and may name someone, so logs
+    record *reason* (a ``PaywallReason``) and *org_id* instead. Neither
+    crosses an RPC boundary, where only the message is rebuilt.
     """
 
     def __init__(
         self,
         message: str = "A subscription is required to run this feature.",
+        *,
+        reason: str | None = None,
+        org_id: str | None = None,
     ) -> None:
         super().__init__(message)
+        self.reason = reason
+        self.org_id = org_id
+
+
+class OrgAccessRefusedError(UserPaywalledError):
+    """Refused in an organization the person isn't an active member of, one
+    that has been deleted, or one that is archived: not allowed there, rather
+    than asked to pay.
+
+    A :class:`UserPaywalledError`, so background work abandons it as it does
+    any refusal; routes answer 403 rather than 402. A handler for both catches
+    this one first, or it goes down the payment path.
+    """
 
 
 class ExecutionFailureReason(str, Enum):
@@ -382,6 +427,13 @@ class LinkFlowMismatchError(ValueError):
     """A platform_linking token was used for the wrong flow (server vs user)."""
 
 
+class PlatformLinkUnconfirmedError(NotFoundError):
+    """A check that a chat platform link is still its owner's got no answer,
+    so the work for the link didn't go ahead. No sign the link is gone:
+    trying again may work. A `NotFoundError`, so a caller that turns that
+    into a failed start does so for this too."""
+
+
 class DuplicateChatMessageError(ValueError):
     """The same user message is already in flight for this chat session."""
 
@@ -417,6 +469,60 @@ class SchedulerUnavailableError(Exception):
 
     def __str__(self):
         return self.message
+
+
+class RequestSlotUnavailableError(Exception):
+    """Every request-transaction slot in this process stayed taken for the
+    whole wait (`backend.data.request_slots`). Nothing was read or changed, so
+    asking again shortly is safe (HTTP 503)."""
+
+
+ORGANIZATION_BUSY_MESSAGE = (
+    "This organization is busy right now. Try again in a moment."
+)
+
+
+class OrganizationBusyError(Exception):
+    """A membership, role, team or organization change waited out its bound
+    for the locks it takes (`backend.data.tenancy.CHANGE_LOCK_TIMEOUT`):
+    writes in the organization were holding them. Nothing was changed, its
+    transaction is rolled back, so asking again shortly is safe (HTTP 503).
+    Its message is written for the person who made the change."""
+
+    def __init__(self, message: str = ORGANIZATION_BUSY_MESSAGE):
+        super().__init__(message)
+
+
+REMOVAL_UNFINISHED_MESSAGE = (
+    "This removal didn't finish. Contact support to restore the membership."
+)
+
+
+class RemovalUnfinishedError(Exception):
+    """A member's removal failed after their part was cleared, and their
+    membership couldn't be given back while the organization stayed busy:
+    it is left suspended (`backend.api.features.orgs.member_removal`). A
+    removal starts only from an active membership, so asking again can't
+    finish it; support can give the membership back (HTTP 500). Its message
+    is written for the person who made the change."""
+
+    def __init__(self, message: str = REMOVAL_UNFINISHED_MESSAGE):
+        super().__init__(message)
+
+
+class ScopeLocksBusyError(DatabaseError):
+    """A call outside a request waited too long for a lock its check needs
+    (`backend.data.tenancy.OUTSIDE_REQUEST_LOCK_TIMEOUT`): a membership,
+    role, team or workflow change was holding it. The call stops at that lock,
+    before the work it guards, and its transaction is rolled back, so asking
+    again shortly is safe (HTTP 503; the RPC clients retry it).
+
+    *lock* names the kind of lock it waited for, as the busy answer is
+    counted (`backend.util.rpc_metrics.BUSY_ANSWERS`): a scope's, a
+    workflow's, or "work" for one the write's own statements took. It is set
+    where the error is raised, and doesn't cross the RPC."""
+
+    lock: str = "unknown"
 
 
 class ExpertRunPausedError(ValueError):
