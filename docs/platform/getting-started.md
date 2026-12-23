@@ -682,10 +682,10 @@ docker compose exec -T db rm /tmp/autogpt-before-upgrade.dump
 Then check out the release you noted before `git pull` (what
 `git describe --tags` printed), and start it with a build, so that only its
 code runs on the restored database. Put your release's tag in place of
-`autogpt-platform-beta-v0.12.11`:
+`autogpt-platform-beta-v0.12.12`:
 
 ```bash
-git checkout autogpt-platform-beta-v0.12.11
+git checkout autogpt-platform-beta-v0.12.12
 docker compose up -d --build
 ```
 
