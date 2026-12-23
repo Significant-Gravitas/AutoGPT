@@ -12,6 +12,7 @@ import { CopilotModals } from "./components/CopilotModals/CopilotModals";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
 import { ScaleLoader } from "./components/ScaleLoader/ScaleLoader";
+import { FLOATING_CONTROLS_BAND_ID } from "./helpers/floatingControlsBand";
 import { useIsMobile } from "./useIsMobile";
 
 const ArtifactPanel = dynamic(
@@ -118,7 +119,7 @@ function MainArea({
           {!sessionId && (
             <div
               aria-hidden
-              data-testid="floating-controls-band"
+              id={FLOATING_CONTROLS_BAND_ID}
               className="absolute inset-x-0 top-0 z-raised h-16 bg-canvas md:hidden"
             />
           )}

@@ -26,6 +26,8 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, type ResponseResolver } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CopilotChatHost } from "../CopilotChatHost";
+import { FLOATING_CONTROLS_BAND_ID } from "../helpers/floatingControlsBand";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import { useCopilotUIStore } from "../store";
 import {
@@ -125,20 +127,45 @@ function setScreenWidth(width: number) {
 }
 
 // Reports what a test says is on screen; the environment has no layout.
-let reportVisibility: (ratio: number) => void = () => {};
+// `box` is what the ratio is of: the page, or the box under the controls band.
+let observers: { box: unknown; report: (ratio: number) => void }[] = [];
+
+function reportVisibility(ratio: number, box: Element | null = null) {
+  observers
+    .filter((observer) => observer.box === box)
+    .forEach(({ report }) => report(ratio));
+}
 
 class FakeIntersectionObserver {
-  constructor(callback: IntersectionObserverCallback) {
-    reportVisibility = (intersectionRatio) =>
-      callback(
-        [{ intersectionRatio } as IntersectionObserverEntry],
-        this as unknown as IntersectionObserver,
-      );
+  private entry;
+  constructor(
+    callback: IntersectionObserverCallback,
+    options: IntersectionObserverInit = {},
+  ) {
+    this.entry = {
+      box: options.root ?? null,
+      report: (intersectionRatio: number) =>
+        callback(
+          [{ intersectionRatio } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        ),
+    };
   }
-  observe() {}
+  observe() {
+    observers.push(this.entry);
+  }
   disconnect() {
-    reportVisibility = () => {};
+    observers = observers.filter((observer) => observer !== this.entry);
   }
+}
+
+// A request a test holds open, let go in teardown if the test fails first.
+let releaseHeld = () => {};
+
+function holdRequests() {
+  return new Promise<void>((resolve) => {
+    releaseHeld = resolve;
+  });
 }
 
 let scopes: { org: string | null; team: string | null }[] = [];
@@ -182,9 +209,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  releaseHeld();
   cleanup();
+  observers = [];
   setScreenWidth(DESKTOP_WIDTH);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   resetChatRuntimes();
   useCopilotStreamStore.getState().resetAll();
   useCopilotUIStore.setState({ initialPrompt: null });
@@ -427,10 +457,7 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
   });
 
   async function sendAndHoldCreate(answer: () => Response) {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const held = holdRequests();
     server.use(
       http.post("*/api/chat/sessions", async ({ request }) => {
         scopes.push({
@@ -448,14 +475,13 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     await waitFor(() =>
       expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
     );
-    return release;
   }
 
   const RESEARCH_LINE =
     "Only you see this chat. Workflows Otto makes belong to Research.";
 
   it("keeps the place a message was sent to while its chat is being created", async () => {
-    const release = await sendAndHoldCreate(() =>
+    await sendAndHoldCreate(() =>
       HttpResponse.json(
         getPostV2CreateSessionResponseMock200({ id: TEST_SESSION_ID }),
       ),
@@ -475,16 +501,13 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
     act(() => useOrgTeamStore.getState().setTeams(TEAMS));
     expect(ownerLine()).toBe(RESEARCH_LINE);
 
-    release();
+    releaseHeld();
     await screen.findByText("On it.");
     expect(scopes).toHaveLength(1);
   });
 
   it("settles the place from the send, before the create goes out", async () => {
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const held = holdRequests();
     // The create waits for the list of AI connections.
     server.use(
       http.get("*/api/chat/transports", async () => {
@@ -499,19 +522,19 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
 
     await waitFor(() => expect(chip.hasAttribute("disabled")).toBe(true));
     expect(scopes).toEqual([]);
-    release();
+    releaseHeld();
     await waitFor(() =>
       expect(scopes).toEqual([{ org: "org-1", team: "team-b" }]),
     );
   });
 
   it("gives the message and the picker back when the chat can't be created", async () => {
-    const release = await sendAndHoldCreate(() =>
+    await sendAndHoldCreate(() =>
       HttpResponse.json({ detail: "down" }, { status: 422 }),
     );
     expect(ownerLine()).toBe(RESEARCH_LINE);
 
-    release();
+    releaseHeld();
     const composer = screen.getByLabelText(
       "Chat message input",
     ) as HTMLTextAreaElement;
@@ -600,4 +623,35 @@ describe("Otto's new chat", { timeout: 15_000 }, () => {
       ).toBeNull(),
     );
   });
+
+  it.each([
+    ["a phone", 390, 64],
+    ["a tablet, where the controls have no band", 800, 0],
+  ])(
+    "counts the greeting's chip as out of sight under the band on %s",
+    async (_, width, bandHeight) => {
+      setScreenWidth(width);
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(
+        bandHeight,
+      );
+      renderHost({
+        newChat: true,
+        ui: (
+          <div data-testid="page">
+            <CopilotChatHost
+              droppedFiles={[]}
+              onDroppedFilesConsumed={() => {}}
+            />
+            <div id={FLOATING_CONTROLS_BAND_ID} />
+          </div>
+        ),
+      });
+      await screen.findByRole("button", startingIn("Acme"));
+      act(() => reportVisibility(1));
+      act(() => reportVisibility(0, screen.getByTestId("page")));
+
+      const chips = screen.getAllByRole("button", startingIn("Acme"));
+      expect(chips).toHaveLength(bandHeight ? 2 : 1);
+    },
+  );
 });
