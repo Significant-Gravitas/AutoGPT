@@ -27,6 +27,14 @@ class BaseWebhooksManager(ABC, Generic[WT]):
 
     WebhookType: WT
 
+    # Whether finding or making a webhook can change one already live with its
+    # provider, as Telegram updates a bot's one webhook in place. A triggered
+    # preset sets up such a webhook inside its write's check, so a write the
+    # check refuses changes nothing with the provider
+    # (`backend.api.features.library.triggers`); any other registers first,
+    # holding none of the scope's locks while the provider answers.
+    CHANGES_LIVE_WEBHOOK_IN_PLACE: ClassVar[bool] = False
+
     async def get_suitable_auto_webhook(
         self,
         user_id: str,
@@ -54,28 +62,6 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             if self._matches_tenancy(webhook, organization_id, team_id):
                 return webhook
 
-        # A legacy row predating tenancy stamping carries NULL org/team and
-        # is invisible to the tenancy-filtered lookup above; re-registering
-        # would duplicate the provider-side webhook. Rehome the legacy row
-        # instead (mirroring the manual-webhook path). It is looked up by its
-        # NULL tenancy, so the user's row for the same resource in another
-        # tenancy can't hide it, and by the same events (has_every), as a row
-        # subscribed to other events wouldn't fire the requested ones. A row
-        # in a DIFFERENT concrete tenancy still gets its own webhook below.
-        if organization_id is not None or team_id is not None:
-            if legacy := await integrations.find_webhook_by_credentials_and_props(
-                user_id=user_id,
-                credentials_id=credentials.id,
-                webhook_type=webhook_type,
-                resource=resource,
-                organization_id=None,
-                team_id=None,
-                events=events,
-            ):
-                return await integrations.set_webhook_tenancy(
-                    legacy.id, organization_id=organization_id, team_id=team_id
-                )
-
         return await self._create_webhook(
             user_id=user_id,
             webhook_type=webhook_type,
@@ -93,7 +79,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         events: list[str],
         graph_id: Optional[str] = None,
         preset_id: Optional[str] = None,
-        organization_id: str | None = None,
+        *,
+        organization_id: str,
         team_id: str | None = None,
     ) -> integrations.Webhook:
         """
@@ -301,19 +288,30 @@ class BaseWebhooksManager(ABC, Generic[WT]):
         else:
             provider_webhook_id, config = "", {}
 
-        return await integrations.create_webhook(
-            integrations.Webhook(
-                id=id,
-                user_id=user_id,
-                provider=provider_name,
-                credentials_id=credentials.id if credentials else "",
-                webhook_type=webhook_type,
-                resource=resource,
-                events=events,
-                provider_webhook_id=provider_webhook_id,
-                config=config,
-                secret=secret,
-                organization_id=organization_id,
-                team_id=team_id,
-            )
+        webhook = integrations.Webhook(
+            id=id,
+            user_id=user_id,
+            provider=provider_name,
+            credentials_id=credentials.id if credentials else "",
+            webhook_type=webhook_type,
+            resource=resource,
+            events=events,
+            provider_webhook_id=provider_webhook_id,
+            config=config,
+            secret=secret,
+            organization_id=organization_id,
+            team_id=team_id,
         )
+        try:
+            return await integrations.create_webhook(webhook)
+        except Exception:
+            if register and credentials:
+                try:
+                    await self._deregister_webhook(webhook, credentials)
+                except Exception:
+                    logger.error(
+                        "Failed to compensate provider webhook registration for %s",
+                        id,
+                        exc_info=True,
+                    )
+            raise

@@ -4,7 +4,8 @@ Stripe makes one when a subscription starts (``subscription_create``) and at
 each renewal (``subscription_cycle``), and charges the subscription's card at
 once. The platform grants a paid plan only on such a settled invoice, so these
 carry what it checks: paid, nothing remaining, a paid-at time, and a line for
-the subscription's price over the period it pays for.
+the subscription's price over the period it pays for. An invoice names its
+payments only when asked to expand them (``StripeApi._expand``).
 """
 
 from typing import Any
@@ -22,8 +23,9 @@ def subscription_invoice(
     *,
     describe: dict[str, str],
     public_url: str,
-) -> tuple[StripeObject, StripeObject]:
-    """The paid invoice for the subscription's current period, and its payment.
+) -> tuple[StripeObject, tuple[StripeObject, StripeObject]]:
+    """The paid invoice for the subscription's current period, and its payment:
+    the payment intent, and the invoice payment that ties the two together.
 
     ``describe`` names each price (its product's name). The invoice has no
     number yet: ``Subscriptions.number_invoice`` gives it one as it is
@@ -35,18 +37,21 @@ def subscription_invoice(
         for item in subscription["items"]["data"]
     ]
     total = sum(line["amount"] for line in lines)
-    payment = resources.invoice_payment(
-        subscription, invoice_id, total, billing_reason, created
+    payment = resources.subscription_payment(
+        subscription, total, billing_reason, created
     )
     invoice = {
         "id": invoice_id,
         "object": "invoice",
         "amount_due": total,
+        "amount_overpaid": 0,
         "amount_paid": total,
+        "amount_paid_off_stripe": 0,
         "amount_remaining": 0,
         "amount_shipping": 0,
         "attempt_count": 1,
         "attempted": True,
+        "auto_advance": False,
         "automatic_tax": {"enabled": False},
         "billing_reason": billing_reason,
         "collection_method": "charge_automatically",
@@ -69,10 +74,19 @@ def subscription_invoice(
         "metadata": {},
         "next_payment_attempt": None,
         "number": None,
-        "paid": True,
-        "paid_out_of_band": False,
-        "payment_intent": payment["id"],
-        "payment_settings": {},
+        "parent": {
+            "type": "subscription_details",
+            "quote_details": None,
+            "subscription_details": {
+                "metadata": subscription["metadata"],
+                "subscription": subscription["id"],
+            },
+        },
+        "payment_settings": {
+            "default_mandate": None,
+            "payment_method_options": None,
+            "payment_method_types": None,
+        },
         "period_end": created,
         "period_start": created,
         "post_payment_credit_notes_amount": 0,
@@ -85,13 +99,11 @@ def subscription_invoice(
             "paid_at": created,
             "voided_at": None,
         },
-        "subscription": subscription["id"],
-        "subscription_details": {"metadata": subscription["metadata"]},
         "subtotal": total,
         "total": total,
-        "total_tax_amounts": [],
+        "total_taxes": [],
     }
-    return invoice, payment
+    return invoice, (payment, resources.invoice_payment(invoice_id, payment))
 
 
 def invoice_number(customer_id: str, sequence: int) -> str:
@@ -111,11 +123,11 @@ def _line(
     amount = int(price["unit_amount"]) * quantity
     interval = price["recurring"]["interval"]
     name = describe.get(price["id"], price["id"])
+    start, end = resources.period(subscription)
     return {
         "id": new_id("il"),
         "object": "line_item",
         "amount": amount,
-        "amount_excluding_tax": amount,
         "currency": price["currency"],
         "description": f"{quantity} × {name} (at {resources.money(int(price['unit_amount']), price['currency'])} / {interval})",
         "discount_amounts": [],
@@ -124,16 +136,24 @@ def _line(
         "invoice": invoice_id,
         "livemode": False,
         "metadata": {},
-        "period": {
-            "start": subscription["current_period_start"],
-            "end": subscription["current_period_end"],
+        "parent": {
+            "type": "subscription_item_details",
+            "invoice_item_details": None,
+            "subscription_item_details": {
+                "invoice_item": None,
+                "proration": False,
+                "proration_details": {"credited_items": None},
+                "subscription": subscription["id"],
+                "subscription_item": item["id"],
+            },
         },
-        "price": price,
-        "proration": False,
+        "period": {"start": start, "end": end},
+        "pricing": {
+            "type": "price_details",
+            "price_details": {"price": price["id"], "product": price["product"]},
+            "unit_amount_decimal": price["unit_amount_decimal"],
+        },
         "quantity": quantity,
-        "subscription": subscription["id"],
-        "subscription_item": item["id"],
-        "tax_amounts": [],
-        "tax_rates": [],
-        "type": "subscription",
+        "subtotal": amount,
+        "taxes": [],
     }

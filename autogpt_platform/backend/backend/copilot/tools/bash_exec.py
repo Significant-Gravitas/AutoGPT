@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import logging
 import shlex
+from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any
 
 from e2b import AsyncSandbox, CommandExitException
@@ -50,14 +51,18 @@ from backend.copilot.gate.subject import Subject
 from backend.copilot.integration_creds import (
     expert_allowed_ids,
     get_github_user_git_identity,
-    get_integration_env_vars,
     grant_to_box,
+    leased_integration_env_vars,
     placeholder_env,
     placeholder_grants,
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import allowed_providers
 from backend.copilot.sdk.env import config as chat_config
+from backend.integrations.credential_lease import (
+    CredentialLease,
+    run_with_credential_lease_guard,
+)
 from backend.util.e2b_network import proxy_address, reattach_command
 from backend.util.sandbox_login import (
     changed_login_files,
@@ -77,6 +82,30 @@ if TYPE_CHECKING:
     from .local_pc_shim import LocalPCShim
 
 logger = logging.getLogger(__name__)
+MIN_BASH_TIMEOUT_SECONDS = 1
+MAX_BASH_TIMEOUT_SECONDS = 25 * 60
+E2B_COMMAND_STOP_TIMEOUT_SECONDS = 10
+
+
+async def _stop_e2b_command(sandbox: AsyncSandbox, handle: Any | None) -> None:
+    if handle is not None:
+        try:
+            killed = await asyncio.wait_for(
+                asyncio.shield(handle.kill()),
+                timeout=E2B_COMMAND_STOP_TIMEOUT_SECONDS,
+            )
+            if killed:
+                return
+        except Exception:
+            logger.exception("[E2B] failed to kill command handle")
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(sandbox.kill()),
+            timeout=E2B_COMMAND_STOP_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        logger.exception("[E2B] failed to kill sandbox after command cancellation")
+
 
 # Headroom on the box's running-time limit past the command's own timeout, so
 # the box is still up to report the result (or the timeout) and to be killed.
@@ -156,6 +185,8 @@ class BashExecTool(BaseTool):
                     "type": "integer",
                     "description": timeout_description,
                     "default": 120,
+                    "minimum": MIN_BASH_TIMEOUT_SECONDS,
+                    "maximum": MAX_BASH_TIMEOUT_SECONDS,
                     "title": "Time limit",
                     "format": "seconds",
                 },
@@ -247,6 +278,16 @@ class BashExecTool(BaseTool):
                 error="empty_command",
                 session_id=session_id,
             ).from_outside()
+
+        if not MIN_BASH_TIMEOUT_SECONDS <= timeout <= MAX_BASH_TIMEOUT_SECONDS:
+            return ErrorResponse(
+                message=(
+                    "Timeout must be between "
+                    f"{MIN_BASH_TIMEOUT_SECONDS} and {MAX_BASH_TIMEOUT_SECONDS} seconds."
+                ),
+                error="invalid_timeout",
+                session_id=session_id,
+            )
 
         # Pre-flight redirect: bash sandbox can't reach host-side SDK
         # tool-result paths. Without this the model burns turns retrying
@@ -386,93 +427,116 @@ class BashExecTool(BaseTool):
         envs: dict[str, str] = {
             "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         }
-        # Injected token values, redacted from the output (see
-        # _build_completion_response).  Placeholders are not secret.
-        secret_values: list[str] = []
-        if user_id is not None:
-            selected = await selected_credentials(session_id)
-            # An expert's box gets only what the expert was granted.
-            allowed_ids = await expert_allowed_ids(
-                user_id, owner.id if owner is not None and owner.is_expert else None
-            )
-            # The run's ceiling on connected accounts.  Without the proxy,
-            # leaving a provider's token out is what keeps it from the box.
-            # Behind it, a provider outside the ceiling gets no grant (and so
-            # empty variables); the ceiling recorded when the box's egress was
-            # pinned, enforced by the swap service, is what holds.
-            providers = allowed_providers(get_current_permissions())
-            if proxy_address() is not None:
-                grants = await placeholder_grants(
+        credential_leases: list[CredentialLease] = []
+        async with AsyncExitStack() as stack:
+            # Injected token values, redacted from the output (see
+            # _build_completion_response).  Placeholders are not secret.
+            secret_values: list[str] = []
+            if user_id is not None:
+                selected = await selected_credentials(session_id)
+                # An expert's box gets only what the expert was granted.
+                allowed_ids = await expert_allowed_ids(
                     user_id,
-                    required_scopes,
-                    selected,
-                    providers,
-                    allowed_ids=allowed_ids,
+                    owner.id if owner is not None and owner.is_expert else None,
                 )
-                try:
-                    # Before the command runs: its placeholders resolve only
-                    # for credentials granted to this box.
-                    await grant_to_box(sandbox.sandbox_id, grants)
-                except Exception:
-                    # The command still runs; its placeholders go out as they
-                    # are and fail at the provider, which is the safe side.
-                    logger.warning(
-                        "[E2B] Could not grant credentials to %.12s",
-                        sandbox.sandbox_id,
-                        exc_info=True,
+                # The run's ceiling on connected accounts.  Without the proxy,
+                # leaving a provider's token out is what keeps it from the box.
+                # Behind it, a provider outside the ceiling gets no grant (and
+                # so empty variables); the ceiling recorded when the box's
+                # egress was pinned, enforced by the swap service, is what
+                # holds.
+                providers = allowed_providers(get_current_permissions())
+                github_token: str | None = None
+                if proxy_address() is not None:
+                    grants = await placeholder_grants(
+                        user_id,
+                        required_scopes,
+                        selected,
+                        providers,
+                        allowed_ids=allowed_ids,
                     )
-                envs.update(placeholder_env(grants))
-            else:
-                integration_env = await get_integration_env_vars(
-                    user_id,
-                    required_scopes,
-                    selected,
-                    providers,
-                    allowed_ids=allowed_ids,
-                )
-                secret_values = [v for v in integration_env.values() if v]
-                envs.update(integration_env)
+                    try:
+                        # Before the command runs: its placeholders resolve
+                        # only for credentials granted to this box.
+                        await grant_to_box(sandbox.sandbox_id, grants)
+                    except Exception:
+                        # The command still runs; its placeholders go out as
+                        # they are and fail at the provider, the safe side.
+                        logger.warning(
+                            "[E2B] Could not grant credentials to %.12s",
+                            sandbox.sandbox_id,
+                            exc_info=True,
+                        )
+                    envs.update(placeholder_env(grants))
+                else:
+                    # Each injected token stays leased while the command runs:
+                    # losing access to it stops the command.
+                    integration_env = await stack.enter_async_context(
+                        leased_integration_env_vars(
+                            user_id,
+                            credential_leases,
+                            required_scopes,
+                            selected,
+                            providers,
+                            allowed_ids=allowed_ids,
+                        )
+                    )
+                    secret_values = [v for v in integration_env.values() if v]
+                    envs.update(integration_env)
+                    # Behind the proxy the variables hold placeholders, so the
+                    # identity lookup fetches its own token there.
+                    github_token = integration_env.get(
+                        "GH_TOKEN"
+                    ) or integration_env.get("GITHUB_TOKEN")
 
-            # Set git author/committer identity from the user's GitHub profile
-            # so commits made in the sandbox are attributed correctly; not for
-            # a run whose ceiling leaves GitHub out, which may not use it.
-            if providers is None or "github" in providers:
-                git_identity = await get_github_user_git_identity(
-                    user_id, selected.get("github"), allowed_ids=allowed_ids
-                )
-                if git_identity:
-                    envs.update(git_identity)
+                # Set git author/committer identity from the user's GitHub
+                # profile so commits made in the sandbox are attributed
+                # correctly; not for a run whose ceiling leaves GitHub out,
+                # which may not use it.
+                if providers is None or "github" in providers:
+                    git_identity = await get_github_user_git_identity(
+                        user_id,
+                        selected.get("github"),
+                        allowed_ids=allowed_ids,
+                        access_token=github_token,
+                    )
+                    if git_identity:
+                        envs.update(git_identity)
 
-        # The box's running-time limit was armed when this turn connected;
-        # E2B pauses the box at it, breaking the command's stream mid-run.
-        await keep_sandbox_running(
-            sandbox,
-            max(
-                chat_config.e2b_sandbox_timeout,
-                timeout + _SANDBOX_LIMIT_MARGIN_SECONDS,
-            ),
-            owner,
-        )
-        try:
-            run = await _follow_command(sandbox, command, timeout, envs)
-        except TimeoutException as exc:
-            return ErrorResponse(
-                message=(
-                    "The sandbox did not confirm the command started within "
-                    "the request timeout, so it may or may not have run "
-                    f"({exc}). This is not the command's {timeout}s timeout."
+            # The box's running-time limit was armed when this turn connected;
+            # E2B pauses the box at it, breaking the command's stream mid-run.
+            await keep_sandbox_running(
+                sandbox,
+                max(
+                    chat_config.e2b_sandbox_timeout,
+                    timeout + _SANDBOX_LIMIT_MARGIN_SECONDS,
                 ),
-                error="e2b_start_timeout",
-                session_id=session_id,
-            ).from_outside()
-        except Exception as exc:
-            logger.error("[E2B] bash_exec failed: %s", exc, exc_info=True)
-            return ErrorResponse(
-                message=f"E2B execution failed: {exc}",
-                error="e2b_execution_error",
-                session_id=session_id,
-            ).from_outside(str(exc))
-        return _run_response(run, timeout, secret_values, session_id)
+                owner,
+            )
+            try:
+                run = await run_with_credential_lease_guard(
+                    _follow_command(sandbox, command, timeout, envs), credential_leases
+                )
+                if credential_leases and run.lost:
+                    await _stop_e2b_command(sandbox, None)
+            except TimeoutException as exc:
+                return ErrorResponse(
+                    message=(
+                        "The sandbox did not confirm the command started within "
+                        "the request timeout, so it may or may not have run "
+                        f"({exc}). This is not the command's {timeout}s timeout."
+                    ),
+                    error="e2b_start_timeout",
+                    session_id=session_id,
+                ).from_outside()
+            except Exception as exc:
+                logger.error("[E2B] bash_exec failed: %s", exc, exc_info=True)
+                return ErrorResponse(
+                    message=f"E2B execution failed: {exc}",
+                    error="e2b_execution_error",
+                    session_id=session_id,
+                ).from_outside(str(exc))
+            return _run_response(run, timeout, secret_values, session_id)
 
 
 class _E2BRun(BaseModel):
@@ -516,17 +580,28 @@ async def _follow_command(
     stderr = _CappedOutput()
     started = loop.time()
     deadline = started + timeout
-    handle = await sandbox.commands.run(
-        # A session of its own, by which _KILL_TREE_SCRIPT finds what the command
-        # started once its shell is gone; -w keeps the exit code if setsid forks.
-        f"exec setsid -w bash -c {shlex.quote(command)}",
-        background=True,
-        cwd=E2B_WORKDIR,
-        timeout=timeout,
-        envs=envs,
-        on_stdout=stdout.append,
-        on_stderr=stderr.append,
+    start_task = asyncio.create_task(
+        sandbox.commands.run(
+            f"exec setsid -w bash -c {shlex.quote(command)}",
+            background=True,
+            cwd=E2B_WORKDIR,
+            timeout=timeout,
+            envs=envs,
+            on_stdout=stdout.append,
+            on_stderr=stderr.append,
+        )
     )
+    try:
+        handle = await asyncio.shield(start_task)
+    except BaseException:
+        try:
+            handle = await asyncio.wait_for(
+                asyncio.shield(start_task), timeout=E2B_COMMAND_STOP_TIMEOUT_SECONDS
+            )
+        except BaseException:
+            handle = None
+        await _stop_e2b_command(sandbox, handle)
+        raise
     pid = handle.pid
     reconnects = 0
 
@@ -539,53 +614,60 @@ async def _follow_command(
             **kwargs,
         )
 
-    while True:
-        try:
-            result = await handle.wait()
-            return outcome(exit_code=result.exit_code)
-        except CommandExitException as exc:
-            return outcome(exit_code=exc.exit_code)
-        except Exception as exc:
-            if stdout.exceeded or stderr.exceeded:
-                # The handle keeps its own copy of every chunk while followed;
-                # the kill still runs if detaching fails.
-                with contextlib.suppress(Exception):
-                    await handle.disconnect()
-                return outcome(output_exceeded=True, **await _kill(sandbox, pid))
-            remaining = deadline - loop.time()
-            if remaining <= _DEADLINE_SLACK_SECONDS:
-                return outcome(timed_out=True, **await _kill(sandbox, pid))
-            logger.warning(
-                "[E2B] bash_exec lost its stream to pid %s after %.1fs of %ds "
-                "(%s: %s)",
-                pid,
-                loop.time() - started,
-                timeout,
-                type(exc).__name__,
-                exc,
-            )
-            if reconnects >= _MAX_RECONNECTS:
-                return outcome(lost=type(exc).__name__)
-            reconnects += 1
+    try:
+        while True:
             try:
-                handle = await reattach_command(
-                    sandbox,
-                    pid,
-                    timeout=remaining,
-                    on_stdout=stdout.append,
-                    on_stderr=stderr.append,
-                )
-            except NotFoundException:
-                return outcome(ended_unseen=True)
-            except Exception as reconnect_exc:
-                if deadline - loop.time() <= _DEADLINE_SLACK_SECONDS:
+                result = await handle.wait()
+                return outcome(exit_code=result.exit_code)
+            except CommandExitException as exc:
+                return outcome(exit_code=exc.exit_code)
+            except Exception as exc:
+                if stdout.exceeded or stderr.exceeded:
+                    # The handle keeps its own copy of every chunk while followed;
+                    # the kill still runs if detaching fails.
+                    with contextlib.suppress(Exception):
+                        await handle.disconnect()
+                    return outcome(output_exceeded=True, **await _kill(sandbox, pid))
+                remaining = deadline - loop.time()
+                if remaining <= _DEADLINE_SLACK_SECONDS:
                     return outcome(timed_out=True, **await _kill(sandbox, pid))
                 logger.warning(
-                    "[E2B] bash_exec could not reattach to pid %s: %s",
+                    "[E2B] bash_exec lost its stream to pid %s after %.1fs of %ds "
+                    "(%s: %s)",
                     pid,
-                    reconnect_exc,
+                    loop.time() - started,
+                    timeout,
+                    type(exc).__name__,
+                    exc,
                 )
-                return outcome(lost=type(exc).__name__)
+                if reconnects >= _MAX_RECONNECTS:
+                    return outcome(lost=type(exc).__name__)
+                reconnects += 1
+                try:
+                    handle = await reattach_command(
+                        sandbox,
+                        pid,
+                        timeout=remaining,
+                        on_stdout=stdout.append,
+                        on_stderr=stderr.append,
+                    )
+                except NotFoundException:
+                    return outcome(ended_unseen=True)
+                except Exception as reconnect_exc:
+                    if deadline - loop.time() <= _DEADLINE_SLACK_SECONDS:
+                        return outcome(timed_out=True, **await _kill(sandbox, pid))
+                    logger.warning(
+                        "[E2B] bash_exec could not reattach to pid %s: %s",
+                        pid,
+                        reconnect_exc,
+                    )
+                    return outcome(lost=type(exc).__name__)
+
+    except BaseException:
+        stopped = await _kill(sandbox, pid)
+        if stopped.get("killed") is not True or not stopped.get("children_killed"):
+            await _stop_e2b_command(sandbox, None)
+        raise
 
 
 class _CappedOutput:

@@ -1,14 +1,25 @@
 import re
-from datetime import datetime
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 from enum import Enum
 
+from prisma import Prisma
 from prisma.enums import AccountDeletionSource
 from pydantic import BaseModel
+
+from backend.copilot.graphiti.scope import MemoryScope
 
 # Account IDs are UUIDs. Anything else is refused before a step runs
 # (`preflight.invalid_id`) and never turned into a storage prefix
 # (`storage.py`), so a malformed ID can never widen a sweep.
 SAFE_ID = re.compile(r"[0-9A-Za-z-]{8,64}")
+# How long a step's transaction may take: deleting an organization's rows,
+# or a member's part of one, in one go.
+ERASURE_TRANSACTION_TIMEOUT = timedelta(minutes=5)
+# What a step runs first in a transaction of its own, so that it changes
+# nothing unless the organizations going with the account are still its
+# alone (`sole_orgs.hold_sole_orgs`).
+SoleOrgsHold = Callable[[Prisma], Awaitable[None]]
 
 
 class StepStatus(str, Enum):
@@ -81,6 +92,9 @@ class Subject(BaseModel):
     stripe_customer_ids: list[str] = []
     # Experts it owns, each with its own memory graph.
     expert_ids: list[str] = []
+    # Its memory in each organization, and its experts' there: a graph and
+    # crons per scope, named by registry rows that go with the account.
+    memory_scopes: list[MemoryScope] = []
     # The `source` of its `AccountDeletionRequest` (None without one): the
     # account is closed, and the erasure may run. Without one it is refused
     # (`preflight.find_blockers`). The confirmation email words its reason by

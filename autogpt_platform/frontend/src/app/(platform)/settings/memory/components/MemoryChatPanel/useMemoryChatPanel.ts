@@ -6,6 +6,8 @@ import {
   usePostV2CreateSession,
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ImpersonationState } from "@/lib/impersonation";
 import * as Sentry from "@sentry/nextjs";
@@ -49,11 +51,15 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   const openingGenRef = useRef<number | null>(null);
   const lastSeedRef = useRef<MemoryChatSeed | null>(null);
 
-  const { mutateAsync: createSession } = usePostV2CreateSession();
+  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
+  const request = getTenantRequestInit(organizationID, null, isLoaded);
+  const { mutateAsync: createSession } = usePostV2CreateSession({ request });
 
   const sessionQuery = useGetV2GetSession(sessionId ?? "", undefined, {
+    request,
     query: {
-      enabled: !!sessionId,
+      enabled: isLoaded && !!sessionId,
       staleTime: Infinity,
       refetchOnWindowFocus: false,
       refetchOnMount: true,
@@ -84,6 +90,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     isFinishProbing,
   } = useCopilotStream({
     sessionId,
+    sessionTenantScope: { organizationId: organizationID, teamId: null },
     hydratedMessages,
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
@@ -96,6 +103,7 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   // same memory, which says why when it does. A closed panel shows no chat,
   // and opening it again starts a new one, so it sends into none.
   const { onSend, queuedMessages } = useBuilderChatSend({
+    tenantScope: { organizationId: organizationID, teamId: null },
     sessionId: isOpen ? sessionId : null,
     status,
     isReconnecting,
@@ -119,7 +127,8 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   // Switching scope invalidates the open conversation — reset everything and
   // bump the generation so an in-flight session create for the old scope is
   // discarded instead of binding its session under the new scope's name.
-  const scopeRef = useRef(scopeExpertID);
+  const scopeIdentity = `${organizationID}:${scopeExpertID}`;
+  const scopeRef = useRef(scopeIdentity);
   const scopeGenRef = useRef(0);
   useEffect(() => {
     return () => {
@@ -128,14 +137,14 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
   }, []);
 
   useEffect(() => {
-    if (scopeRef.current === scopeExpertID) return;
-    scopeRef.current = scopeExpertID;
+    if (scopeRef.current === scopeIdentity) return;
+    scopeRef.current = scopeIdentity;
     scopeGenRef.current += 1;
     setIsOpen(false);
     setSession(null);
     setMessages([]);
     pendingPromptRef.current = null;
-  }, [scopeExpertID, setMessages]);
+  }, [scopeIdentity, setMessages]);
 
   async function openWithSeed(seed: MemoryChatSeed) {
     // Latest requested seed wins: a second click during the create-session

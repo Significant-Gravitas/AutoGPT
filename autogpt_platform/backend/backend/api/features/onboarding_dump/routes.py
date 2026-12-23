@@ -6,7 +6,8 @@ from typing import Annotated
 
 import autogpt_libs.auth as autogpt_auth_lib
 import fastapi
-from autogpt_libs.auth.dependencies import get_user_id
+from autogpt_libs.auth import RequestContext
+from autogpt_libs.auth.dependencies import get_request_context, get_user_id
 from fastapi import APIRouter, Form, Path, Security, UploadFile
 from fastapi.responses import RedirectResponse
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
@@ -62,7 +63,7 @@ from backend.api.features.onboarding_dump.plan_models import (
 )
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
 from backend.copilot.onboarding_interview import find_onboarding_interview_session
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.onboarding_interview_takes import TakeMode, confirm_take_profile
 from backend.util.exceptions import NotFoundError
 
@@ -700,19 +701,22 @@ async def get_brain_dump_recommended_experts(
 @router.get("/plan", operation_id="get_brain_dump_plan")
 async def get_brain_dump_plan(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> PlanResponse:
     """The onboarding plan step: what Otto heard, the team, the ranked tasks.
 
     ``ready=false`` means the background jobs are still running; keep
     polling. Every other state resolves, a skipped or failed dump to the
-    role plan, which is stored on this first read.
+    role plan, which is stored on this first read. Each task's expert is
+    read from the request's organization, where the hire puts them.
     """
-    return await plan_service.get_plan(user_id)
+    return await plan_service.get_plan(user_id, organization_id=ctx.org_id)
 
 
 @router.post("/plan/settle", operation_id="settle_brain_dump_plan")
 async def settle_brain_dump_plan(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> PlanResponse:
     """The plan step stops waiting: the plan it shows becomes the plan.
 
@@ -723,7 +727,7 @@ async def settle_brain_dump_plan(
     the step showed; the jobs leave both alone. Once a plan is ready this
     changes nothing and returns it.
     """
-    return await plan_service.settle_plan(user_id)
+    return await plan_service.settle_plan(user_id, organization_id=ctx.org_id)
 
 
 @router.post(
@@ -733,42 +737,52 @@ async def settle_brain_dump_plan(
 )
 async def hire_brain_dump_plan(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> PlanHireResponse:
     """Hire the plan's team, after the trial is confirmed.
 
     Behind the paywall, so a user who left Stripe without paying hires
-    nobody, whatever the client does; with no paywall it is open.
+    nobody, whatever the client does; with no paywall it is open. The team
+    joins the organization the request works in, whose plan the paywall
+    checked, as any other hire does.
 
     Idempotent: anyone already on the team is reported, not hired again.
     A hire that fails is reported in ``failed`` rather than failing the
     request, and the active expert limit stops the hiring where it is hit.
     """
-    return await plan_hire.hire_plan(user_id)
+    return await plan_hire.hire_plan(user_id, organization_id=ctx.org_id)
 
 
 @router.get("/suggested-tasks", operation_id="get_brain_dump_suggested_tasks")
 async def get_brain_dump_suggested_tasks(
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> SuggestedTasksResponse:
     """The greeting's suggested first tasks, each with its own state.
 
     Unlike ``/intro``, this keeps answering after the first message: the
     list stays on Home, a sent row marked in progress, until every row is
-    dismissed. Each task names its owner's hired expert, if any.
+    dismissed. Each task names its owner's hired expert in the request's
+    organization, if any.
     """
-    return await suggested_tasks.get_suggested_tasks(user_id)
+    return await suggested_tasks.get_suggested_tasks(
+        user_id, organization_id=ctx.org_id
+    )
 
 
 @router.post("/suggested-tasks", operation_id="update_brain_dump_suggested_tasks")
 async def update_brain_dump_suggested_tasks(
     request: SuggestedTasksUpdate,
     user_id: Annotated[str, Security(get_user_id)],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> SuggestedTasksResponse:
     """Mark suggested tasks sent, dismissed, or open again (Undo).
 
     Takes several ids so a change and its Undo are one write each.
     """
-    return await suggested_tasks.update_suggested_tasks(user_id, request)
+    return await suggested_tasks.update_suggested_tasks(
+        user_id, request, organization_id=ctx.org_id
+    )
 
 
 @router.post("/intro/complete", operation_id="complete_brain_dump_greeting")

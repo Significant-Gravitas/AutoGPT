@@ -29,6 +29,11 @@ from .models import (
 from .raise_expert import RaiseExpertTool
 
 _USER = "user-raise-handoff"
+# The new expert's thread, linked in the chat's workspace: here the
+# personal one.
+_THREAD_LINK = (
+    "/copilot?organizationId=__personal__&teamId=__org_home__&sessionId=thread-1"
+)
 _TITLE = "the weekly SEO report"
 _BRIEF = (
     "Every Monday, pull last week's search rankings for our ten core keywords "
@@ -82,6 +87,9 @@ def _created():
         is_archived=False,
         schedules_paused_at=None,
         autopilot_mode=None,
+        # Created in the chat's workspace, which a hand-off checks.
+        organization_id=None,
+        team_id=None,
     )
 
 
@@ -102,6 +110,7 @@ def _env(
         return_value=SimpleNamespace(expert=created_expert, failed_attachments=[])
     )
     db.get_expert = AsyncMock(return_value=created_expert)
+    db.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     fake_redis = _FakeRedis()
     redis = AsyncMock(return_value=fake_redis)
     turn = AsyncMock(
@@ -119,6 +128,11 @@ def _env(
     with (
         patch("backend.copilot.tools.raise_expert.experts_db", return_value=db),
         patch("backend.copilot.tools.expert_proposal.experts_db", return_value=db),
+        # The confirm reads its chat back for the organization to create in.
+        patch(
+            "backend.copilot.tools.expert_proposal.get_chat_session",
+            AsyncMock(return_value=make_session(_USER)),
+        ),
         patch("backend.copilot.tools.expert_delegation.experts_db", return_value=db),
         patch("backend.copilot.tools.expert_handoff_proposal.get_redis_async", redis),
         patch("backend.copilot.tools.confirm_expert_change.get_redis_async", redis),
@@ -212,13 +226,13 @@ class TestCreateAndStartInOneApproval:
         assert resp.kind == "raise"
         assert resp.handoff is not None
         assert resp.handoff.status == "sent"
-        assert resp.handoff.link == "/copilot?sessionId=thread-1"
+        assert resp.handoff.link == _THREAD_LINK
         assert resp.handoff.retry is False
         # Created, not hired: no roster template, so nothing installs.
         assert resp.message.startswith("Nadia is created and ")
         assert "hired" not in resp.message
         assert "installing" not in resp.message
-        assert "/copilot?sessionId=thread-1" in resp.message
+        assert _THREAD_LINK in resp.message
         assert "don't ask whether to hand it over" in resp.message.lower()
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -259,7 +273,7 @@ class TestCreateAndStartInOneApproval:
 
         assert resp.handoff is not None
         assert resp.handoff.status == "queued"
-        assert resp.handoff.link == "/copilot?sessionId=thread-1"
+        assert resp.handoff.link == _THREAD_LINK
         assert resp.message.startswith("Nadia is created and ")
         assert "started" not in resp.message
         assert "installing" not in resp.message

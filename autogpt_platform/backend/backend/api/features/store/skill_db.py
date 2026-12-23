@@ -440,6 +440,7 @@ async def install_marketplace_skill(
     slug: str,
     *,
     expert_id: str | None = None,
+    organization_id: str | None = None,
     count_install: bool = True,
 ) -> skill_model.InstalledSkill:
     """Copy a listing's whole package into *expert_id*'s skill folder, or the
@@ -450,7 +451,11 @@ async def install_marketplace_skill(
     package is passed, so a file the new version dropped is removed too.
     """
     [outcome] = await install_marketplace_skills(
-        user_id, [slug], expert_id=expert_id, count_installs=count_install
+        user_id,
+        [slug],
+        expert_id=expert_id,
+        organization_id=organization_id,
+        count_installs=count_install,
     )
     if isinstance(outcome, Exception):
         raise outcome
@@ -462,6 +467,7 @@ async def install_marketplace_skills(
     slugs: list[str],
     *,
     expert_id: str | None = None,
+    organization_id: str | None = None,
     count_installs: bool = True,
 ) -> list[skill_model.InstalledSkill | Exception]:
     """:func:`install_marketplace_skill` for several listings: one listing
@@ -522,6 +528,7 @@ async def install_marketplace_skills(
                     writes,
                     expert_id=expert_id,
                     origin=SKILL_ORIGIN_MARKETPLACE,
+                    organization_id=organization_id,
                 ),
             )
         )
