@@ -252,7 +252,7 @@ def test_a_finished_turn_gives_its_heap_back_last(monkeypatch, error):
         turn.set_result(None)
 
     assert order == ["lock released", "follow-up started", "trimmed with 0 active"]
-    assert after_turn.turn_finished("turn-1") == []
+    assert not after_turn.running_here("turn-1")
 
 
 def test_codex_runtime_pool_shutdown_runs_once():
