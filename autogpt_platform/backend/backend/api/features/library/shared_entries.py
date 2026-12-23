@@ -96,7 +96,7 @@ def _roles_in(
     if organization_id is None:
         return None
     context = roles_already_read(user_id, organization_id, team_id)
-    if context is not None or team_id not in team_roles:
+    if context is not None or team_id is None or team_id not in team_roles:
         return context
     home = roles_already_read(user_id, organization_id, None)
     if home is None:

@@ -47,7 +47,7 @@ export function TeamPlanCard({ plan, orgName }: Props) {
 
       {view.manage ? (
         <div className="border-t border-separator pt-4">
-          <Text variant="body" tone="secondary">
+          <Text variant="body" tone="secondary" className="break-words">
             {plan.can_renew ? (
               <>
                 AutoGPT sets up your organization&apos;s plan.{" "}
