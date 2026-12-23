@@ -3,6 +3,7 @@ import { CopilotPage } from "../pages/copilot.page";
 import { expect, test } from "./fixtures";
 
 const SUBSCRIPTION_PATH = "/api/proxy/api/credits/subscription";
+const USAGE_PATH = "/api/proxy/api/chat/usage";
 
 test.use({
   // The backend's own paywall answers this send: a NO_TIER account with
@@ -32,13 +33,24 @@ test("a send after the plan lapses offers one way to upgrade and keeps the messa
     (response) =>
       response.url().includes("/api/chat/transports") && response.ok(),
   );
+  // The chat's own read names its organization; one sent before the workspace
+  // opened names none, and the page drops it.
+  const usageLoaded = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(USAGE_PATH) &&
+      response.ok() &&
+      Boolean(response.request().headers()["x-org-id"]),
+  );
   await copilot.open();
   await connectionsLoaded;
+  await usageLoaded;
   const composer = page.locator("#chat-input-empty");
   await expect(composer).toBeEditable();
 
   // The plan ends while the page is open: a cancelled plan or a lapsed trial
-  // drops the account to NO_TIER, and nothing tells the open page.
+  // drops the account to NO_TIER. The page would learn it from its next usage
+  // read and pause sending, so that read waits until the message is refused.
+  const releaseUsageReads = await holdUsageReads(page);
   await cancelPlan(page);
 
   const message = `paywall journey ${Date.now()}`;
@@ -57,12 +69,25 @@ test("a send after the plan lapses offers one way to upgrade and keeps the messa
     composer,
     "the unsent message stays in the composer",
   ).toHaveValue(message);
+  releaseUsageReads();
 
   await upgrade.click();
   await expect(page).toHaveURL(/\/settings\/billing/);
   await expect(page.getByRole("heading", { name: "Billing" })).toBeVisible();
   await expect(toasts).toHaveCount(0);
 });
+
+async function holdUsageReads(page: Page) {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**${USAGE_PATH}`, async (route) => {
+    await released;
+    await route.continue();
+  });
+  return release;
+}
 
 async function currentTier(page: Page) {
   const status = await page.request.get(SUBSCRIPTION_PATH);
