@@ -48,6 +48,7 @@ from backend.executor import manager as executor_manager
 from backend.executor import utils as executor_utils
 from backend.executor.run_credentials import read_run_credentials
 from backend.integrations import creds_manager, expert_connections
+from backend.integrations.codex.transport import CodexTransport
 from backend.integrations.credential_scope import (
     PersonalConnectionsClosedError,
     TeamExpertActor,
@@ -455,6 +456,9 @@ async def test_a_persons_store_refuses_while_a_teams_expert_acts(
         "lease": lambda: manager.acquire_lease(person.user_id, own),
         "add": lambda: manager.create(person.user_id, _key("NEW")),
         "delete": lambda: manager.delete(person.user_id, own),
+        "a sign-in to a model": lambda: CodexTransport().acquire_runtime_lease(
+            person.user_id, own, lock_timeout_seconds=5
+        ),
         "sign-ins": lambda: manager.store.get_user_integrations(person.user_id),
     }
     with _acting(await scene.actor(), scene):
