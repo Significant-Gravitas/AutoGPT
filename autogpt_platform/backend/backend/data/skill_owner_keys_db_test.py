@@ -354,8 +354,13 @@ async def test_the_rewrite_keeps_every_row_across_its_committed_batches(
     rewrite = migration_sql(REWRITE)
     in_small_batches = rewrite.replace(
         "batch_size CONSTANT INTEGER := 5000;", "batch_size CONSTANT INTEGER := 2;"
+    ).replace(
+        # Only this test's rows: the rewrite commits, and would otherwise
+        # rewrite every short-form row in the shared test database.
+        """'WHERE "organizationId" IS NOT NULL""",
+        f"""'WHERE "userId" = ''{user_id}'' AND "organizationId" IS NOT NULL""",
     )
-    assert in_small_batches != rewrite
+    assert in_small_batches.count(f"''{user_id}''") == 1
     try:
         await _short_form_rows(user_id, count=5)
         learned_before = await _learned(prisma, user_id)
