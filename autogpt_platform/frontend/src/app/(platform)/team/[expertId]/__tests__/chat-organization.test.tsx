@@ -1,7 +1,6 @@
 import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
 import {
   ASKED,
-  CONTINUED,
   serveChatAwaitingApproval,
 } from "@/app/(platform)/copilot/__tests__/continued-turn-helpers";
 import { folder } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
@@ -25,6 +24,7 @@ import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import {
+  act,
   render,
   screen,
   waitFor,
@@ -97,6 +97,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[]) {
   );
   const seen = {
     whenSettled: () => chat.whenSettled(),
+    expectReplyFollows: (panel: HTMLElement) => chat.expectReplyFollows(panel),
     /** Requests about the chat that named another organization, or none. */
     lost: [] as string[],
     answers: [] as { id: string; approved: boolean }[],
@@ -239,7 +240,7 @@ test.each([
     await waitFor(() =>
       expect(seen.answers).toEqual([{ id: card.node_exec_id, approved }]),
     );
-    expect(await within(panel).findByText(CONTINUED)).toBeDefined();
+    await seen.expectReplyFollows(panel);
     expect(seen.lost).toEqual([]);
   },
 );
@@ -261,6 +262,76 @@ test("the expert's chat continues with one of two cards answered", async () => {
   );
 
   await waitFor(() => expect(seen.continues).toBe(1));
-  expect(await within(panel).findByText(CONTINUED)).toBeDefined();
+  await seen.expectReplyFollows(panel);
   expect(seen.lost).toEqual([]);
+});
+
+test("an answer that lands after a new task started leaves the new chat alone", async () => {
+  const card = folder("a", "Q3 reports");
+  workIn(ACME);
+  const seen = serveAcmeChat([card]);
+  const { user, panel } = await askMaria();
+  await within(panel).findByRole("heading", {
+    name: "Create library folder Q3 reports",
+  });
+  await seen.whenSettled();
+
+  let landAnswer = () => {};
+  const answerLands = new Promise<void>((resolve) => {
+    landAnswer = resolve;
+  });
+  let cardReads = 0;
+  let newChatReads = 0;
+  const newChat = serveChatAwaitingApproval({
+    id: "new-chat",
+    organizationId: ACME.id,
+    isNew: true,
+    answer: (_request, respond) => {
+      newChatReads += 1;
+      return respond();
+    },
+  });
+  server.use(
+    http.post("*/api/review/action", async () => {
+      await answerLands;
+      return HttpResponse.json({
+        approved_count: 1,
+        rejected_count: 0,
+        failed_count: 0,
+        awaiting_other_cards: false,
+      });
+    }),
+    http.get(`*/api/review/session/${CHAT}`, () => {
+      cardReads += 1;
+      return HttpResponse.json([]);
+    }),
+    http.get("*/api/review/session/new-chat/answered", () =>
+      HttpResponse.json([]),
+    ),
+    http.get("*/api/review/session/new-chat", () => HttpResponse.json([])),
+    http.post("*/api/chat/sessions", () =>
+      HttpResponse.json(
+        getPostV2CreateSessionResponseMock200({
+          id: "new-chat",
+          organization_id: ACME.id,
+          team_id: null,
+        }),
+      ),
+    ),
+  );
+  await user.click(within(panel).getByRole("button", { name: "Approve" }));
+  await user.click(within(panel).getByRole("button", { name: "New task" }));
+  await within(panel).findByText("What can I do for you?");
+  const composer = within(panel).getByPlaceholderText("Message Maria…");
+  await waitFor(() => expect(composer).toHaveProperty("disabled", false));
+  await user.type(composer, "Something else{enter}");
+  await newChat.whenSettled();
+  const [cardReadsBefore, newChatReadsBefore] = [cardReads, newChatReads];
+
+  landAnswer();
+
+  // The answered card reads its own list once more, and is then done.
+  await waitFor(() => expect(cardReads).toBeGreaterThan(cardReadsBefore));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  expect(newChatReads).toBe(newChatReadsBefore);
 });

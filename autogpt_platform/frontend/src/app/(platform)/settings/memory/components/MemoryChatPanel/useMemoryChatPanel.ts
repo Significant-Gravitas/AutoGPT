@@ -65,19 +65,27 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
       refetchOnMount: true,
     },
   });
-  const hasActiveStream =
+  const activeStream =
     sessionQuery.data?.status === 200
-      ? !!sessionQuery.data.data.active_stream
-      : false;
+      ? sessionQuery.data.data.active_stream
+      : null;
+  const hasActiveStream = !!activeStream;
+  // Tells a turn the server started, as after an answered approval, from the
+  // answer above it. Without it, resuming the turn takes that answer away.
+  const activeStreamStartedAt = activeStream?.started_at ?? null;
 
-  const hydratedMessages = useMemo<UiMessages | undefined>(() => {
+  const hydrated = useMemo(() => {
     if (sessionQuery.data?.status !== 200 || !sessionId) return undefined;
     return convertChatSessionMessagesToUiMessages(
       sessionId,
       sessionQuery.data.data.messages ?? [],
-      { isComplete: !hasActiveStream },
-    ).messages as UiMessages;
-  }, [sessionQuery.data, sessionId, hasActiveStream]);
+      {
+        isComplete: !hasActiveStream,
+        activeTurnStartedAt: activeStreamStartedAt,
+      },
+    );
+  }, [sessionQuery.data, sessionId, hasActiveStream, activeStreamStartedAt]);
+  const hydratedMessages = hydrated?.messages as UiMessages | undefined;
 
   const {
     messages,
@@ -93,6 +101,8 @@ export function useMemoryChatPanel({ scopeExpertID }: Args) {
     sessionId,
     sessionTenantScope: { organizationId: organizationID, teamId: null },
     hydratedMessages,
+    activeTurnStartMessageId: hydrated?.activeTurnStartId ?? null,
+    activeTurnStartedAt: activeStreamStartedAt,
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
     copilotModel: undefined,

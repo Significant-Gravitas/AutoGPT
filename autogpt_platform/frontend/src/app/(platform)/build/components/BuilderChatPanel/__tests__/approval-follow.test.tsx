@@ -1,7 +1,4 @@
-import {
-  CONTINUED,
-  serveChatAwaitingApproval,
-} from "@/app/(platform)/copilot/__tests__/continued-turn-helpers";
+import { serveChatAwaitingApproval } from "@/app/(platform)/copilot/__tests__/continued-turn-helpers";
 import { TEST_BACKEND_BASE_URL } from "@/app/(platform)/copilot/__tests__/sse-helpers";
 import { folder } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
 import { useHeldAnswersStore } from "@/app/(platform)/copilot/components/ApprovalQueue/heldAnswersStore";
@@ -15,7 +12,7 @@ import { render, screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, it, vi } from "vitest";
 import { BuilderChatPanel } from "../BuilderChatPanel";
 
 vi.mock("@/services/environment", async (importActual) => {
@@ -96,5 +93,5 @@ it("answering a card in the builder chat goes on with the reply", async () => {
   });
   await user.click(within(panel).getByRole("button", { name: "Approve" }));
 
-  expect(await within(panel).findByText(CONTINUED)).toBeDefined();
+  await chat.expectReplyFollows(panel);
 });

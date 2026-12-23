@@ -2,9 +2,10 @@ import { getGetV2GetSessionResponseMock200 } from "@/app/api/__generated__/endpo
 import { server } from "@/mocks/mock-server";
 import {
   assistantTextChunks,
+  createStreamHold,
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
-import { waitFor } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { expect } from "vitest";
 
@@ -33,8 +34,17 @@ export function serveChatAwaitingApproval({
   const stream = `*/api/chat/sessions/${id}/stream`;
 
   function row(sequence: number, role: string, content: string) {
-    return { id: `row-${sequence}`, role, content, sequence };
+    return {
+      id: `row-${sequence}`,
+      role,
+      content,
+      sequence,
+      created_at: `2026-05-12T00:00:0${sequence}Z`,
+    };
   }
+
+  // Stops the reply once its words are out, with the turn still running.
+  const { hold, release } = createStreamHold(4);
 
   server.use(
     http.get(`*/api/chat/sessions/${id}`, ({ request }) =>
@@ -74,10 +84,9 @@ export function serveChatAwaitingApproval({
       });
     }),
     http.get(stream, ({ request }) => {
-      phase = "done";
       return streamSseResponse(
         assistantTextChunks(CONTINUED, { messageId: "turn-2" }),
-        { abortSignal: request.signal },
+        { abortSignal: request.signal, hold },
       );
     }),
   );
@@ -90,6 +99,20 @@ export function serveChatAwaitingApproval({
           document.querySelector(`[data-message-id="${id}-seq-2"]`),
         ).not.toBeNull(),
       );
+    },
+    /** The reply streams in below the answer that asked, which stays. */
+    async expectReplyFollows(panel: HTMLElement) {
+      await within(panel).findByText(CONTINUED);
+      expect(within(panel).getByText(ASKED)).toBeDefined();
+      phase = "done";
+      release();
+      await waitFor(() =>
+        expect(
+          document.querySelector(`[data-message-id="${id}-seq-3"]`),
+        ).not.toBeNull(),
+      );
+      expect(within(panel).getByText(ASKED)).toBeDefined();
+      expect(within(panel).getByText(CONTINUED)).toBeDefined();
     },
     startTurn() {
       phase = "running";

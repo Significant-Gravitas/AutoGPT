@@ -1,7 +1,4 @@
-import {
-  CONTINUED,
-  serveChatAwaitingApproval,
-} from "@/app/(platform)/copilot/__tests__/continued-turn-helpers";
+import { serveChatAwaitingApproval } from "@/app/(platform)/copilot/__tests__/continued-turn-helpers";
 import { folder } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
 import { useHeldAnswersStore } from "@/app/(platform)/copilot/components/ApprovalQueue/heldAnswersStore";
 import { server } from "@/mocks/mock-server";
@@ -10,7 +7,7 @@ import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, it } from "vitest";
 import { renderMemoryPage, setupMemoryChat } from "./chat-test-helpers";
 
 const CHAT = "memory-paywall-test-session";
@@ -86,6 +83,6 @@ it.each([
     await chat.whenSettled();
     await user.click(within(panel).getByRole("button", { name: "Approve" }));
 
-    expect(await within(panel).findByText(CONTINUED)).toBeDefined();
+    await chat.expectReplyFollows(panel);
   },
 );
