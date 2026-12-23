@@ -692,12 +692,14 @@ async def test_the_script_is_judged_as_it_was_before_the_command_ran(
     [
         (RunFiles(texts={"run-payroll-9c2e.sh": None}), "files_unreadable"),
         (RunFiles(unclear=["sh $payroll-9c2e"]), "script_unclear"),
+        (RunFiles(too_many=True), "too_long"),
     ],
 )
 async def test_a_script_unread_and_one_untold_are_counted_apart(
     stores, events, files, reason_code
 ):
-    """The first is the sandbox's failure, the second how far the reader follows."""
+    """The first is the sandbox's failure, the second how far the reader follows, and
+    more scripts than are read is neither."""
     with _flags("shadow"), _judges("allow", "allow") as models:
         await _call(_Action(files=files), command=_COMMAND)
         await _settled()
@@ -707,6 +709,7 @@ async def test_a_script_unread_and_one_untold_are_counted_apart(
     assert event["reason_code"] == reason_code
     assert [canary for canary in _CANARIES if canary in json.dumps(event)] == []
     models.jev.assert_not_awaited()
+    models.llm.assert_not_awaited()
 
 
 async def test_a_message_sent_after_the_call_is_not_read_by_its_judge(stores, events):

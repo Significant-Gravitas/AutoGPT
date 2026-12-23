@@ -308,12 +308,22 @@ _UNREAD = {"/home/user/.profile": "ok", "/home/user/workspace/x.sh": None}
             "Could not read /home/user/workspace/x.sh, so this could not be checked.",
         ),
         (
+            RunFiles(texts={f"/{n}.sh": None for n in range(12)}),
+            f"Could not read {', '.join(f'/{n}.sh' for n in range(10))}, … and 2 more, "
+            "so this could not be checked.",
+        ),
+        (
             RunFiles(texts=_UNREAD, unclear=["bash $X", "node --odd y.js"]),
             "Could not tell which file this runs (bash $X; node --odd y.js), so this "
             "could not be checked.",
         ),
+        (
+            RunFiles(texts=_UNREAD, too_many=True),
+            "This command runs too many scripts for the automatic check to read. "
+            "Approve it yourself, or ask for it in smaller pieces.",
+        ),
     ],
-    ids=["unreadable", "unclear"],
+    ids=["unreadable", "many unreadable", "unclear", "too many"],
 )
 async def test_a_file_the_command_runs_that_cannot_be_read_or_told_holds_it(
     gate_on, clean_session_state, files, reason

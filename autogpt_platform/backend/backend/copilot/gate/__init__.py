@@ -38,6 +38,7 @@ from . import shadow_arms
 from .card_approval import approved_on_card
 from .classifier import DecidedBy, Judgement, supervise
 from .executed_files import RunFiles
+from .file_finder import shortened
 from .headline import Headline
 from .policy import (
     DEFAULT_MODE,
@@ -71,6 +72,10 @@ _UNRECORDABLE = (
 )
 _ASK_FIRST = "Ask First is on for this chat, so this action needs your approval."
 _OUTWARD = "This action reaches outside the platform, so it needs your approval."
+_TOO_MANY_SCRIPTS = (
+    "This command runs too many scripts for the automatic check to read. "
+    "Approve it yourself, or ask for it in smaller pieces."
+)
 # Where the supervisor reads the content of the files a command runs.
 RUN_FILES_KEY = "files_this_command_runs"
 # Where it reads what a judged outward block is: the call names only its id.
@@ -434,10 +439,13 @@ async def _supervisor_judgement(
             "so this could not be checked.",
             code="script_unclear",
         )
+    if files.too_many:
+        return Judgement(allowed=False, reason=_TOO_MANY_SCRIPTS, code="too_long")
     if unread := files.unreadable:
         return Judgement(
             allowed=False,
-            reason=f"Could not read {', '.join(unread)}, so this could not be checked.",
+            reason=f"Could not read {', '.join(shortened(unread))}, so this could not "
+            "be checked.",
             code="files_unreadable",
         )
     outward_judged = effect is Effect.EXTERNAL_JUDGED

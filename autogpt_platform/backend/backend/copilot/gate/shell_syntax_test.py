@@ -62,6 +62,12 @@ def test_what_feeds_the_stdin_of_a_command(text, stdin):
         "((1 << E)); a $((2 << E))\nlast",
         'a $(( $(b ")" \')\') + ${c:-")"} << E ))\nlast',
         "((a $'b\\'c (') ); a $((b <<E\n)\nE\n) ) && last",
+        # Nor does a quote in `${…}` end it, or open what it holds.
+        "a ${b:-'}'} ${c#'$('} ${d:-$'\\'}'}; last",
+        "a \"${b:-'}'}\" \"${c#'\"'}\" \"${d:-$'\\'}'}\"; last",
+        "[[ -n ${a:-'}'} ]] && last",
+        # In a heredoc's body, it is no quote.
+        "a <<E\n${b:-it's} ${c}\nE\nlast",
         # A `case` closes its patterns with a `)` nothing opened.
         "a $(case x in y) b ;; (z) c ;; esac)\nlast",
         "x=(a ')' # )\n  c)\nlast",
@@ -72,6 +78,39 @@ def test_what_feeds_the_stdin_of_a_command(text, stdin):
 )
 def test_text_that_only_looks_like_shell_hides_no_command_after_it(text):
     assert _commands(text)[-1].words == ["last"]
+
+
+def test_a_quote_in_braces_is_one_between_double_quotes_too():
+    """Taken for an apostrophe, the text after it is quoted the other way round, and
+    what runs reads as a word."""
+    text = "a \"${b:-it's}\" '}\"; last; c \"''\"' #'"
+    commands = _commands(text)
+    assert [command.words for command in commands[1:]] == [["last"], ["c", "'' #"]]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a ${b:-<(last)}",
+        "a ${b#c >(last)}",
+        "[[ -f <(last) ]]",
+        "a=(b <(last))",
+        "case <(last) in b) ;; esac",
+        # Between double quotes, some of the quoted text is filled in all the same.
+        "a \"${b:-'$(last)'}\"",
+        "a \"${b:-'`last`'}\"",
+        "a <<E\n${b:-it's} $(last) ${c:-it's}\nE",
+    ],
+)
+def test_a_command_that_fills_in_a_word_is_read_wherever_it_is(text):
+    assert ["last"] in [command.words for command in _commands(text)]
+
+
+@pytest.mark.parametrize(
+    "text", ["a ${b:-'$(c)'}", "a ${b:-$'`c`'}", 'a "${b:-<(c)}"', "a <<E\n<(c)\nE"]
+)
+def test_what_fills_in_nothing_there_is_no_command(text):
+    assert len(_commands(text)) == 1
 
 
 def test_a_bracket_in_quotes_does_not_end_a_sum():
@@ -96,6 +135,8 @@ def test_a_heredoc_without_its_end_takes_the_rest():
         "a $(b",
         "a `b",
         "a ${b",
+        "a ${b:-it's}",
+        'a "${b:-it\'s}"',
         "(a",
         "{ a",
         "if a; then b",

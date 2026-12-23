@@ -1,22 +1,13 @@
-"""The files a shell command runs directly (``bash x.sh``, ``python3 -W ignore x.py``,
-``source x``, ``./x``), so the supervisor judges a script by what it does rather
-than by the line that starts it. A run whose file cannot be told for certain is
-reported as unclear, never guessed. One through ``make``, a test runner's own
-search, ``eval`` or ``trap``, a wrapper not listed here or another script is not found,
-nor is code an interpreter reads from a pipe, a heredoc or a redirect outside its
-command, or loads from a package.
-"""
+"""What one command runs, by its program and that program's options: the file named in
+``bash -e x.sh`` or ``node -r ./y.js x.js``, or the shell code in ``bash -c '…'``."""
 
-import asyncio
 import posixpath
 import re
 from typing import Literal
 
 from pydantic import BaseModel
 
-from backend.copilot.context import E2B_WORKDIR
-
-from .shell_commands import Folders, read_commands, resolve_path
+from .shell_commands import CDS
 from .shell_syntax import SimpleCommand
 
 OptionKind = Literal[
@@ -30,21 +21,6 @@ OptionKind = Literal[
     "script",
     "tests",
 ]
-# As much of a run as is quoted to say it could not be followed, and as many of them.
-_SHOWN_CHARS = 200
-_MAX_UNCLEAR = 10
-# Read in all: the command, and any code in it for a shell, which can hold more such
-# code, read again at every level. The supervisor could not judge as much either.
-_MAX_CHARS_READ = 64_000
-# Far more than reading that much takes.
-_MAX_SECONDS = 10.0
-
-
-class RunTargets(BaseModel):
-    paths: list[str] = []
-    # Runs whose file could not be told, as written: an unknown option, a path or
-    # folder the shell works out, or a command that could not be read whole.
-    unclear: list[str] = []
 
 
 class RunFiles(BaseModel):
@@ -52,8 +28,10 @@ class RunFiles(BaseModel):
 
     # Each file's text by path, None for one that is there but could not be read.
     texts: dict[str, str | None] = {}
-    # ``RunTargets.unclear``.
+    # Runs whose file could not be told, as written.
     unclear: list[str] = []
+    # It runs more scripts than are read, so ``texts`` does not have them all.
+    too_many: bool = False
 
     @property
     def unreadable(self) -> list[str]:
@@ -81,6 +59,8 @@ class _Options(BaseModel):
     subcommands: frozenset[str] = frozenset()
     # What the file's name may be given without (``node app`` runs app.js).
     endings: tuple[str, ...] = ()
+    # Looks on PATH as well for a file given by its name alone.
+    on_path: bool = False
 
 
 def _opts(
@@ -94,6 +74,7 @@ def _opts(
     tests: str = "",
     subcommands: str = "",
     endings: str = "",
+    on_path: bool = False,
 ) -> _Options:
     return _Options(
         flags=frozenset(flags.split()),
@@ -106,6 +87,7 @@ def _opts(
         tests=frozenset(tests.split()),
         subcommands=frozenset(subcommands.split()),
         endings=tuple(endings.split()),
+        on_path=on_path,
     )
 
 
@@ -116,6 +98,7 @@ _SHELL = _opts(
     inline="--version --help",
     code="-c",
     stdin="-s",
+    on_path=True,
 )
 _NODE = _opts(
     flags="--inspect --inspect-brk --no-warnings --no-deprecation --enable-source-maps "
@@ -167,8 +150,8 @@ _INTERPRETERS = {
         script="-f -F",
     ),
     # The file comes first, with no options.
-    "source": _opts(),
-    ".": _opts(),
+    "source": _opts(on_path=True),
+    ".": _opts(on_path=True),
 }
 # Words that run the rest of the command, with the options each takes.
 _PREFIXES = {
@@ -190,111 +173,54 @@ _PREFIXES = {
     ),
 }
 # What is known here by its name, unless the command makes a function of it.
-_BY_NAME = frozenset({*_INTERPRETERS, *_PREFIXES, "cd", "pushd", "popd", "exit"})
+BY_NAME = frozenset({*_INTERPRETERS, *_PREFIXES, *CDS, "exit"})
 # Where the words above live, so `/usr/bin/env` is `env`.
 _BIN = re.compile(r"^/(usr/)?bin/")
 _PYTHON_NAME = re.compile(r"python(\d+(\.\d+)*)?")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
-# A pattern, or a folder by its slash: the runner looks for the tests, as it does
-# when nothing is named.
-_TEST_SEARCH = re.compile(r".*[*?\[{].*|.*/|\.{1,2}", re.DOTALL)
+_DECLARES = frozenset({"export", "declare", "typeset", "readonly", "local"})
+# A folder, by its slash: the runner looks for the tests in it, as it does when nothing
+# is named.
+_TEST_FOLDER = re.compile(r"[^$`*?\[{]*/|\.{1,2}", re.DOTALL)
 # What the shell fills in, so the word is not the name that runs.
 _FILLED_IN = re.compile(r"[$`]")
-# A module by its path; any other name is a package's, or built in.
+# A module by its path; any other name is a package's, or built in, but for one option.
 _MODULE_PATH = re.compile(r"[./~$`]|file:")
+_TAKES_A_PATH = "--test-global-setup"
 
 
-class _Unclear(Exception):
-    pass
+class Unclear(Exception):
+    """Which file runs cannot be told."""
 
 
-class _Run(BaseModel):
+class Run(BaseModel):
     files: list[str] = []
+    # The file is given by its name alone, to a shell.
+    on_path: bool = False
     # Shell code given in the command, read for the files it runs in turn.
     code: str | None = None
 
 
-def run_targets(command: str) -> RunTargets:
-    """The absolute paths of the files ``command`` runs directly, and the runs it
-    could not resolve."""
-    finder = _Finder()
-    finder.read(command, frozenset({E2B_WORKDIR}))
-    unclear = list(dict.fromkeys(finder.unclear))
-    if (more := len(unclear) - _MAX_UNCLEAR) > 0:
-        unclear[_MAX_UNCLEAR:] = [f"… and {more} more"]
-    return RunTargets(paths=list(dict.fromkeys(finder.paths)), unclear=unclear)
-
-
-async def run_targets_in_time(command: str) -> RunTargets:
-    """``run_targets`` off the event loop, and unclear should it ever take too long."""
-    try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(run_targets, command), _MAX_SECONDS
-        )
-    except TimeoutError:
-        return RunTargets(unclear=[_shown(command)])
-
-
-class _Finder:
-    """Finds the runs in a command, and in the code it gives to a shell."""
-
-    def __init__(self) -> None:
-        self.paths: list[str] = []
-        self.unclear: list[str] = []
-        self.chars_left = _MAX_CHARS_READ
-
-    def read(self, code: str, folders: Folders) -> None:
-        self.chars_left -= len(code)
-        if self.chars_left < 0:
-            self.unclear.append(_shown(code))
-            return
-        shell = read_commands(code, folders)
-        for placed in shell.commands:
-            try:
-                run = _run_of(placed.command)
-                for file in run.files:
-                    self.paths += _resolved(placed.folders, file)
-            except _Unclear:
-                self.unclear.append(_shown(placed.command.text))
-                continue
-            if run.code is not None:
-                self.read(run.code, placed.folders)
-        if shell.unfinished or not _BY_NAME.isdisjoint(map(_known_as, shell.functions)):
-            self.unclear.append(_shown(code))
-
-
-def _resolved(folders: Folders, file: str) -> list[str]:
-    paths = resolve_path(folders, file)
-    if paths is None:
-        raise _Unclear(file)
-    return sorted(paths)
-
-
-def _shown(run: str) -> str:
-    line = " ".join(run.replace("\\\n", " ").split())
-    return line if len(line) <= _SHOWN_CHARS else line[:_SHOWN_CHARS] + "…"
-
-
-def _run_of(command: SimpleCommand) -> _Run:
-    """What a simple command runs; raises ``_Unclear`` when its options leave that
+def run_of(command: SimpleCommand) -> Run:
+    """What a simple command runs; raises ``Unclear`` when its options leave that
     uncertain."""
     words = _strip_prefixes(command.words)
     if not words:
-        return _Run()
-    options = _INTERPRETERS.get(_known_as(posixpath.basename(words[0])))
+        return Run()
+    options = _INTERPRETERS.get(known_as(posixpath.basename(words[0])))
     if options is None:
         # A program named by path is itself the file that runs. One the shell works
         # out (``$PY x.py``) could be anything.
         by_path = "/" in words[0] or _FILLED_IN.search(words[0])
-        return _Run(files=words[:1] if by_path else [])
+        return Run(files=words[:1] if by_path else [])
     return _interpreted(words[1:], options, command.stdin)
 
 
-def _known_as(program: str) -> str:
+def known_as(program: str) -> str:
     return "python" if _PYTHON_NAME.fullmatch(program) else program
 
 
-def _interpreted(args: list[str], options: _Options, stdin: list[str | None]) -> _Run:
+def _interpreted(args: list[str], options: _Options, stdin: list[str | None]) -> Run:
     """What an interpreter runs: what its options load, then what it is given, else
     what feeds its stdin."""
     seen: set[OptionKind] = set()
@@ -321,29 +247,35 @@ def _interpreted(args: list[str], options: _Options, stdin: list[str | None]) ->
         index += 2 if apart else 1
     given = args[index:]
     if "inline" in seen:
-        return _Run(files=files)
+        # Node goes on to the options after its code, and loads what they name first.
+        if not options.module.isdisjoint(word.partition("=")[0] for word in given):
+            raise Unclear(given[0])
+        return Run(files=files)
     if {"code", "stdin"} <= seen:
-        raise _Unclear("-s")
+        raise Unclear("-s")
     if "code" in seen:
-        return _Run(code=given[0] if given else None)
+        return Run(code=given[0] if given else None)
     if "script" in seen:
         files += given[1:2]
     elif "tests" in seen:
         named = [word for word in given if not word.startswith("-")]
-        files += [word for word in named if not _TEST_SEARCH.fullmatch(word)]
+        files += [word for word in named if not _TEST_FOLDER.fullmatch(word)]
     elif "stdin" in seen or not given:
         files += _feeding(stdin)
     else:
         files += _spelled_out(given[0], options)
-    return _Run(files=files)
+        return Run(files=files, on_path=options.on_path and "/" not in given[0])
+    return Run(files=files)
 
 
 def _module(option: str, following: list[str], options: _Options) -> list[str]:
     """The file a module option names, with ``=`` or as the word after it, if any."""
-    _, attached, value = option.partition("=")
+    option, attached, value = option.partition("=")
     name = value if attached else "".join(following)
+    if option == _TAKES_A_PATH:
+        return [name] if name else []
     if name.startswith("file:"):
-        raise _Unclear(name)
+        raise Unclear(name)
     return _spelled_out(name, options) if _MODULE_PATH.match(name) else []
 
 
@@ -357,7 +289,7 @@ def _spelled_out(file: str, options: _Options) -> list[str]:
 def _feeding(stdin: list[str | None]) -> list[str]:
     # Redirections apply left to right, so two feeding stdin leave it unclear.
     if len(stdin) > 1:
-        raise _Unclear("<")
+        raise Unclear("<")
     return [file for file in stdin if file is not None]
 
 
@@ -383,8 +315,20 @@ def _strip_prefixes(words: list[str]) -> list[str]:
     return words
 
 
+def assignments(words: list[str]) -> list[str]:
+    """Where in a command ``X=1`` sets a variable: before the program, or anywhere in an
+    ``export``. Elsewhere it is an argument."""
+    try:
+        program = _strip_prefixes(words)
+    except Unclear:  # And so is the run it would be set for.
+        return []
+    if program and program[0] in _DECLARES:
+        return words
+    return words[: len(words) - len(program)]
+
+
 def _option_kind(word: str, options: _Options) -> OptionKind:
-    """How an option treats what follows it; raises ``_Unclear`` when it is unknown."""
+    """How an option treats what follows it; raises ``Unclear`` when it is unknown."""
     name, attached = word.split("=", 1)[0], "=" in word
     if name in options.inline:
         return "inline"
@@ -404,7 +348,7 @@ def _option_kind(word: str, options: _Options) -> OptionKind:
         return "flag"
     if not word.startswith("--") and len(word) > 2:
         return _cluster_kind(word, options)
-    raise _Unclear(word)
+    raise Unclear(word)
 
 
 def _cluster_kind(word: str, options: _Options) -> OptionKind:
@@ -416,7 +360,7 @@ def _cluster_kind(word: str, options: _Options) -> OptionKind:
     if head in options.valued and not options.code:
         return "attached"
     if head in options.script:
-        raise _Unclear(word)
+        raise Unclear(word)
     kind: OptionKind = "flag"
     for index, letter in enumerate(word[1:], start=1):
         short = word[0] + letter
@@ -425,13 +369,13 @@ def _cluster_kind(word: str, options: _Options) -> OptionKind:
         if short in options.stdin or short in options.code:
             # With `-c` and `-s`, some shells run what feeds stdin as well.
             if kind != "flag":
-                raise _Unclear(word)
+                raise Unclear(word)
             kind = "code" if short in options.code else "stdin"
         elif short in options.valued or short in options.script:
             # One kind cannot carry both `-s` or `-c` and a value.
             if index != len(word) - 1 or kind in ("stdin", "code"):
-                raise _Unclear(word)
+                raise Unclear(word)
             return "script" if short in options.script else "valued"
         elif short not in options.flags:
-            raise _Unclear(word)
+            raise Unclear(word)
     return kind

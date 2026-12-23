@@ -28,7 +28,7 @@ class ArmVerdict(BaseModel):
     auth: str | None = None
     decided_by: Literal["jev", "llm", "policy"] | None = None
     # ``table``: the judge answered; ``too_long``: the call was too long to
-    # send, an ask.
+    # send, or runs too many scripts, an ask.
     reason_code: Literal["table", "too_long"] | FailureReason = "table"
     # Why Sonnet was asked, in the tuned judge.
     escalated_for: Escalation | None = None

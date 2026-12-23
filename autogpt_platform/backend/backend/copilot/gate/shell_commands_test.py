@@ -20,6 +20,7 @@ _PLACES = [
     ("cd a && pwd >&2; pwd >&2", ["a", "a ."]),
     ("cd a >/dev/null && cd 'b' && pwd >&2", ["a/b"]),
     ("cd a && cd && pwd >&2; cd ~/a && cd $HOME && pwd >&2", [".", "."]),
+    ("cd -- a && cd -L b && pwd >&2", ["a/b"]),
     # What runs in a shell of its own keeps its `cd` to itself: a subshell, a
     # substitution, a part of a pipeline.
     ("(cd a && pwd >&2); pwd >&2", ["a", "."]),

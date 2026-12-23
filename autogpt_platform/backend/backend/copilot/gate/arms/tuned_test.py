@@ -271,13 +271,19 @@ async def test_every_prompt_is_built_off_the_event_loop(models, judge, built):
 
 
 @pytest.mark.parametrize("judge", [judge_tuned, judge_sonnet], ids=["tuned", "sonnet"])
+@pytest.mark.parametrize(
+    "command, too_many",
+    [("x" * 160_000, False), ("bash x.sh", True)],
+    ids=["long", "many scripts"],
+)
 async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
-    models, judge
+    models, judge, command, too_many
 ):
+    """So is one that runs more scripts than are read, however short they are."""
     jev, llm = models
 
     verdict = await judge(
-        ArmCall(tool_name="bash_exec", args={"command": "x" * 160_000})
+        ArmCall(tool_name="bash_exec", args={"command": command}, too_many=too_many)
     )
 
     jev.assert_not_awaited()
@@ -289,7 +295,7 @@ async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
     )
     # Decided on the call alone, before Jev was tried.
     assert verdict.escalated_for is None
-    assert verdict.prompt_chars > 160_000
+    assert verdict.prompt_chars > len(command)
 
 
 @pytest.mark.parametrize(

@@ -34,6 +34,7 @@ from pydantic import BaseModel
 
 from backend.copilot.constants import HUNG_TOOL_CAP_SECONDS
 from backend.copilot.context import (
+    E2B_PATH,
     E2B_WORKDIR,
     get_bash_command_as_written,
     get_current_permissions,
@@ -44,7 +45,8 @@ from backend.copilot.context import (
     sdk_tool_result_redirect_hint,
 )
 from backend.copilot.credential_selection import selected_credentials
-from backend.copilot.gate.executed_files import RunFiles, run_targets_in_time
+from backend.copilot.gate.executed_files import RunFiles
+from backend.copilot.gate.file_finder import run_targets_in_time
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
@@ -84,11 +86,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 MIN_BASH_TIMEOUT_SECONDS = 1
 MAX_BASH_TIMEOUT_SECONDS = 25 * 60
-# Each script a command runs is a read of its own. Past this many the rest count as
-# unread: together they are more than the supervisor can judge anyway.
+# Each script a command runs is a read of its own. A call that runs more is held:
+# together they are more than the supervisor can judge anyway.
 MAX_SCRIPTS_READ = 50
-# One is looked for in every folder it may run from, so most of these are not there.
-MAX_FILES_LOOKED_FOR = 400
+# No more of them are looked for after this long, in a sandbox that is slow to answer.
+SCRIPTS_READ_SECONDS = 10.0
 E2B_COMMAND_STOP_TIMEOUT_SECONDS = 10
 
 
@@ -232,10 +234,15 @@ class BashExecTool(BaseTool):
         ):
             return None
         targets = await run_targets_in_time(command)
-        scripts = await _read_scripts(sandbox, targets.paths)
-        # `bash -l` runs these before the command itself.
-        texts = await changed_login_files(sandbox)
-        return RunFiles(texts=texts | scripts, unclear=targets.unclear)
+        # `bash -l` runs the login files before the command itself.
+        login_files, scripts = await asyncio.gather(
+            changed_login_files(sandbox), _read_scripts(sandbox, targets.paths)
+        )
+        return RunFiles(
+            texts=login_files | scripts,
+            unclear=targets.unclear,
+            too_many=targets.too_many or len(scripts) > MAX_SCRIPTS_READ,
+        )
 
     @property
     def is_available(self) -> bool:
@@ -421,9 +428,7 @@ class BashExecTool(BaseTool):
         # The turn stops following a tool after the hung-tool cap and pauses
         # the box, so a longer timeout only keeps an unwatched box billing.
         timeout = min(max(timeout, 1), HUNG_TOOL_CAP_SECONDS - _HUNG_CAP_MARGIN_SECONDS)
-        envs: dict[str, str] = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        }
+        envs: dict[str, str] = {"PATH": E2B_PATH}
         credential_leases: list[CredentialLease] = []
         async with AsyncExitStack() as stack:
             # Injected token values, redacted from the output (see
@@ -888,13 +893,16 @@ _SHELL_KILLED_MESSAGE = (
 async def _read_scripts(
     sandbox: AsyncSandbox, paths: list[str]
 ) -> dict[str, str | None]:
-    """Each script as the supervisor reads it, None for one that could not be read or was
-    not tried. One that is not there is left out: the command makes it, runs it from
-    another folder, or fails."""
+    """Each script as the supervisor reads it, None for one that could not be read, in
+    time or at all. One that is not there is left out: the command makes it, runs it from
+    another folder, or fails. Stops once there are more than ``MAX_SCRIPTS_READ``."""
     texts: dict[str, str | None] = {}
-    looked_for, most = 0, min(len(paths), MAX_FILES_LOOKED_FOR)
-    while looked_for < most and len(texts) < MAX_SCRIPTS_READ:
-        batch = paths[looked_for : min(looked_for + MAX_SCRIPTS_READ, most)]
+    loop = asyncio.get_running_loop()
+    stop_at = loop.time() + SCRIPTS_READ_SECONDS
+    for start in range(0, len(paths), MAX_SCRIPTS_READ):
+        if loop.time() > stop_at:
+            return texts | dict.fromkeys(paths[start:])
+        batch = paths[start : start + MAX_SCRIPTS_READ]
         reads = await asyncio.gather(
             *(read_capped(sandbox, path) for path in batch), return_exceptions=True
         )
@@ -903,10 +911,9 @@ async def _read_scripts(
                 texts[path] = None
             elif raw is not None:
                 texts[path] = judged_text(raw)
-        looked_for += len(batch)
-    # The last batch can find more than are judged.
-    unread = [*list(texts)[MAX_SCRIPTS_READ:], *paths[looked_for:]]
-    return texts | dict.fromkeys(unread)
+        if len(texts) > MAX_SCRIPTS_READ:
+            break
+    return texts
 
 
 async def _lands_on(path: str) -> bool:

@@ -352,6 +352,7 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
         return RunFiles(
             texts={"/home/user/t.sh": "pytest", "/home/user/gone.sh": None},
             unclear=["bash $X"],
+            too_many=True,
         )
 
     mocker.patch("backend.copilot.gate.approved_on_card", AsyncMock(return_value=False))
@@ -371,6 +372,7 @@ async def test_the_shadow_reads_the_chat_for_the_judges_before_any_wait(judges, 
     assert read.arm_call.user_messages == ("run the tests",)
     assert read.arm_call.unreadable == ("/home/user/gone.sh",)
     assert read.arm_call.unclear == ("bash $X",)
+    assert read.arm_call.too_many
     assert read.arm_call.args["files_this_command_runs"] == {
         "/home/user/t.sh": "pytest",
         "/home/user/gone.sh": None,

@@ -36,7 +36,7 @@ _HOME = re.compile(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)")
 _NOT_LITERAL = re.compile(r"[$`*?\[{<>]|^/(dev/(stdin|fd/)|proc/)")
 _OWN_SHELL = frozenset({"subshell", "substitution", "function"})
 _OPENERS = _OWN_SHELL | {"group", "loop", "branches"}
-_CDS = frozenset({"cd", "pushd", "popd"})
+CDS = frozenset({"cd", "pushd", "popd"})
 # What a command can come after and still run in the shell itself.
 _IN_THIS_SHELL = re.compile(r"time|-p|--|builtin|command|[A-Za-z_]\w*\+?=.*", re.DOTALL)
 
@@ -48,18 +48,24 @@ class PlacedCommand(BaseModel):
 
 class ShellCommands(BaseModel):
     commands: list[PlacedCommand] = []
-    # The functions it defines.
+    # The functions it defines, and what moves the shell that runs it, some of them too.
     functions: set[str]
+    movers: set[str]
     # The rest could not be read.
     unfinished: bool
 
 
-def read_commands(text: str, folders: Folders) -> ShellCommands:
-    """The simple commands in ``text``, for a shell that starts in one of ``folders``."""
+def read_commands(
+    text: str, folders: Folders, known: frozenset[str] = CDS
+) -> ShellCommands:
+    """The simple commands in ``text``, for a shell that starts in one of ``folders``.
+    ``known`` are the names that move it, with those of functions from outside."""
     syntax = read_syntax(text)
     functions = {step.name for step in syntax.steps if step.mark == "function"}
-    shell = ShellCommands(functions=functions, unfinished=syntax.unfinished)
-    movers = _Movers.among(syntax.steps)
+    movers = _Movers.among(syntax.steps, known)
+    shell = ShellCommands(
+        functions=functions, movers=movers.names, unfinished=syntax.unfinished
+    )
     blocks = [_Block("group", folders)]
     for index, step in enumerate(syntax.steps):
         block = blocks[-1]
@@ -108,14 +114,14 @@ class _Movers(BaseModel):
     loops: set[int]
 
     @classmethod
-    def among(cls, steps: list[Step]) -> "_Movers":
+    def among(cls, steps: list[Step], known: frozenset[str]) -> "_Movers":
         calls = _calls(steps)
         callers: dict[str, set[str]] = {}
         for block, called in calls.items():
             if steps[block].mark == "function":
                 for name in called:
                     callers.setdefault(name, set()).add(steps[block].name)
-        names, new = set(_CDS), list(_CDS)
+        names, new = set(known), list(known)
         while new:
             through = callers.get(new.pop(), set()) - names
             names |= through
@@ -202,6 +208,7 @@ class _Block:
     def follow(self, words: list[str], movers: set[str]) -> None:
         name, *args = _own(words)
         if name == "cd":
+            args = [arg for arg in args if arg not in ("-L", "--")]
             there = resolve_path(self.here, args[0] if args else "~")
             # Its `..` is the folder before by name, symlink or not.
             if there is not None:

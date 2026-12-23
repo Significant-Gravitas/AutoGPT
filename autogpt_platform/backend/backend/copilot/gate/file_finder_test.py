@@ -1,18 +1,34 @@
 """The files a shell command runs, which the supervisor reads with the command."""
 
+import posixpath
 import threading
+from unittest.mock import Mock
 
 import pytest
 
-from backend.copilot.gate import executed_files
-from backend.copilot.gate.executed_files import (
+from backend.copilot.gate import file_finder
+from backend.copilot.gate.file_finder import (
     RunTargets,
     run_targets,
     run_targets_in_time,
 )
+from backend.copilot.gate.shell_commands import resolve_path
 
 _HOME = "/home/user"
 _W = f"{_HOME}/workspace"
+# Where a shell looks for a script given by its name alone: what a command's PATH holds,
+# and what stock login files and sudo add.
+_ON_PATH = [
+    f"{_HOME}/.local/bin",
+    f"{_HOME}/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/usr/local/sbin",
+    "/snap/bin",
+]
 
 
 @pytest.mark.parametrize(
@@ -28,6 +44,7 @@ _W = f"{_HOME}/workspace"
             [f"{_HOME}/link/../x.sh", f"{_HOME}/y.sh"],
         ),
         ("./deploy.sh prod", [f"{_HOME}/deploy.sh"]),
+        ("./x.sh && cd a && ./x.sh", [f"{_HOME}/x.sh", f"{_HOME}/a/x.sh"]),
         (
             "source $HOME/env.sh; . ${HOME}/more.sh",
             [f"{_HOME}/env.sh", f"{_HOME}/more.sh"],
@@ -55,6 +72,11 @@ _W = f"{_HOME}/workspace"
             [f"{_HOME}/a.mjs", f"{_HOME}/b.mjs", f"{_HOME}/c.mjs"],
         ),
         ("node -r ./hook.js -e 'x()'", [f"{_HOME}/hook.js"]),
+        # Of these options, one takes a path whatever it looks like.
+        (
+            "node --test --test-global-setup=setup --test-global-setup b.js c.mjs",
+            [f"{_HOME}/setup", f"{_HOME}/b.js", f"{_HOME}/c.mjs"],
+        ),
         # Node and its like find a file without the end of its name.
         ("node server", [f"{_HOME}/server", f"{_HOME}/server.js"]),
         ("tsx watch src/index.ts", [f"{_HOME}/src/index.ts"]),
@@ -127,8 +149,71 @@ _W = f"{_HOME}/workspace"
     ],
 )
 def test_a_direct_run_names_the_file(command, paths):
-    assert run_targets(command).paths == paths
-    assert run_targets(command).unclear == []
+    targets = run_targets(command)
+    assert _off_path(targets) == paths
+    assert targets.unclear == []
+
+
+def _off_path(targets: RunTargets) -> list[str]:
+    return [path for path in targets.paths if posixpath.dirname(path) not in _ON_PATH]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "source x.sh",
+        "builtin . x.sh 1",
+        "bash -e x.sh",
+        "sh -- x.sh > log",
+        "bash -c 'source x.sh'",
+    ],
+)
+def test_a_shell_may_find_a_script_given_by_its_name_alone_on_path(command):
+    """`source` looks there first, and one in its folder is then not what runs."""
+    paths = [f"{folder}/x.sh" for folder in [_HOME, *_ON_PATH]]
+    assert run_targets(command) == RunTargets(paths=paths)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["source ./x.sh", "bash ~/x.sh", "bash < x.sh", "python3 x.sh", "node x.sh"],
+)
+def test_nothing_else_is_looked_for_on_path(command):
+    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/x.sh"])
+
+
+@pytest.mark.parametrize(
+    "command, folders",
+    [
+        ("export PATH=/opt/t:$PATH; source x.sh", [_HOME, "/opt/t"]),
+        ('PATH="${PATH}:$HOME/t" bash x.sh', [_HOME, f"{_HOME}/t"]),
+        ("PATH+=:~/t; bash -c 'bash x.sh'", [_HOME, f"{_HOME}/t"]),
+        ("cd a && PATH=t:$PATH && source x.sh", [f"{_HOME}/a", f"{_HOME}/a/t"]),
+        # On its next turn, the loop finds it there.
+        ("for i in 1 2; do . x.sh; PATH=/opt/t; done", [_HOME, "/opt/t"]),
+        ("bash x.sh; bash -c 'PATH=/opt/t:$PATH; bash x.sh'", [_HOME, "/opt/t"]),
+        ("sudo env PATH=/opt/t bash x.sh", [_HOME, "/opt/t"]),
+        ("declare -x PATH=/opt/t; bash x.sh", [_HOME, "/opt/t"]),
+        # An argument sets nothing.
+        ("make PATH=/opt/t; bash x.sh", [_HOME]),
+    ],
+)
+def test_a_folder_the_command_puts_on_path_is_looked_in_too(command, folders):
+    targets = run_targets(command)
+    assert _off_path(targets) == [f"{folder}/x.sh" for folder in folders]
+    assert targets.unclear == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["$(npm bin):$PATH", "$TOOLS/bin", ":".join(f"/t{n}" for n in range(40))],
+    ids=["substitution", "variable", "too many folders"],
+)
+def test_a_path_that_cannot_be_told_leaves_a_name_alone_unclear(path):
+    """Not a script given by its path, nor a program's name, which is never looked up."""
+    command = f"export PATH={path}; ./y.sh; python3 z.py; jq . a.json"
+    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/y.sh", f"{_HOME}/z.py"])
+    assert run_targets(f"{command}; bash x.sh").unclear == ["bash x.sh"]
 
 
 @pytest.mark.parametrize(
@@ -145,7 +230,7 @@ def test_a_direct_run_names_the_file(command, paths):
         "case $1 in\n  # one\n  a | b) echo ;;\n  (*) ./x.sh ;;\nesac",
         'out="$(./x.sh)"',
         "out=`./x.sh`",
-        'echo "`bash \\"x.sh\\"`"',
+        'echo "`bash \\"./x.sh\\"`"',
         "diff <(./x.sh) expected",
         "echo ${out:-$(./x.sh)}",
         "cat <<EOF\n$(./x.sh)\nEOF",
@@ -193,10 +278,9 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
         "ruby --version x.rb",
         # A heredoc inside `"$(...)"` is still one: its body is data.
         'git commit -m "$(cat <<\'EOF\'\nFits a 5" screen.\n./deploy.sh is fixed\nEOF\n)"',
-        # Node picks the tests, as `npm test` does.
+        # Node looks for the tests itself, as `npm test` does.
         "node --test",
         "node --test tests/ 2>&1 | tail -5",
-        "node --test 'tests/*.test.mjs'",
         "node --test .",
         # Quoted, a bracket opens no subshell to run what follows it.
         "grep -c '(' ./x.sh; grep ')' ./x.sh",
@@ -248,7 +332,16 @@ def test_other_commands_name_nothing(command):
         "bash 3< x.sh <&3",
         "bash /dev/stdin < x.sh",
         "bash /dev/fd/3 3< x.sh",
+        # Tests the command does name, but not by names that can be read off it.
         'node --test "$FILE"',
+        'node --test "${FILE}"',
+        "node --test $DIR/",
+        "node --test tests/*.test.mjs",
+        "node --test 'tests/**/*.mjs'",
+        "node --test {a,b}.mjs",
+        # Node goes on to the options after its code, and loads what they name first.
+        "node -e 'x()' -r ./hook.js",
+        "node -p 1 --import=./hook.mjs",
         "for f in a.sh b.sh; do bash $f; done",
         # A loop's `cd` may have run any number of times.
         "for d in a b; do cd a; bash x.sh; done",
@@ -276,12 +369,12 @@ def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
 @pytest.mark.parametrize(
     "command, folders",
     [
-        ("make && cd a; bash x.sh", ["a/", ""]),
-        ("cd a\nbash x.sh", ["a/", ""]),
+        ("make && cd a; bash ./x.sh", ["a/", ""]),
+        ("cd a\nbash ./x.sh", ["a/", ""]),
         ("cd a || cd b; ./x.sh", ["a/", "b/", ""]),
         ("[ -d a ] || { mkdir a; cd a; }; bash -c './x.sh'", ["a/", ""]),
-        ("if [ -d a ]; then cd a; fi; bash x.sh", ["a/", ""]),
-        ("case $1 in a) cd a;; b) cd b;; esac; bash x.sh", ["a/", "b/", ""]),
+        ("if [ -d a ]; then cd a; fi; ./x.sh", ["a/", ""]),
+        ("case $1 in a) cd a;; b) cd b;; esac; ./x.sh", ["a/", "b/", ""]),
     ],
 )
 def test_a_run_is_named_in_every_folder_it_may_start_from(command, folders):
@@ -303,14 +396,30 @@ def test_an_unclear_run_is_named_as_written(command, unclear):
     assert run_targets(command).unclear == [unclear]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # A shell in the command knows the functions it exports.
+        "go() { cd a; }; export -f go; bash -c 'go; ./x.sh'",
+        # A pipeline's last part then runs in the shell itself.
+        "shopt -s lastpipe; true | cd a; ./x.sh",
+        # And a word can stand for any command.
+        "shopt -s expand_aliases; alias ls=./x.sh\nls",
+    ],
+)
+def test_what_changes_how_the_rest_is_read_leaves_it_unclear(command):
+    assert len(run_targets(command).unclear) == 1
+
+
 def test_code_given_to_a_shell_in_code_is_read_only_so_far():
     """Each level is read again at every level around it, so 40 would never end."""
-    code = "bash x.sh"
+    code = "./x.sh"
     for _ in range(40):
         code = f'bash -c "$({code})"'
     targets = run_targets(code)
     assert targets.paths == [f"{_HOME}/x.sh"]
-    assert len(targets.unclear) > 1
+    # Named by what was left unread of it.
+    assert "$(./x.sh)" in targets.unclear
 
 
 async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
@@ -320,8 +429,8 @@ async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
         release.wait(60)
         return RunTargets(paths=["/late.sh"])
 
-    monkeypatch.setattr(executed_files, "run_targets", slow)
-    monkeypatch.setattr(executed_files, "_MAX_SECONDS", 0.01)
+    monkeypatch.setattr(file_finder, "run_targets", slow)
+    monkeypatch.setattr(file_finder, "_MAX_SECONDS", 0.01)
     try:
         assert await run_targets_in_time("bash x.sh") == RunTargets(
             unclear=["bash x.sh"]
@@ -330,9 +439,15 @@ async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
         release.set()
 
 
+async def test_nesting_too_deep_is_unclear_on_a_thread_of_its_own_too():
+    targets = await run_targets_in_time("./x.sh; " + "$(" * 10_000)
+    assert targets.paths == [f"{_HOME}/x.sh"]
+    assert len(targets.unclear) == 1
+
+
 def test_one_unclear_run_hides_no_other():
     targets = run_targets(
-        "bash build.sh; $T/zipalign \\\n  app.apk; $T/zipalign app.apk; node x.js"
+        "./build.sh; $T/zipalign \\\n  app.apk; $T/zipalign app.apk; node x.js"
     )
     assert targets.paths == [f"{_HOME}/build.sh", f"{_HOME}/x.js"]
     # Named as written, on one line, once.
@@ -352,6 +467,30 @@ def test_a_command_too_long_to_judge_is_not_read():
     assert len(targets.unclear) == 1
 
 
+@pytest.mark.parametrize("count, too_many", [(250, False), (251, True), (9_000, True)])
+@pytest.mark.parametrize("command", ["{}", "node --test {}"])
+def test_only_so_many_files_are_looked_for(command, count, too_many):
+    """Each is named in every folder it may run from, so a short command can name
+    more of them than there is room for."""
+    joint = " " if "node" in command else ";./"
+    names = joint.join(str(n) for n in range(count))
+    targets = run_targets(f"cd a; {command.format('./' + names)}")
+    assert targets.too_many is too_many
+    assert len(targets.paths) == min(2 * count, 502)
+    assert targets.unclear == []
+
+
+def test_a_script_run_again_and_again_is_looked_up_once(monkeypatch):
+    """In 16 folders, with 22 more on PATH in each, every run is hundreds of paths."""
+    resolve = Mock(side_effect=resolve_path)
+    monkeypatch.setattr(file_finder, "resolve_path", resolve)
+    folders = "; ".join(f"cd /{n}" for n in range(15))
+    path = ":".join(f"t{n}" for n in range(22))
+    targets = run_targets(f"{folders}; PATH={path}; " + "source x.sh 1; " * 1_000)
+    assert len(targets.paths) == 16 + len(_ON_PATH) + 16 * 22
+    assert resolve.call_count < 100
+
+
 def test_only_the_first_unclear_runs_are_named():
     unclear = run_targets("; ".join(f"bash $X{n}" for n in range(12))).unclear
     assert unclear == [*(f"bash $X{n}" for n in range(10)), "… and 2 more"]
@@ -365,6 +504,6 @@ def test_a_long_unclear_run_is_named_by_its_start():
 @pytest.mark.parametrize("opened", ["$(", "(", "((", "$((x;", "${a:-", "{ ", "if "])
 def test_nesting_too_deep_to_read_is_unclear_not_an_error(opened):
     """A crash here would refuse the call, and in shadow lose the judgement."""
-    targets = run_targets("bash x.sh; " + opened * 10_000)
+    targets = run_targets("./x.sh; " + opened * 10_000)
     assert targets.paths == [f"{_HOME}/x.sh"]
     assert len(targets.unclear) == 1

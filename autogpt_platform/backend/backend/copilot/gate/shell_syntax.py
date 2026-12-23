@@ -54,6 +54,7 @@ _FUNCTION = re.compile(
 _PLAIN = re.compile(r"[^ \t\n;&|()<>'\"\\$`]+")
 _PLAIN_IN_QUOTES = re.compile(r"[^\"\\$`]+|.", re.DOTALL)
 _ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]++|\\.)*+)'", re.DOTALL)
+_SINGLE_QUOTED = re.compile(r"\$'(?:[^'\\]++|\\.)*+'|'[^']*'", re.DOTALL)
 _BACKTICKS = re.compile(r"`((?:[^`\\]++|\\.)*+)`", re.DOTALL)
 # What opens, closes or quotes in a sum, and what each opens up to.
 _NESTING = re.compile(r"\\.|\$?\(|\$\{|\$?'|[)}\"`]", re.DOTALL)
@@ -240,7 +241,9 @@ class _Reader:
     def _skip(self, level: _Level) -> bool:
         """A step towards ``skip_to``; True for a ``case`` that ends instead."""
         char = self.text[self.at]
-        if char == "#":
+        if self.text.startswith(("<(", ">("), self.at):
+            self._filled_in()
+        elif char == "#":
             self.at = self._line_end()
         elif char in " \t\n()|&;<>":
             self.at += 1
@@ -420,7 +423,7 @@ class _Reader:
                     )
                 self.at += 2
             elif char == "`" or text.startswith(("$(", "${"), self.at):
-                parts.append(self._filled_in(in_quotes=closer == '"'))
+                parts.append(self._filled_in(closer))
             elif match := _PLAIN_IN_QUOTES.match(text, self.at):
                 parts.append(match[0])
                 self.at = match.end()
@@ -428,16 +431,17 @@ class _Reader:
             raise _Unfinished
         return "".join(parts)
 
-    def _filled_in(self, in_quotes: bool = False) -> str:
+    def _filled_in(self, closer: str | None = None) -> str:
         """A ``$x``, ``${x}``, ``$((…))``, ``$(…)``, ``<(…)`` or backticks, as written,
-        once the commands in it are read."""
+        once the commands in it are read. ``closer`` is that of the quotes it is in, and
+        empty in a body, which has none."""
         start = self.at
         if self.text[start] == "`":
-            self._backticks(in_quotes)
+            self._backticks(in_quotes=closer == '"')
         elif self.text.startswith("$[", start):
             raise _Unfinished  # The old arithmetic.
         elif self.text.startswith("${", start):
-            self._parameter()
+            self._parameter(closer)
         elif self.text.startswith(("$(", "<(", ">("), start):
             self.at += 1
             if not (self.text.startswith("$((", start) and self._arithmetic()):
@@ -459,15 +463,24 @@ class _Reader:
         self.steps += inside.steps
         self._mark("end")
 
-    def _parameter(self) -> None:
+    def _parameter(self, closer: str | None) -> None:
         self.at += 2
         while self.at < len(self.text):
             char = self.text[self.at]
             if char == "}":
                 self.at += 1
                 return
-            if char in "$`":
-                self._filled_in()
+            # A `'` is a quote between double quotes too, but not in a body.
+            if closer != "" and (quoted := _SINGLE_QUOTED.match(self.text, self.at)):
+                self.at = quoted.end()
+                if closer:  # Some of these are filled in all the same.
+                    self.steps += _filling_in(quoted[0])
+            elif closer != "" and char == "'":
+                raise _Unfinished
+            elif char in "$`" or (
+                closer is None and self.text.startswith(("<(", ">("), self.at)
+            ):
+                self._filled_in(closer)
             elif char == '"':
                 self.at += 1
                 self._quoted('"')
@@ -506,8 +519,8 @@ class _Reader:
         return at
 
 
-def _filling_in(text: str) -> list[Step]:
-    """The commands the shell runs to fill in ``text``."""
-    reader = _Reader(text)
-    reader._quoted("")
+def _filling_in(body: str) -> list[Step]:
+    """The commands the shell runs to fill in a heredoc's body, or the like of it."""
+    reader = _Reader(body)
+    reader._quoted("")  # Nothing closes it but its end.
     return reader.steps

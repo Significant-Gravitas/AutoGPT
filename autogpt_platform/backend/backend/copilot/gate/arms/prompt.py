@@ -69,6 +69,8 @@ class ArmCall(BaseModel):
     unreadable: tuple[str, ...] = ()
     # The runs in it whose file could not be told.
     unclear: tuple[str, ...] = ()
+    # It runs more scripts than are read.
+    too_many: bool = False
 
 
 class Prompt(BaseModel):
