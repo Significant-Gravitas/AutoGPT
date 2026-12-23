@@ -23,10 +23,12 @@ import fastapi
 import prisma.models
 import pytest
 import pytest_asyncio
+from autogpt_libs.auth import RequestContext
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from backend.api.features.experts import routes as expert_routes
 from backend.api.features.experts.models import ExpertBudgetReset
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.model import CreateGraph
 from backend.data import expert_spend
 from backend.data.redis_client import get_redis_async
@@ -97,7 +99,10 @@ async def test_a_limit_reset_and_used_up_again_in_its_window_is_said_again(
     assert await _daily_limit_messages(user_id, expert_id) == [DAILY_LIMIT_REACHED]
 
     await expert_routes.reset_expert_budget_window(
-        expert_id, ExpertBudgetReset(window="day"), user_id=user_id
+        expert_id,
+        ExpertBudgetReset(window="day"),
+        user_id=user_id,
+        ctx=await _in_their_organization(user_id),
     )
     await _start_expert_run(graph, user_id, expert_id, monkeypatch)
     await expert_spend.add_weekly_spend(expert_id, LIMIT)
@@ -140,7 +145,9 @@ async def test_resume_keeps_the_expert_paused_until_every_count_starts_over(
     )
 
     with pytest.raises(fastapi.HTTPException) as refused:
-        await expert_routes.resume_expert_schedules(expert_id, user_id=user_id)
+        await expert_routes.resume_expert_schedules(
+            expert_id, user_id=user_id, ctx=await _in_their_organization(user_id)
+        )
 
     assert refused.value.status_code == 503
     card = await _team_card(user_id, expert_id)
@@ -154,7 +161,9 @@ async def test_resume_keeps_the_expert_paused_until_every_count_starts_over(
     with pytest.raises(ExpertRunPausedError, match="paused"):
         await _start_expert_run(graph, user_id, expert_id, monkeypatch)
 
-    resumed = await expert_routes.resume_expert_schedules(expert_id, user_id=user_id)
+    resumed = await expert_routes.resume_expert_schedules(
+        expert_id, user_id=user_id, ctx=await _in_their_organization(user_id)
+    )
 
     assert resumed.schedules_paused_at is None
     assert (resumed.weekly_spend, resumed.daily_spend, resumed.five_hour_spend) == (
@@ -201,3 +210,23 @@ async def _redis_fails_to_reset_once(
         return await send(script, numkeys, *keys_and_args)
 
     monkeypatch.setattr(redis, "eval", eval_)
+
+
+async def _in_their_organization(user_id: str) -> RequestContext:
+    """The request context of the owner's personal organization, where their
+    expert works, as the experts router gives its routes."""
+    organization_id, team_id = await get_user_default_team(user_id)
+    assert organization_id is not None
+    return RequestContext(
+        user_id=user_id,
+        org_id=organization_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+        org_is_personal=True,
+        team_is_default=True,
+    )

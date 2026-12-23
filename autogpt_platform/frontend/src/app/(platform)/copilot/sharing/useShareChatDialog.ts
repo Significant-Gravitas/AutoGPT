@@ -8,13 +8,24 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { chatShareUrl } from "@/lib/share/routes";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 
 type Props = {
   sessionId: string;
+  organizationId: string | null;
+  teamId: string | null;
   open: boolean;
 };
 
-export function useShareChatDialog({ sessionId, open }: Props) {
+export function useShareChatDialog({
+  sessionId,
+  organizationId,
+  teamId,
+  open,
+}: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -32,13 +43,32 @@ export function useShareChatDialog({ sessionId, open }: Props) {
   // authoritative DELETE.
   const [confirmingStop, setConfirmingStop] = useState(false);
 
-  const { data: stateResponse, isLoading: isLoadingState } =
-    useGetV2GetChatShareState(sessionId, {
-      query: {
-        enabled: open,
-        select: (res) => (res.status === 200 ? res.data : undefined),
-      },
-    });
+  // What the owner is about to share is read as the dialog opens: the chat's
+  // own notice keeps an earlier answer in the same cache entry.
+  const {
+    data: stateResponse,
+    isFetchedAfterMount,
+    isError: hasReadFailed,
+    isFetching: isReading,
+    refetch: readAgain,
+  } = useGetV2GetChatShareState(sessionId, {
+    query: {
+      enabled: open,
+      staleTime: 0,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetChatShareStateQueryKey(sessionId),
+        organizationId,
+        teamId,
+      ),
+      select: (res) => (res.status === 200 ? res.data : undefined),
+    },
+    request: getTenantRequestInit(organizationId, teamId),
+  });
+
+  const isLoadingState = open && !isFetchedAfterMount;
+  // An earlier answer can show the chat as shared: stopping waits for this
+  // read, so that two quick clicks can't end a share the person hasn't seen.
+  const canStop = !isLoadingState && !hasReadFailed;
 
   // Hydrate local state from the backend payload so the modal opens
   // in the right mode after a reload.
@@ -54,10 +84,15 @@ export function useShareChatDialog({ sessionId, open }: Props) {
 
   const invalidateState = () =>
     queryClient.invalidateQueries({
-      queryKey: getGetV2GetChatShareStateQueryKey(sessionId),
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetChatShareStateQueryKey(sessionId),
+        organizationId,
+        teamId,
+      ),
     });
 
   const { mutate: enable, isPending: isEnabling } = usePostV2EnableChatSharing({
+    request: getTenantRequestInit(organizationId, teamId),
     mutation: {
       onSuccess: (res) => {
         if (res.status !== 200) {
@@ -89,6 +124,7 @@ export function useShareChatDialog({ sessionId, open }: Props) {
 
   const { mutate: disable, isPending: isDisabling } =
     useDeleteV2DisableChatSharing({
+      request: getTenantRequestInit(organizationId, teamId),
       mutation: {
         onSuccess: () => {
           setIsShared(false);
@@ -134,6 +170,7 @@ export function useShareChatDialog({ sessionId, open }: Props) {
   const fileCount = stateResponse?.file_count ?? 0;
 
   function requestStop() {
+    if (!canStop) return;
     if (!confirmingStop) {
       setConfirmingStop(true);
       return;
@@ -153,6 +190,10 @@ export function useShareChatDialog({ sessionId, open }: Props) {
     autoShareExecutions,
     setAutoShareExecutions,
     isLoadingState,
+    canStop,
+    hasReadFailed,
+    isReading,
+    readAgain: () => void readAgain(),
     enable: () =>
       enable({
         sessionId,

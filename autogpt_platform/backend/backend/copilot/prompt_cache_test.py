@@ -12,6 +12,7 @@ import asyncio
 import inspect
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -31,6 +32,10 @@ from backend.util.posthog_prompts import PromptRef
 
 _SVC = "backend.copilot.service"
 
+# What a fresh process starts with, read at collection before any test runs
+# (the autouse fixture below overwrites it for every test).
+_LAST_REVALIDATION_AT_IMPORT = service._last_prompt_revalidation
+
 
 @pytest.fixture(autouse=True)
 def cold_prompt_cache(monkeypatch):
@@ -42,7 +47,10 @@ def cold_prompt_cache(monkeypatch):
     from backend.copilot import service
 
     monkeypatch.setattr(service, "_cached_prompt", None)
-    monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+    monkeypatch.setattr(
+        service, "_last_prompt_revalidation", service._NEVER_REVALIDATED
+    )
+    monkeypatch.setattr(service, "_prompt_in_flight", None)
 
 
 class TestBuildSystemPrompt:
@@ -1111,6 +1119,32 @@ def open_window(monkeypatch):
     )
 
 
+class TestWindowOnAFreshHost:
+    """``time.monotonic()`` counts from boot, so a host can be younger than the
+    TTL. A process that has never fetched must still fetch on its first turn
+    there, and a cancelled fetch must still give its window back."""
+
+    def test_a_cold_process_claims_the_first_fetch_soon_after_boot(self, monkeypatch):
+        monkeypatch.setattr(service.config, "system_prompt_cache_ttl", 300)
+        monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: 10.0))
+        monkeypatch.setattr(
+            service, "_last_prompt_revalidation", _LAST_REVALIDATION_AT_IMPORT
+        )
+
+        assert service._claim_prompt_revalidation() is not None
+
+    def test_a_cancelled_fetch_gives_its_window_back_soon_after_boot(self, monkeypatch):
+        monkeypatch.setattr(service.config, "system_prompt_cache_ttl", 300)
+        monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: 10.0))
+        fetch = service._claim_prompt_revalidation()
+        assert fetch is not None
+        fetch.add_done_callback(lambda f: f.exception())
+
+        service._settle_prompt_fetch(fetch, error=asyncio.CancelledError())
+
+        assert service._claim_prompt_revalidation() is not None
+
+
 class TestPromptRevalidation:
     """No pod may serve one prompt version for longer than the TTL."""
 
@@ -1131,7 +1165,9 @@ class TestPromptRevalidation:
         """With no copy held, a turn that loses the claim waits on the fetch in
         flight instead of making its own."""
         monkeypatch.setattr(service, "_cached_prompt", None)
-        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        monkeypatch.setattr(
+            service, "_last_prompt_revalidation", service._NEVER_REVALIDATED
+        )
         started, release = asyncio.Event(), asyncio.Event()
         calls = 0
 
@@ -1172,7 +1208,9 @@ class TestPromptRevalidation:
     ):
         """Until the window ends, the turns get the copy in code."""
         monkeypatch.setattr(service, "_cached_prompt", None)
-        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        monkeypatch.setattr(
+            service, "_last_prompt_revalidation", service._NEVER_REVALIDATED
+        )
         prompt_server.error = RuntimeError("posthog unreachable")
 
         for _ in range(3):
@@ -1186,7 +1224,9 @@ class TestPromptRevalidation:
         """A turn stopped mid-fetch is no PostHog failure: the next turn gets
         the PostHog copy, not the copy in code for the rest of the window."""
         monkeypatch.setattr(service, "_cached_prompt", None)
-        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        monkeypatch.setattr(
+            service, "_last_prompt_revalidation", service._NEVER_REVALIDATED
+        )
         started = asyncio.Event()
 
         async def stuck_fetch(*_args, **_kwargs) -> PromptResult:
@@ -1246,7 +1286,9 @@ class TestPromptRevalidation:
         self, prompt_server, monkeypatch
     ):
         monkeypatch.setattr(service, "_cached_prompt", None)
-        monkeypatch.setattr(service, "_last_prompt_revalidation", 0.0)
+        monkeypatch.setattr(
+            service, "_last_prompt_revalidation", service._NEVER_REVALIDATED
+        )
         prompt_server.live = ""
 
         assert await _served() is None
