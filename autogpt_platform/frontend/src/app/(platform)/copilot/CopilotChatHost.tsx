@@ -217,6 +217,7 @@ function ChatHostView({
               sessionAutopilotMode={sessionAutopilotMode}
               isLoadingSession={isLoadingSession}
               isSessionError={isSessionError}
+              isSessionLoaded={isSessionLoaded}
               isSessionNotFound={isSessionNotFound}
               removedChat={removedChat}
               isCreatingSession={isCreatingSession}

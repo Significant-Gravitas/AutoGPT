@@ -9,6 +9,7 @@ make the next model request invalid.
 
 import asyncio
 import contextlib
+import json
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -36,7 +37,7 @@ from backend.copilot.sdk.turn_cost_incomplete_test import (
     _patched_turn,
     _resumed_cli_session,
 )
-from backend.data.acting_for import acting_for_headers
+from backend.data.acting_for import ACTING_FOR_HEADER, acting_for_headers
 from backend.data.db_accessors import LiveResourceAccessGuard, LiveResourceAccessRevoked
 from backend.util.testing import cancel_left_running
 
@@ -194,12 +195,54 @@ async def test_a_reply_the_next_turn_followed_is_left_alone(monkeypatch):
     chat = ChatSession.new("user-1", dry_run=False)
     reply = stopped_reply.StoppedReply(chat, "turn-1")
     chat.messages = _rows(_user("hello"), _user("never mind"), _calling("next"))
-    store = _ChatStore(chat, monkeypatch, running_turn="turn-2")
+    store = _ChatStore(chat, monkeypatch, turn_id="turn-2")
     store.may_save.set()
 
     await reply.save_marker()
 
     assert store.rows == chat.messages
+
+
+@pytest.mark.parametrize(
+    "chat_status, marked", [("idle", True), ("running", False), ("queued", False)]
+)
+async def test_a_reply_already_reported_as_ended_is_marked_until_the_next_send(
+    chat_status, marked, monkeypatch
+):
+    """A send takes the chat's slot, then saves its message, and only then
+    registers its turn: the registry still names the stopped one meanwhile."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    chat.messages = _rows(_user("hello"), _user("and Friday"))
+    store = _ChatStore(chat, monkeypatch, turn_status="failed", chat_status=chat_status)
+    store.may_save.set()
+
+    await reply.save_marker()
+
+    assert _is_stopped_marker(store.rows[-1]) is marked
+
+
+async def test_the_marker_is_saved_as_the_person_the_reply_acts_for(monkeypatch):
+    """In the chat's own organization and team, so it is refused with their
+    access. The database manager reads the scope off the call."""
+    chat = ChatSession.new(
+        "user-1", dry_run=False, organization_id="org-1", team_id="team-1"
+    )
+    chat.messages = _rows(_user("hello"))
+    store = _ChatStore(chat, monkeypatch)
+    store.may_save.set()
+
+    await stopped_reply.StoppedReply(chat, "turn-1").save_marker()
+
+    assert _is_stopped_marker(store.rows[-1])
+    assert store.saved_as == [
+        {
+            "user_id": "user-1",
+            "organization_id": "org-1",
+            "team_id": "team-1",
+            "access": "execute",
+        }
+    ]
 
 
 @pytest.mark.parametrize("fails", ["lock", "registry"])
@@ -230,16 +273,15 @@ async def test_a_final_save_still_running_is_waited_for(monkeypatch):
     final.messages.append(ChatMessage(role="assistant", content="partial"))
     append_error_marker(final, stream_registry.CANCELLED_MESSAGE, retryable=False)
 
-    final_save = asyncio.create_task(model.upsert_chat_session(final))
-    marking = asyncio.create_task(reply.save_marker())
+    saves = [asyncio.create_task(model.upsert_chat_session(final))]
     try:
         await asyncio.wait_for(store.saving.wait(), timeout=10)
-        for _ in range(20):
-            await asyncio.sleep(0)
+        saves.append(asyncio.create_task(reply.save_marker()))
+        await asyncio.wait_for(store.lock_wanted.wait(), timeout=10)
         store.may_save.set()
-        await asyncio.wait_for(asyncio.gather(final_save, marking), timeout=10)
+        await asyncio.wait_for(asyncio.gather(*saves), timeout=10)
     finally:
-        await cancel_left_running(final_save, marking)
+        await cancel_left_running(*saves)
 
     for rows in (store.rows, store.cached.messages):
         assert [row.role for row in rows] == ["user", "assistant", "assistant"]
@@ -377,25 +419,35 @@ class _ChatStore:
         monkeypatch: pytest.MonkeyPatch,
         *,
         lock_times_out: bool = False,
-        running_turn: str = "turn-1",
+        turn_id: str = "turn-1",
+        turn_status: str = "running",
+        chat_status: str = "running",
     ) -> None:
         self.rows = [row.model_copy() for row in chat.messages]
         self.cached = chat.model_copy(deep=True)
         self._lock_times_out = lock_times_out
         self.saving = asyncio.Event()
         self.may_save = asyncio.Event()
+        # Set by a writer that finds the lock taken, before it waits.
+        self.lock_wanted = asyncio.Event()
+        # Whose access each save names.
+        self.saved_as: list[dict] = []
         self._lock = asyncio.Lock()
-        database = MagicMock(get_next_sequence=self._next_sequence)
-        monkeypatch.setattr(model, "chat_db", lambda: database)
+        database = MagicMock(
+            get_next_sequence=self._next_sequence,
+            add_chat_messages_batch=self._add_rows,
+            get_chat_session_status=AsyncMock(return_value=chat_status),
+        )
+        for module in (model, stopped_reply):
+            monkeypatch.setattr(module, "chat_db", lambda: database)
         monkeypatch.setattr(model, "get_chat_session", _get_chat_session)
         monkeypatch.setattr(model, "_get_session_lock", self._locked)
-        monkeypatch.setattr(model, "_save_session_to_db", self._save)
         monkeypatch.setattr(model, "_get_session_from_cache", self._read_cache)
         monkeypatch.setattr(model, "cache_chat_session", self._cache)
         monkeypatch.setattr(
             stopped_reply,
             "get_session",
-            AsyncMock(return_value=MagicMock(turn_id=running_turn)),
+            AsyncMock(return_value=MagicMock(turn_id=turn_id, status=turn_status)),
         )
 
     @asynccontextmanager
@@ -403,19 +455,23 @@ class _ChatStore:
         if self._lock_times_out:
             yield False
             return
+        if self._lock.locked():
+            self.lock_wanted.set()
         async with self._lock:
             yield True
 
     async def _next_sequence(self, _session_id: str) -> int:
         return len(self.rows)
 
-    async def _save(self, chat: ChatSession, *_: object, **__: object) -> None:
+    async def _add_rows(
+        self, *, messages: list[dict], start_sequence: int, **_: object
+    ) -> int:
         self.saving.set()
+        scope = acting_for_headers().get(ACTING_FOR_HEADER)
+        self.saved_as.append(json.loads(scope) if scope else {})
         await self.may_save.wait()
-        for row in chat.messages:
-            if row.sequence is None:
-                row.sequence = len(self.rows)
-                self.rows.append(row)
+        self.rows.extend(ChatMessage.model_validate(row) for row in messages)
+        return start_sequence
 
     async def _read_cache(self, _session_id: str) -> ChatSession:
         return self.cached.model_copy(deep=True)

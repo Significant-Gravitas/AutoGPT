@@ -9,6 +9,7 @@ import {
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { MapAwarePre } from "@/components/contextual/MapEmbed/MapAwarePre";
+import { OutsidePicturesContext } from "@/components/molecules/ExpertAvatar/KnownPicturesOnly";
 import { cn } from "@/lib/utils";
 import { cjk } from "@streamdown/cjk";
 import { code } from "@/lib/streamdown-code-plugin";
@@ -37,6 +38,7 @@ import {
 import { remarkAppLinks } from "./app-links";
 import { MessageLink } from "./components/MessageLink/MessageLink";
 import { rehypeLiteralTags } from "./literal-tags";
+import { rehypeMediaSources } from "./media-nodes";
 import {
   createComponentsMerger,
   type StreamdownComponents,
@@ -443,18 +445,25 @@ const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkAppLinks];
 const SERVER_ONLY_TAGS = ["routines", "thinking"];
 
 // The user's bubble shows any tag they typed; Otto's keeps every element the
-// sanitiser keeps. Streamdown's own raw, sanitise and harden steps run after.
-const USER_REHYPE_PLUGINS: MessageResponseProps["rehypePlugins"] = [
-  [rehypeLiteralTags, { keep: SERVER_ONLY_TAGS }],
-  ...Object.values(defaultRehypePlugins),
-];
-const REPLY_REHYPE_PLUGINS: MessageResponseProps["rehypePlugins"] = [
-  [
-    rehypeLiteralTags,
-    { keep: [...(defaultSchema.tagNames ?? []), ...SERVER_ONLY_TAGS] },
-  ],
-  ...Object.values(defaultRehypePlugins),
-];
+// sanitiser keeps. Streamdown's own raw, sanitise and harden steps run after,
+// then images are drawn only from where they may load.
+function rehypePluginsFor(keep: string[], allowOutside: boolean) {
+  const plugins: MessageResponseProps["rehypePlugins"] = [
+    [rehypeLiteralTags, { keep }],
+    ...Object.values(defaultRehypePlugins),
+    [rehypeMediaSources, { allowOutside }],
+  ];
+  return plugins;
+}
+const REPLY_TAGS = [...(defaultSchema.tagNames ?? []), ...SERVER_ONLY_TAGS];
+const REHYPE_PLUGINS = {
+  user: rehypePluginsFor(SERVER_ONLY_TAGS, true),
+  reply: rehypePluginsFor(REPLY_TAGS, true),
+};
+const KNOWN_PICTURES_REHYPE_PLUGINS = {
+  user: rehypePluginsFor(SERVER_ONLY_TAGS, false),
+  reply: rehypePluginsFor(REPLY_TAGS, false),
+};
 
 // MessageLink asks before leaving the site itself; Streamdown's own check
 // would draw every link as a button without an href.
@@ -493,6 +502,9 @@ export const MessageResponse = memo(function MessageResponse({
     withDefaultComponents(components),
   );
   const from = useContext(MessageRoleContext);
+  const plugins = useContext(OutsidePicturesContext)
+    ? REHYPE_PLUGINS
+    : KNOWN_PICTURES_REHYPE_PLUGINS;
   return (
     <Streamdown
       className={cn(
@@ -524,9 +536,7 @@ export const MessageResponse = memo(function MessageResponse({
       components={mergedComponents}
       plugins={STREAMDOWN_PLUGINS}
       remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={
-        from === "user" ? USER_REHYPE_PLUGINS : REPLY_REHYPE_PLUGINS
-      }
+      rehypePlugins={from === "user" ? plugins.user : plugins.reply}
       linkSafety={LINK_SAFETY}
       parseMarkdownIntoBlocksFn={parseEscapedBlocks}
       {...props}
