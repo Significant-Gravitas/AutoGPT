@@ -38,11 +38,11 @@ def _broker_error(error: BaseException) -> bool:
 
 # A sub-run's stop is tried again when its cancel couldn't reach the broker
 # once the broker's own client had tried five times
-# (`AsyncRabbitMQ.publish_message`): publishing a run's cancel again is safe,
-# and it is the stop's first step (`stop_graph_execution`), so nothing else is
-# made again. Nothing else it raises is tried again: the database manager's
-# client sends its own calls again as far as that is any use
-# (`backend.util.service`).
+# (`AsyncRabbitMQ.publish_message`). Only the stop's read of the run comes
+# before its cancel (`stop_graph_execution`), and both are safe to make again,
+# so nothing else is made again. Nothing else it raises is tried again: the
+# database manager's client sends its own calls again as far as that is any
+# use (`backend.util.service`).
 _tried_again_on_a_broker_error = create_retry_decorator(
     max_attempts=5,
     context="Stopping a sub-run",

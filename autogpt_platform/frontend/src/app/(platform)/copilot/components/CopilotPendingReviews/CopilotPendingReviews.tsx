@@ -10,7 +10,7 @@ import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
-type Props =
+type Props = { organizationId: string | null; teamId: string | null } & (
   | { runs: RunReviewTarget[] }
   | {
       chatSessionId: string;
@@ -19,7 +19,8 @@ type Props =
       expertName?: string | null;
       // Its avatar in the review dialog.
       expert?: ExpertIdentity | null;
-    };
+    }
+);
 
 /**
  * Renders the chat's pending reviews, or those of the agent runs it started:

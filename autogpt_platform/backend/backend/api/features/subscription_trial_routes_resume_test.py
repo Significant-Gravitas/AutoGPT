@@ -13,6 +13,7 @@ from backend.api.features.subscription_trial_routes_cancel_test import (
     _live,
     _started,
 )
+from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
 
 billing_return_origin = routes_test.billing_return_origin
@@ -34,7 +35,7 @@ async def test_resume_takes_back_a_scheduled_cancellation(trial, live_stripe):
         status = await routes.resume_trial(pending.user_id)
     live_stripe.expire.assert_awaited_once_with("cus_1")
     live_stripe.modify.assert_awaited_once_with("sub_1", cancel_at_period_end=False)
-    live_stripe.sync.assert_awaited_once_with(dict(resumed))
+    live_stripe.sync.assert_awaited_once_with(stripe_dict(resumed))
     assert status.active and not status.cancel_at_period_end
 
 
@@ -61,7 +62,9 @@ async def test_resume_without_a_live_scheduled_cancellation_is_conflict(
     assert (error.value.status_code, error.value.detail) == (409, detail)
     live_stripe.modify.assert_not_awaited()
     live_stripe.expire.assert_not_awaited()
-    synced = [] if live is None else [call(dict(live_stripe.retrieve.return_value))]
+    synced = (
+        [] if live is None else [call(stripe_dict(live_stripe.retrieve.return_value))]
+    )
     assert live_stripe.sync.await_args_list == synced
 
 

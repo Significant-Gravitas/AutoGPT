@@ -137,6 +137,9 @@ HUNG_TOOL_CAP_SECONDS = 2 * 60 * 60
 # and force-released by mark_session_completed on cancel/error.
 STREAM_LOCK_PREFIX = "copilot:stream:lock:"
 
+# The error a turn ends with when the user stopped it.
+CANCELLED_MESSAGE = "Operation cancelled"
+
 
 def step_card_id(user_id: str, node_exec_id: str) -> str:
     """Derived from the step alone, so the run page, Home and a stopped run
