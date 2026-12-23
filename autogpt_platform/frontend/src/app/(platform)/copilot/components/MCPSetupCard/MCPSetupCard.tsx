@@ -331,8 +331,9 @@ export function MCPSetupCard({ output, retryInstruction }: Props) {
     setError(null);
     setGrantError(null);
     setShowManualToken(true);
-    // Reconnect on a connected card: show the field in place of the pill.
-    if (connected) setForceDisconnected(true);
+    // Keep the field open even if the credential list lands afterwards with
+    // a stored token; on Reconnect it replaces the Connected pill.
+    setForceDisconnected(true);
   }
 
   async function handleConnect() {

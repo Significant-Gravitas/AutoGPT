@@ -134,7 +134,10 @@ export function McpConnectorRow({ request }: { request: McpConnectorRequest }) {
       </div>
 
       {request.error && !request.connected && (
-        <div className="mx-4 mb-3 rounded-xl border border-error/30 bg-error-surface px-3 py-2 text-body text-error-foreground">
+        <div
+          role="alert"
+          className="mx-4 mb-3 rounded-xl border border-error/30 bg-error-surface px-3 py-2 text-body text-error-foreground"
+        >
           {request.error}
         </div>
       )}
