@@ -1171,7 +1171,7 @@ async def test_a_sole_orgs_team_expert_goes_with_the_account(server: SpinTestSer
     # Its files go first, while the entry that shows one is still there.
     assert await kept_media(await load_subject(user_id)) == set()
 
-    await _erase_rows(user_id)
+    await erase_account_rows(user_id)
 
     assert not await prisma.models.Expert.prisma().count(where={"id": expert})
     assert not await prisma.models.AgentGraph.prisma().count(where={"id": graph.id})
@@ -1201,7 +1201,7 @@ async def test_a_team_keeps_its_expert_when_whoever_hired_it_is_erased(
     await prisma.models.ExpertWorkflow.prisma().delete_many(where={"expertId": expert})
     assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
 
-    subject = await _erase_rows(user_id)
+    subject = await erase_account_rows(user_id)
 
     assert await kept_media(subject) == {picture}
     kept = await prisma.models.Expert.prisma().find_unique_or_raise(
@@ -1239,13 +1239,13 @@ async def test_a_listing_a_teams_expert_has_is_kept_while_others_are_there(
     await prisma.models.LibraryAgent.prisma().delete(where={"id": entry})
     assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
 
-    await _erase_rows(user_id)
+    await erase_account_rows(user_id)
 
     left = await prisma.models.AgentGraph.prisma().find_first(where={"id": graph.id})
     assert (left and left.userId) == (DELETED_USER_ID if others else None)
     assert await prisma.models.Expert.prisma().count(where={"id": expert}) == others
     if others:
-        await _erase_rows(other_id)
+        await erase_account_rows(other_id)
 
 
 async def _team_expert(
