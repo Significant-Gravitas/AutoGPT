@@ -255,7 +255,9 @@ class GetSubSessionResultTool(BaseTool):
             delegated_turn(
                 sub,
                 session.session_id,
+                # A queued turn runs after the registered one.
                 runs_last=registry_session is not None
+                and not queued
                 and registry_session.tool_call_id
                 == delegation_call_id(session.session_id),
             )
@@ -399,13 +401,14 @@ async def _sub_workspace_files(
     a foreground sub, and for a recorded background result the files written
     in its turn's window. A record without a window (its launch row gone)
     lists nothing rather than everything. In a thread the user went on in, the
-    files written until then."""
+    files written from the task until then."""
     if asked is not None:
+        since = await _sent_at(inner_session_id, asked.messages[0])
         until = await _sent_at(inner_session_id, asked.went_on)
-        if until is None:
+        if since is None or until is None:
             return None
         return await list_sub_workspace_files(
-            user_id, inner_session_id, written_until=until
+            user_id, inner_session_id, written_from=since, written_until=until
         )
     if recorded is None:
         return await list_sub_workspace_files(user_id, inner_session_id)

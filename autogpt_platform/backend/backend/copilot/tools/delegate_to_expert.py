@@ -54,6 +54,7 @@ from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .expert_delegation import (
+    DELEGATED_TASK_KEY,
     chain_refusal,
     delegation_call_id,
     expert_matches_session_workspace,
@@ -344,7 +345,10 @@ async def run_delegated_turn(
             # A teammate keeps their own teammates; depth still bounds the chain.
             spawn=SpawnRequest(may_spawn=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session, caller),
+            message_metadata={
+                **sent_from_metadata(session, caller),
+                DELEGATED_TASK_KEY: True,
+            },
         )
     except TurnNotDispatched:
         # Nothing reached the queue, so a thread opened for this task is

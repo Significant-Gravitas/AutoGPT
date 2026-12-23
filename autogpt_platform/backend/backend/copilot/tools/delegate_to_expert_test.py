@@ -25,7 +25,7 @@ from backend.copilot.stream_registry import CANCELLED_MESSAGE
 
 from . import get_sub_session_result
 from .delegate_to_expert import DelegateToExpertTool
-from .expert_delegation import CALLER_NAME_LIMIT, sent_from_metadata
+from .expert_delegation import CALLER_NAME_LIMIT, DELEGATED_TASK_KEY, sent_from_metadata
 from .get_sub_session_result import GetSubSessionResultTool
 from .models import ErrorResponse, SubSessionStatusResponse, ToolResponseBase
 
@@ -261,7 +261,10 @@ class TestTheUserGoesOnInTheThread:
         files = get_sub_session_result.list_sub_workspace_files
         assert isinstance(files, AsyncMock)
         files.assert_awaited_once_with(
-            "alice", thread.session_id, written_until=went_on_at
+            "alice",
+            thread.session_id,
+            written_from=_ASKED_AT,
+            written_until=went_on_at,
         )
 
     @pytest.mark.asyncio
@@ -293,7 +296,7 @@ class TestTheUserGoesOnInTheThread:
         assert isinstance(files, AsyncMock)
         # Never the whole thread's files when the time isn't known.
         assert [call.kwargs for call in files.await_args_list] == (
-            [{"written_until": went_on_at}] if found else []
+            [{"written_from": _ASKED_AT, "written_until": went_on_at}] if found else []
         )
 
     @pytest.mark.asyncio
@@ -357,6 +360,30 @@ class TestTheUserGoesOnInTheThread:
         assert "Private" not in polled.model_dump_json()
 
     @pytest.mark.asyncio
+    async def test_the_users_queued_turn_is_not_waited_for(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The delegated turn broke off without an answer and is still the last
+        one registered, but the queued one runs next."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.chat_status = "queued"
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="", tool_calls=[{"id": "a"}]),
+            ChatMessage(role="user", content="between us"),
+        ]
+        delegated = MagicMock(
+            status="failed",
+            tool_call_id=mock_turn.await_args.kwargs["tool_call_id"],
+        )
+
+        polled = await _poll(parent, thread, monkeypatch, registered=delegated)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "went on in Bea's thread" in (polled.message or "")
+
+    @pytest.mark.asyncio
     async def test_a_message_the_delegated_turn_read_is_part_of_it(
         self, roster, mock_turn, mock_sessions, monkeypatch
     ):
@@ -380,6 +407,7 @@ class TestTheUserGoesOnInTheThread:
 
 
 _POLL = "backend.copilot.tools.get_sub_session_result"
+_ASKED_AT = datetime(2026, 12, 22, tzinfo=UTC)
 
 
 async def _delegate(sessions: list) -> tuple[MagicMock, ChatSession]:
@@ -403,7 +431,10 @@ async def _delegate(sessions: list) -> tuple[MagicMock, ChatSession]:
 
 def _task_from(parent: MagicMock) -> ChatMessage:
     return ChatMessage(
-        role="user", content="do it", metadata=sent_from_metadata(parent)
+        role="user",
+        content="do it",
+        metadata={**sent_from_metadata(parent), DELEGATED_TASK_KEY: True},
+        created_at=_ASKED_AT,
     )
 
 
@@ -417,6 +448,7 @@ async def _poll(
 ) -> ToolResponseBase:
     waiter = AsyncMock(side_effect=wait or AssertionError("waited"))
     monkeypatch.setattr(f"{_POLL}.wait_for_session_result", waiter)
+    monkeypatch.setattr(f"{_POLL}.wait_for_queued_session", waiter)
     monkeypatch.setattr(f"{_POLL}.list_sub_workspace_files", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         f"{_POLL}.stream_registry.get_session", AsyncMock(return_value=registered)
@@ -932,6 +964,7 @@ class TestDelegation:
             "from_session_id": "s-parent",
             "from_expert_id": "expert-a",
             "from_expert_name": "Ari",
+            DELEGATED_TASK_KEY: True,
         }
 
     @pytest.mark.asyncio

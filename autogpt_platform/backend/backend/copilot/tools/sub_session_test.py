@@ -976,9 +976,7 @@ class TestGetSubSessionResult:
         tools = "backend.copilot.tools"
         load = AsyncMock(return_value=sub)
         monkeypatch.setattr(f"{tools}.get_sub_session_result.get_chat_session", load)
-        monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", load)
-        # Read again only after a wait: a new message can arrive meanwhile.
-        reread = load if waits else AsyncMock(side_effect=AssertionError("reread"))
+        reread = AsyncMock(return_value=sub)
         monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", reread)
         registered = MagicMock(status="running") if waits else None
         monkeypatch.setattr(
@@ -998,6 +996,8 @@ class TestGetSubSessionResult:
         assert ("was stopped" in r.message) is (status == "cancelled")
         assert "COPILOT" not in r.model_dump_json()
         assert mock_waiter.result_mock.await_count == int(waits)
+        # Read again only after a wait: a new message can arrive meanwhile.
+        assert reread.await_count == int(waits)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("notice", [STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER])

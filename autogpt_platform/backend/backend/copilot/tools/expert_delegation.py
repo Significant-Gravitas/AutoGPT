@@ -38,6 +38,11 @@ MAX_DELEGATION_DEPTH = MAX_DEPTH
 _FRAMING_DELIMITERS = str.maketrans("", "", "[]")
 
 
+# On the message that hands over a task, next to who sent it: a message sent with
+# ``message_session`` names its sender too, and can land in anyone's turn.
+DELEGATED_TASK_KEY = "delegated_task"
+
+
 def delegation_call_id(session_id: str) -> str:
     """What the turn of a task delegated from *session_id* is registered under."""
     return f"delegate:{session_id}"
