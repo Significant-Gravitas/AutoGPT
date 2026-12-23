@@ -75,7 +75,10 @@ class StoppedReply:
         if turn is not None and turn.turn_id != self._turn_id:
             return
         # A send takes the chat before it saves its message, and registers its
-        # turn only after that.
+        # turn only after that. The stopped turn's own hold on the chat reads the
+        # same until it is released, a moment after its status changes: nothing is
+        # added then either. A turn without a user never took the chat, which is
+        # idle.
         if turn is not None and turn.status != "running":
             status = await chat_db().get_chat_session_status(saved.session_id)
             if status != CHAT_STATUS_IDLE:

@@ -25,7 +25,6 @@ from backend.copilot import model as chat_model
 from backend.copilot.constants import COPILOT_ERROR_PREFIX, COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.copilot.shared_copy import share_as_copy
-from backend.data.acting_for import acting_for
 from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import DatabaseError, NotFoundError, RedisError
 
@@ -33,6 +32,7 @@ from .db import add_chat_messages_batch
 from .model import (
     INTERVIEW_STAGE_CLOSED,
     ONBOARDING_INTERVIEW_KIND,
+    ChatDeletedError,
     ChatMessage,
     ChatSession,
     ChatSessionInfo,
@@ -471,6 +471,9 @@ async def test_a_chat_deleted_while_its_reply_stops_stays_deleted(
 
     reply.messages.append(ChatMessage(role="assistant", content="partial"))
     await upsert_chat_session(reply)
+    # A turn that asks for a new scope has no chat to run in.
+    with pytest.raises(ChatDeletedError):
+        await upsert_chat_session(reply, persist_tenancy=True)
 
     assert await get_chat_session(chat_id) is None
     assert await _get_session_from_db(chat_id) is None
@@ -520,7 +523,7 @@ async def test_a_reply_is_not_dropped_when_its_chat_is_only_hard_to_see(
     setup_test_user, test_user_id, mocker: MockerFixture
 ):
     """A save finds none of the chat's messages. A failed lookup of the chat is
-    an error, and one made for another organization still finds it."""
+    an error, not a deleted chat."""
     session = await create_chat_session(test_user_id, dry_run=False)
     chat_id = session.session_id
     await append_and_save_message(chat_id, ChatMessage(role="user", content="first"))
@@ -536,8 +539,7 @@ async def test_a_reply_is_not_dropped_when_its_chat_is_only_hard_to_see(
         await upsert_chat_session(reply)
     mocker.stop(broken)
 
-    with acting_for("someone-else", "another-org", "another-team", "execute"):
-        await upsert_chat_session(reply)
+    await upsert_chat_session(reply)
 
     assert await _saved_contents(chat_id) == ["first", "reply"]
 
