@@ -181,6 +181,19 @@ the per-user checks in `backend/copilot/rate_limit.py` directly.
   own plans don't count there, so an owner with personal Pro is refused in their
   team organization until it has a plan, and the refusal asks for the
   organization's plan rather than a personal upgrade.
+- **The Advanced model** follows the same split, read from the chat's own
+  organization (`backend/util/entitlements.py`): a team's plan gives it from Max
+  up while the plan counts, and a member's own plan doesn't.
+  Their own ChatGPT connection goes by their own plan in a team too. With payments
+  off, a team no plan counts for goes by each member's own. A message queued on
+  Advanced whose team moves to a plan without it goes back to the member, with the
+  reason in the chat; one held by an ended plan waits for the renewal.
+- **To sell Advanced apart from the tier,** set `{"advanced_model_tier": true}` (or
+  `false` to withhold it) in the organization's `OrganizationSubscription.entitlements`:
+  it beats the tier while the plan counts, plan changes keep it, and there is no
+  admin control for it yet. Written straight into the database, it can take up to a
+  minute to apply, as servers cache the plan: clear that cache (`forget_org_plan`),
+  or wait a minute and check, before calling the change live.
 - With `ENABLE_PLATFORM_PAYMENT` off (self-hosted), nobody is refused and seats
   aren't counted.
 
@@ -448,8 +461,12 @@ working the moment its owner stops being an active member:
   branch databases. `prisma migrate deploy` doesn't compare checksums, but
   `prisma migrate dev` asks to reset; update that migration's checksum in
   `_prisma_migrations` instead.
-- Deploy API, frontend, executor, scheduler, and other tenant-aware workers
-  together; do not run old unscoped workers against tenant-scoped writes.
+- Deploy API, DatabaseManager, frontend, executor, scheduler, and other
+  tenant-aware workers together; do not run old unscoped workers against
+  tenant-scoped writes. Change no plan override
+  (`OrganizationSubscription.entitlements`) until every server runs a version
+  that reads it: one that asks an older DatabaseManager is told of none, and
+  goes by the plan's tier.
 - With organizations off, verify personal work and cleanup still function and
   shared controls, direct API requests, and shared-memory tools are unavailable.
 - Turn organizations off with a shared context selected; ensure cached shared

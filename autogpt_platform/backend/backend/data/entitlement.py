@@ -446,6 +446,19 @@ async def team_org_snapshot(org_id: str | None) -> OrgPlanSnapshot | None:
     return snapshot
 
 
+async def org_whose_plan_decides(org_id: str | None) -> OrgPlanSnapshot | None:
+    """The team organization whose plan decides a feature for work in *org_id*,
+    else None: the person's own plan does. That is so in a personal
+    organization, and, with payments off, in a live team organization no plan
+    counts for: nobody sells it one there."""
+    team = await team_org_snapshot(org_id)
+    if team is None:
+        return None
+    if team.is_live and team.counting_plan() is None:
+        return team if is_platform_payment_enabled() else None
+    return team
+
+
 async def works_in_org(user_id: str, org_id: str) -> bool:
     """Whether *user_id* may work in *org_id*: a live organization, their
     personal one or a team one, they are an active member of."""
