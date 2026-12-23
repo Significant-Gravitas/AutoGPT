@@ -24,7 +24,7 @@ interface Props {
   isOwner: boolean;
   isAdmin: boolean;
   onOrgChanged: () => void;
-  onMembersChanged: () => void;
+  onMembersChanged: () => unknown;
 }
 
 export function TeamOrgSettings({
@@ -42,15 +42,17 @@ export function TeamOrgSettings({
 
   return (
     <TabsLine value={activeTab} onValueChange={handleTabChange}>
-      <TabsLineList>
-        <TabsLineTrigger value="profile">General</TabsLineTrigger>
-        <TabsLineTrigger value="members">Members</TabsLineTrigger>
-        {canSeeInvitations ? (
-          <TabsLineTrigger value="invitations">Invitations</TabsLineTrigger>
-        ) : null}
-        <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
-        <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
-      </TabsLineList>
+      <div className="overflow-x-auto">
+        <TabsLineList className="w-max min-w-full">
+          <TabsLineTrigger value="profile">General</TabsLineTrigger>
+          <TabsLineTrigger value="members">Members</TabsLineTrigger>
+          {canSeeInvitations ? (
+            <TabsLineTrigger value="invitations">Invitations</TabsLineTrigger>
+          ) : null}
+          <TabsLineTrigger value="teams">Teams</TabsLineTrigger>
+          <TabsLineTrigger value="billing">Spend</TabsLineTrigger>
+        </TabsLineList>
+      </div>
 
       <TabsLineContent value="profile">
         <div className="flex flex-col gap-8">

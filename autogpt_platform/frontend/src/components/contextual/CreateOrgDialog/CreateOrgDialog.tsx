@@ -74,6 +74,7 @@ function CreateOrgForm({
                     id={field.name}
                     label="Name"
                     placeholder="Acme Inc."
+                    textSize="body-lg"
                     readOnly={!!requiredName}
                     hint={
                       requiredName ? "You can rename it afterwards" : undefined
@@ -98,6 +99,7 @@ function CreateOrgForm({
                     id={field.name}
                     label="URL slug"
                     placeholder="acme-inc"
+                    textSize="body-lg"
                     wrapperClassName="!mb-0"
                   />
                 </FormControl>
@@ -117,6 +119,7 @@ function CreateOrgForm({
                     id={field.name}
                     label="Description (optional)"
                     placeholder="What is this organization for?"
+                    textSize="body-lg"
                     wrapperClassName="!mb-0"
                   />
                 </FormControl>

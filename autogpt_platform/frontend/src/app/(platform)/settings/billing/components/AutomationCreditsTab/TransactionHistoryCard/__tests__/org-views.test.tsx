@@ -79,6 +79,22 @@ async function openReceipt(name: RegExp) {
 }
 
 describe("An organization's history, by role", () => {
+  it("lists credits AutoGPT added as AutoGPT's, not a former member's", async () => {
+    answer("billing", [
+      {
+        ...topUp,
+        transaction_type: "GRANT",
+        initiated_by_user_id: "autogpt-staff",
+        initiated_by_name: null,
+        initiated_by_you: false,
+      },
+    ]);
+    render(<TransactionHistoryCard />);
+
+    expect(await screen.findByText(/· AutoGPT$/)).toBeDefined();
+    expect(screen.queryByText(/Former member/)).toBeNull();
+  });
+
   it("shows a member their own charge: its workflow, step, team and run", async () => {
     answer("own", [ownRun]);
     render(<TransactionHistoryCard />);
