@@ -1475,8 +1475,8 @@ async def _run_hire_setup(
     if failures is None:
         failed_preloads = await _uninstalled_preloads(expert_id, template_id)
         failures = failed_preloads
-    settled = await prisma.models.Expert.prisma().update(
-        where={"id": expert_id},
+    settled = await prisma.models.Expert.prisma().update_many(
+        where={"id": expert_id, **owned_rows_where(user_id)},
         data={
             "setupStatus": (
                 prisma.enums.ExpertSetupStatus.READY
@@ -1486,9 +1486,12 @@ async def _run_hire_setup(
             "setupFailures": failures or [],
         },
     )
-    if count_hire and settled is not None:
+    if not count_hire or not settled:
+        return
+    hire = await prisma.models.Expert.prisma().find_unique(where={"id": expert_id})
+    if hire is not None:
         _emit_expert_hired(
-            user_id, settled, template_id, len(failed_preloads), surface, via
+            user_id, hire, template_id, len(failed_preloads), surface, via
         )
 
 
@@ -1667,8 +1670,8 @@ async def _rollback_revive(owner_user_id: str, expert_id: str) -> None:
         await scheduling.pause_expert_schedules(
             owner_user_id, expert_id, reason="Expert re-hire did not complete"
         )
-        await prisma.models.Expert.prisma().update(
-            where={"id": expert_id},
+        await prisma.models.Expert.prisma().update_many(
+            where={"id": expert_id, **owned_rows_where(owner_user_id)},
             data={"isArchived": True},
         )
         await scheduling.detach_expert_triggers(owner_user_id, expert_id)

@@ -30,6 +30,7 @@ from backend.api.features.experts.avatar_catalog import (
 )
 from backend.api.features.experts.errors import ACTIVE_EXPERT_LIMIT
 from backend.api.features.experts.tenancy import require_expert_request_scope
+from backend.api.features.library import shared_entries
 from backend.api.request_path.conftest import Account, Accounts
 from backend.api.request_path.route_requests import BODY, request_for
 from backend.api.request_path.route_sweep import Route, web_routes
@@ -378,6 +379,10 @@ async def test_the_organizations_plan_decides_what_adds_work(
         "/api/store/media/somebody-else/images/a.png",
         f"{DEFAULT_AVATAR_URL}?x=1",
         f"{DEFAULT_AVATAR_URL}/../../a.png",
+        "/api/auth/get-session",
+        "/api/proxy/api/library/agents",
+        "/autogpt-characters/anything.webp",
+        "/a.png",
     ],
 )
 async def test_a_teams_expert_has_a_built_in_picture(
@@ -405,6 +410,25 @@ async def test_a_teams_expert_has_a_built_in_picture(
     assert await wearing(url) == [422, 422]
     assert await wearing(IDENTITIES_BY_NAME["Maria"].url) == [200, 200]
     assert await wearing(None) == [200, 200]
+
+
+@pytest.mark.parametrize(
+    "drawn, worn",
+    [
+        ("https://example.com/a.png", None),
+        ("/api/auth/get-session", None),
+        (IDENTITIES_BY_NAME["Maria"].url, IDENTITIES_BY_NAME["Maria"].url),
+    ],
+)
+async def test_a_hire_takes_only_a_built_in_picture_from_its_template(
+    api: httpx.AsyncClient, scene: Scene, drawn: str, worn: str | None
+) -> None:
+    await prisma.expert.update(
+        where={"id": scene.template_id}, data={"avatarUrl": drawn}
+    )
+    expert = (await _hire(api, scene)).json()["expert"]
+    row = await prisma.expert.find_unique_or_raise(where={"id": expert["id"]})
+    assert (expert["avatar_url"], row.avatarUrl) == (worn, worn)
 
 
 async def test_the_limits_and_who_hired_it_are_for_the_team_and_the_organizations_admins(
@@ -453,6 +477,94 @@ async def test_a_hires_name_is_trimmed_and_never_blank(
         assert hired.status_code == 422
     else:
         assert hired.json()["expert"]["name"] == saved
+
+
+@pytest.mark.parametrize("change", ["is_hidden", "is_favorite", "is_archived"])
+async def test_only_who_manages_the_experts_shows_or_hides_their_workflow(
+    api: httpx.AsyncClient, scene: Scene, change: str
+) -> None:
+    expert = (await _hire(api, scene)).json()["expert"]
+    entry_id = expert["workflows"][0]["library_agent_id"]
+    body = {change: change != "is_hidden"}
+
+    async def patch(person: Account) -> httpx.Response:
+        return await api.patch(
+            f"/api/library/agents/{entry_id}",
+            json=body,
+            headers=person.headers(scene.org_id, scene.squad),
+        )
+
+    before = await prisma.libraryagent.find_unique_or_raise(where={"id": entry_id})
+    refused = await patch(scene.member)
+    after = await prisma.libraryagent.find_unique_or_raise(where={"id": entry_id})
+    assert refused.status_code == 403, refused.text
+    assert "One of the team's experts has this workflow" in refused.text
+    assert after == before
+
+    changed = await patch(scene.lead)
+    assert changed.status_code == 200, changed.text
+
+    await prisma.team.update(
+        where={"id": scene.squad}, data={"expertManagers": "MEMBERS"}
+    )
+    body = {change: change == "is_hidden"}
+    assert (await patch(scene.member)).status_code == 200
+
+
+async def test_a_member_still_shows_and_hides_the_teams_other_workflows(
+    api: httpx.AsyncClient, accounts: Accounts, scene: Scene
+) -> None:
+    made = await accounts.workflow(scene.member, scene.org_id, scene.squad)
+    entry = await prisma.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": made.graph_id,
+            "agentGraphVersion": 1,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+        }
+    )
+    answer = await api.patch(
+        f"/api/library/agents/{entry.id}",
+        json={"is_favorite": True},
+        headers=scene.member.headers(scene.org_id, scene.squad),
+    )
+    assert answer.status_code == 200, answer.text
+
+
+async def test_deleting_the_team_archives_its_experts(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    mine = await prisma.expert.create(
+        data={
+            "ownerUserId": scene.lead.user_id,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+            "name": "Mine",
+            "role": "",
+            "identity": "x",
+        }
+    )
+
+    deleted = await api.delete(
+        f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}",
+        headers=scene.headers(scene.owner),
+    )
+
+    assert deleted.status_code == 204, deleted.text
+    row = await prisma.expert.find_unique_or_raise(where={"id": expert_id})
+    assert (row.isArchived, row.teamId) == (True, scene.squad)
+    kept = await prisma.expert.find_unique_or_raise(where={"id": mine.id})
+    assert not kept.isArchived
+    [audit] = await prisma.auditlog.find_many(
+        where={"entityId": expert_id, "action": "TEAM_EXPERT_ARCHIVED"}
+    )
+    assert (audit.actorUserId, audit.teamId, audit.afterJson) == (
+        scene.owner.user_id,
+        scene.squad,
+        {"withItsTeam": True},
+    )
 
 
 async def test_a_workflow_the_team_removed_comes_back_hidden(
@@ -505,6 +617,44 @@ async def test_two_hires_at_once_make_one_expert(
     assert first.json()["expert"]["id"] == second.json()["expert"]["id"]
     assert len(reached) == 1
     assert await prisma.expert.count(where={"teamId": scene.squad}) == 1
+
+
+async def test_two_teams_first_installs_of_a_workflow_take_turns(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each writes its team's library entry and then the install, and holds the
+    workflow from before the first: were both to hold it weakly in between,
+    each would wait for the other at the second."""
+    other = await prisma.team.create(
+        data={
+            "orgId": scene.org_id,
+            "name": f"Other {uuid.uuid4().hex[:6]}",
+            "createdByUserId": scene.lead.user_id,
+            "Members": {"create": [{"userId": scene.lead.user_id, "isAdmin": True}]},
+        }
+    )
+    meeting, between, together = asyncio.Barrier(2), [0], list[int]()
+    write = shared_entries.keep_listing_for_team
+
+    async def written(*args: Any, **kwargs: Any) -> Any:
+        entry = await write(*args, **kwargs)
+        between[0] += 1
+        together.append(between[0])
+        try:
+            async with asyncio.timeout(TOGETHER):
+                await meeting.wait()
+        except (TimeoutError, asyncio.BrokenBarrierError):
+            pass
+        between[0] -= 1
+        return entry
+
+    monkeypatch.setattr(shared_entries, "keep_listing_for_team", written)
+    theirs = scene.model_copy(update={"squad": other.id})
+
+    hires = await asyncio.gather(_hire(api, scene), _hire(api, theirs))
+
+    assert [hired.json()["expert"]["setup_status"] for hired in hires] == ["ready"] * 2
+    assert together == [1, 1]
 
 
 async def test_two_raises_at_once_take_one_last_place(

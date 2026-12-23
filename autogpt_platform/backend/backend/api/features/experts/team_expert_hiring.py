@@ -13,6 +13,7 @@ import prisma.models
 from prisma.enums import ExpertSetupStatus, OwnerType, ResourceVisibility
 from prisma.types import ExpertCreateInput
 
+from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
 from backend.api.features.experts.errors import (
     ACTIVE_EXPERT_LIMIT,
     LIFETIME_RAISED_EXPERT_LIMIT,
@@ -125,9 +126,12 @@ async def _hired_once(
         return existing, False
     await _check_room(change)
     if existing is None:
+        copied = template_copy(template, name)
+        picture = copied.get("avatarUrl")
         created = await change.tx.expert.create(
             data={
-                **template_copy(template, name),
+                **copied,
+                "avatarUrl": picture if is_builtin_avatar_url(picture or "") else None,
                 **_owned_by_team(change.standing, change.user_id),
             }
         )

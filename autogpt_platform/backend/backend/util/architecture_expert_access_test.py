@@ -62,6 +62,8 @@ _OWNER_ALONE = {
     "api/features/experts/experts_db.py: update_soul_fields_if_current",
     "api/features/experts/experts_db.py: _holds_soul",
     "api/features/experts/experts_db.py: assign_pod",
+    "api/features/experts/experts_db.py: _run_hire_setup",
+    "api/features/experts/experts_db.py: _rollback_revive",
     # Have never asked its visibility, which is always PRIVATE.
     "api/features/experts/experts_db.py: set_expert_learning_paused",
     "api/features/experts/experts_db.py: add_expert_skill_names",
@@ -85,6 +87,8 @@ _BY_TEAM = {
     "api/features/experts/team_expert_hiring.py",
     "api/features/experts/team_expert_writes.py",
     "api/features/experts/team_experts.py",
+    # Archives them as it deletes the team.
+    "api/features/orgs/team_db.py",
 }
 # The column, and the relation from each side.
 _OWNER = re.compile(r"\b(ownerUserId|OwnerUser|OwnedExperts)\b")
@@ -133,7 +137,7 @@ def test_only_the_team_expert_modules_find_an_expert_by_its_team():
         for py in _iter_backend_py_files()
         if not _is_test_file(rel := py.relative_to(BACKEND_ROOT))
         and rel.as_posix() != _RULE
-        and "team_experts_where" in _names(_parsed(py))
+        and _names(_parsed(py)) & {"team_experts_where", "all_team_experts_where"}
     }
     assert found == _BY_TEAM
 

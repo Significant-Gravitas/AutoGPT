@@ -562,6 +562,9 @@ export const ChatInput = memo(function ChatInput({
           className={cn(
             "flex w-full flex-wrap",
             stacked || isCompact ? "items-center" : "items-end",
+            // Space between rows when chips push the buttons onto a second
+            // one; the text above takes its share back (-mb-2).
+            stacked && "gap-y-2",
             // tailwind-merge drops `flex` for `hidden`: the draft and the
             // attachments survive the round trip through voice mode.
             voiceBar && "hidden",
@@ -605,6 +608,7 @@ export const ChatInput = memo(function ChatInput({
               stacked || isMultiline
                 ? "order-first w-full"
                 : "min-w-0 flex-1 max-md:order-first max-md:w-full max-md:basis-full",
+              stacked && "-mb-2",
             )}
           >
             <CredentialMentionEditor

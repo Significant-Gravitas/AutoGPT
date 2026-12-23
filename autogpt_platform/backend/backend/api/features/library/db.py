@@ -381,7 +381,7 @@ async def list_library_agents(
         list[prisma.models.LibraryAgent],
         dict[LibraryAgentScopeKey, int],
         dict[tuple[str, int], str],
-        set[str],
+        dict[str, bool],
     ]:
         """The page, then its run counts, store versions and what the reader
         may delete, beside the total and the schedules: those need only the
@@ -400,7 +400,7 @@ async def list_library_agents(
         execution_counts, store_version_ids, deletable = await asyncio.gather(
             _fetch_execution_counts(user_id, agents),
             _fetch_matching_store_version_ids(agents),
-            shared_entries.deletable_entry_ids(agents, user_id, memberships),
+            shared_entries.deletable_entries(agents, user_id, memberships),
         )
         return agents, execution_counts, store_version_ids, deletable
 
@@ -430,7 +430,7 @@ async def list_library_agents(
                 store_listing_version_id=store_version_ids.get(
                     (agent.agentGraphId, agent.agentGraphVersion)
                 ),
-                can_delete=agent.id in deletable,
+                can_delete=deletable.get(agent.id),
             )
             valid_library_agents.append(library_agent)
         except Exception as e:
@@ -616,7 +616,7 @@ async def _get_checked_library_agent(
         _fetch_store_listing(library_agent.AgentGraph.id),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
-        shared_entries.deletable_entry_ids([library_agent], user_id),
+        shared_entries.deletable_entries([library_agent], user_id),
     )
 
     def with_schedules(
@@ -630,7 +630,7 @@ async def _get_checked_library_agent(
             store_listing_version_id=store_version_ids.get(
                 (library_agent.agentGraphId, library_agent.agentGraphVersion)
             ),
-            can_delete=library_agent.id in deletable,
+            can_delete=deletable.get(library_agent.id),
         )
 
     return with_schedules
@@ -2275,6 +2275,12 @@ async def update_library_agent(
                 or current.agentGraphId != candidate.agentGraphId
             ):
                 raise NotFoundError(f"Library agent #{library_agent_id} not found")
+            if (
+                is_favorite not in (None, current.isFavorite)
+                or is_archived not in (None, current.isArchived)
+                or is_hidden not in (None, current.isHidden)
+            ):
+                await shared_entries.require_may_show_or_hide(current, user_id)
             return await _update_library_agent_locked(
                 library_agent_id=library_agent_id,
                 user_id=user_id,

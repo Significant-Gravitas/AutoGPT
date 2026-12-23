@@ -28,6 +28,8 @@ interface Args {
   isSessionScopeReady: boolean;
   sessionOrganizationId?: string | null;
   sessionTeamId?: string | null;
+  /** Whose plan a refused send is about, known before the chat loads. */
+  usageOrganizationId?: string | null;
   sendMessage: SendMessageFn;
   createSession: (options?: {
     expertKickoff?: boolean;
@@ -51,6 +53,7 @@ export function useSendMessage({
   isSessionScopeReady,
   sessionOrganizationId,
   sessionTeamId,
+  usageOrganizationId,
   sendMessage,
   createSession,
   isUserStoppingRef,
@@ -75,10 +78,10 @@ export function useSendMessage({
     });
   }
 
-  // Hold dispatchToSession in a ref so the queued-send effect can fire
-  // exclusively on sessionId change (the real trigger) while still calling
-  // the latest closure — which captures the refreshed `sendMessage` after
-  // the session has updated.
+  // Hold dispatchToSession in a ref so the queued-send effect, whose real
+  // trigger is a new sessionId, calls the latest closure — which captures the
+  // refreshed `sendMessage` after the session has updated. Running it again
+  // for another dependency is harmless: it takes the queued send only once.
   const dispatchRef = useRef(dispatchToSession);
   useInsertionEffect(() => {
     dispatchRef.current = dispatchToSession;
@@ -103,9 +106,9 @@ export function useSendMessage({
         timing: send.timing,
       })
       .catch((error: unknown) => {
-        recoverFailedDeferredSend(send.text, parts, error);
+        recoverFailedDeferredSend(send.text, parts, error, usageOrganizationId);
       });
-  }, [isSessionScopeReady, sessionId]);
+  }, [isSessionScopeReady, sessionId, usageOrganizationId]);
 
   async function onSend(
     message: string,
@@ -222,6 +225,7 @@ export function recoverFailedDeferredSend(
   text: string,
   parts: StoredAttachmentPart[],
   error: unknown,
+  organizationId?: string | null,
 ) {
   if (text) useCopilotUIStore.getState().setInitialPrompt(text);
   if (parts.length > 0)
@@ -232,5 +236,6 @@ export function recoverFailedDeferredSend(
     recovery: text
       ? "your message is back in the composer"
       : "your files were not sent",
+    organizationId,
   });
 }

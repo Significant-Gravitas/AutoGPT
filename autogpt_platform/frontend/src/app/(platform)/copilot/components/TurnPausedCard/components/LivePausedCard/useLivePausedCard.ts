@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { useUsageActions } from "@/services/usageExperience/useUsageActions";
 
+import { useChatUsageOrganization } from "../../../../ChatUsageOrganizationContext";
 import type { TurnPause } from "../../../../turnPause";
 import { useProviderLimitDialog } from "../../../ProviderLimitDialog/useProviderLimitDialog";
 import {
@@ -36,7 +37,7 @@ export function useLivePausedCard({
   assistantName,
   onFollow,
 }: Args) {
-  const usage = useUsageActions();
+  const usage = useUsageActions(useChatUsageOrganization());
   const { experience } = usage;
   // Set when "Keep going" was refused because the account ran out meanwhile.
   const [refusal, setRefusal] = useState<{ resetsAt: string | null }>();

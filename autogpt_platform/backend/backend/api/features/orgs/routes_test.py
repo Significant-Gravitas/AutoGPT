@@ -1683,6 +1683,7 @@ class TestWorkspaceDbDelete:
         ws = _make_workspace(name="Research", isDefault=False)
         self.prisma.team.find_unique = AsyncMock(return_value=ws)
         self.prisma.team.update = AsyncMock()
+        self.prisma.expert.find_many = AsyncMock(return_value=[])
 
         await delete_team(WS_ID)
 
