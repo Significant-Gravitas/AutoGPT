@@ -567,7 +567,15 @@ async def test_only_the_tools_on_its_list_run_however_they_are_called(
     assert {name for name, did in ran.items() if did} == {
         name for name in TEAM_EXPERT_ALLOWED_TOOLS if name in ran
     }
-    for name in ("memory_store", "run_agent", "delegate_to_expert", "store_skill"):
+    for name in (
+        "delegate_to_expert",
+        "find_session",
+        "memory_store",
+        "message_session",
+        "read_skill",
+        "run_agent",
+        "store_skill",
+    ):
         assert ran[name] is False
         own = _Probe(name)
         await own.execute(scene.member.user_id, plain, "call")
@@ -590,15 +598,15 @@ async def test_a_skill_is_not_read_through_run_capability_either(
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
     skill = get_default_skills_for_index()[0].name
 
-    async def refused(session: ChatSession) -> bool:
+    async def read(session: ChatSession) -> str:
         call = {"id": f"skill:{skill}", "input": given}
-        # Read as text: a long answer reaches the model shortened.
-        said = await _said(session, "run_capability", call)
-        return f'"type":"{ResponseType.ERROR.value}"' in said
+        return await _said(session, "run_capability", call)
 
-    assert await refused(await _chat(api, scene))
+    refused = json.loads(await read(await _chat(api, scene)))
+    assert refused["type"] == ResponseType.ERROR
     plain = await create_chat_session(scene.member.user_id, dry_run=False)
-    assert not await refused(plain)
+    # Not as JSON: where files are kept, a long answer is given as an outline.
+    assert ResponseType.SKILL_LOADED.value in await read(plain)
 
 
 async def test_a_call_after_the_expert_is_gone_is_an_answer_not_a_failure(

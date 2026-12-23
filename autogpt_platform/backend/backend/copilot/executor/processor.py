@@ -23,7 +23,7 @@ from autogpt_libs.auth.dependencies import ACCOUNT_BANNED_DETAIL
 from backend.api.features.experts.models import CheckedExpert
 from backend.copilot import after_turn, stream_registry
 from backend.copilot.ai_spans import set_turn_span, trace_id_for
-from backend.copilot.autopilot_mode import DEFAULT_MODE, strictest_mode
+from backend.copilot.autopilot_mode import DEFAULT_MODE, kept_to_the_teams
 from backend.copilot.background_execution import (
     background_timeout,
     claim_background_execution,
@@ -423,9 +423,9 @@ async def _keep_to_the_teams_mode(session: "ChatSession", check: CheckedExpert) 
     set by now if that is stricter, which the chat then keeps."""
     from backend.copilot.model import update_session_autopilot_mode
 
-    chosen = session.metadata.autopilot_mode or DEFAULT_MODE
-    mode = strictest_mode(chosen, check.expert.autopilot_mode or DEFAULT_MODE)
-    if mode != chosen:
+    chosen = session.metadata.autopilot_mode
+    mode = kept_to_the_teams(check.expert.autopilot_mode, chosen)
+    if mode != (chosen or DEFAULT_MODE):
         await update_session_autopilot_mode(session.session_id, session.user_id, mode)
         session.metadata.autopilot_mode = mode
 

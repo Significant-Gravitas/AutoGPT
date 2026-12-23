@@ -99,7 +99,7 @@ def knows_the_person(block_type: "type[Block[Any, Any]]") -> bool:
             if made_from.__module__.startswith("backend.blocks.")
             and made_from.__module__ != "backend.blocks._base"
         )
-    except (OSError, TypeError, SyntaxError):
+    except (OSError, TypeError, SyntaxError, UnicodeDecodeError):
         return True
 
 

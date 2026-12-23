@@ -90,7 +90,6 @@ def make_session(session_id: str = "test-session-123") -> ChatSession:
         external_caller=False,
         organization_id=None,
         expert_id=None,
-        metadata=MagicMock(team_expert=False),
     )
 
 
