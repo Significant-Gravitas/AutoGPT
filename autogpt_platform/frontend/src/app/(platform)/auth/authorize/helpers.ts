@@ -65,3 +65,9 @@ export function isBusyAnswer(status: number | undefined) {
 export function staysOnThisDevice(redirectURI: string) {
   return destinationOf(redirectURI).kind !== "website";
 }
+
+// Sign-in brings the person back to this same approval, the app's request
+// unchanged, once they sign in with the account they meant.
+export function switchAccountPath(approvalPath: string) {
+  return `/login?next=${encodeURIComponent(approvalPath)}`;
+}

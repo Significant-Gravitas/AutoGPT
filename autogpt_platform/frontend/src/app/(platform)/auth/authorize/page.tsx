@@ -22,12 +22,14 @@ import { ImpersonationState } from "@/lib/impersonation";
 import { ClientIdentity } from "./components/ClientIdentity";
 import { ConnectThisComputer } from "./components/ConnectThisComputer";
 import { LocalAppNotice } from "./components/LocalAppNotice";
+import { SignedInAccount } from "./components/SignedInAccount";
 import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
 import {
   appInfoErrorTitle,
   connectsThisComputer,
   staysOnThisDevice,
 } from "./helpers";
+import { useSwitchAccount } from "./useSwitchAccount";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -78,12 +80,13 @@ export default function AuthorizePage() {
   if (!state) missingParams.push("state");
   if (!codeChallenge) missingParams.push("code_challenge");
 
-  // The account the computer would be connected to. An admin acting as
-  // someone else approves for that person (the same read puts their id on
-  // the request), whose address the page does not have: it names nobody
-  // rather than the wrong account.
+  // The account the approval is for. An admin acting as someone else
+  // approves for that person (the same read puts their id on the request),
+  // whose address the page does not have: it names nobody rather than the
+  // wrong account.
   const signedInAs = useAuthStore((store) => store.user?.email ?? null);
   const account = ImpersonationState.get() ? null : signedInAs;
+  const { isSwitching, switchAccount } = useSwitchAccount();
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [authorizeError, setAuthorizeError] = useState<string | null>(null);
 
@@ -258,6 +261,15 @@ export default function AuthorizePage() {
     <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
       <AuthCard title="Authorize Application">
         <div className="flex w-full flex-col gap-6">
+          {account && (
+            <SignedInAccount
+              email={account}
+              isSwitching={isSwitching}
+              disabled={isAuthorizing}
+              onSwitchAccount={switchAccount}
+            />
+          )}
+
           {/* App info */}
           <div className="flex flex-col items-center text-center">
             {/* App logo */}
@@ -331,7 +343,7 @@ export default function AuthorizePage() {
             <Button
               variant="primary"
               onClick={handleApprove}
-              disabled={isAuthorizing}
+              disabled={isAuthorizing || isSwitching}
               textSize="body-md"
               className="w-full"
             >
@@ -340,7 +352,7 @@ export default function AuthorizePage() {
             <Button
               variant="secondary"
               onClick={handleDeny}
-              disabled={isAuthorizing}
+              disabled={isAuthorizing || isSwitching}
               textSize="body-md"
               className="w-full"
             >

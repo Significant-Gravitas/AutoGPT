@@ -7,6 +7,8 @@ import {
   getPostOauthAuthorizeMockHandler200,
   getPostOauthDenyAuthorizationMockHandler200,
 } from "@/app/api/__generated__/endpoints/oauth/oauth.msw";
+import { getAuthDeepLink } from "@/lib/auth-redirect";
+import { auth } from "@/lib/auth/auth";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import {
   ImpersonationState,
@@ -386,6 +388,98 @@ describe("AuthorizePage, for AutoGPT's own app on a computer", () => {
     expect(await screen.findByText("Authorize Application")).toBeDefined();
     expect(screen.getByText("AutoGPT Local PC Connection")).toBeDefined();
     expect(screen.queryByText("AutoGPT wants to use this computer")).toBeNull();
+  });
+});
+
+describe("AuthorizePage, naming the account an app gets", () => {
+  afterEach(() => {
+    useAuthStore.setState({ user: null });
+    ImpersonationState.clear();
+    setImpersonationViewer(null);
+  });
+
+  test("says which account is signed in, before anything about the app", async () => {
+    useAuthStore.setState({
+      user: { id: "user-1", email: "person@example.com" } as never,
+    });
+    openWith(REGISTERED);
+    serveAppInfo();
+
+    render(<AuthorizePage />);
+
+    const signedInAs = await screen.findByText("Signed in as");
+    expect(signedInAs.textContent).toBe("Signed in as person@example.com");
+    expect(
+      signedInAs.compareDocumentPosition(screen.getByText("Example App")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Not you? Switch account" }),
+    ).toBeDefined();
+  });
+
+  test("names no account while an admin is acting as someone else", async () => {
+    useAuthStore.setState({
+      user: { id: "admin-1", email: "admin@example.com" } as never,
+    });
+    setImpersonationViewer({ id: "admin-1", role: "admin" });
+    ImpersonationState.set("someone-elses-user-id", "admin-1");
+    openWith(REGISTERED);
+    serveAppInfo();
+
+    render(<AuthorizePage />);
+    await screen.findByRole("button", { name: "Authorize" });
+
+    expect(screen.queryByText("Signed in as")).toBeNull();
+    expect(screen.queryByText(/admin@example\.com/)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Not you? Switch account" }),
+    ).toBeNull();
+  });
+
+  test("switching account signs out, and signing in comes back to this same request", async () => {
+    // Everything the app put in the address, including what the page itself
+    // never reads.
+    const query =
+      "response_type=code&client_id=client-1&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&scope=IDENTITY&state=state-1&code_challenge=challenge&code_challenge_method=S256&resource=https%3A%2F%2Fmcp.example%2Fmcp";
+    const approvalPath = `/auth/authorize?${query}`;
+    const approvals: unknown[] = [];
+    useAuthStore.setState({
+      user: { id: "user-1", email: "person@example.com" } as never,
+    });
+    mockUseSearchParams.mockReturnValue(new URLSearchParams(query));
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        href: `http://localhost${approvalPath}`,
+        pathname: "/auth/authorize",
+        search: `?${query}`,
+      },
+    });
+    serveAppInfo();
+    server.use(
+      getPostOauthAuthorizeMockHandler200(async ({ request }) => {
+        approvals.push(await request.json());
+        return { redirect_url: `${REGISTERED}?code=code-1&state=state-1` };
+      }),
+    );
+
+    render(<AuthorizePage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Not you? Switch account" }),
+    );
+
+    await waitFor(() => expect(window.location.href).toMatch(/^\/login\?/));
+    const next = new URL(
+      window.location.href,
+      "http://localhost",
+    ).searchParams.get("next");
+    expect(next).toBe(approvalPath);
+    // What the sign-in page goes on to once the person has signed in.
+    expect(getAuthDeepLink(next)).toBe(approvalPath);
+    expect(auth.api.signOut).toHaveBeenCalled();
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(approvals).toEqual([]);
   });
 });
 
