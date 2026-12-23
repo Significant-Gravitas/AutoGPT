@@ -1134,6 +1134,9 @@ RESTORE_IMAGE=significantgravitas/autogpt@sha256:RECORDED_DIGEST
 
 ## Upgrade and rollback
 
+Back up before every upgrade: step 4 below takes a cold backup, and once the
+new image has migrated the volume, restoring that backup is the only way back.
+
 Before an upgrade:
 
 1. Record the running image reference and image ID.

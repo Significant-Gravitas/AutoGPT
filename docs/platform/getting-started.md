@@ -564,6 +564,17 @@ Remove the override once it has started.
 
 ### Upgrading: check your data before the tenancy keys
 
+Stop the stack and back up the database before you upgrade. This upgrade's
+clean-up deletes leftover rows for good, and once a newer version's
+migrations have run, an older version can't run against the database: the
+backup is the only way back. With Docker Compose, from `autogpt_platform/`:
+
+```bash
+docker compose stop
+docker compose up -d --wait db
+docker compose exec -T db pg_dump -U postgres -d postgres -Fc > autogpt-before-upgrade.dump
+```
+
 The version that adds the database migration
 `20261222120300_tenancy_keys_validate` first cleans up rows that an earlier
 account erasure left behind, then makes the database refuse data that breaks
@@ -602,7 +613,14 @@ will change, such as how many leftover rows the clean-up moves or deletes.
 
 If you upgraded and the migration stopped at
 `20261222120300_tenancy_keys_validate`, restore the backup you took before the
-upgrade, run the version you had, and ask for help the same way.
+upgrade, run the version you had, and ask for help the same way. With Docker
+Compose, stop the stack and restore it into a new, empty database:
+
+```bash
+docker compose up -d --wait db
+docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0'
+docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error < autogpt-before-upgrade.dump
+```
 
 If it stopped at one of `20261222120203` to `20261222120210` instead, each of
 which changes one team key, a transaction held a lock on a team for longer
