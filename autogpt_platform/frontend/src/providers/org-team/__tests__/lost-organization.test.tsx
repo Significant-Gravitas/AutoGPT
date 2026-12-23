@@ -19,12 +19,14 @@ import {
   TEAM_HEADER_NAME,
 } from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
   act,
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -616,6 +618,29 @@ describe("an organization the server stops letting the member use", () => {
     );
     expect(personalLookups).toBe(2);
     expect(await screen.findByText("My own notes")).toBeDefined();
+  });
+
+  it("when the personal organization can't be looked up at all, stops waiting, so Billing can offer a retry that opens one", async () => {
+    let isDown = true;
+    answerPersonalLookup = async () =>
+      isDown
+        ? HttpResponse.json({ detail: "unavailable" }, { status: 503 })
+        : HttpResponse.json(defaultOrgAnswer(PERSONAL_ORG));
+    openTheApp();
+    expect(await screen.findByText("Acme launch plan")).toBeDefined();
+    await waitFor(() => expect(personalLookups).toBe(1));
+
+    await loseTheTeamOrg();
+
+    const scope = renderHook(() => usePlanScope());
+    await waitFor(() => expect(scope.result.current).toBe("unknown"));
+    expect(personalLookups).toBe(2);
+
+    isDown = false;
+    act(() => useOrgTeamStore.getState().retryLookup());
+
+    await waitFor(() => expect(scope.result.current).toBe("personal"));
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG.id);
   });
 
   it("doesn't ask again for a member who signed out while the lookup a lost organization waited on was still out", async () => {

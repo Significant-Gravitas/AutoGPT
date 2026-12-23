@@ -16,6 +16,7 @@ import { useState } from "react";
 import {
   getLoginRedirect,
   getSignupRedirect,
+  invitePath,
   resolveView,
   TOKEN_PATTERN,
 } from "./helpers";
@@ -105,6 +106,7 @@ export function useOrgInvitePage() {
     details,
     detailsError: detailsQuery.error,
     userEmail: user?.email ?? null,
+    invitePath: invitePath(token ?? ""),
     loginRedirect: token ? getLoginRedirect(token) : "/login",
     signupRedirect: token ? getSignupRedirect(token) : "/signup",
     refusal,

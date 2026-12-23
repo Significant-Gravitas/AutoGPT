@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 import sentry_sdk
+from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
@@ -40,6 +41,7 @@ from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .limit_report import cut_to_limit
 from .model import (
     CHAT_STATUS_IDLE,
+    CHAT_STATUS_QUEUED,
     CHAT_STATUS_RUNNING,
     INTERVIEW_STAGES,
     ONBOARDING_INTERVIEW_KIND,
@@ -2228,6 +2230,32 @@ async def get_latest_user_message_in_session(
     return ChatMessage.from_db(row) if row else None
 
 
+# On every row ``turn_queue.enqueue_turn`` writes, and on no other assistant's.
+_QUEUED_ROW_KEY = "cost_context"
+
+
+async def get_queued_chat_message(session_id: str) -> ChatMessage | None:
+    """The row a queued session is queued for: its newest user message, or a
+    newer assistant row the queue wrote, for a turn queued without one."""
+    row_id = await _queued_row_id(session_id)
+    if row_id is None:
+        return None
+    row = await PrismaChatMessage.prisma().find_unique(where={"id": row_id})
+    return ChatMessage.from_db(row) if row else None
+
+
+async def _queued_row_id(session_id: str, client: Prisma | None = None) -> str | None:
+    rows = await db.query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"ChatMessage" WHERE "sessionId" = $1 '
+        'AND ("role" = \'user\' OR "metadata" -> $2 IS NOT NULL) '
+        'ORDER BY "sequence" DESC LIMIT 1',
+        session_id,
+        _QUEUED_ROW_KEY,
+        client=client,
+    )
+    return rows[0]["id"] if rows else None
+
+
 async def get_chat_session_status(session_id: str) -> str | None:
     """Return ``ChatSession.chatStatus`` for ``session_id``, or ``None``
     if the row doesn't exist.  Used by in-flight gates that need to
@@ -2368,6 +2396,65 @@ async def update_chat_session_status(
         where=where, data={"chatStatus": status}
     )
     return updated > 0
+
+
+async def close_queued_chat_turn(
+    *,
+    session_id: str,
+    message_id: str,
+    route: str,
+    closing_id: str,
+    content: str,
+    metadata: dict[str, Any],
+) -> bool:
+    """Close the queued turn of *message_id* (:func:`get_queued_chat_message`): save *content* as the
+    assistant row *closing_id* and flip the session queued → idle, both or
+    neither. False, changing nothing, unless the session is queued for that very
+    message on the connection *route*, so a closer that acts late never touches a
+    turn that started, a newer message, or one moved to another connection. True again on a resend of a call
+    that went through, unless the session has been queued again since.
+    """
+    async with db.transaction() as tx:
+        # Holds off every change of status or connection until this commits.
+        rows = await db.query_raw_with_schema(
+            'SELECT "chatStatus"::text AS status, '
+            "COALESCE(\"metadata\"->>'llm_auth_provider', 'platform') AS route "
+            'FROM {schema_prefix}"ChatSession" WHERE "id" = $1 FOR UPDATE',
+            session_id,
+            client=tx,
+        )
+        if not rows:
+            return False
+        if rows[0]["status"] != CHAT_STATUS_QUEUED:
+            closed = await PrismaChatMessage.prisma(tx).find_first(
+                where={"id": closing_id, "sessionId": session_id}
+            )
+            return closed is not None
+        # Sequence first: a message saved after this read takes it, and the
+        # insert below then fails instead of landing behind that message.
+        newest = await PrismaChatMessage.prisma(tx).find_first(
+            where={"sessionId": session_id}, order={"sequence": "desc"}
+        )
+        if (
+            newest is None
+            or rows[0]["route"] != route
+            or await _queued_row_id(session_id, tx) != message_id
+        ):
+            return False
+        await PrismaChatSession.prisma(tx).update_many(
+            where={"id": session_id}, data={"chatStatus": CHAT_STATUS_IDLE}
+        )
+        await PrismaChatMessage.prisma(tx).create(
+            data={
+                "id": closing_id,
+                "Session": {"connect": {"id": session_id}},
+                "role": "assistant",
+                "sequence": newest.sequence + 1,
+                "content": sanitize_string(content),
+                "metadata": SafeJson(metadata),
+            }
+        )
+    return True
 
 
 async def _default_route_metadata(

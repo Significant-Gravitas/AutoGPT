@@ -58,6 +58,27 @@ afterEach(() => {
   useOrgTeamStore.setState(useOrgTeamStore.getInitialState());
 });
 
+// The Library is rebuilt by a switch. Right after it opened, the router may not
+// have caught up with the address yet, so the rebuilt page reads one with no
+// sort, whatever it says: the adapter without memory stands in for that.
+it("never writes its default sort to the URL, as it opens or as a switch rebuilds it", async () => {
+  const onUrlUpdate = vi.fn<(event: UrlUpdateEvent) => void>();
+  function Library() {
+    const switchCount = useOrgTeamStore((state) => state.switchCount);
+    return <LibraryPage key={switchCount} />;
+  }
+  render(
+    <NuqsTestingAdapter onUrlUpdate={onUrlUpdate}>
+      <Library />
+    </NuqsTestingAdapter>,
+  );
+  act(() => useOrgTeamStore.getState().setActiveOrg("acme", "/library"));
+
+  await screen.findByTestId("sort-by-dropdown");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(onUrlUpdate).not.toHaveBeenCalled();
+});
+
 // Any write to the URL cancels a navigation still on its way, so it would
 // leave the person on the Library.
 it("leaves the URL alone while a switch from an open folder is on its way Home", async () => {

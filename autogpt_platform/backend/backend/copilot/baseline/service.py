@@ -171,7 +171,10 @@ from backend.copilot.service import (
     inject_user_context,
     strip_user_context_tags,
 )
-from backend.copilot.session_cleanup import prune_orphan_tool_calls
+from backend.copilot.session_cleanup import (
+    prune_orphan_tool_calls,
+    with_paired_tool_results,
+)
 from backend.copilot.skill_invocation import (
     get_persisted_skill_invocation,
     inject_skill_invocation,
@@ -2506,7 +2509,7 @@ async def stream_chat_completion_baseline(
         openai_messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt}
         ]
-        for msg in messages_for_context:
+        for msg in with_paired_tool_results(messages_for_context):
             if msg.role == "assistant":
                 entry: dict[str, Any] = {"role": "assistant"}
                 if msg.content:

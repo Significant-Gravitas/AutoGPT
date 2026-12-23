@@ -355,8 +355,10 @@ class TestOrgDbCreateOrg:
         self.prisma.organizationprofile.create = AsyncMock()
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
-        # The creator holds no admin's grant, so nothing switches the org on.
+        # The creator holds no admin's grant, so nothing switches the org on,
+        # and no setup waits for them.
         self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
+        self.prisma.query_raw = AsyncMock(return_value=[])
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         mocker.patch(
             "backend.api.features.orgs.db.transaction",
@@ -2122,7 +2124,7 @@ class TestInvitationAcceptance:
         # An admin or billing invitation takes an account that has proved its
         # address (`owner_only_roles_db_test.py` runs that check for real).
         mocker.patch(
-            "backend.api.features.orgs.invitation_routes.get_user_email_verification",
+            "backend.api.features.orgs.invitation_routes.has_proven_email",
             new_callable=AsyncMock,
             return_value=True,
         )
@@ -2517,7 +2519,7 @@ class TestInvitationListPending:
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
         self.prisma.orginvitation.find_many = AsyncMock(return_value=[])
         self.proven = mocker.patch(
-            "backend.api.features.orgs.invitation_routes.get_user_email_verification",
+            "backend.api.features.orgs.invitation_routes.has_proven_email",
             AsyncMock(return_value=True),
         )
 
@@ -2609,7 +2611,7 @@ class TestInvitationListPending:
 
         assert resp.status_code == 200
         assert resp.json() == []
-        self.proven.assert_awaited_once_with(test_user_id)
+        self.proven.assert_awaited_once_with(test_user_id, "test@example.com")
         self.prisma.orginvitation.find_many.assert_not_awaited()
 
 
@@ -4148,6 +4150,7 @@ class TestPRReviewBugs:
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
         self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
+        self.prisma.query_raw = AsyncMock(return_value=[])
 
         await create_org(name="Test", slug="test", user_id=USER_ID)
 

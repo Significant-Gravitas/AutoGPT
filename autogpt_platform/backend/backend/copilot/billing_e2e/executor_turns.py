@@ -25,7 +25,7 @@ from backend.copilot import model as chat_model
 from backend.copilot import stream_registry, tools
 from backend.copilot.baseline import service as baseline
 from backend.copilot.config import ChatConfig
-from backend.copilot.executor import processor
+from backend.copilot.executor import processor, stopped_reply
 from backend.copilot.executor.processor import CoPilotProcessor
 from backend.copilot.executor.utils import CoPilotExecutionEntry, CoPilotLogMetadata
 from backend.copilot.model import ChatSession
@@ -63,6 +63,13 @@ class Executor:
         monkeypatch.setattr(
             budget_gate, "upsert_chat_session", AsyncMock(return_value=session)
         )
+
+        # Where the executor marks a reply a Stop closed between two events.
+        async def extend_saved(_session_id: str, extend) -> None:
+            await extend(session)
+
+        monkeypatch.setattr(stopped_reply, "extend_saved_session", extend_saved)
+        monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
         monkeypatch.setattr(processor, "ChatConfig", MagicMock(return_value=config))
         # The check of the session's workspace the turn is dispatched after.
         monkeypatch.setattr(

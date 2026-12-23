@@ -17,5 +17,7 @@ export function getTeamTileTone(teamId: string, isDefault: boolean) {
 }
 
 export function getTeamInitial(name: string) {
-  return name.trim().charAt(0).toUpperCase() || "?";
+  // By code point: half an emoji renders as a broken character.
+  const [initial] = name.trim();
+  return initial?.toUpperCase() ?? "?";
 }

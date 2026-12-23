@@ -226,9 +226,8 @@ export const useFlow = () => {
   // load graph schemas
   useEffect(() => {
     if (graph) {
-      setQueryStates({
-        flowVersion: graph.version ?? 1,
-      });
+      const version = graph.version ?? 1;
+      if (version !== flowVersion) setQueryStates({ flowVersion: version });
       setGraphSchemas(
         graph.input_schema as Record<string, any> | null,
         graph.credentials_input_schema as Record<string, any> | null,
