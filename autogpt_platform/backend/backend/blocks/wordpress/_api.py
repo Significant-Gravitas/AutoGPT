@@ -5,6 +5,7 @@ from logging import getLogger
 from typing import Any, Dict, List, Union
 from urllib.parse import urlencode, urlsplit
 
+import idna
 from pydantic import field_serializer
 
 from backend.sdk import BaseModel, Credentials, Requests
@@ -641,17 +642,19 @@ def normalize_site(site: str) -> str:
 
     # Strip at most one trailing DNS root dot; reject multiple trailing dots or bare ".".
     host = raw_host[:-1] if raw_host.endswith(".") else raw_host
-    if not host or any(
-        not label or label.startswith("-") or label.endswith("-")
-        for label in host.split(".")
-    ):
+    if not host:
         raise ValueError(_INVALID_SITE_MESSAGE)
 
-    if not host.isascii():
-        try:
-            host = host.encode("idna").decode("ascii").lower()
-        except UnicodeError:
-            raise ValueError(_INVALID_SITE_MESSAGE) from None
+    try:
+        mapped_host = idna.uts46_remap(host, std3_rules=True, transitional=False)
+        if any(
+            not label or label.startswith("-") or label.endswith("-")
+            for label in mapped_host.split(".")
+        ):
+            raise ValueError(_INVALID_SITE_MESSAGE)
+        host = idna.encode(mapped_host, uts46=False).decode("ascii").lower()
+    except (idna.IDNAError, UnicodeError):
+        raise ValueError(_INVALID_SITE_MESSAGE) from None
 
     if (
         len(host) > _MAX_SITE_HOST_LENGTH
