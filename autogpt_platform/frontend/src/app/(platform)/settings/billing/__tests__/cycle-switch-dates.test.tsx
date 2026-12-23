@@ -1,19 +1,33 @@
 import { getGetV2GetCopilotUsageMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import type { SubscriptionStatusResponse } from "@/app/api/__generated__/models/subscriptionStatusResponse";
+import { resetCheckoutRedirect } from "@/hooks/useCheckoutRedirect";
 import { server } from "@/mocks/mock-server";
-import { render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import {
   setTrialUser,
   trialResponse,
 } from "@/tests/integrations/trial-fixtures";
 import { fireEvent } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import SettingsBillingPage from "../page";
 
 vi.mock("@/hooks/useIsBillingEnabled", () => ({
   useIsBillingEnabled: () => true,
   useBillingStatus: () => ({ isBillingEnabled: true, isResolved: true }),
+}));
+
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/components/molecules/Toast/use-toast", async (importActual) => ({
+  ...(await importActual<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  toast,
 }));
 
 const PERIOD_END = new Date(2027, 0, 22, 12).getTime() / 1000;
@@ -56,7 +70,10 @@ async function press(cycle: "Yearly" | "Monthly") {
   return within(await screen.findByRole("dialog"));
 }
 
-beforeEach(() => setTrialUser());
+beforeEach(() => {
+  toast.mockReset();
+  setTrialUser();
+});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -136,4 +153,70 @@ it("says a downgrade opens Checkout when no subscription is behind the plan", as
     ),
   ).toBeDefined();
   expect(dialog.queryByText(/No charge today/)).toBeNull();
+});
+
+it("gives the renewal date when only the yearly price is known", async () => {
+  openOn(new Date(2026, 11, 23, 12), { tier_costs: {} });
+
+  const dialog = await press("Yearly");
+
+  expect(
+    dialog.getByText("Renews at $3,264.00/year on Dec 23, 2027."),
+  ).toBeDefined();
+});
+
+const CHECKOUT_URL = "https://checkout.stripe.com/c/pay/cs_test_yearly";
+
+/** Confirms the switch to yearly, which the server answers with `url`. */
+async function switchToYearly(url: string) {
+  server.use(
+    http.post("*/api/credits/subscription", () => HttpResponse.json({ url })),
+  );
+  const dialog = await press("Yearly");
+  fireEvent.click(dialog.getByRole("button", { name: "Switch to Yearly" }));
+}
+
+it("goes to Checkout without claiming a prorated charge when no subscription is behind the plan", async () => {
+  const left = vi.fn();
+  const { location } = window;
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    value: new Proxy(location, {
+      get: (target, key) => {
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+      set: (_target, key, value) => {
+        left(key, value);
+        return true;
+      },
+    }),
+  });
+  onTestFinished(() => {
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: location,
+    });
+    resetCheckoutRedirect();
+  });
+  openOn(new Date(2026, 11, 23, 12), NO_SUBSCRIPTION);
+
+  await switchToYearly(CHECKOUT_URL);
+
+  await waitFor(() => expect(left).toHaveBeenCalledWith("href", CHECKOUT_URL));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(toast).not.toHaveBeenCalled();
+});
+
+it("says the prorated difference is charged once a subscription was changed", async () => {
+  openOn(new Date(2026, 11, 23, 12), {});
+
+  await switchToYearly("");
+
+  await waitFor(() =>
+    expect(toast).toHaveBeenCalledWith({
+      title: "Switched to yearly billing",
+      description: "Stripe will charge the prorated difference today.",
+    }),
+  );
 });
