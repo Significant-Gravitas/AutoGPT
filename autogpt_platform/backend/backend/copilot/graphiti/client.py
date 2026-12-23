@@ -278,7 +278,7 @@ def _build_graphiti(
         MemoryUsageSink,
         MeteredOpenAIEmbedder,
         MeteredTokenTracker,
-        meter_anthropic_generation,
+        meter_anthropic_messages,
     )
 
     sink = MemoryUsageSink(group_id, execution_path=execution_path)
@@ -291,9 +291,15 @@ def _build_graphiti(
         model=getattr(llm_config, "model", None) or graphiti_config.llm_model,
         base_url=getattr(llm_config, "base_url", None),
         provider=_usage_provider(),
+        report=graphiti_config.llm_provider != "anthropic",
     )
     if graphiti_config.llm_provider == "anthropic":
-        meter_anthropic_generation(llm_client)
+        meter_anthropic_messages(
+            llm_client,
+            sink,
+            model=getattr(llm_config, "model", None) or graphiti_config.llm_model,
+            provider=_usage_provider(),
+        )
 
     if embedder is None:
         embedder_config = OpenAIEmbedderConfig(

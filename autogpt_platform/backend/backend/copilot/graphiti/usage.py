@@ -60,12 +60,10 @@ _EMBEDDING_USD_PER_MTOK: dict[str, float] = {
     "text-embedding-ada-002": 0.10,
 }
 
-# Per Anthropic ``generate_response`` call: last cumulative totals that call
-# recorded. Concurrent calls share the client tracker, so this cannot live on
-# the tracker itself.
-_anthropic_call_totals: ContextVar[tuple[int, int] | None] = ContextVar(
-    "graphiti_anthropic_call_totals", default=None
-)
+# Share of the list price OpenAI's flex tier takes off (~50%, the figure
+# ``community_rebuild_use_flex_tier`` is documented with). Embeddings never run
+# on flex, so they get none.
+_FLEX_DISCOUNT = 0.5
 
 # The actor whose write is in flight. A shared graph's cached client cannot
 # keep one bound scope: the next member would replace it. The write sets this
@@ -138,6 +136,7 @@ def cost_usd_for(
     model: str,
     input_tokens: int,
     output_tokens: int,
+    discount: float = 0.0,
 ) -> float | None:
     """What a call cost, or ``None`` when that cannot be known: a ``custom``
     endpoint may be a local model that bills nobody, and a model neither the
@@ -154,7 +153,10 @@ def cost_usd_for(
     if card is None:
         return None
     return compute_cost_usd(
-        price=card, input_tokens=input_tokens, output_tokens=output_tokens
+        price=card,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        discount=discount,
     )
 
 
@@ -261,6 +263,11 @@ class MemoryUsageSink:
                     model=model,
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
+                    discount=(
+                        _FLEX_DISCOUNT
+                        if self.execution_path == "flex" and kind != "embedding"
+                        else 0.0
+                    ),
                 ),
                 model=model,
                 provider=provider,
@@ -283,8 +290,11 @@ class MemoryUsageSink:
 class MeteredTokenTracker(TokenUsageTracker):
     """graphiti's per-client token tracker, reporting each call as it lands.
 
-    The LLM client calls ``record`` once per successful ``generate_response``;
-    the tokens are also kept in the tracker as usual.
+    The OpenAI-compatible LLM client calls ``record`` once per successful
+    ``generate_response``; the tokens are also kept in the tracker as usual.
+    Anthropic's client records only after it has parsed an answer, so a
+    response it rejects would go unmetered: ``report=False`` leaves that
+    client to ``meter_anthropic_messages``, which reports every response.
     """
 
     def __init__(
@@ -294,52 +304,60 @@ class MeteredTokenTracker(TokenUsageTracker):
         model: str,
         base_url: str | None,
         provider: str | None = None,
+        report: bool = True,
     ) -> None:
         super().__init__()
         self._sink = sink
         self._model = model
         self._base_url = base_url
         self._provider = provider
+        self._report = report
 
     def record(
         self, prompt_name: str | None, input_tokens: int, output_tokens: int
     ) -> None:
         super().record(prompt_name, input_tokens, output_tokens)
-        report_in, report_out = input_tokens, output_tokens
-        totals = _anthropic_call_totals.get()
-        if totals is not None:
-            prev_in, prev_out = totals
-            report_in = max(0, input_tokens - prev_in)
-            report_out = max(0, output_tokens - prev_out)
-            _anthropic_call_totals.set((input_tokens, output_tokens))
+        if not self._report:
+            return
         self._sink.report(
             "extraction",
             model=self._model,
             base_url=self._base_url,
-            input_tokens=report_in,
-            output_tokens=report_out,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             provider=self._provider,
         )
 
 
-def meter_anthropic_generation(client: Any) -> None:
-    """Normalize Anthropic retry totals within one ``generate_response``.
+def meter_anthropic_messages(
+    client: Any, sink: MemoryUsageSink, *, model: str, provider: str | None
+) -> None:
+    """Report every response graphiti-core's Anthropic client pays for.
 
-    graphiti-core's Anthropic client records cumulative tokens before it
-    validates the answer, so a retry reports 100 then 200. Charging those
-    figures as new usage would bill 300. The context is per call, so two
-    concurrent generations on the same tracker stay independent.
+    The client records tokens only after it has parsed a ``tool_use`` block, and
+    retries up to twice when it cannot: an empty answer, a refusal or a
+    ``max_tokens`` stop is billed but never recorded. Metering
+    ``messages.create`` itself reports each response's ``usage`` before any
+    parsing, so a retried call is charged once per request.
     """
-    original = client.generate_response
+    messages = client.client.messages
+    original = messages.create
 
-    async def generate_response(*args: Any, **kwargs: Any) -> Any:
-        token = _anthropic_call_totals.set((0, 0))
-        try:
-            return await original(*args, **kwargs)
-        finally:
-            _anthropic_call_totals.reset(token)
+    async def create(*args: Any, **kwargs: Any) -> Any:
+        result = await original(*args, **kwargs)
+        usage = getattr(result, "usage", None)
+        if usage is not None:
+            sink.report(
+                "extraction",
+                model=model,
+                base_url=None,
+                input_tokens=_token_count(getattr(usage, "input_tokens", 0)),
+                output_tokens=_token_count(getattr(usage, "output_tokens", 0)),
+                provider=provider,
+            )
+        return result
 
-    client.generate_response = generate_response
+    messages.create = create
 
 
 class MeteredOpenAIEmbedder(OpenAIEmbedder):
@@ -357,7 +375,9 @@ class MeteredOpenAIEmbedder(OpenAIEmbedder):
             tokens = getattr(usage, "prompt_tokens", None)
             if tokens is None:
                 tokens = getattr(usage, "total_tokens", 0)
-            await sink.report_async(
+            # Not awaited: a cost write must not hold up a query embedding, and
+            # a warm-context timeout must not cancel one half way.
+            sink.report(
                 "embedding",
                 model=str(self.config.embedding_model),
                 base_url=self.config.base_url,
@@ -487,7 +507,7 @@ __all__ = [
     "MeteredOpenAIEmbedder",
     "MeteredTokenTracker",
     "cost_usd_for",
-    "meter_anthropic_generation",
+    "meter_anthropic_messages",
     "provider_for",
     "report_rerank",
     "report_rerank_tokens",

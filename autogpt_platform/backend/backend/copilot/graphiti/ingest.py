@@ -46,6 +46,27 @@ from .tiers import get_team_membership, hold_buffer_enabled, is_org_admin
 from .types import EDGE_TYPE_MAP, EDGE_TYPES, ENTITY_TYPES
 from .usage import using_usage_scope
 
+
+def _worker_context():
+    """The context a shared graph's ingest worker runs in.
+
+    One worker serves every member's writes, but it is created inside whichever
+    turn got there first. Billing state of that turn (trial cost attribution,
+    the turn envelope, the credit-billed turn) must not follow it: member B's
+    write would reach ``get_trial_cost_context(B)`` carrying member A's and
+    raise, leaving B's memory calls uncharged. Cleared, each write bills its own
+    actor from the scope ``using_usage_scope`` binds.
+    """
+    from backend.copilot.context import _current_envelope
+    from backend.copilot.credit_billing import _credit_billed_turn
+    from backend.copilot.trial_cost_context import _trial_cost_context
+
+    context = detached_context()
+    for var in (_trial_cost_context, _current_envelope, _credit_billed_turn):
+        context.run(var.set, None)
+    return context
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -67,7 +88,9 @@ class _LoopIngestState:
         self.workers_lock = asyncio.Lock()
 
 
-_loop_state: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopIngestState]" = weakref.WeakKeyDictionary()
+_loop_state: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopIngestState]"
+) = weakref.WeakKeyDictionary()
 
 
 def _get_loop_state() -> _LoopIngestState:
@@ -561,7 +584,7 @@ async def _ingestion_worker(group_id: str, queue: asyncio.Queue) -> None:
                     state.group_workers[group_id] = asyncio.create_task(
                         _ingestion_worker(group_id, queue),
                         name=f"graphiti-ingest-{group_id[:12]}",
-                        context=detached_context(),
+                        context=_worker_context(),
                     )
 
 
@@ -1080,7 +1103,7 @@ async def _enqueue_payload(
             state.group_workers[group_id] = asyncio.create_task(
                 _ingestion_worker(group_id, queue),
                 name=f"graphiti-ingest-{group_id[:12]}",
-                context=detached_context(),
+                context=_worker_context(),
             )
         try:
             payload["_actor_user_id"] = user_id

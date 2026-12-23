@@ -13,9 +13,10 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from backend.copilot.price_card import price_for
 from backend.util.clients import OPENROUTER_BASE_URL
 
-from .models import DEFAULT_LLM_MODEL, is_retired_model
+from .models import DEFAULT_LLM_MODEL, bare_model, is_retired_model
 
 logger = logging.getLogger(__name__)
 
@@ -435,10 +436,23 @@ class GraphitiConfig(BaseSettings):
         local-transport rewrite, which then finds no cloud default to change."""
         if self.llm_provider != "anthropic":
             return self
-        if self.llm_model == _DEFAULT_LLM_MODEL:
+        # The OpenRouter spellings (``openai/gpt-6-luna``, ``gpt-6-luna:nitro``)
+        # are the same default.
+        if bare_model(self.llm_model) == _DEFAULT_LLM_MODEL:
             object.__setattr__(self, "llm_model", _ANTHROPIC_LLM_MODEL)
-        if self.reranker_model == _DEFAULT_RERANKER_MODEL:
+        if bare_model(self.reranker_model) == _DEFAULT_RERANKER_MODEL:
             object.__setattr__(self, "reranker_model", _ANTHROPIC_RERANKER_MODEL)
+        # A model the catalog cannot price would be metered as unknown cost and
+        # charged to nobody, so memory would run at the platform's expense.
+        for field in ("llm_model", "reranker_model"):
+            model = getattr(self, field)
+            if price_for(bare_model(model)) is None:
+                raise ValueError(
+                    f"GRAPHITI_{field.upper()}={model!r} has no USD price in "
+                    "the model catalog, so memory calls on it could not be "
+                    "billed. Pin a priced Claude model, e.g. "
+                    f"{_ANTHROPIC_LLM_MODEL!r}."
+                )
         return self
 
     @model_validator(mode="after")

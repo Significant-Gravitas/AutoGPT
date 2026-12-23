@@ -20,8 +20,6 @@ from graphiti_core.llm_client import LLMConfig, RateLimitError
 
 from .usage import (
     MemoryUsageSink,
-    report_rerank_tokens,
-    rerank_was_cancelled,
     schedule_rerank_tokens,
 )
 
@@ -166,22 +164,16 @@ class AnthropicRerankerClient(CrossEncoderClient):
             # A cancelled warm-context fetch must not wait on that write.
             model = self.config.model or "claude-haiku-4-5"
             provider = self.usage_provider or "anthropic"
-            if rerank_was_cancelled():
-                schedule_rerank_tokens(
-                    self.usage_sink,
-                    model=model,
-                    provider=provider,
-                    input_tokens=used[0],
-                    output_tokens=used[1],
-                )
-            else:
-                await report_rerank_tokens(
-                    self.usage_sink,
-                    model=model,
-                    provider=provider,
-                    input_tokens=used[0],
-                    output_tokens=used[1],
-                )
+            # Always handed to a background task: warm context runs this under
+            # ``wait_for``, and a timeout landing mid-write would cancel the
+            # ledger and cost-log writes for tokens Anthropic already billed.
+            schedule_rerank_tokens(
+                self.usage_sink,
+                model=model,
+                provider=provider,
+                input_tokens=used[0],
+                output_tokens=used[1],
+            )
         batch_scores: list[list[float]] = []
         succeeded = 0
         rate_limit: anthropic.RateLimitError | None = None

@@ -302,31 +302,57 @@ class TestTokenTracker:
 
         assert tracker.get_usage()["p"].call_count == 1
 
-    async def test_anthropic_retry_totals_are_charged_once_per_attempt(self, persist):
-        from backend.copilot.graphiti.usage import meter_anthropic_generation
+    async def test_anthropic_meters_every_response_even_ones_graphiti_rejects(
+        self, persist
+    ):
+        from backend.copilot.graphiti.usage import meter_anthropic_messages
 
+        replies = [
+            SimpleNamespace(usage=SimpleNamespace(input_tokens=100, output_tokens=10)),
+            SimpleNamespace(usage=SimpleNamespace(input_tokens=200, output_tokens=20)),
+        ]
+        messages = SimpleNamespace(create=AsyncMock(side_effect=replies))
+        client = SimpleNamespace(client=SimpleNamespace(messages=messages))
         tracker = MeteredTokenTracker(
-            _sink(), model="claude-haiku-4-5", base_url=None, provider="anthropic"
+            _sink(),
+            model="claude-haiku-4-5",
+            base_url=None,
+            provider="anthropic",
+            report=False,
+        )
+        meter_anthropic_messages(
+            client, _sink(), model="claude-haiku-4-5", provider="anthropic"
         )
 
-        class _Client:
-            token_tracker = tracker
-
-            async def generate_response(self, *_args, **_kwargs):
-                # graphiti-core records cumulative totals before validation.
-                self.token_tracker.record("extract", 100, 10)
-                self.token_tracker.record("extract", 200, 20)
-                return {"ok": True}
-
-        client = _Client()
-        meter_anthropic_generation(client)
-        await client.generate_response()
+        # graphiti-core records after parsing; a rejected answer never gets there.
+        for _ in replies:
+            await client.client.messages.create()
+        tracker.record("extract", 200, 20)
         for _ in range(5):
             await asyncio.sleep(0)
 
         charged = [call.kwargs["prompt_tokens"] for call in persist.await_args_list]
-        assert charged == [100, 100]
-        assert sum(charged) == 200
+        assert charged == [100, 200]
+
+    async def test_flex_calls_are_priced_at_the_flex_discount(self, persist):
+        scope = MemoryScope.for_user(USER_ID)
+        sync_sink = MemoryUsageSink(scope.group_id, execution_path="sync")
+        flex_sink = MemoryUsageSink(scope.group_id, execution_path="flex")
+        for sink in (sync_sink, flex_sink):
+            sink.bind(scope)
+            await sink.report_async(
+                "extraction",
+                model="gpt-4.1-mini",
+                base_url=None,
+                input_tokens=1000,
+                output_tokens=100,
+            )
+
+        sync_cost, flex_cost = (
+            call.kwargs["cost_usd"] for call in persist.await_args_list
+        )
+        assert sync_cost is not None and flex_cost is not None
+        assert flex_cost == pytest.approx(sync_cost * 0.5)
 
 
 class TestEmbedder:
@@ -355,6 +381,8 @@ class TestEmbedder:
         embedder.usage_sink = _sink()
 
         vector = await embedder.create("hello")
+        for _ in range(5):
+            await asyncio.sleep(0)
 
         assert vector == [1.0, 2.0]
         assert persist.await_args.kwargs["prompt_tokens"] == 42
@@ -367,6 +395,8 @@ class TestEmbedder:
         embedder.usage_sink = _sink()
 
         vectors = await embedder.create_batch(["a", "b"])
+        for _ in range(5):
+            await asyncio.sleep(0)
 
         assert vectors == [[1.0, 2.0], [1.0, 2.0]]
         persist.assert_awaited_once()

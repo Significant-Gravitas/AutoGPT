@@ -349,6 +349,12 @@ class TestMakeFlexGraphitiClient:
                 base_url="http://localhost:11434/v1",
             ),
         )
+        # The memory provider is env-driven; a developer shell with
+        # GRAPHITI_LLM_PROVIDER=anthropic would skip the transport check below.
+        monkeypatch.setattr(
+            "backend.copilot.graphiti.client.graphiti_config.llm_provider",
+            "openai_compatible",
+        )
         captured: dict = {}
 
         def _fake_build_graphiti(
@@ -392,9 +398,9 @@ class TestMakeFlexGraphitiClient:
 
         # The regular (non-flex) client was constructed.
         assert regular_sentinel.called, "expected fallback to regular OpenAIClient"
-        assert not flex_sentinel.called, (
-            "flex client must not be constructed under local transport"
-        )
+        assert (
+            not flex_sentinel.called
+        ), "flex client must not be constructed under local transport"
         # And the constructed instance was passed into _build_graphiti, on a
         # driver built off the event loop.
         assert captured["llm_client"] is regular_sentinel.return_value
@@ -415,6 +421,12 @@ class TestMakeFlexGraphitiClient:
                 api_key="or-key",
                 base_url="https://openrouter.ai/api/v1",
             ),
+        )
+        # The memory provider is env-driven; a developer shell with
+        # GRAPHITI_LLM_PROVIDER=anthropic would skip the transport check below.
+        monkeypatch.setattr(
+            "backend.copilot.graphiti.client.graphiti_config.llm_provider",
+            "openai_compatible",
         )
         captured: dict = {}
 

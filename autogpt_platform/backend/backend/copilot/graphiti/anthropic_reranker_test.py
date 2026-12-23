@@ -159,6 +159,15 @@ class TestRank:
         assert by_passage[passages[-1]] == 0.0
 
 
+_HANG_SECONDS = 10
+
+
+async def _drain() -> None:
+    """Let the background cost-write tasks the reranker schedules finish."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
 class TestUsageMetering:
     """The rerank pass's tokens reach the memory usage sink (issue #18395)."""
 
@@ -167,6 +176,7 @@ class TestUsageMetering:
         client = _client(create)
         sink = MagicMock()
         sink.report_async = AsyncMock()
+        sink._scope_for_report.return_value = None
         client.usage_sink = sink
         return client, sink.report_async
 
@@ -191,6 +201,8 @@ class TestUsageMetering:
         client, report = self._metered(AsyncMock(side_effect=create))
 
         await client.rank("q", passages)
+
+        await _drain()
 
         report.assert_awaited_once_with(
             "rerank",
@@ -218,6 +230,7 @@ class TestUsageMetering:
 
         await client.rank("q", passages)
 
+        await _drain()
         assert report.await_args.kwargs["input_tokens"] == 70
 
     @pytest.mark.asyncio
@@ -227,6 +240,7 @@ class TestUsageMetering:
 
         await client.rank("q", ["a"])
 
+        await _drain()
         assert report.await_args.kwargs["input_tokens"] == 0
 
     @pytest.mark.asyncio
@@ -244,15 +258,8 @@ class TestUsageMetering:
             started.set()
             await asyncio.Event().wait()
 
-        async def slow_report(*_args, **_kwargs):
-            await asyncio.sleep(30)
-
         client = _client(AsyncMock(side_effect=create))
         client.usage_sink = MagicMock()
-        mocker.patch(
-            "backend.copilot.graphiti.anthropic_reranker.report_rerank_tokens",
-            side_effect=slow_report,
-        )
         scheduled = mocker.patch(
             "backend.copilot.graphiti.anthropic_reranker.schedule_rerank_tokens"
         )
@@ -261,6 +268,6 @@ class TestUsageMetering:
         await started.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, timeout=1)
+            await asyncio.wait_for(task, timeout=_HANG_SECONDS)
 
         scheduled.assert_called_once()

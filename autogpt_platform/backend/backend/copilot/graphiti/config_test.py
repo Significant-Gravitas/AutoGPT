@@ -437,11 +437,28 @@ class TestAnthropicProvider:
     def test_pinned_models_pass_through(self) -> None:
         cfg = GraphitiConfig(
             llm_provider="anthropic",
-            llm_model="claude-sonnet-4-5",
-            reranker_model="claude-haiku-4-5-20251001",
+            llm_model="claude-haiku-4-5-20251001",
+            reranker_model="claude-haiku-4-5",
         )
-        assert cfg.llm_model == "claude-sonnet-4-5"
-        assert cfg.reranker_model == "claude-haiku-4-5-20251001"
+        assert cfg.llm_model == "claude-haiku-4-5-20251001"
+        assert cfg.reranker_model == "claude-haiku-4-5"
+
+    @pytest.mark.parametrize("spelling", ["openai/gpt-6-luna", "gpt-6-luna:nitro"])
+    def test_openrouter_spellings_of_the_default_become_claude(
+        self, spelling: str
+    ) -> None:
+        cfg = GraphitiConfig(
+            llm_provider="anthropic", llm_model=spelling, reranker_model=spelling
+        )
+        assert cfg.llm_model == "claude-haiku-4-5"
+        assert cfg.reranker_model == "claude-haiku-4-5"
+
+    @pytest.mark.parametrize("field", ["llm_model", "reranker_model"])
+    def test_a_model_the_catalog_cannot_price_is_rejected(self, field: str) -> None:
+        with pytest.raises(ValueError, match="no USD price"):
+            GraphitiConfig(
+                llm_provider="anthropic", **{field: "claude-haiku-4-5-latest"}
+            )
 
     def test_provider_is_read_from_the_environment(
         self, monkeypatch: pytest.MonkeyPatch
