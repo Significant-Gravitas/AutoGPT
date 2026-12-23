@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { ExpertAvatar } from "./ExpertAvatar";
+import { KnownPicturesOnly } from "./KnownPicturesOnly";
 
 const MINA = "/autogpt-characters/v1.1/expert-mina/neutral/128.webp";
 const JULES = "/autogpt-characters/v2.1/expert-jules/neutral/128.webp";
@@ -70,6 +71,22 @@ describe("ExpertAvatar saved appearance", () => {
       />,
     );
     expect(container.querySelector('[src*="autogpt-characters"]')).toBeNull();
+  });
+
+  test("shows the General fallback for a picture kept elsewhere where only known ones may show", () => {
+    const { container } = render(
+      <KnownPicturesOnly>
+        <ExpertAvatar
+          name="Maria"
+          avatarUrl="https://example.com/my-image.png"
+          size={40}
+        />
+      </KnownPicturesOnly>,
+    );
+    expect(container.innerHTML).not.toContain("example.com");
+    expect(screen.getByRole("img").getAttribute("src")).toBe(
+      "/autogpt-characters/v2.1/expert-general-01/neutral/40.webp",
+    );
   });
 
   test("a missing avatar shows the General fallback, never Otto", () => {

@@ -40,6 +40,33 @@ describe("managed expert identities", () => {
     }
   });
 
+  it.each([
+    "/anything.png",
+    "/api/store/media/user/videos/clip.mp4",
+    "/experts/maria.svg?size=2",
+    "/experts/../api/users.png",
+    "/experts/maria",
+    `${window.location.origin}/anything.png`,
+    `${window.location.origin}/experts`,
+    "//cdn.example/upload.png",
+    "http://cdn.example/upload.png",
+    "https://name:word@cdn.example/upload.png",
+    "data:image/png;base64,AAAA",
+    "not an address",
+  ])("shows the General fallback for %s", (url) => {
+    expect(resolveExpertAvatarUrl(url)).toBe(DEFAULT_EXPERT_AVATAR_URL);
+  });
+
+  it("shows only pictures kept here when none may come from another site", () => {
+    const known = { allowOutside: false };
+    expect(
+      resolveExpertAvatarUrl("https://cdn.example/upload.png", known),
+    ).toBe(DEFAULT_EXPERT_AVATAR_URL);
+    for (const url of ["/api/store/media/user/images/custom.png", MARIA]) {
+      expect(resolveExpertAvatarUrl(url, known)).toBe(url);
+    }
+  });
+
   it("uses the General fallback for missing avatars, custom Notion picks and the retired category sheets", () => {
     expect(DEFAULT_EXPERT_AVATAR_URL).toBe(
       "/autogpt-characters/v2.1/expert-general-01/neutral/128.webp",

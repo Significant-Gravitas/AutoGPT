@@ -2,7 +2,10 @@ import json
 
 import pytest
 from pydantic import ValidationError
+from pytest_mock import MockerFixture
 
+from backend.api.features.experts import avatar_sources
+from backend.api.features.experts.avatar_catalog import DEFAULT_AVATAR_URL
 from backend.api.features.experts.models import (
     EXPERT_DAY_ONE_MAX_ITEMS,
     EXPERT_IDENTITY_MAX_LENGTH,
@@ -20,6 +23,7 @@ from backend.api.features.experts.models import (
     validate_avatar_url,
 )
 from backend.copilot.tools.skills import MAX_SKILLS_PER_EXPERT
+from backend.util.settings import Settings
 
 
 def test_soul_update_strips_optional_fields():
@@ -231,6 +235,20 @@ def test_soul_patch_leaves_omitted_fields_none():
     assert patch.boundaries is None
 
 
+_UPLOADED = "/api/store/submissions/media/user-1/images/a1b2.png"
+
+
+@pytest.fixture
+def own_site(mocker: MockerFixture) -> None:
+    config = Settings().config.model_copy(
+        update={
+            "frontend_base_url": "https://app.example.com",
+            "platform_base_url": "https://api.example.com",
+        }
+    )
+    mocker.patch.object(avatar_sources, "Settings").return_value.config = config
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -238,10 +256,13 @@ def test_soul_patch_leaves_omitted_fields_none():
         ("   ", None),
         ("  https://cdn.example.com/a.png  ", "https://cdn.example.com/a.png"),
         ("/experts/maria.svg", "/experts/maria.svg"),
+        (DEFAULT_AVATAR_URL, DEFAULT_AVATAR_URL),
+        (_UPLOADED, _UPLOADED),
+        (f"https://app.example.com{_UPLOADED}", f"https://app.example.com{_UPLOADED}"),
     ],
 )
 def test_validate_avatar_url_accepts_https_and_relative_paths(
-    value: str | None, expected: str | None
+    value: str | None, expected: str | None, own_site: None
 ):
     assert validate_avatar_url(value) == expected
 
@@ -265,9 +286,22 @@ def test_validate_avatar_url_accepts_https_and_relative_paths(
         # https with no host is not fetchable from our origin.
         "https:///a.png",
         "https://",
+        "https://name:word@cdn.example.com/a.png",
+        # An address here that isn't a picture we keep.
+        "/a.png",
+        "/api/store/media/user-1/videos/a.mp4",
+        "/experts/maria.svg?size=2",
+        "/experts/../a.png",
+        "/experts/maria",
+        "https://app.example.com/a.png",
+        "https://APP.example.com.:443/a.png",
+        "https://app%2eexample.com/a.png",
+        "https://\uff41pp.example.com/a.png",
+        "https://api.example.com/docs",
+        f"https://app.example.com{_UPLOADED}?size=2",
     ],
 )
-def test_validate_avatar_url_rejects_unsafe_values(value: str):
+def test_validate_avatar_url_rejects_unsafe_values(value: str, own_site: None):
     with pytest.raises(ValueError):
         validate_avatar_url(value)
 

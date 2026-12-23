@@ -14,6 +14,10 @@ from pydantic import (
 )
 
 from backend.api.features.experts.avatar_catalog import resolve_avatar_url
+from backend.api.features.experts.avatar_sources import (
+    is_known_picture_path,
+    is_own_host,
+)
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.credential_selection import CredentialPins
 from backend.data.expert_run_output import OutputType
@@ -46,18 +50,19 @@ EXPERT_AVATAR_URL_MAX_LENGTH = 2_000
 # Each repeat time of a routine is one scheduler job.
 MAX_ROUTINE_CRONS = 24
 
-# Avatars come from our own upload (an absolute https URL) or ship with a
-# roster template (a path under /public). Anything else — notably data:,
-# javascript: and plaintext http: — is refused so a stored value can never
-# carry script or be fetched unencrypted.
+# An avatar ships with the app (a path under /public), is one of our uploads (a
+# path on this site or, with a single bucket, an https URL) or is kept on another
+# site, over https. Anything else — notably data:, javascript:, plaintext http:
+# and any other address of this site — is refused.
 # Backslashes and tab/CR/LF are refused outright: browsers strip the control
 # characters and treat "\" as "/" for special schemes, so "/\evil.example/a.png"
 # would resolve to a third-party origin despite looking site-relative.
 _AVATAR_URL_FORBIDDEN_CHARS = ("\\", "\t", "\r", "\n")
+_NOT_A_PICTURE = "Avatar URL must be one of this site's pictures"
 
 
 def validate_avatar_url(value: str | None) -> str | None:
-    """Accept an absolute https URL or a site-relative path, else reject."""
+    """Accept a picture this site keeps, or an https URL on another, else reject."""
     if value is None:
         return None
     stripped = value.strip()
@@ -70,10 +75,18 @@ def validate_avatar_url(value: str | None) -> str | None:
     if stripped.startswith("//"):
         raise ValueError("Avatar URL must not be protocol-relative")
     if stripped.startswith("/"):
+        if not is_known_picture_path(stripped):
+            raise ValueError(_NOT_A_PICTURE)
         return stripped
     parsed = urlparse(stripped)
-    if parsed.scheme != "https" or not parsed.netloc:
+    if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("Avatar URL must be an https URL or a relative path")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Avatar URL must not contain a username or password")
+    if is_own_host(parsed.hostname) and (
+        parsed.query or parsed.fragment or not is_known_picture_path(parsed.path)
+    ):
+        raise ValueError(_NOT_A_PICTURE)
     return stripped
 
 
