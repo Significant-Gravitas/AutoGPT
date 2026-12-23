@@ -48,7 +48,7 @@ export function PlaceList({
   return (
     <div onKeyDown={handleKeyDown}>
       {isDrawer ? (
-        <Text variant="small" tone="secondary" className="-mt-2 mb-3">
+        <Text variant="small" tone="secondary" className="mb-3">
           Only you see the chat, wherever it starts.
         </Text>
       ) : (

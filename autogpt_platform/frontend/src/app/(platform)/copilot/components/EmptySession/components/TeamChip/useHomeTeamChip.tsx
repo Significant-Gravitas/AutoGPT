@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
+import { cn } from "@/lib/utils";
 import { useIsMobile } from "../../../../useIsMobile";
 import { CHIP_CLASS } from "../../../ChatInput/helpers";
 import { TeamChip } from "./TeamChip";
@@ -48,7 +49,7 @@ export function useHomeTeamChip({
         composerID={composerID}
       />
     ) : places && isLoading ? (
-      <span role="status" aria-label="Loading teams" className={CHIP_CLASS}>
+      <span role="status" aria-label="Loading teams" className={cn(CHIP_CLASS, "ml-0")}>
         <Skeleton className="size-6 rounded-md" />
         <Skeleton className="h-3 w-16" />
       </span>
@@ -61,7 +62,7 @@ export function useHomeTeamChip({
           onSelect={onSelect}
           composerID={composerID}
           onOpenChange={setIsComposerChipOpen}
-          className="ml-0 max-w-40"
+          className="ml-0 max-w-[min(10rem,calc(100vw-13rem))]"
         />
       ) : undefined,
   };

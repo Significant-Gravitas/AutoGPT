@@ -7,6 +7,8 @@ import { getExpertIntroSuffix, getGreetingTemplate } from "../helpers";
 import { EditNameDialog } from "./EditNameDialog/EditNameDialog";
 import { SlottedText } from "./SlottedText";
 
+const ENDING = " and it will find what to automate.";
+
 interface Props {
   name: string | null;
   /** Null holds the line back (recipient still resolving) without moving
@@ -16,7 +18,8 @@ interface Props {
   /** Where the chat starts. Absent when there is nothing to pick. */
   teamChip?: ReactNode;
   teamChipRef?: Ref<HTMLSpanElement>;
-  /** An organization's sentence keeps only its first half on a phone. */
+  /** An organization's sentence keeps only its first half below lg, where the whole
+   *  of it would take three lines. */
   isInOrganization?: boolean;
   isExpert?: boolean;
   expertRole?: string | null;
@@ -61,7 +64,7 @@ export function EmptyHero({
           &nbsp;
         </div>
       ) : recipientPicker ? (
-        <div className="mb-8 text-heading-sm leading-relaxed tracking-normal text-foreground-strong">
+        <div className="mb-8 text-heading-sm leading-relaxed tracking-normal text-foreground-strong lg:text-balance xl:-mx-16">
           {isExpert ? (
             <>
               I&apos;m {recipient}
@@ -72,17 +75,21 @@ export function EmptyHero({
               template={getGreetingTemplate(Boolean(teamChip))}
               slots={{
                 recipient,
+                // One unbreakable run, so no line starts with the comma.
                 place: (
-                  <span
-                    ref={teamChipRef}
-                    className="inline-block max-w-full align-middle [&_button]:ml-0 [&_button]:text-lead"
-                  >
-                    {teamChip}
+                  <span className="whitespace-nowrap">
+                    <span
+                      ref={teamChipRef}
+                      className="inline-block max-w-full align-middle [&_button]:ml-0 [&_button]:text-lead"
+                    >
+                      {teamChip}
+                    </span>
+                    <span className="max-lg:hidden">,</span>
                   </span>
                 ),
                 ending: (
-                  <span className={isInOrganization ? "max-md:hidden" : ""}>
-                    , and it will find what to automate.
+                  <span className={isInOrganization ? "max-lg:hidden" : ""}>
+                    {teamChip ? ENDING : `,${ENDING}`}
                   </span>
                 ),
               }}
