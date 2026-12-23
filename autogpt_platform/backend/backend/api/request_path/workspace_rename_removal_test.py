@@ -4,7 +4,6 @@ under way, and a removal that lands first refuses the rename, which leaves
 the file as it was.
 """
 
-import asyncio
 import uuid
 
 import httpx
@@ -14,13 +13,11 @@ from prisma.models import UserWorkspaceFile
 
 from backend.api.features.workspace import routes as workspace_routes
 from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.removal_waits import Hold, removal_during
 from backend.data.db import prisma
 from backend.data.workspace import get_or_create_workspace
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
-
-# Far above anything here takes, so a wrong answer fails rather than hangs.
-WAIT = 20
 
 
 class _TeamFile:
@@ -82,28 +79,20 @@ async def team_file(accounts: Accounts) -> _TeamFile:
 async def test_a_removal_waits_for_a_rename_under_way(
     api: httpx.AsyncClient, team_file: _TeamFile, monkeypatch: pytest.MonkeyPatch
 ):
-    renaming, release = asyncio.Event(), asyncio.Event()
-    rename = workspace_routes.rename_workspace_file
+    hold = Hold()
+    monkeypatch.setattr(
+        workspace_routes,
+        "rename_workspace_file",
+        hold.before(workspace_routes.rename_workspace_file),
+    )
 
-    async def held_rename(*args, **kwargs):
-        renaming.set()
-        await release.wait()
-        return await rename(*args, **kwargs)
-
-    monkeypatch.setattr(workspace_routes, "rename_workspace_file", held_rename)
-    request = asyncio.create_task(team_file.rename(api, "plan.txt"))
-    try:
-        await asyncio.wait_for(renaming.wait(), WAIT)
-    except TimeoutError:
-        release.set()
-        response = await asyncio.wait_for(request, WAIT)
-        raise AssertionError(f"The rename never reached its write: {response.text}")
-    removal = asyncio.create_task(team_file.remove_member())
-    await asyncio.sleep(0.2)
-    waited = not removal.done()
-    release.set()
-    response = await asyncio.wait_for(request, WAIT)
-    await asyncio.wait_for(removal, WAIT)
+    # The scope's lock the rename holds.
+    waited, response = await removal_during(
+        team_file.rename(api, "plan.txt"),
+        hold,
+        team_file.remove_member,
+        f"tenancy:org-user:{team_file.org_id}:{team_file.member.user_id}",
+    )
 
     assert (waited, response.status_code, await team_file.name()) == (
         True,

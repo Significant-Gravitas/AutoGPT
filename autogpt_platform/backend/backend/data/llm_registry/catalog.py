@@ -1461,6 +1461,29 @@ def _build_catalog() -> CatalogPayload:
                 ),
             ),
             CatalogModel(
+                slug="meta/muse-ember-1.1",
+                display_name="Muse Ember 1.1",
+                provider="open_router",
+                creator="meta",
+                context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
+                max_output_tokens=943718,
+                price_tier=1,
+                supports_tools=True,
+                supports_json_output=True,
+                supports_reasoning=True,
+                # Meta list price $0.07/$0.35 per Mtok, cache read
+                # $0.002/1M -- live OpenRouter listing 2026-12-22
+                # (meta/muse-ember-1.1).
+                cost=CatalogModelCost(
+                    run_credits=1,
+                    input_credits_per_1m=10.5,
+                    output_credits_per_1m=52.5,
+                    cache_read_credits_per_1m=0.3,
+                ),
+            ),
+            CatalogModel(
                 slug="microsoft/phi-4",
                 display_name="Phi-4",
                 provider="open_router",

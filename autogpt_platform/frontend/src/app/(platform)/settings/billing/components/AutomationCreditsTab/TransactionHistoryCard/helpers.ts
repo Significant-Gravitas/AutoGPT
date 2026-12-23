@@ -132,9 +132,11 @@ export function receiptNote(transaction: Transaction) {
 }
 
 // Who an organization's charge was for and the team it was in; nothing for a
-// personal wallet's, which are all its owner's.
+// personal wallet's, which are all its owner's. Granted credits come from
+// AutoGPT staff, who aren't the organization's people.
 export function chargedTo(transaction: Transaction) {
   if (!transaction.initiated_by_user_id) return null;
+  if (transaction.transaction_type === "GRANT") return "AutoGPT";
   const person = transaction.initiated_by_you
     ? "You"
     : transaction.initiated_by_name || "Former member";

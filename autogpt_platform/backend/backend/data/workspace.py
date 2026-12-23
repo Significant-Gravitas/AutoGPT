@@ -125,10 +125,8 @@ def workspace_scope_key(
     user_global_config: bool = False,
 ) -> str:
     """The key a workspace file or folder is stored under for its scope, as
-    data step 4's checks set it. A row this code writes always carries one; a
-    row written without one keeps the column default, which only an older
-    server, unaware of scopes, writes (migration
-    20261219120000_base_keys_and_views places it)."""
+    the workspace guards set it (migration 20261222120202_tenancy_guards). A
+    row this code writes always carries one."""
     if user_global_config:
         return "__user_global__"
     return f"{organization_id or '__personal__'}:{team_id or '__org__'}"
@@ -145,6 +143,23 @@ def _workspace_scope_where(
         "teamId": None if user_global_config else team_id,
         "scopeResolved": True,
         "isUserGlobalConfig": user_global_config,
+    }
+
+
+def _member_scopes_where(
+    organization_id: str | None, team_ids: list[str], *, root_only: bool
+) -> UserWorkspaceFileWhereInput:
+    """The organization's home together with the teams *team_ids*. A team's
+    folders aren't listed beside the home's, so *root_only* leaves out only
+    what the home's own folders hold."""
+    home: UserWorkspaceFileWhereInput = {"teamId": None}
+    if root_only:
+        home["folderId"] = None
+    return {
+        "organizationId": organization_id,
+        "scopeResolved": True,
+        "isUserGlobalConfig": False,
+        "OR": [home, {"teamId": {"in": team_ids}}],
     }
 
 
@@ -571,6 +586,7 @@ async def list_workspace_files(
     include_internal: bool = True,
     created_after: Optional[datetime] = None,
     created_before: Optional[datetime] = None,
+    with_team_ids: Optional[list[str]] = None,
 ) -> list[WorkspaceFile]:
     """
     List files in a workspace.
@@ -614,6 +630,9 @@ async def list_workspace_files(
         created_before: Only files written before this instant. Both apply
             in the query, ahead of ``limit``, so newer files cannot crowd
             out the ones a window asks for.
+        with_team_ids: At an organization's home (``team_id`` None), also
+            list the files in these of its teams. The caller names only
+            teams the workspace's owner is an active member of.
 
     Returns:
         List of WorkspaceFile instances
@@ -637,6 +656,7 @@ async def list_workspace_files(
         include_internal=include_internal,
         created_after=created_after,
         created_before=created_before,
+        with_team_ids=with_team_ids,
     )
     if where is None:
         return []
@@ -694,6 +714,7 @@ async def count_workspace_files(
     allowed_path_prefixes: Optional[list[str]] = None,
     include_user_files: bool = False,
     include_internal: bool = True,
+    with_team_ids: Optional[list[str]] = None,
 ) -> int:
     """
     Count files in a workspace.
@@ -708,6 +729,7 @@ async def count_workspace_files(
         allowed_path_prefixes: See :func:`list_workspace_files`.
         include_user_files: See :func:`list_workspace_files`.
         include_internal: See :func:`list_workspace_files`.
+        with_team_ids: See :func:`list_workspace_files`.
 
     Returns:
         Number of files
@@ -726,6 +748,7 @@ async def count_workspace_files(
         allowed_path_prefixes=allowed_path_prefixes,
         include_user_files=include_user_files,
         include_internal=include_internal,
+        with_team_ids=with_team_ids,
     )
     if where is None:
         return 0
@@ -753,6 +776,7 @@ def _files_where(
     include_internal: bool = True,
     created_after: Optional[datetime] = None,
     created_before: Optional[datetime] = None,
+    with_team_ids: Optional[list[str]] = None,
 ) -> Optional[UserWorkspaceFileWhereInput]:
     """The filter :func:`list_workspace_files` documents, or ``None`` when it
     can match nothing; built once so a count always totals the listing. The
@@ -761,7 +785,14 @@ def _files_where(
     if scope_branches is not None and not scope_branches:
         return None
     where_clause: UserWorkspaceFileWhereInput = {"workspaceId": workspace_id}
-    if not all_scopes:
+    spans_teams = bool(with_team_ids) and team_id is None and not all_scopes
+    if spans_teams:
+        where_clause.update(
+            _member_scopes_where(
+                organization_id, with_team_ids or [], root_only=root_only
+            )
+        )
+    elif not all_scopes:
         where_clause.update(
             _workspace_scope_where(
                 organization_id,
@@ -781,7 +812,7 @@ def _files_where(
         if not folder_ids:
             return None
         where_clause["folderId"] = {"in": folder_ids}
-    elif root_only:
+    elif root_only and not spans_teams:
         where_clause["folderId"] = None
 
     if path_prefix:

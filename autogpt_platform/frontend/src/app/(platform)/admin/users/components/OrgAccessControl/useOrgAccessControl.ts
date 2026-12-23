@@ -11,7 +11,10 @@ import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { refreshTeamOrgs } from "../../../organizations/components/TeamPlans/helpers";
-import { describeOwnedTurnedOn } from "../../../organizations/helpers";
+import {
+  describeOwnedTurnedOn,
+  describeWaitingSetup,
+} from "../../../organizations/helpers";
 import { getErrorMessage } from "../../helpers";
 
 export function useOrgAccessControl(userId: string) {
@@ -70,7 +73,17 @@ export function useOrgAccessControl(userId: string) {
       () => disableMutation.mutateAsync({ userId }),
       "Couldn't turn organizations off",
     );
-    return outcome.ok;
+    if (!outcome.ok) return false;
+    const status = okData(outcome.result);
+    const waitingSetup = describeWaitingSetup(status);
+    if (status && waitingSetup) {
+      toast({
+        title: `Organizations are off for ${status.email}`,
+        description: waitingSetup,
+        variant: "success",
+      });
+    }
+    return true;
   }
 
   return {

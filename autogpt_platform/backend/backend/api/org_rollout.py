@@ -66,7 +66,7 @@ BackgroundRefusal = Literal["off", "flag_unanswered", "flag_unconfigured"]
 # gate's read failed, and an Otto turn or follow-up was held as refused.
 RefusalReason = Literal[BackgroundRefusal, "unreadable"]
 
-# Nothing alerts on this yet, though memory work whose rollout can't be read
+# Nothing alerts on this, though memory work whose rollout can't be read
 # is logged as an error. A refused schedule fires again at its next tick, and
 # a refused one-shot Otto turn or follow-up waits for a later check; a memory
 # maintenance or dream pass is asked only as it starts, and a refused one skips

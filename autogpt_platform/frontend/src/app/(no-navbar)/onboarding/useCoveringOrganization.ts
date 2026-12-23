@@ -1,7 +1,15 @@
 import { useGetV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import { useLastKnown } from "@/app/(platform)/PaywallGate/useLastKnown";
+import { getTeamPlanRefresh } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { useEffect, useState } from "react";
 import { useFrozenPerUser } from "./useFrozenPerUser";
+
+const NO_COVER = {
+  coveringOrgID: null,
+  teamPlanWaiting: false,
+  teamPlanOrganizationName: null,
+};
 
 /**
  * The organization whose plan covers the person, opened before the wizard
@@ -15,6 +23,11 @@ import { useFrozenPerUser } from "./useFrozenPerUser";
  * workspace switch resets don't move it; opening the covering organization is
  * such a switch, and remounts the page, which reads it once more. `hasPayment`
  * is null until the payment setting is known.
+ *
+ * `teamPlanWaiting`: a team plan is ready for them and starts with the
+ * organization they create, which comes before the wizard. It would otherwise
+ * ask them to buy a plan of their own first. `teamPlanOrganizationName` is the
+ * name that organization has to have, when the plan was set up for one.
  */
 export function useCoveringOrganization(
   userID: string | null,
@@ -35,16 +48,33 @@ export function useCoveringOrganization(
       // A read that fails lays the wizard out as for no cover, the plan step
       // included, rather than hold it through retries.
       retry: false,
+      refetchInterval: ({ state }) => getTeamPlanRefresh(state.data),
       select: (res) =>
-        res.status === 200 ? (res.data.covering_org_id ?? null) : null,
+        res.status === 200
+          ? {
+              coveringOrgID: res.data.covering_org_id ?? null,
+              teamPlanWaiting: res.data.team_plan_waiting,
+              teamPlanOrganizationName:
+                res.data.team_plan_organization_name ?? null,
+            }
+          : null,
     },
   });
+  // The waiting page isn't the wizard: it follows the plan, and once none waits
+  // the wizard is laid out from a fresh answer. A look that couldn't be read
+  // says nothing of the plan.
+  const latest = useLastKnown(query.data, query.data?.teamPlanWaiting !== null);
+  const [hasStoppedWaiting, setHasStoppedWaiting] = useState(false);
   const answer = useFrozenPerUser(
-    userID,
+    userID && hasStoppedWaiting ? `${userID}:plan-gone` : userID,
     hasPayment !== null &&
       (!asking || query.dataUpdatedAt >= mountedAt || query.isError),
-    () => ({ coveringOrgID: asking ? (query.data ?? null) : null }),
+    () => (asking ? (query.data ?? NO_COVER) : NO_COVER),
   );
+  const waiting = answer?.teamPlanWaiting ? (latest ?? answer) : null;
+  if (waiting && !waiting.teamPlanWaiting && !hasStoppedWaiting) {
+    setHasStoppedWaiting(true);
+  }
   const coveringOrgID = answer?.coveringOrgID ?? null;
   const isOpen = !!coveringOrgID && activeOrgID === coveringOrgID;
   // Ready once it has been open, whatever opens later.
@@ -59,5 +89,7 @@ export function useCoveringOrganization(
   return {
     isReady: answer !== null && (!coveringOrgID || !!hasOpened),
     coversOpenOrg: isOpen,
+    teamPlanWaiting: waiting?.teamPlanWaiting ?? false,
+    teamPlanOrganizationName: waiting?.teamPlanOrganizationName ?? null,
   };
 }

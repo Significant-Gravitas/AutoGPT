@@ -13,7 +13,7 @@ from backend.data.db import prisma
 
 
 class GrantPrincipalNotSupportedError(Exception):
-    """A grant row carries a principal type enforcement does not support yet."""
+    """A grant row carries a principal type enforcement does not support."""
 
 
 async def resolve_graph_grant(

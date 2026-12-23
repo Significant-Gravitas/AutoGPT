@@ -133,8 +133,22 @@ export function ShareChatDialog({
             </div>
           )}
         </div>
+        {state.isShared && state.hasReadFailed && (
+          <Text variant="small" tone="muted" role="status" className="mt-4">
+            We couldn&apos;t check this chat&apos;s sharing. Try again to stop
+            it.
+          </Text>
+        )}
         <Dialog.Footer>
-          {state.isShared ? (
+          {state.isShared && state.hasReadFailed ? (
+            <Button
+              variant="secondary"
+              onClick={state.readAgain}
+              loading={state.isReading}
+            >
+              Try again
+            </Button>
+          ) : state.isShared ? (
             // Two-step destructive confirmation.  First click flips
             // confirmingStop so the button copy reads "Confirm stop";
             // second click fires the DELETE.  A "Cancel" affordance
@@ -149,6 +163,7 @@ export function ShareChatDialog({
                 variant="destructive"
                 onClick={state.requestStop}
                 loading={state.isDisabling}
+                disabled={!state.canStop}
               >
                 {state.confirmingStop ? "Confirm stop sharing" : "Stop sharing"}
               </Button>

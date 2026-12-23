@@ -26,7 +26,10 @@ export function LibraryEmptyState() {
   }
 
   return (
-    <div className="flex flex-col items-center justify-center gap-8 px-6 py-16 text-center">
+    <div
+      data-slot="library-empty-state"
+      className="flex flex-col items-center justify-center gap-5 py-4 text-center md:gap-8 md:px-6 md:py-16"
+    >
       <motion.div {...fadeUp(0)}>
         <StackedCardsIllustration />
       </motion.div>
@@ -90,7 +93,7 @@ function StackedCardsIllustration() {
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
-      className="h-auto max-w-full select-none"
+      className="h-auto max-w-full select-none max-md:w-60"
     >
       {CARDS.map((card, i) => (
         <motion.g
