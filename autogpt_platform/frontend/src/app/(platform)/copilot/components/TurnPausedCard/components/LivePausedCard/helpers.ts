@@ -5,7 +5,7 @@ import {
   type ProviderFailure,
 } from "../../../../providerFailure";
 import type { TurnPause } from "../../../../turnPause";
-import { neverResets } from "../../helpers";
+import { isExpertLimit, neverResets } from "../../helpers";
 
 /** A budget pause waits on our own allowance, so the platform is the
  *  connection that's out and never the one to continue on. */
@@ -33,7 +33,8 @@ interface PrimaryArgs {
 
 /** What the card leads with. A trial, or a budget that never refills, has
  *  only Upgrade (and ChatGPT) as ways on; a resume already set shows in place
- *  of the button that would set it. */
+ *  of the button that would set it. An expert's own limit offers no resume,
+ *  since that only waits on the account's allowance. */
 export function primaryAction({
   pause,
   budgetBack,
@@ -43,6 +44,9 @@ export function primaryAction({
   if (pause.reason === "task" || pause.reason === "steps" || budgetBack) {
     return "keep_going";
   }
+  // The resume button schedules on the account's allowance, which an expert's
+  // own limit has nothing to do with: it would answer "not out of budget".
+  if (isExpertLimit(pause)) return null;
   return resume.resumesAt ? null : "resume";
 }
 

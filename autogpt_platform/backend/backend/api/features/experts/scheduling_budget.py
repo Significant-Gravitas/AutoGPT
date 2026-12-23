@@ -122,14 +122,16 @@ async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> 
     if budget is None:
         return
     now = spend_now()
-    spent = await get_weekly_spend(expert.id)
+    spent = await get_weekly_spend(expert.id, now)
     if spent >= budget:
         await pause_expert_schedules(
             user_id,
             expert.id,
             reason=f"{WEEKLY_PAUSE_REASON_PREFIX} ({spent}/{budget})",
         )
-        await _post_budget_message(user_id, expert, spent, budget, breached=True)
+        await _post_budget_message(
+            user_id, expert, spent, budget, breached=True, now=now
+        )
         raise ExpertRunPausedError(
             f"{expert.name} hit her weekly credit budget ({spent}/{budget}); "
             "schedules are paused and new chat turns are refused until you "
@@ -139,7 +141,9 @@ async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> 
             window_end("week", now),
         )
     if spent >= int(budget * _BUDGET_WARN_FRACTION):
-        await _post_budget_message(user_id, expert, spent, budget, breached=False)
+        await _post_budget_message(
+            user_id, expert, spent, budget, breached=False, now=now
+        )
 
 
 async def _enforce_short_windows(user_id: str, expert: prisma.models.Expert) -> None:
@@ -227,13 +231,14 @@ async def _post_budget_message(
     spent: int,
     budget: int,
     breached: bool,
+    now: datetime | None = None,
 ) -> None:
     """Post the warning/pause message into the expert's thread. Deduped to
     once per expert per week per kind via the deterministic message id.
     Never raises — a failed post must not affect the run decision."""
     if expert.organizationId is None:
         return
-    year, week, _ = datetime.now(timezone.utc).isocalendar()
+    year, week, _ = (now or datetime.now(timezone.utc)).isocalendar()
     kind = "pause" if breached else "warn"
     message_id = str(
         uuid.uuid5(_POST_NAMESPACE, f"budget-{kind}:{expert.id}:{year}-W{week:02d}")

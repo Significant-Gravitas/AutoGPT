@@ -200,8 +200,8 @@ async def reset_window_spend(expert_id: str, window: SpendWindow) -> bool:
     return not await _reset(expert_id, (window,))
 
 
-async def get_weekly_spend(expert_id: str) -> int:
-    return await get_spend(expert_id, "week")
+async def get_weekly_spend(expert_id: str, now: datetime | None = None) -> int:
+    return await get_spend(expert_id, "week", now)
 
 
 async def get_spend(
