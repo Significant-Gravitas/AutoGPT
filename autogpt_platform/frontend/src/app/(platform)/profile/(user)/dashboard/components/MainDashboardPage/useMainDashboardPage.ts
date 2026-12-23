@@ -10,7 +10,7 @@ import { getQueryClient } from "@/lib/react-query/queryClient";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useState } from "react";
 import * as Sentry from "@sentry/nextjs";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getTeamScopedQueryKey,
   getTenantRequestInit,
@@ -42,7 +42,7 @@ export const useMainDashboardPage = () => {
   const { user } = useAuth();
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
-  const isTenantReady = useOrgTeamStore((state) => state.isLoaded);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
 
   const [publishState, setPublishState] = useState<PublishState>({
     isOpen: false,

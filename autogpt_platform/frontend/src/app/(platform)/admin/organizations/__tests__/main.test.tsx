@@ -213,6 +213,38 @@ describe("Organization access", () => {
     ).toBeDefined();
   });
 
+  it("says that a setup for an address they haven't verified goes on waiting", async () => {
+    const waiting = /still waiting for this address.*cancel it/;
+    server.use(
+      http.get("*/api/admin/org-access", () =>
+        HttpResponse.json(page([GRANT])),
+      ),
+      http.get("*/api/admin/org-access/users/:userId", () =>
+        HttpResponse.json({ ...accessStatus(true), setup_keeps_waiting: true }),
+      ),
+      http.delete("*/api/admin/org-access/users/:userId", () =>
+        HttpResponse.json({
+          ...accessStatus(false),
+          setup_keeps_waiting: true,
+        }),
+      ),
+    );
+    render(<OrgAccessView />);
+    const row = await screen.findByTestId("org-access-row");
+    fireEvent.click(within(row).getByRole("button", { name: "Turn off" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(waiting)).toBeDefined();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: `Organizations are off for ${GRANT.email}`,
+        description: expect.stringMatching(waiting),
+        variant: "success",
+      }),
+    );
+  });
+
   it("says when turning an account off reaches no organization", async () => {
     const dialog = await openTurnOffDialog([
       { org_name: "Gamma", enabled: false },

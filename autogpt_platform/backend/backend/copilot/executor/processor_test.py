@@ -57,7 +57,7 @@ from backend.copilot.llm_attribution import (
     is_turn_impersonated,
     turn_trace_id,
 )
-from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.model import ChatDeletedError, ChatMessage, ChatSession
 from backend.copilot.prompting import VOICE_TURN_PREFIX
 from backend.copilot.rate_limit import (
     SubscriptionTier,
@@ -1523,6 +1523,26 @@ async def test_failed_expert_rehome_reloads_db_before_retrying_engine() -> None:
     assert persisted.organization_id == "current-personal-org"
     assert persisted.team_id == "current-personal-team"
     assert persisted.credentials == {}
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_chats_turn_ends_where_its_scope_would_change() -> None:
+    """The live access check after it asks about the workspace, not the chat."""
+    session = ChatSession.new(
+        "user-1", dry_run=False, organization_id="old-org", expert_id="expert-1"
+    )
+    expert_store = MagicMock()
+    expert_store.check_private_expert = AsyncMock(
+        return_value=_checked_expert("personal-org", "personal-team")
+    )
+    upsert = AsyncMock(side_effect=ChatDeletedError(session.session_id))
+
+    with (
+        _expert_reads(expert_store),
+        patch("backend.copilot.model.upsert_chat_session", new=upsert),
+        pytest.raises(RuntimeError, match="copilot_session_not_found"),
+    ):
+        await _normalize_private_expert_session_tenancy(session)
 
 
 @pytest.mark.asyncio

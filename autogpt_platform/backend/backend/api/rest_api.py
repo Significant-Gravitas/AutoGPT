@@ -27,6 +27,7 @@ import backend.api.features.admin.impersonation_admin_routes
 import backend.api.features.admin.memory_admin_routes
 import backend.api.features.admin.oauth_admin_routes
 import backend.api.features.admin.org_access_admin_routes
+import backend.api.features.admin.org_customer_setup_admin_routes
 import backend.api.features.admin.org_plan_admin_routes
 import backend.api.features.admin.platform_cost_routes
 import backend.api.features.admin.rate_limit_admin_routes
@@ -103,6 +104,7 @@ import backend.data.user
 import backend.integrations.webhooks.utils
 import backend.util.service
 import backend.util.settings
+from backend.api.features.library.triggers import pruning_detached_webhooks
 from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.session_auth import require_active_auth_session
 from backend.api.utils.exceptions import add_exception_handlers
@@ -555,6 +557,11 @@ app.include_router(
 )
 app.include_router(
     backend.api.features.admin.org_access_admin_routes.router,
+    tags=["admin"],
+    prefix="/api",
+)
+app.include_router(
+    backend.api.features.admin.org_customer_setup_admin_routes.router,
     tags=["admin"],
     prefix="/api",
 )
@@ -1012,12 +1019,10 @@ class AgentServer(backend.util.service.AppProcess):
         ctx = await _test_request_context(user_id)
         # What the route leaves for after its answer (deregistering the
         # webhook) runs before this returns.
-        after = fastapi.BackgroundTasks()
-        result = await backend.api.features.library.routes.presets.delete_preset(
-            preset_id=preset_id, background_tasks=after, user_id=user_id, ctx=ctx
-        )
-        await after()
-        return result
+        async with pruning_detached_webhooks(user_id) as detached:
+            return await backend.api.features.library.routes.presets.delete_preset(
+                preset_id=preset_id, detached=detached, user_id=user_id, ctx=ctx
+            )
 
     @staticmethod
     async def test_execute_preset(

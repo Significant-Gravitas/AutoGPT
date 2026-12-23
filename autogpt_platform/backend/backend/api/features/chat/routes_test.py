@@ -5468,6 +5468,95 @@ def test_cancel_session_dequeues_when_queued(
     assert data["reason"] == "dequeued"
 
 
+@pytest.mark.parametrize(
+    ("stored", "streams", "steps"),
+    [
+        ("running", True, ["hold", "subtasks of turn-1", "tell the executor"]),
+        # Not running after all, or waiting for a slot: the queue is asked.
+        ("running", False, ["hold", "subtasks", "queued?", "queued?"]),
+        ("queued", True, ["hold", "subtasks", "queued?", "queued?"]),
+    ],
+)
+def test_cancel_goes_straight_to_the_executor_only_for_a_running_turn(
+    mocker: pytest_mock.MockerFixture, stored: str, streams: bool, steps: list[str]
+) -> None:
+    """The steps for a queued chat match nothing on a running one, and each is
+    a wait between the user's Stop and the reply stopping. Subtasks are still
+    cancelled first: one could wake the chat as its turn ends."""
+    from backend.copilot.stream_registry import ActiveSession
+
+    _mock_validate_session(mocker)
+    chat_routes._validate_and_get_session.return_value.chat_status = stored
+    done: list[str] = []
+
+    def step(name: str, result: object = None) -> AsyncMock:
+        async def record(*args: object, **_: object) -> object:
+            turn = f" of {args[2]}" if name == "subtasks" and len(args) > 2 else ""
+            done.append(name + turn)
+            return result
+
+        return AsyncMock(side_effect=record)
+
+    mocker.patch.object(chat_routes, "stop_follow_ups", step("hold", []))
+    mocker.patch.object(chat_routes, "cancel_background_subtasks", step("subtasks"))
+    mocker.patch.object(
+        chat_routes,
+        "background_task_db",
+        return_value=MagicMock(
+            cancel_queued_background_followup=step("queued?", False)
+        ),
+    )
+    mocker.patch.object(
+        chat_routes.turn_queue, "cancel_queued_turn", step("queued?", False)
+    )
+    mocker.patch.object(chat_routes, "enqueue_cancel_task", step("tell the executor"))
+    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS", 0.01)
+    turn = ActiveSession(
+        session_id="sess-1",
+        user_id=TEST_USER_ID,
+        tool_call_id="chat_stream",
+        tool_name="chat",
+        turn_id="turn-1",
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry,
+        "get_active_session",
+        AsyncMock(return_value=(turn if streams else None, "0-0")),
+    )
+    mocker.patch.object(
+        chat_routes.stream_registry, "get_session", AsyncMock(return_value=None)
+    )
+
+    response = client.post("/sessions/sess-1/cancel")
+
+    assert response.status_code == 200
+    assert response.json()["cancelled"] is True
+    assert done[: len(steps)] == steps
+    assert ("tell the executor" in done) is streams
+    if stored == "running" and streams:
+        assert done == steps
+
+
+def test_cancel_by_someone_whose_access_ended_stops_nothing(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _make_session_info()
+    session.chat_status = "running"
+    mocker.patch.object(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=session)
+    )
+    access = mocker.patch.object(
+        chat_routes, "has_live_resource_access", AsyncMock(return_value=False)
+    )
+    stop = mocker.patch.object(chat_routes, "_cancel_session_task_live")
+
+    response = client.post("/sessions/sess-1/cancel")
+
+    assert response.status_code == 404
+    assert access.await_args.args[-1] == "execute"
+    stop.assert_not_called()
+
+
 def test_cancel_session_enqueues_cancel_and_confirms(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
@@ -5509,7 +5598,8 @@ def test_cancel_session_enqueues_cancel_and_confirms(
 
     assert response.status_code == 200
     assert response.json()["cancelled"] is True
-    mock_enqueue.assert_called_once_with("sess-1")
+    # The executor ignores a cancel for a turn it no longer runs.
+    mock_enqueue.assert_called_once_with("sess-1", "turn-1")
 
 
 def test_cancel_session_timeout_completes_as_cancelled_not_as_an_error(

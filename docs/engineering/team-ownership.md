@@ -92,6 +92,15 @@ found", as their reads do.
 - **Library.** A team's workflow has one library entry where it lives, owned
   like the workflow. It sits in no folder, because folders are a person's.
   The API reports each entry's `owner_type`.
+- **Shared with another team.** A share opens the workflow to that team as a
+  shared copy, in the version it was shared at or, if it follows the latest,
+  the active one. "Can view" only opens it. "Can run" also runs it, in the
+  team it was shared with, as the person running it and on connections they
+  may use. The API lets them schedule it too; the builder offers only Run.
+  Neither lets them change it. The builder offers no Duplicate, whose route
+  answers "not found", but they can export the workflow and import it as
+  their own copy, without its owner's connections or secret inputs. Whether
+  a share should offer Duplicate is still open.
 - **Builder chat.** Each member keeps their own chat with Otto in the builder.
   A person's entry points at their chat (`settings.builder_chat_session_id`);
   the team's entry points at no one's, so a member's newest builder chat for
@@ -173,4 +182,8 @@ written one row at a time (`backend/data/shared_credentials.py`,
   expire or someone revokes them there.
 - Publishing a team's workflow to the marketplace. Submission looks the
   workflow up by its person.
-- Experts, chats, files and folders.
+- Experts, chats, files and folders. A file is private to its person and kept
+  where it was made: one uploaded on the Files page in the workspace that is
+  open (the organization's home, or the selected team), a chat's in the
+  chat's team. At the organization's home, the Files page lists the person's files
+  in the home and in every team they're in (`include_team_files`).
