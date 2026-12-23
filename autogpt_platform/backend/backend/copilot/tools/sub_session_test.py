@@ -976,6 +976,9 @@ class TestGetSubSessionResult:
         load = AsyncMock(return_value=sub)
         monkeypatch.setattr(f"{tools}.get_sub_session_result.get_chat_session", load)
         monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", load)
+        # Read again only after a wait: a new message can arrive meanwhile.
+        reread = load if waits else AsyncMock(side_effect=AssertionError("reread"))
+        monkeypatch.setattr(f"{tools}.stopped_sub_session.get_chat_session", reread)
         registered = MagicMock(status="running") if waits else None
         monkeypatch.setattr(
             f"{tools}.get_sub_session_result.stream_registry.get_session",

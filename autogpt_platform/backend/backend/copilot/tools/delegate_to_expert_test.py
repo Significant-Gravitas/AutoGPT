@@ -10,6 +10,8 @@ sub is created in, and who may poll it afterwards.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -17,12 +19,13 @@ import pytest
 from backend.copilot.active_turns import spawn_limit_message
 from backend.copilot.executor.utils import TurnPublishUnconfirmed
 from backend.copilot.markers import append_error_marker
-from backend.copilot.model import ChatMessage
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 
+from . import get_sub_session_result
 from .delegate_to_expert import DelegateToExpertTool
-from .expert_delegation import CALLER_NAME_LIMIT
+from .expert_delegation import CALLER_NAME_LIMIT, sent_from_metadata
 from .get_sub_session_result import GetSubSessionResultTool
 from .models import ErrorResponse, SubSessionStatusResponse, ToolResponseBase
 
@@ -199,42 +202,158 @@ class TestAStoppedDelegation:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("waits", [False, True])
-    async def test_a_later_turn_the_user_started_there(
+    async def test_a_stop_before_or_while_it_is_polled(
         self, waits, roster, mock_turn, mock_sessions, monkeypatch
     ):
-        parent = _session()
-        await DelegateToExpertTool()._execute(
-            user_id="alice", session=parent, expert_id="expert-b", prompt="do it"
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [_task_from(parent)]
+        half = [ChatMessage(role="assistant", content="Half an answer")]
+        append_error_marker(
+            MagicMock(messages=half), CANCELLED_MESSAGE, retryable=False
         )
-        [thread] = mock_sessions
-        thread.messages = [
-            ChatMessage(role="user", content="do it"),
-            ChatMessage(role="assistant", content="Done"),
-        ]
-        if waits:
-            thread.messages.append(ChatMessage(role="user", content="between us"))
-        else:
-            _stop(thread, "between us", "Half an answer")
+        if not waits:
+            thread.messages += half
 
         async def stopped(**_):
-            thread.messages.pop()
-            _stop(thread, "between us", "Half an answer")
+            thread.messages += half
             return "failed", SessionResult()
 
-        tool = "backend.copilot.tools.get_sub_session_result"
-        monkeypatch.setattr(f"{tool}.wait_for_session_result", stopped)
-        monkeypatch.setattr(
-            f"{tool}.stream_registry.get_session", AsyncMock(return_value=None)
-        )
-
-        polled = await GetSubSessionResultTool()._execute(
-            user_id="alice",
-            session=parent,
-            sub_session_id=thread.session_id,
-            wait_if_running=30,
-        )
+        polled = await _poll(parent, thread, monkeypatch, wait=stopped)
 
         _assert_only_told_of_the_stop(polled)
+
+
+class TestTheUserGoesOnInTheThread:
+    """The delegator is owed the answer to its own task, not to what the user
+    asks there later."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("registered", ["expired", "completed", "running"])
+    @pytest.mark.parametrize("later", ["answered", "stopped", "just asked"])
+    async def test_the_delegator_gets_its_own_answer(
+        self, later, registered, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        went_on_at = datetime(2026, 12, 23, tzinfo=UTC)
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="The answer you asked for"),
+            ChatMessage(role="user", content="between us", created_at=went_on_at),
+        ]
+        if later != "just asked":
+            thread.messages.append(ChatMessage(role="assistant", content="Private"))
+        if later == "stopped":
+            append_error_marker(thread, CANCELLED_MESSAGE, retryable=False)
+        users_turn = MagicMock(status=registered, tool_call_id="chat_stream")
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=None if registered == "expired" else users_turn,
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            "completed",
+            "The answer you asked for",
+        )
+        files = get_sub_session_result.list_sub_workspace_files
+        assert isinstance(files, AsyncMock)
+        files.assert_awaited_once_with(
+            "alice", thread.session_id, written_until=went_on_at
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_never_answered_gives_no_later_text(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="", tool_calls=[{"id": "a"}]),
+            ChatMessage(role="user", content="between us"),
+            ChatMessage(role="assistant", content="Private"),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "went on in Bea's thread" in (polled.message or "")
+        assert "Private" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    async def test_a_message_the_delegated_turn_read_is_part_of_it(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent),
+            ChatMessage(role="assistant", content="", tool_calls=[{"id": "a"}]),
+            ChatMessage(role="tool", content="{}", tool_call_id="a"),
+            ChatMessage(role="user", content="and Friday"),
+            ChatMessage(role="assistant", content="Both days are free"),
+        ]
+        delegated = MagicMock(
+            status="completed",
+            tool_call_id=mock_turn.await_args.kwargs["tool_call_id"],
+        )
+
+        polled = await _poll(parent, thread, monkeypatch, registered=delegated)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("completed", "Both days are free")
+
+
+_POLL = "backend.copilot.tools.get_sub_session_result"
+
+
+async def _delegate(sessions: list) -> tuple[MagicMock, ChatSession]:
+    """The delegating chat, and the thread it opened, as a real session."""
+    parent = _session()
+    await DelegateToExpertTool()._execute(
+        user_id="alice", session=parent, expert_id="expert-b", prompt="do it"
+    )
+    [opened] = sessions
+    thread = ChatSession.new(
+        "alice",
+        dry_run=False,
+        expert_id=opened.expert_id,
+        organization_id=opened.organization_id,
+        team_id=opened.team_id,
+        delegated_by_session_id=parent.session_id,
+    )
+    sessions[:] = [thread]
+    return parent, thread
+
+
+def _task_from(parent: MagicMock) -> ChatMessage:
+    return ChatMessage(
+        role="user", content="do it", metadata=sent_from_metadata(parent)
+    )
+
+
+async def _poll(
+    parent: MagicMock,
+    thread: ChatSession,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    registered: MagicMock | None = None,
+    wait: Callable[..., Awaitable[tuple]] | None = None,
+) -> ToolResponseBase:
+    waiter = AsyncMock(side_effect=wait or AssertionError("waited"))
+    monkeypatch.setattr(f"{_POLL}.wait_for_session_result", waiter)
+    monkeypatch.setattr(f"{_POLL}.list_sub_workspace_files", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        f"{_POLL}.stream_registry.get_session", AsyncMock(return_value=registered)
+    )
+    return await GetSubSessionResultTool()._execute(
+        user_id="alice",
+        session=parent,
+        sub_session_id=thread.session_id,
+        wait_if_running=30,
+    )
 
 
 def _stop(thread: MagicMock, asked: str, written: str) -> None:

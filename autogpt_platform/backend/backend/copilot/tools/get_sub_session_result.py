@@ -48,7 +48,8 @@ from backend.data.db_accessors import background_task_db, experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
-from .expert_delegation import expert_matches_session_workspace
+from .delegated_turn import DelegatedTurn, delegated_turn
+from .expert_delegation import delegation_call_id, expert_matches_session_workspace
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -63,7 +64,7 @@ from .run_sub_session import (
     list_sub_workspace_files,
     response_from_outcome,
 )
-from .stopped_sub_session import stopped_response, stopped_while_waiting
+from .stopped_sub_session import stopped_response, stopped_while_waiting, was_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +247,24 @@ class GetSubSessionResultTool(BaseTool):
         )
         outcome: SessionOutcome
         result: SessionResult
-        if registry_session is None and _nothing_reached(sub):
+        stopped: ChatSession | None = None
+        # In a teammate's own chat, only the turn this chat asked for.
+        asked = (
+            delegated_turn(
+                sub,
+                session.session_id,
+                runs_last=registry_session is not None
+                and registry_session.tool_call_id
+                == delegation_call_id(session.session_id),
+            )
+            if borrowed
+            else None
+        )
+        if asked is not None:
+            sub, queued = asked.thread_then(sub), False
+            terminal_result = _already_terminal_result(sub)
+            refusal = None if asked.ended else _overtaken(actor)
+        if registry_session is None and _nothing_reached(sub) and asked is None:
             return apply_delegated_expert(
                 _nothing_reached_response(
                     sub, inner_session_id, session.session_id, actor
@@ -274,6 +292,7 @@ class GetSubSessionResultTool(BaseTool):
             )
         elif terminal_result is not None:
             # A turn that was stopped or failed has no answer to give back.
+            stopped = sub if was_stopped(sub) else None
             outcome, result = (
                 ("failed", SessionResult())
                 if is_error_marker(sub.messages[-1])
@@ -290,13 +309,10 @@ class GetSubSessionResultTool(BaseTool):
 
         elapsed = time.monotonic() - started_at
 
-        # A background child's record says how it ended: one that ran out of time
-        # can leave the same marker as a stopped one.
-        stopped = (
-            await stopped_while_waiting(outcome, inner_session_id)
-            if recorded is None
-            else None
-        )
+        # Not for a background child, whose record says how it ended: one that ran
+        # out of time can leave the same marker as a stopped one.
+        if stopped is None and terminal_result is None and recorded is None:
+            stopped = await stopped_while_waiting(outcome, inner_session_id)
         if stopped is not None:
             return apply_delegated_expert(
                 stopped_response(
@@ -346,7 +362,7 @@ class GetSubSessionResultTool(BaseTool):
         # a file another tool saved for the sub, such as a browser screenshot,
         # while a later turn's files stay out of its result.
         workspace_files = (
-            await _sub_workspace_files(user_id, inner_session_id, recorded)
+            await _sub_workspace_files(user_id, inner_session_id, recorded, asked)
             if outcome == "completed"
             else None
         )
@@ -367,12 +383,22 @@ class GetSubSessionResultTool(BaseTool):
 
 
 async def _sub_workspace_files(
-    user_id: str, inner_session_id: str, recorded: BackgroundChildResult | None
+    user_id: str,
+    inner_session_id: str,
+    recorded: BackgroundChildResult | None,
+    asked: DelegatedTurn | None,
 ) -> list[WorkspaceFileInfoData] | None:
     """The manifest a completed sub reports: the whole workspace listing for
     a foreground sub, and for a recorded background result the files written
     in its turn's window. A record without a window (its launch row gone)
-    lists nothing rather than everything."""
+    lists nothing rather than everything. In a thread the user went on in, the
+    files written until then."""
+    if asked is not None:
+        if asked.until is None:
+            return []
+        return await list_sub_workspace_files(
+            user_id, inner_session_id, written_until=asked.until
+        )
     if recorded is None:
         return await list_sub_workspace_files(user_id, inner_session_id)
     if recorded.written_from is None:
@@ -396,6 +422,14 @@ def _recorded_result(
     label = "timed out" if recorded.outcome == "timed_out" else recorded.outcome
     return "refused", SessionResult(
         refusal=f"{actor} {label} before it could report a result; its chat holds what it did."
+    )
+
+
+def _overtaken(actor: str) -> str:
+    return (
+        f"The user went on in {actor}'s thread before this task had an answer "
+        "there, and what follows can't be told apart from their own chat. Point "
+        "them to the thread, or ask for what you still need."
     )
 
 

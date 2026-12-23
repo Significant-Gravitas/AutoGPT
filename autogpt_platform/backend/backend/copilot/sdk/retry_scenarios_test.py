@@ -3414,6 +3414,49 @@ class TestStreamChatCompletionRetryIntegration:
         assert any(isinstance(e, StreamStart) for e in events)
 
     @pytest.mark.asyncio
+    async def test_a_stop_before_the_retry_keeps_what_the_attempt_saved(self):
+        """The Stop closes the turn on its "retrying" status, with the rows of
+        the failed attempt rolled back. A follow-up it had read stays its own."""
+        import contextlib
+
+        from backend.copilot.response_model import StreamStatus
+        from backend.copilot.sdk.service import stream_chat_completion_sdk
+
+        session = self._make_session()
+
+        async def reads_a_follow_up_then_fails(ctx, _state):
+            ctx.session.messages.append(ChatMessage(role="user", content="and Friday"))
+            raise Exception("ECONNRESET: connection reset by peer")
+            yield
+
+        patches = _make_sdk_patches(
+            session,
+            original_transcript="",
+            compacted_transcript=None,
+            client_side_effect=AssertionError("no attempt reaches the CLI"),
+        )
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            stack.enter_context(
+                patch(f"{_SVC}._run_stream_attempt", reads_a_follow_up_then_fails)
+            )
+            turn = stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+            )
+            async for event in turn:
+                if isinstance(event, StreamStatus) and "retrying" in event.message:
+                    break
+            assert "and Friday" not in [m.content for m in session.messages]
+            await turn.aclose()
+
+        assert session.messages[-1].content == "and Friday"
+
+    @pytest.mark.asyncio
     async def test_transient_retry_inside_reduced_attempt_reduces_once(self):
         """A transient error inside a reduced-context attempt must not reduce again.
 

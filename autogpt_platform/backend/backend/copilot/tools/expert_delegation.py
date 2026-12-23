@@ -38,6 +38,11 @@ MAX_DELEGATION_DEPTH = MAX_DEPTH
 _FRAMING_DELIMITERS = str.maketrans("", "", "[]")
 
 
+def delegation_call_id(session_id: str) -> str:
+    """What the turn of a task delegated from *session_id* is registered under."""
+    return f"delegate:{session_id}"
+
+
 def sent_from_metadata(
     session: ChatSession, expert_name: str | None = None
 ) -> dict[str, Any]:
