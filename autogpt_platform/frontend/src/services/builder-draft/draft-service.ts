@@ -15,30 +15,42 @@ import {
 } from "@/services/account-drafts/account-drafts";
 import { v4 as uuidv4 } from "uuid";
 
-export function getOrCreateTempFlowId(): string {
+// Each organization has an unsaved workflow of its own.
+function tempFlowKey(organizationId: string | null) {
+  return organizationId
+    ? `${BUILDER_TEMP_FLOW_ID_KEY}:${organizationId}`
+    : BUILDER_TEMP_FLOW_ID_KEY;
+}
+
+export function getOrCreateTempFlowId(
+  organizationId: string | null = null,
+): string {
   if (environment.isServerSide()) {
     return `temp_${uuidv4({})}`;
   }
 
-  let tempId = sessionStorage.getItem(BUILDER_TEMP_FLOW_ID_KEY);
+  const key = tempFlowKey(organizationId);
+  let tempId = sessionStorage.getItem(key);
   if (!tempId) {
     tempId = `temp_${uuidv4({})}`;
-    sessionStorage.setItem(BUILDER_TEMP_FLOW_ID_KEY, tempId);
+    sessionStorage.setItem(key, tempId);
   }
   return tempId;
 }
 
-export function clearTempFlowId(): void {
+export function clearTempFlowId(organizationId: string | null = null): void {
   if (environment.isClientSide()) {
-    sessionStorage.removeItem(BUILDER_TEMP_FLOW_ID_KEY);
+    sessionStorage.removeItem(tempFlowKey(organizationId));
   }
 }
 
-export function getTempFlowId(): string | null {
+export function getTempFlowId(
+  organizationId: string | null = null,
+): string | null {
   if (environment.isServerSide()) {
     return null;
   }
-  return sessionStorage.getItem(BUILDER_TEMP_FLOW_ID_KEY);
+  return sessionStorage.getItem(tempFlowKey(organizationId));
 }
 
 export interface DraftData {

@@ -1,25 +1,29 @@
-import { useState, useCallback, useEffect, useRef } from "react";
-import { parseAsString, parseAsInteger, useQueryStates } from "nuqs";
+import {
+  useState,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import { parseAsString, useQueryState } from "nuqs";
 import {
   draftService,
   getTempFlowId,
   getOrCreateTempFlowId,
-  DraftData,
 } from "@/services/builder-draft/draft-service";
 import { BuilderDraft } from "@/lib/dexie/db";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import {
-  cleanNodes,
-  cleanEdges,
   calculateDraftDiff,
   DraftDiff,
+  isSameCanvas,
 } from "@/lib/dexie/draft-utils";
 import { useNodeStore } from "../../../stores/nodeStore";
 import { useEdgeStore } from "../../../stores/edgeStore";
 import { useGraphStore } from "../../../stores/graphStore";
 import { useHistoryStore } from "../../../stores/historyStore";
-import isEqual from "lodash/isEqual";
+import { useBuilderTenantScope } from "../../../hooks/useBuilderTenantScope";
 
 const AUTO_SAVE_INTERVAL_MS = 15000; // 15 seconds
 
@@ -31,8 +35,8 @@ interface DraftRecoveryState {
 
 /**
  * Consolidated hook for draft persistence and recovery
- * - Auto-saves builder state every 15 seconds
- * - Saves on beforeunload event
+ * - Saves unsaved changes 15 seconds after the last one
+ * - Saves them at once when the builder closes, opens another workflow or is hidden
  * - Checks for and manages unsaved drafts on load
  */
 export function useDraftManager(isInitialLoadComplete: boolean) {
@@ -41,155 +45,106 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
   // Drafts are saved under, and only offered to, the signed-in account.
   const userId = useAuth().user?.id ?? null;
 
-  const [{ flowID, flowVersion }] = useQueryStates({
-    flowID: parseAsString,
-    flowVersion: parseAsInteger,
-  });
+  const [flowID] = useQueryState("flowID", parseAsString);
   const currentRecovery =
     recovery?.flowId === flowID && recovery.draft.ownerId === userId
       ? recovery
       : null;
   const draft = currentRecovery?.draft ?? null;
 
-  const lastSavedStateRef = useRef<DraftData | null>(null);
+  const { organizationId } = useBuilderTenantScope();
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const isDirtyRef = useRef(false);
+  const writtenIdRef = useRef<string | null>(null);
 
-  const getEffectiveFlowId = useCallback((): string => {
-    return flowID || getOrCreateTempFlowId();
-  }, [flowID]);
-
-  const getCurrentState = useCallback((): DraftData => {
-    const nodes = useNodeStore.getState().nodes;
-    const edges = useEdgeStore.getState().edges;
-    const nodeCounter = useNodeStore.getState().nodeCounter;
-    const graphStore = useGraphStore.getState();
-
-    return {
-      nodes,
-      edges,
-      graphSchemas: {
-        input: graphStore.inputSchema,
-        credentials: graphStore.credentialsInputSchema,
-        output: graphStore.outputSchema,
-      },
-      nodeCounter,
-      flowVersion: flowVersion ?? undefined,
-    };
-  }, [flowVersion]);
-
-  const cleanStateForComparison = useCallback((stateData: DraftData) => {
-    return {
-      nodes: cleanNodes(stateData.nodes),
-      edges: cleanEdges(stateData.edges),
-    };
-  }, []);
-
-  const hasChanges = useCallback((): boolean => {
-    const currentState = getCurrentState();
-
-    if (!lastSavedStateRef.current) {
-      return currentState.nodes.length > 0;
-    }
-
-    const currentClean = cleanStateForComparison(currentState);
-    const lastClean = cleanStateForComparison(lastSavedStateRef.current);
-
-    return !isEqual(currentClean, lastClean);
-  }, [getCurrentState, cleanStateForComparison]);
-
+  // Writes what the canvas holds and the saved workflow doesn't, under the
+  // workflow and organization of the render that made this function. The stores
+  // are read at once, so the canvas may be emptied right after the call.
   const saveDraft = useCallback(async () => {
     if (!userId || useAuthStore.getState().user?.id !== userId) return;
-    const effectiveFlowId = getEffectiveFlowId();
-    const currentState = getCurrentState();
-
-    if (currentState.nodes.length === 0 && currentState.edges.length === 0) {
-      return;
-    }
-
-    if (!hasChanges()) {
-      return;
-    }
+    const { nodes, nodeCounter } = useNodeStore.getState();
+    const { edges } = useEdgeStore.getState();
+    const graph = useGraphStore.getState();
+    // While the workflow in the URL loads, the canvas isn't showing it.
+    if (flowID && graph.loadedGraph?.id !== flowID) return;
+    if (nodes.length === 0 && edges.length === 0) return;
 
     try {
-      await draftService.saveDraft(effectiveFlowId, currentState, userId);
-      lastSavedStateRef.current = currentState;
-      isDirtyRef.current = false;
+      if (isSameCanvas(graph.savedCanvas, { nodes, edges })) {
+        // Undone since the last write, so there is nothing left to restore.
+        const written = writtenIdRef.current;
+        writtenIdRef.current = null;
+        if (written) await draftService.deleteDraft(written);
+        return;
+      }
+      const id = flowID ?? getOrCreateTempFlowId(organizationId);
+      writtenIdRef.current = id;
+      await draftService.saveDraft(
+        id,
+        {
+          nodes,
+          edges,
+          graphSchemas: {
+            input: graph.inputSchema,
+            credentials: graph.credentialsInputSchema,
+            output: graph.outputSchema,
+          },
+          nodeCounter,
+          flowVersion: flowID ? graph.loadedGraph?.version : undefined,
+        },
+        userId,
+      );
     } catch (error) {
       console.error("[DraftPersistence] Failed to save draft:", error);
     }
-  }, [userId, getEffectiveFlowId, getCurrentState, hasChanges]);
-
-  const scheduleSave = useCallback(() => {
-    isDirtyRef.current = true;
-
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-    }
-
-    saveTimeoutRef.current = setTimeout(() => {
-      saveDraft();
-    }, AUTO_SAVE_INTERVAL_MS);
-  }, [saveDraft]);
+  }, [userId, flowID, organizationId]);
 
   useEffect(() => {
-    const unsubscribeNodes = useNodeStore.subscribe((storeState, prevState) => {
-      if (storeState.nodes !== prevState.nodes) {
-        scheduleSave();
-      }
+    function scheduleSave() {
+      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = setTimeout(
+        () => void saveDraft(),
+        AUTO_SAVE_INTERVAL_MS,
+      );
+    }
+    const unsubscribeNodes = useNodeStore.subscribe((state, before) => {
+      if (state.nodes !== before.nodes) scheduleSave();
     });
-
-    const unsubscribeEdges = useEdgeStore.subscribe((storeState, prevState) => {
-      if (storeState.edges !== prevState.edges) {
-        scheduleSave();
-      }
+    const unsubscribeEdges = useEdgeStore.subscribe((state, before) => {
+      if (state.edges !== before.edges) scheduleSave();
     });
 
     return () => {
       unsubscribeNodes();
       unsubscribeEdges();
+      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     };
-  }, [scheduleSave]);
+  }, [saveDraft]);
 
+  // Closing or reloading the tab. The browser may cut the write short, so the
+  // draft is also written whenever the page is hidden.
   useEffect(() => {
-    const handleBeforeUnload = () => {
-      if (
-        isDirtyRef.current &&
-        userId &&
-        useAuthStore.getState().user?.id === userId
-      ) {
-        const effectiveFlowId = getEffectiveFlowId();
-        const currentState = getCurrentState();
+    function saveNow() {
+      void saveDraft();
+    }
+    function saveWhenHidden() {
+      if (document.visibilityState === "hidden") saveNow();
+    }
 
-        if (
-          currentState.nodes.length === 0 &&
-          currentState.edges.length === 0
-        ) {
-          return;
-        }
-
-        draftService
-          .saveDraft(effectiveFlowId, currentState, userId)
-          .catch(() => {
-            // Ignore errors on unload
-          });
-      }
-    };
-
-    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("beforeunload", saveNow);
+    document.addEventListener("visibilitychange", saveWhenHidden);
     return () => {
-      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("beforeunload", saveNow);
+      document.removeEventListener("visibilitychange", saveWhenHidden);
     };
-  }, [userId, getEffectiveFlowId, getCurrentState]);
+  }, [saveDraft]);
 
-  useEffect(() => {
+  // Leaving the builder, or opening another workflow in it. A layout effect's
+  // cleanup runs before every ordinary one, and so before useFlow empties the
+  // canvas.
+  useLayoutEffect(() => {
     return () => {
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
-      }
-      if (isDirtyRef.current) {
-        saveDraft();
-      }
+      void saveDraft();
+      writtenIdRef.current = null;
     };
   }, [saveDraft]);
 
@@ -203,7 +158,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
   }, []);
 
   useEffect(() => {
-    const effectiveFlowId = flowID || getTempFlowId();
+    const effectiveFlowId = flowID || getTempFlowId(organizationId);
     if (!isInitialLoadComplete || !effectiveFlowId || !userId) return;
     let cancelled = false;
 
@@ -212,6 +167,18 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
       try {
         const draft = await draftService.loadDraft(id, owner);
         if (cancelled || !draft) return;
+        // Restoring it would undo what the newer version saved.
+        const shownVersion = flowID
+          ? useGraphStore.getState().loadedGraph?.version
+          : undefined;
+        if (
+          shownVersion !== undefined &&
+          draft.flowVersion !== undefined &&
+          draft.flowVersion < shownVersion
+        ) {
+          await draftService.deleteDraft(id);
+          return;
+        }
         const currentNodes = useNodeStore.getState().nodes;
         const currentEdges = useEdgeStore.getState().edges;
         const isDifferent = draftService.isDraftDifferent(
@@ -240,7 +207,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     return () => {
       cancelled = true;
     };
-  }, [flowID, isInitialLoadComplete, userId]);
+  }, [flowID, organizationId, isInitialLoadComplete, userId]);
 
   const loadDraft = useCallback(async () => {
     if (!draft) return;

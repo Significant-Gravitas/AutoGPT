@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGetV2GetSpecificBlocks } from "@/app/api/__generated__/endpoints/default/default";
 import {
   getGetV1GetExecutionDetailsQueryKey,
@@ -51,6 +51,13 @@ const POLL_INTERVAL_MS = 1_000;
 // deliver (e.g. a dropped pub/sub message), as the 1 s poll used to.
 const RECONCILE_INTERVAL_MS = 10_000;
 
+function rememberSavedCanvas() {
+  useGraphStore.getState().setSavedCanvas({
+    nodes: useNodeStore.getState().nodes,
+    edges: useEdgeStore.getState().edges,
+  });
+}
+
 export const useFlow = () => {
   const { isReadOnly } = useIsReadOnlyGraph();
   const { toast } = useToast();
@@ -74,6 +81,7 @@ export const useFlow = () => {
     useShallow((state) => state.setAvailableSubGraphs),
   );
   const setLoadedGraph = useGraphStore((state) => state.setLoadedGraph);
+  const isCanvasSettling = useRef(false);
   const requestLoad = useGraphStore((state) => state.requestLoad);
   const resolveLatestVersion = useGraphStore(
     (state) => state.resolveLatestVersion,
@@ -270,6 +278,8 @@ export const useFlow = () => {
     addNodes(customNodes);
     useEdgeStore.getState().setEdges([]);
     addLinks(graph.links ?? []);
+    rememberSavedCanvas();
+    isCanvasSettling.current = true;
   }, [customNodes, graph, addNodes, addLinks]);
 
   // Saves wait for this (waitForLoadedGraph), so it runs after the fill. A
@@ -285,6 +295,7 @@ export const useFlow = () => {
       useNodeStore.getState().setNodes([]);
       useNodeStore.getState().clearResolutionState();
       useEdgeStore.getState().setEdges([]);
+      rememberSavedCanvas();
       useHistoryStore.getState().initializeHistory();
     }
     setLoadedGraph(graph);
@@ -339,6 +350,10 @@ export const useFlow = () => {
     if (customNodes.length > 0 && graph?.links) {
       const timer = setTimeout(() => {
         useHistoryStore.getState().initializeHistory();
+        // Filling the canvas also makes its blocks fill in their defaults,
+        // which are no edits of the user's.
+        if (isCanvasSettling.current) rememberSavedCanvas();
+        isCanvasSettling.current = false;
         // Mark initial load as complete after history is initialized
         setIsInitialLoadComplete(true);
       }, 100);

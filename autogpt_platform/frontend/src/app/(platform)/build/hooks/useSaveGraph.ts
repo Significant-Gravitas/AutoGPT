@@ -1,6 +1,6 @@
 // Creating this hook, because we are using same saving stuff at multiple places in our builder
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import {
@@ -64,21 +64,39 @@ export const useSaveGraph = ({
   // Saves waiting while the canvas is still loading the workflow they'd save.
   const [canvasWaits, setCanvasWaits] = useState(0);
 
+  // What a save sent, and the load it was made on. Once saved it is no draft
+  // any more, unless the builder has moved on.
+  const sent = useRef<{ signal: AbortSignal; keep: () => void } | null>(null);
+
+  function rememberSent() {
+    const { loadSignal, setSavedCanvas } = useGraphStore.getState();
+    const canvas = {
+      nodes: useNodeStore.getState().nodes,
+      edges: useEdgeStore.getState().edges,
+    };
+    sent.current = { signal: loadSignal, keep: () => setSavedCanvas(canvas) };
+  }
+
+  function keepSent() {
+    if (sent.current && !sent.current.signal.aborted) sent.current.keep();
+  }
+
   const { mutateAsync: createNewGraph, isPending: isCreating } =
     usePostV1CreateNewGraph({
       request: getTenantRequestInit(tenantScope.organizationId, teamId),
       mutation: {
         onSuccess: async (response) => {
           const data = response.data as GraphModel;
+          keepSent();
           setQueryStates({
             flowID: data.id,
             flowVersion: data.version,
           });
 
-          const tempFlowId = getTempFlowId();
+          const tempFlowId = getTempFlowId(tenantScope.organizationId);
           if (tempFlowId) {
             await draftService.deleteDraft(tempFlowId);
-            clearTempFlowId();
+            clearTempFlowId(tenantScope.organizationId);
           }
 
           onSuccess?.(data);
@@ -98,6 +116,7 @@ export const useSaveGraph = ({
       mutation: {
         onSuccess: async (response, { graphId }) => {
           const data = (response.data as UpdateGraphResponse).graph;
+          keepSent();
           setQueryStates({
             flowID: data.id,
             flowVersion: data.version,
@@ -138,6 +157,7 @@ export const useSaveGraph = ({
           setCanvasWaits((count) => count - 1);
         }
       }
+      rememberSent();
       const graphNodes = useNodeStore.getState().getBackendNodes();
       const graphLinks = useEdgeStore.getState().getBackendLinks();
 
