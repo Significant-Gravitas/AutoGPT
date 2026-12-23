@@ -36,6 +36,7 @@ import binascii
 import functools
 import json as json_module
 import logging
+import re
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, Literal, cast
@@ -156,15 +157,18 @@ OPENAI_LEAST_REASONING_EFFORT: dict[str, str] = {
 }
 # Native OpenAI models whose effort defaults to ``none``: a small call keeps the
 # cap it asked for. Optional, like every entry: one left out gets the floor.
-_OPENAI_NOT_REASONING_BY_DEFAULT = frozenset(
-    {"gpt-5.2-2025-12-11", "gpt-5.4-2026-03-05", "gpt-5.4-mini-2026-03-17"}
-)
+# Named without the date, so a dated snapshot matches too.
+_OPENAI_NOT_REASONING_BY_DEFAULT = frozenset({"gpt-5.2", "gpt-5.4", "gpt-5.4-mini"})
+_OPENAI_DATE_SUFFIX_RE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 # A small call on a model that may still reason is capped at no less than this,
 # so the reasoning leaves room for the answer. That covers every model on the
 # OpenAI, Anthropic and OpenRouter paths except the ones a table below lists as
 # not reasoning (by default, or once a small call turns it off), so a new model
 # needs no entry. Entries are optional: they ask a model to reason less, or let
-# one that doesn't reason keep the cap it asked for.
+# one that doesn't reason keep the cap it asked for. Each path marks a model
+# that doesn't reason by default its own way: ``_OPENAI_NOT_REASONING_BY_DEFAULT``
+# on OpenAI, a ``{}`` entry in ``_ANTHROPIC_LEAST_THINKING`` on Anthropic, and
+# ``_REASONING_NOT_BY_DEFAULT`` in ``_OPENROUTER_LEAST_REASONING_EFFORT``.
 SMALL_CALL_REASONING_FLOOR = 2048
 # Not OpenRouter efforts, two more ways a small call can reason least:
 # ``_REASONING_OFF`` sends ``reasoning.enabled: false``, for a model whose
@@ -175,8 +179,8 @@ _REASONING_OFF = "off"
 _REASONING_DEFAULT = "default"
 # A model that doesn't reason unless asked: sent nothing, and keeps its cap.
 _REASONING_NOT_BY_DEFAULT = "not_by_default"
-# OpenRouter models that reason by default, and the least reasoning a small call
-# asks each for. Start from the model's ``reasoning`` in OpenRouter's models API
+# OpenRouter models and the least reasoning a small call asks each for, or
+# ``_REASONING_NOT_BY_DEFAULT`` for one that doesn't reason unless asked. Start from the model's ``reasoning`` in OpenRouter's models API
 # (``mandatory``, ``supported_efforts``): ``none`` or ``_REASONING_OFF`` where
 # reasoning is optional, else its lowest effort, or ``_REASONING_DEFAULT`` when
 # it lists none. Then confirm it with a live call: that list can name an effort
@@ -268,6 +272,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "google/gemini-3-flash-preview": _REASONING_NOT_BY_DEFAULT,
     "google/gemma-4-31b-it": _REASONING_NOT_BY_DEFAULT,
     "gryphe/mythomax-l2-13b": _REASONING_NOT_BY_DEFAULT,
+    # No longer served on OpenRouter (404 on 2026-12-03).
     "inception/mercury-2.5": _REASONING_NOT_BY_DEFAULT,
     "meta-llama/llama-4-maverick": _REASONING_NOT_BY_DEFAULT,
     "meta-llama/llama-4-scout": _REASONING_NOT_BY_DEFAULT,
@@ -282,6 +287,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "perplexity/sonar": _REASONING_NOT_BY_DEFAULT,
     "perplexity/sonar-pro": _REASONING_NOT_BY_DEFAULT,
     "qwen/qwen3-coder": _REASONING_NOT_BY_DEFAULT,
+    # No longer served on OpenRouter (404 on 2026-12-03).
     "unbiased/pareto": _REASONING_NOT_BY_DEFAULT,
     "x-ai/grok-4.20": _REASONING_NOT_BY_DEFAULT,
 }
@@ -1609,7 +1615,7 @@ def small_call_openai_reasoning(
     """
     if max_tokens > NO_REASONING_MAX_TOKENS:
         return None, max_tokens
-    if model in _OPENAI_NOT_REASONING_BY_DEFAULT:
+    if _OPENAI_DATE_SUFFIX_RE.sub("", model) in _OPENAI_NOT_REASONING_BY_DEFAULT:
         return None, max_tokens
     effort = OPENAI_LEAST_REASONING_EFFORT.get(model)
     if effort is None:

@@ -75,7 +75,11 @@ from backend.util.llm.provider_billing import (
     is_provider_out_of_credits,
     report_provider_out_of_credits,
 )
-from backend.util.llm.providers import timeout_error
+from backend.util.llm.providers import (
+    NO_REASONING_MAX_TOKENS,
+    SMALL_CALL_REASONING_FLOOR,
+    timeout_error,
+)
 from backend.util.llm.request_too_large import (
     PromptOverWindowError,
     RequestTooLargeError,
@@ -1154,9 +1158,16 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                 ):
                     if input_data.max_tokens is None:
                         input_data.max_tokens = llm_model.max_output_tokens or 4096
+                    # A cap of 512 or less may have gone out at the small-call
+                    # floor, so the next ceiling shrinks from that.
+                    sent = (
+                        input_data.max_tokens
+                        if input_data.max_tokens > NO_REASONING_MAX_TOKENS
+                        else output_room or SMALL_CALL_REASONING_FLOOR
+                    )
                     # Zero means "use the model cap" downstream, undoing the reduction.
                     input_data.max_tokens = max(1, int(input_data.max_tokens * 0.85))
-                    output_room = input_data.max_tokens
+                    output_room = max(1, int(sent * 0.85))
                     logger.debug(
                         f"Reducing max_tokens to {input_data.max_tokens} for next attempt"
                     )

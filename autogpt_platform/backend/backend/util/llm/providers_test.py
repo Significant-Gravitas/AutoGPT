@@ -775,16 +775,13 @@ class TestSmallCallNativeReasoning:
                 (None, NO_REASONING_MAX_TOKENS + 1),
             ),
             # A model with no entry keeps its own effort, with room to reason.
-            ("gpt-4.1", 16, (None, SMALL_CALL_REASONING_FLOOR)),
             ("gpt-6.3-astra", 16, (None, SMALL_CALL_REASONING_FLOOR)),
-            ("gpt-4.1", NO_REASONING_MAX_TOKENS, (None, SMALL_CALL_REASONING_FLOOR)),
-            # Effort defaults to none: sent nothing, and keeps its cap.
+            ("gpt-7-new", NO_REASONING_MAX_TOKENS, (None, SMALL_CALL_REASONING_FLOOR)),
+            # Effort defaults to none: sent nothing, and keeps its cap, dated
+            # or not.
             ("gpt-5.4-2026-03-05", 16, (None, 16)),
-            (
-                "gpt-4.1",
-                NO_REASONING_MAX_TOKENS + 1,
-                (None, NO_REASONING_MAX_TOKENS + 1),
-            ),
+            ("gpt-5.4", 16, (None, 16)),
+            ("gpt-5.4-mini-2026-03-17", 16, (None, 16)),
         ],
     )
     def test_openai_least_effort_per_model(

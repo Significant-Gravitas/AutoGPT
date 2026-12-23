@@ -12,7 +12,6 @@ from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.llm.prompt_refusal import PROMPT_REFUSED_MESSAGE, PromptRefusedError
 from backend.util.llm.provider_billing import PROVIDER_UNAVAILABLE_MESSAGE
 from backend.util.llm.providers import (
-    NO_REASONING_MAX_TOKENS,
     SMALL_CALL_REASONING_FLOOR,
 )
 
@@ -137,14 +136,15 @@ async def test_context_retry_keeps_outgoing_token_budget_positive(
     expected = [max_tokens or model.max_output_tokens]
     for _ in range(4):
         expected.append(max(1, int(expected[-1] * 0.85)))
-    # A first cap of 512 or less goes out at the small-call floor, so a model
-    # that reasons has room to answer. Once the provider says the reply didn't
-    # fit, each retry sends the reduced cap itself: the floor can't undo it.
-    first = expected[0]
-    sent = [
-        SMALL_CALL_REASONING_FLOOR if first <= NO_REASONING_MAX_TOKENS else first,
-        *expected[1:],
-    ]
+    # A cap of 512 or less goes out at the small-call floor, so a model that
+    # reasons has room to answer. Once the provider says the reply didn't fit,
+    # each retry sends 15% less than the attempt before: the floor neither
+    # undoes the cut nor shrinks it to the tiny cap asked for.
+    sent = {
+        1: [SMALL_CALL_REASONING_FLOOR, 1740, 1479, 1257, 1068],
+        2: [SMALL_CALL_REASONING_FLOOR, 1740, 1479, 1257, 1068],
+        600: [600, 510, 433, 368, 312],
+    }.get(max_tokens, expected)
     assert [r["max_tokens"] for r in requests] == sent
     assert data.max_tokens == max(1, int(expected[-1] * 0.85))
     assert "update the block's model configuration" not in message
