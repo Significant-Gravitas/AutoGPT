@@ -168,25 +168,14 @@ async def reset_user_rate_limit(
         reset_weekly,
     )
 
-    _, resolved_email = await _resolve_user_id(user_id, None)
-
     try:
-        before = await _read_rate_limit(user_id, resolved_email, org_id)
         await reset_user_usage(user_id, reset_weekly=reset_weekly, org_id=org_id)
     except Exception as e:
         logger.exception("Failed to reset user usage")
         raise HTTPException(status_code=500, detail="Failed to reset usage") from e
 
-    # The counters are cleared, so a failed read past here isn't a failed
-    # reset: what the reset left of the reading before it stands in.
-    try:
-        return await _read_rate_limit(user_id, resolved_email, org_id)
-    except Exception:
-        logger.exception(f"Could not read usage after resetting it for {user_id[:8]}")
-        cleared = {"daily_cost_used_microdollars": 0}
-        if reset_weekly:
-            cleared["weekly_cost_used_microdollars"] = 0
-        return before.model_copy(update=cleared)
+    _, resolved_email = await _resolve_user_id(user_id, None)
+    return await _read_rate_limit(user_id, resolved_email, org_id)
 
 
 async def _read_rate_limit(

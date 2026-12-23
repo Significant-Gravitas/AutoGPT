@@ -265,46 +265,8 @@ def test_reset_and_read_a_members_usage_in_a_team_org(
         "/admin/rate_limit", params={"user_id": target_user_id, "org_id": "team-org"}
     )
     assert response.status_code == 200
-    # Before and after the reset, and to show them.
-    assert [call.args[3] for call in limits.await_args_list] == ["team-org"] * 3
-    assert [call.kwargs["org_id"] for call in usage.await_args_list] == ["team-org"] * 3
-
-
-@pytest.mark.parametrize("reset_weekly, weekly_left", [(False, 3_000_000), (True, 0)])
-@pytest.mark.parametrize(
-    "failure",
-    [PlanChangedDuringRead(), ConnectionError("database is down")],
-    ids=["plan keeps changing", "cannot be read"],
-)
-def test_a_reset_that_cannot_be_read_back_is_still_a_success(
-    mocker: pytest_mock.MockerFixture,
-    target_user_id: str,
-    failure: Exception,
-    reset_weekly: bool,
-    weekly_left: int,
-) -> None:
-    _patch_rate_limit_deps(mocker, target_user_id)
-    usage = mocker.patch(
-        f"{_MOCK_MODULE}.get_usage_status",
-        new_callable=AsyncMock,
-        return_value=_mock_usage_status(),
-    )
-
-    async def reset(*_args, **_kwargs) -> None:
-        usage.side_effect = failure
-
-    mock_reset = mocker.patch(f"{_MOCK_MODULE}.reset_user_usage", side_effect=reset)
-
-    response = client.post(
-        "/admin/rate_limit/reset",
-        json={"user_id": target_user_id, "reset_weekly": reset_weekly},
-    )
-
-    assert response.status_code == 200, response.text
-    data = response.json()
-    assert data["daily_cost_used_microdollars"] == 0
-    assert data["weekly_cost_used_microdollars"] == weekly_left
-    mock_reset.assert_called_once()
+    assert [call.args[3] for call in limits.await_args_list] == ["team-org"] * 2
+    assert [call.kwargs["org_id"] for call in usage.await_args_list] == ["team-org"] * 2
 
 
 def test_a_plan_that_changes_as_usage_is_reset_is_read_again(
@@ -314,11 +276,14 @@ def test_a_plan_that_changes_as_usage_is_reset_is_read_again(
     mock_reset = mocker.patch(
         f"{_MOCK_MODULE}.reset_user_usage", new_callable=AsyncMock
     )
-    before, after = _mock_usage_status(), _mock_usage_status(0, 2_000_000)
     mocker.patch(
         f"{_MOCK_MODULE}.get_usage_status",
         new_callable=AsyncMock,
-        side_effect=[before, PlanChangedDuringRead(), after],
+        side_effect=[
+            PlanChangedDuringRead(),
+            PlanChangedDuringRead(),
+            _mock_usage_status(0, 2_000_000),
+        ],
     )
 
     response = client.post("/admin/rate_limit/reset", json={"user_id": target_user_id})
@@ -333,7 +298,6 @@ def test_reset_user_usage_redis_failure(
     target_user_id: str,
 ) -> None:
     """Test that Redis failure on reset returns 500."""
-    _patch_rate_limit_deps(mocker, target_user_id)
     mocker.patch(
         f"{_MOCK_MODULE}.reset_user_usage",
         new_callable=AsyncMock,

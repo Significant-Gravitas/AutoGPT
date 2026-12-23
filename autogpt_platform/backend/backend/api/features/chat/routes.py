@@ -2391,6 +2391,7 @@ async def get_copilot_usage(
     try:
         status = await _read_usage(user_id, ctx.org_id)
     except PlanChangedDuringRead:
+        logger.warning(f"Plan kept changing while reading usage for user {user_id}")
         raise HTTPException(
             status_code=503,
             detail="Your plan is changing. Try again in a moment.",

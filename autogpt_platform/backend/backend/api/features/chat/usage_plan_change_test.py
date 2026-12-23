@@ -105,12 +105,14 @@ def test_a_plan_bought_between_the_reads_is_not_reported_as_none(client, monkeyp
 
 
 def test_a_plan_that_keeps_changing_asks_to_try_again_shortly(client, monkeypatch):
-    _plan_reads(monkeypatch, *[PRO, MAX] * 10)
+    reads = _plan_reads(monkeypatch, *[PRO, MAX] * 10)
 
     response = client.get("/usage")
 
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "3"
+    # Limits, then usage, three times.
+    assert reads.await_count == 6
 
 
 def test_a_plan_that_cannot_be_read_stays_an_error(client, monkeypatch):
