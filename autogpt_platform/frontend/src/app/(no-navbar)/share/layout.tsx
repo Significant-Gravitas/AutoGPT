@@ -1,10 +1,15 @@
+import { PreviewsOnOwnPage } from "@/components/contextual/SandboxedHtmlFrame/PreviewsOnOwnPage";
 import { KnownPicturesOnly } from "@/components/molecules/ExpertAvatar/KnownPicturesOnly";
 import type { Metadata } from "next";
+import { LeaveByPageLoad } from "./components/LeaveByPageLoad";
 
 // Every shared page stays out of search results. Each kind of share names
 // itself, in its tab and link preview, from a layout beside its page.
 export const metadata: Metadata = {
   robots: "noindex, nofollow",
+  // The address holds the share token, and what a page loads can read where it
+  // was loaded from, an HTML preview's own scripts included.
+  referrer: "strict-origin",
 };
 
 // Limits pictures to ones kept here.  Brand chrome lives in ``./components/ShareHeader``
@@ -17,5 +22,10 @@ export default function ShareLayout({
 }: {
   children: React.ReactNode;
 }) {
-  return <KnownPicturesOnly>{children}</KnownPicturesOnly>;
+  return (
+    <KnownPicturesOnly>
+      <LeaveByPageLoad />
+      <PreviewsOnOwnPage>{children}</PreviewsOnOwnPage>
+    </KnownPicturesOnly>
+  );
 }
