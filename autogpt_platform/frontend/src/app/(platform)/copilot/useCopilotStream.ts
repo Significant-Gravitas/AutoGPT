@@ -19,8 +19,10 @@ import {
   attachCopilotChatRuntimeCallbacks,
   detachCopilotChatRuntimeCallbacks,
   setCopilotChatRuntimeModel,
+  setCopilotChatRuntimeTenantScope,
   takeCopilotChatRuntime,
 } from "./copilotChatRegistry";
+import type { CopilotTenantScope } from "./helpers";
 import { handleStreamError } from "./copilotStreamErrorHandlers";
 import { useCopilotStreamStore } from "./copilotStreamStore";
 import {
@@ -110,6 +112,7 @@ interface UseCopilotStreamArgs {
   refetchSession: () => Promise<{ data?: unknown }>;
   /** Model tier override. `undefined` = let backend decide. */
   copilotModel: CopilotLlmModel | undefined;
+  sessionTenantScope?: CopilotTenantScope;
 }
 
 export function useCopilotStream({
@@ -124,6 +127,7 @@ export function useCopilotStream({
   hasActiveStream,
   refetchSession,
   copilotModel,
+  sessionTenantScope,
 }: UseCopilotStreamArgs) {
   const queryClient = useQueryClient();
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
@@ -156,7 +160,9 @@ export function useCopilotStream({
   );
   // Before any effect or handler of this commit can send with it.
   useInsertionEffect(() => {
-    if (chatRuntime) setCopilotChatRuntimeModel(chatRuntime, copilotModel);
+    if (!chatRuntime) return;
+    setCopilotChatRuntimeModel(chatRuntime, copilotModel);
+    setCopilotChatRuntimeTenantScope(chatRuntime, sessionTenantScope);
   });
 
   // Transient per-mount flags. The parent keys this subtree by sessionId,
@@ -371,6 +377,13 @@ export function useCopilotStream({
           keepSendMemory = true;
           restoreUnsentSend();
         },
+        // A kickoff is no one's message to hand back; it keeps its old path.
+        onConflict: kickoffExpertId
+          ? undefined
+          : () => {
+              keepSendMemory = true;
+              restoreUnsentSend();
+            },
         isUserStoppingRef,
       });
       // A turn that failed before answering can leave its echo as the newest
@@ -701,6 +714,7 @@ export function useCopilotStream({
   const stopSdkStream = sdkStopStream(sdkStop, setMessages);
   const stop = useCopilotStop({
     sessionId,
+    sessionTenantScope,
     stopStream: () => {
       // A turn stopped before it streams stores no marker, so after a reload
       // its echo is the newest row; the guard must not treat a resend as a double-click.

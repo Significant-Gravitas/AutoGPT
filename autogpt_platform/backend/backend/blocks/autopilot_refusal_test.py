@@ -28,6 +28,15 @@ from backend.copilot.turn_pause import TurnPause
 from backend.data.execution import ExecutionContext
 
 
+@pytest.fixture(autouse=True)
+def _live_workspace_access():
+    """The run's org/team is still live for its user; the checks that refuse
+    a revoked one are covered in autopilot_codex_test.py."""
+    client = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    with patch("backend.blocks.autopilot.credit_db", return_value=client):
+        yield
+
+
 @pytest.mark.asyncio
 async def test_a_refused_turn_raises_instead_of_returning_an_empty_success():
     refusal = "That session already has a turn in flight."
@@ -164,6 +173,7 @@ async def test_a_recovery_run_is_still_the_blocks_turn():
     session.metadata.llm_credential_id = None
     session.organization_id = "org-1"
     session.team_id = "team-1"
+    session.expert_id = None
     enqueue = AsyncMock()
 
     with (
@@ -172,8 +182,16 @@ async def test_a_recovery_run_is_still_the_blocks_turn():
         ),
         patch("backend.copilot.executor.utils.schedule_turn", enqueue),
     ):
+        # The run's own scope, which the session must still be in.
         await _enqueue_for_recovery(
-            "sess-1", "user-1", "do the thing", dry_run=False, permissions=None
+            "sess-1",
+            "user-1",
+            "do the thing",
+            dry_run=False,
+            organization_id="org-1",
+            team_id="team-1",
+            expert_id=None,
+            permissions=None,
         )
 
     enqueue.assert_awaited_once()
