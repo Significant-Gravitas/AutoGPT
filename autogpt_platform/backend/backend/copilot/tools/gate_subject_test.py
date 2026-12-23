@@ -1039,18 +1039,11 @@ async def test_no_more_is_read_once_there_are_too_many_scripts(gate):
     assert read.await_count == 2 * MAX_SCRIPTS_READ
 
 
-@pytest.mark.parametrize(
-    "absent, named",
-    [([], "/home/user/a.sh"), (["/home/user/a.sh"], "/home/user/.local/bin/a.sh")],
-    ids=["none answered", "the first is not there"],
-)
-async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(
-    gate, absent, named
-):
-    """Each is looked for in ten places, and most of those are guesses."""
+async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
+    """By their names, as most of the ten places each is looked for in are guesses."""
 
     async def read(_, path: str) -> None:
-        if path not in absent:
+        if path != "/home/user/a.sh":
             await asyncio.sleep(10)
 
     classify = AsyncMock(return_value=Judgement(allowed=True, reason="tests"))
@@ -1069,8 +1062,24 @@ async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(
     assert _is_held(result)
     classify.assert_not_awaited()
     assert gate.open_review.await_args.args[5] == (
-        f"Could not read {named}, so this could not be checked."
+        "Could not read a.sh, b.sh, c.sh, d.sh, e.sh, so this could not be checked."
     )
+
+
+async def test_what_was_read_in_time_is_kept_when_another_read_is_too_slow():
+    async def read(_, path: str) -> bytes | None:
+        if path == "/home/user/a.sh":
+            await asyncio.sleep(10)
+        return b"date\n" if path == "/home/user/b.sh" else None
+
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
+        patch(f"{_BASH}.read_capped", read),
+        patch(f"{_BASH}.SCRIPTS_READ_SECONDS", 0.01),
+    ):
+        files = await BashExecTool().gate_context({"command": "./a.sh; ./b.sh"})
+    assert files is not None
+    assert files.texts == {"/home/user/b.sh": "date\n", "a.sh": None}
 
 
 async def test_no_script_is_read_on_once_the_login_files_cannot_be_checked(gate):
@@ -1191,7 +1200,7 @@ async def test_a_script_too_long_to_read_whole_is_held_unjudged(gate):
         (
             "python --weird ~/workspace/x.sh",
             frozenset(),
-            "Could not tell which file this runs (python --weird ~/workspace/x.sh), so "
+            "Could not tell what this runs (python --weird ~/workspace/x.sh), so "
             "this could not be checked.",
         ),
     ],

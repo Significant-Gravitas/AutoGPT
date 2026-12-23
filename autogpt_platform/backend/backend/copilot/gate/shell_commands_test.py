@@ -24,6 +24,9 @@ _PLACES = [
     # A CDPATH leads no such path elsewhere, and this is no new home.
     ("CDPATH=~/b; cd ./a && pwd >&2; cd ~/a && pwd >&2", ["a", "a"]),
     ("HOME=$HOME; cd a; cd && pwd >&2", ["."]),
+    # Nor is there one where a command prints or counts the name.
+    ("printf HOME=%s CDPATH; cd a && pwd >&2; cd ~/b && pwd >&2", ["a", "b"]),
+    ("((${#HOME} + ${#CDPATH})); cd a && pwd >&2; cd ~/b && pwd >&2", ["a", "b"]),
     # What runs in a shell of its own keeps its `cd` to itself: a subshell, a
     # substitution, a part of a pipeline.
     ("(cd a && pwd >&2); pwd >&2", ["a", "."]),
@@ -168,13 +171,17 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
         "HOME=~/a; cd && pwd",
         "HOME+=/a; cd ~ && pwd",
         "HOME[0]=~/a; cd && pwd",
-        # `sh` keeps what is set before a `:` and its like.
-        "HOME=~/a :; cd && pwd",
         "CDPATH[0]=~/b; cd a && pwd",
         # Which either may be without a `=`.
         "read -r HOME; cd && pwd",
         "printf -v CDPATH %s ~/b; cd a && pwd",
         "printf -vHOME %s ~/a; cd && pwd",
+        "wait -p HOME; cd && pwd",
+        # So may one that a sum names.
+        "((HOME = 1)); cd && pwd",
+        "for ((HOME = 1; 0; )); do :; done; cd && pwd",
+        "echo $((x = 1, CDPATH = 1)); cd a && pwd",
+        "let 'x = 1, HOME = 1'; cd && pwd",
         "for HOME in ~/a; do :; done; cd && pwd",
         "cat <<E; for HOME in ~/a\n$(date)\nE\ndo :; done; cd && pwd",
         "select CDPATH in ~/b; do break; done; cd a && pwd",
@@ -192,6 +199,13 @@ def _bash_places(command: str, home: Path) -> set[tuple[int, str]]:
 )
 def test_a_folder_that_cannot_be_told_is_unknown(command):
     assert _placed(command) == [None]
+
+
+@pytest.mark.parametrize(
+    "builtin", ": break continue eval return set shift times trap unset".split()
+)
+def test_sh_keeps_what_is_set_before_some_of_its_builtins(builtin):
+    assert _placed(f"HOME=~/a {builtin}; cd && pwd") == [None]
 
 
 def test_an_absolute_cd_that_worked_is_known_from_anywhere():

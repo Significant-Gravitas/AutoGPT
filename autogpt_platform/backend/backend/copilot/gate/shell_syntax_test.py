@@ -32,6 +32,20 @@ def test_the_words_of_a_command_are_unquoted(text, words):
 
 
 @pytest.mark.parametrize(
+    "text, printed",
+    [
+        ('a "$(b)" $(c) "`d`"', [1, 2, 3]),
+        # Not one that the shell leaves as it is, for another to fill in.
+        ("a $(b) '$(b)' \\$\\(b\\) \"\\$(b)\"", [1]),
+        ('a "$(b) c" "$(b)"/c x$(b) $(b)$(c) "$b" ${b}', []),
+        ("for x in $(b); do a b; done", []),
+    ],
+)
+def test_which_words_are_all_that_a_substitution_prints(text, printed):
+    assert _commands(text)[-1].printed == printed
+
+
+@pytest.mark.parametrize(
     "text, stdin",
     [
         ("a < b", ["b"]),

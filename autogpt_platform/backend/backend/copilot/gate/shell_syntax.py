@@ -92,6 +92,9 @@ class SimpleCommand(BaseModel):
     text: str
     # Unquoted; what the shell fills in stays as written (``$DIR/x.sh``).
     words: list[str]
+    # Which of them, by index, are all that one ``$(…)``, or backticks, prints. One in
+    # single quotes is text, for another shell to fill in.
+    printed: list[int]
     # The files that feed its stdin, None for text in the command itself. Another
     # descriptor stays as written (``<&3``).
     stdin: list[str | None]
@@ -102,6 +105,8 @@ class Step(BaseModel):
     command: SimpleCommand | None = None
     # The function whose body a "function" opens, or the variable a "loop" sets.
     name: str = ""
+    # The sum that a "check" works out, if it does.
+    total: str = ""
 
 
 class Syntax(BaseModel):
@@ -147,6 +152,7 @@ class _Level(BaseModel):
     # A `&&`, `||` or `|` came last, so a newline does not end the list.
     joined: bool = False
     words: list[str] = []
+    printed: list[int] = []
     stdin: list[str | None] = []
     start: int | None = None
     end: int = 0
@@ -168,6 +174,8 @@ class _Reader:
         self.heredocs: list[_Heredoc] = []
         # How many `((` that are two subshells it is in.
         self.doubled = 0
+        # The last `$(…)` or backticks read, as written.
+        self.substitution: str | None = None
 
     def read(self, opener: str = "", closer: str = "") -> None:
         """Every command up to ``closer``, or to the end of the text."""
@@ -225,7 +233,6 @@ class _Reader:
                 raise _Unfinished
             double = text.startswith("((", at)
             if double and self._arithmetic():
-                self._mark("check")
                 level.header = False  # A `for`'s ends here; its `do` may come next.
             else:
                 self.at += 1
@@ -277,6 +284,8 @@ class _Reader:
             self._end_command(level)  # `for x do`, which goes over the arguments.
             return False
         level.start = start if level.start is None else level.start
+        if self.text[start : self.at].strip('"') == self.substitution:
+            level.printed.append(len(level.words))
         level.words.append(word)
         level.end = self.at
         return False
@@ -313,6 +322,7 @@ class _Reader:
             command = SimpleCommand(
                 text=self.text[level.start : level.end],
                 words=level.words,
+                printed=level.printed,
                 stdin=level.stdin,
             )
             self.steps.append(Step(mark="command", command=command))
@@ -320,7 +330,8 @@ class _Reader:
             self._mark("check")
         elif level.words and level.opener is not None:
             level.opener.name = level.words[0]
-        level.words, level.stdin, level.start, level.header = [], [], None, False
+        level.words, level.printed, level.stdin = [], [], []
+        level.start, level.header = None, False
 
     def _mark(self, mark: Mark) -> None:
         self.steps.append(Step(mark=mark))
@@ -454,7 +465,10 @@ class _Reader:
                 self._subshell("substitution")
         else:
             self.at += 1
-        return self.text[start : self.at]
+        written = self.text[start : self.at]
+        if written.startswith(("$(", "`")):
+            self.substitution = written
+        return written
 
     def _backticks(self, in_quotes: bool) -> None:
         match = _BACKTICKS.match(self.text, self.at)
@@ -499,7 +513,8 @@ class _Reader:
         end = self._end_of_bracket(self.at + 2)
         if not self.text.startswith(")", end):
             return False
-        self.steps += _filling_in(self.text[self.at : end])
+        total = self.text[self.at : end]
+        self.steps += [*_filling_in(total), Step(mark="check", total=total)]
         self.at = end + 1
         return True
 

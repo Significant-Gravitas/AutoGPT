@@ -11,8 +11,11 @@ The folder is unknown:
 - after a ``cd`` to a path the command does not spell out, to a home folder it sets, or
   to one that a CDPATH it sets may have elsewhere.
 
-There, only what follows ``cd /x &&`` is known again. What ``eval``, a sourced file or a
-``declare -n`` does to any of this is not followed.
+There, only what follows ``cd /x &&`` is known again.
+
+Not followed is what ``eval``, ``trap``, a sourced file, a ``declare -n`` or a ``read $X``
+does to any of this, or what sets a variable in passing: ``${CDPATH:=/x}``, ``{HOME}>x``,
+``[[ HOME=1 -eq 1 ]]``.
 """
 
 import posixpath
@@ -22,7 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.context import E2B_PATH, E2B_WORKDIR
 
-from .executed_files import ASSIGNMENT, assignments
+from .executed_files import ASSIGNMENT, assignments, set_in_sum
 from .shell_syntax import Mark, SimpleCommand, Step, read_syntax
 
 # Any one of these; None where that cannot be told.
@@ -99,12 +102,7 @@ def read_commands(text: str, shell: Shell) -> ShellCommands:
     syntax = read_syntax(text)
     functions = {step.name for step in syntax.steps if step.mark == "function"}
     movers = _Movers.among(syntax.steps, shell.movers)
-    commands = [step.command for step in syntax.steps if step.command is not None]
-    assigned = [
-        word for command in commands for word in assignments(command.words, functions)
-    ]
-    # A `for x in …` sets it to what cannot be told.
-    assigned += [f"{step.name}=$" for step in syntax.steps if step.mark == "loop"]
+    assigned = _assigned(syntax.steps, functions)
     changes = {
         "movers": movers.names,
         "new_home": shell.new_home or any(map(_NEW_HOME.match, assigned)),
@@ -138,10 +136,22 @@ def read_commands(text: str, shell: Shell) -> ShellCommands:
     return read
 
 
+def _assigned(steps: list[Step], functions: set[str]) -> list[str]:
+    commands = [step.command for step in steps if step.command is not None]
+    # What a `for x in …` or a sum sets a variable to cannot be told.
+    unknown = [step.name for step in steps if step.mark == "loop"]
+    unknown += [name for step in steps for name in set_in_sum(step.total)]
+    return [
+        *(word for each in commands for word in assignments(each.words, functions)),
+        *(f"{name}=$" for name in unknown),
+    ]
+
+
 def resolve_path(folders: Folders, word: str, new_home: bool = False) -> Folders:
     """What ``word`` names from each folder; None where that is no literal path to the
     shell, or none it can open. A ``..`` stays, as it may follow a symlink. With a
-    ``new_home``, ``~`` cannot be told."""
+    ``new_home``, ``~`` cannot be told. Quoted, it is a folder of that name, which is not
+    looked for."""
     word = word if new_home else _HOME.sub(E2B_WORKDIR, word)
     if _NOT_LITERAL.search(word) or word.startswith(("~", "-")):
         return None

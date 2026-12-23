@@ -7,7 +7,8 @@ Not found is one through ``make``, a test runner's own search, ``eval`` or ``tra
 wrapper not listed here or another script; a program run by its name alone (``deploy``);
 and code an interpreter reads from a pipe, a heredoc, a substitution or a redirect
 outside its command, or loads as a module, by its name (``python3 -m x``), or for a
-variable (``BASH_ENV``).
+variable (``BASH_ENV``). Code for ``sh`` is read as bash reads it, so what only ``sh``
+runs (``sh -c '((./x.sh))'``) is not found either.
 """
 
 import asyncio
@@ -68,7 +69,7 @@ def run_targets(command: str) -> RunTargets:
     finder.read(command, Shell(folders=frozenset({E2B_WORKDIR})))
     return RunTargets(
         paths=list(finder.paths),
-        unclear=shortened(list(dict.fromkeys(finder.unclear))),
+        unclear=list(dict.fromkeys(finder.unclear)),
         too_many=finder.too_many,
     )
 
@@ -106,7 +107,7 @@ class _Finder:
     def too_many(self) -> bool:
         return len(self.paths) > _MAX_PATHS
 
-    def read(self, code: str, shell: Shell, nested: bool = False) -> None:
+    def read(self, code: str, shell: Shell) -> None:
         self.chars_left -= len(code)
         if self.chars_left < 0:
             self.unclear.append(_shown(code))
@@ -116,8 +117,6 @@ class _Finder:
         for placed in found.commands:
             if self.too_many:
                 return
-            if nested and placed.command.text == code and code.startswith(("$(", "`")):
-                continue  # What this prints is the code, as from a pipe.
             changes = {"folders": placed.folders, "on_path": on_path}
             here = found.shell.model_copy(update=changes)
             try:
@@ -127,7 +126,7 @@ class _Finder:
                 self.unclear.append(_shown(placed.command.text))
                 continue
             if run.code is not None:
-                self.read(run.code, _started_by(placed.command.words, here), True)
+                self.read(run.code, _started_by(placed.command.words, here))
         if found.unfinished or _is_misread(found):
             self.unclear.append(_shown(code))
 
@@ -174,7 +173,7 @@ def _switches(words: list[str]) -> bool:
 
 def _on_path(assigned: list[str], shell: Shell) -> tuple[str, ...] | None:
     """The folders on PATH, with those ``assigned`` puts there, wherever in a command
-    that is. What ``eval``, a sourced file or a ``declare -n`` does is not followed."""
+    that is. What ``eval`` and its like do is not followed."""
     if shell.on_path is None:
         return None
     values = [value[1] for word in assigned if (value := _SETS_PATH.fullmatch(word))]

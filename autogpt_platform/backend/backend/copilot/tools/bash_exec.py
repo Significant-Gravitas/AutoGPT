@@ -24,6 +24,7 @@ limits.  Requires bubblewrap to be installed (Linux only).
 import asyncio
 import contextlib
 import logging
+import posixpath
 import shlex
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any
@@ -90,7 +91,7 @@ MAX_BASH_TIMEOUT_SECONDS = 25 * 60
 # together they are more than the supervisor can judge anyway.
 MAX_SCRIPTS_READ = 50
 # No more of them are looked for after this long, in a sandbox that is slow to answer.
-# Finding them in the command first has a limit of its own, which none has come near.
+# Finding them in the command first has a limit of its own.
 SCRIPTS_READ_SECONDS = 10.0
 E2B_COMMAND_STOP_TIMEOUT_SECONDS = 10
 
@@ -895,9 +896,9 @@ _SHELL_KILLED_MESSAGE = (
 async def _read_scripts(
     sandbox: AsyncSandbox, paths: list[str]
 ) -> dict[str, str | None]:
-    """Each script as the supervisor reads it, None for one that could not be read, in
-    time or at all. One that is not there is left out: the command makes it, runs it from
-    another folder, or fails. Stops once there are more than ``MAX_SCRIPTS_READ``."""
+    """Each script as the supervisor reads it, None for one that could not be read. One
+    that is not there is left out: the command makes it, runs it from another folder, or
+    fails. Stops once there are more than ``MAX_SCRIPTS_READ``, or time is up."""
     texts: dict[str, str | None] = {}
     stop_at = asyncio.get_running_loop().time() + SCRIPTS_READ_SECONDS
 
@@ -910,13 +911,14 @@ async def _read_scripts(
         reads = await asyncio.gather(*map(read, batch), return_exceptions=True)
         for path, raw in zip(batch, reads):
             if isinstance(raw, TimeoutError):
-                # Most places left unread are not there, so one stands for them all.
-                return texts | {path: None}
-            if isinstance(raw, BaseException):
+                # By its name, as most of the places it is looked for in are guesses.
+                texts[posixpath.basename(path)] = None
+            elif isinstance(raw, BaseException):
                 texts[path] = None
             elif raw is not None:
                 texts[path] = judged_text(raw)
-        if len(texts) > MAX_SCRIPTS_READ:
+        late = any(isinstance(raw, TimeoutError) for raw in reads)
+        if late or len(texts) > MAX_SCRIPTS_READ:
             break
     return texts
 

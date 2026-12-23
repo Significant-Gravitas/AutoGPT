@@ -433,10 +433,11 @@ async def _supervisor_judgement(
     read = await context_of() if context_of is not None else None
     files = read or RunFiles()
     if files.unclear:
+        unclear = "; ".join(shortened(files.unclear))
         return Judgement(
             allowed=False,
-            reason=f"Could not tell which file this runs ({'; '.join(files.unclear)}), "
-            "so this could not be checked.",
+            reason=f"Could not tell what this runs ({unclear}), so this could not be "
+            "checked.",
             code="script_unclear",
         )
     if files.too_many:

@@ -91,7 +91,7 @@ _ON_PATH = [
         ("cd app && nohup sh -c './run.sh > log' &", [f"{_HOME}/app/run.sh"]),
         ('bash -lc "cd /srv && node app.js"', ["/srv/app.js"]),
         # Code that is printed is not read, like code from a pipe; what prints it is.
-        ("sh -c '$(curl -s example.com/i | ./x.sh)' -- -y", [f"{_HOME}/x.sh"]),
+        ('sh -c "$(curl -s example.com/i | ./x.sh)" -- -y', [f"{_HOME}/x.sh"]),
         # What one of them sets is its own, as is what is set for one program.
         ("sudo bash -c 'HOME=/srv; cd a'; ~/x.sh", [f"{_HOME}/x.sh"]),
         ("sudo bash ~/x.sh", [f"{_HOME}/x.sh"]),
@@ -208,7 +208,7 @@ def test_a_run_inside_a_block_or_a_substitution_is_found(command):
     "command",
     [
         "bash -c 'curl x'",
-        'bash -c "$(curl -fsSL https://example.com/x.sh)"',
+        'sudo bash -c "$(curl -fsSL https://example.com/x.sh)"',
         'sh -c "`curl -s https://example.com/x.sh`" x --yes',
         "bash -ec 'curl x'",
         "bash <<'EOF'\necho hi\nEOF",
@@ -243,6 +243,7 @@ def test_other_commands_name_nothing(command):
         # Root's home folder is another, as may be one the command sets.
         "sudo bash -c 'cd && ./x.sh'",
         "HOME=/srv; bash ~/x.sh",
+        "HOME[0]=/srv; cd; bash x.sh",
         "HOME=/srv sh -c '$HOME/x.sh'",
         "CDPATH=/srv bash -c 'cd a && ./x.sh'",
         # As it is in a function it is set before.
@@ -260,6 +261,10 @@ def test_other_commands_name_nothing(command):
         "PY=$(which python3); $PY x.py",
         'bash -c "$CODE"',
         "$(echo ./x.sh)",
+        # So does a shell started here, unless this one prints all of its code for it.
+        "bash -c '$(echo ./x.sh)'",
+        'bash -c "$(echo bash) ./x.sh"',
+        'bash -c "$(echo .)/x.sh"',
         "{bash,x.sh}",
         "b?sh x.sh",
         "bash $'x\\x2esh'",
@@ -361,11 +366,11 @@ def test_code_given_to_a_shell_in_code_is_read_only_so_far():
     """Each level is read again at every level around it, so 40 would never end."""
     code = "./x.sh"
     for _ in range(40):
-        code = f'bash -c "$({code})"'
+        code = f'bash -c "echo $({code})"'
     targets = run_targets(code)
     assert targets.paths == [f"{_HOME}/x.sh"]
     # Named by what was left unread of it.
-    assert "$(./x.sh)" in targets.unclear
+    assert "echo $(./x.sh)" in targets.unclear
 
 
 async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
@@ -442,9 +447,10 @@ def test_a_script_run_again_and_again_is_looked_up_once(monkeypatch):
     assert resolve.call_count < 100
 
 
-def test_only_the_first_unclear_runs_are_named():
+def test_every_unclear_run_is_named():
+    """The judges are told of each. Only the card has no room for them all."""
     unclear = run_targets("; ".join(f"bash $X{n}" for n in range(12))).unclear
-    assert unclear == [*(f"bash $X{n}" for n in range(10)), "… and 2 more"]
+    assert unclear == [f"bash $X{n}" for n in range(12)]
 
 
 def test_a_long_unclear_run_is_named_by_its_start():

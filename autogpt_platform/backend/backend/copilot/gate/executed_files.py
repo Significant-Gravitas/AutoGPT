@@ -3,6 +3,7 @@
 
 import posixpath
 import re
+from itertools import pairwise
 
 from pydantic import BaseModel
 
@@ -20,9 +21,13 @@ from .shell_syntax import SimpleCommand
 ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(\[[^\]]*\])?\+?=")
 _DECLARES = frozenset({"export", "declare", "typeset", "readonly", "local"})
 # These set the variables they are given by name, or unset them.
-_SET_BY_NAME = frozenset({"read", "printf", "mapfile", "readarray", "getopts", "unset"})
+_SET_BY_NAME = frozenset({"read", "mapfile", "readarray", "getopts", "unset", "wait"})
 # What is set before a `cd` is set for it, and before the others `sh` keeps it.
-_KEEP_IT = frozenset({"cd", ":", "eval", "set", "shift", "times", "trap"})
+_KEEP_IT = frozenset(
+    "cd : break continue eval return set shift times trap unset".split()
+)
+# A name in a sum, but for one it has filled in.
+_IN_SUM = re.compile(r"(?<![\w$#!{])[A-Za-z_]\w*")
 # With these, a shell does not read its code as it is read here.
 _READ_OTHERWISE = frozenset("-k -P -O +O --posix keyword physical posix".split())
 # Where `env` and its like live, so `/usr/bin/env` is `env`.
@@ -42,7 +47,8 @@ _TEST_FOLDER = re.compile(r"[^$`*?\[{]*/|\.{1,2}", re.DOTALL)
 class RunFiles(BaseModel):
     """What the supervisor is given of the files a call runs, read before it does."""
 
-    # Each file's text by path, None for one that is there but could not be read.
+    # Each file's text by path, None for one that is there but could not be read. One
+    # that was not found in time goes by its name.
     texts: dict[str, str | None] = {}
     # Runs whose file could not be told, as written.
     unclear: list[str] = []
@@ -70,7 +76,7 @@ def run_of(command: SimpleCommand) -> Run:
         return Run()
     program = INTERPRETERS.get(known_as(posixpath.basename(words[0])))
     if program is not None:
-        return _interpreted(words[1:], program, command.stdin)
+        return _interpreted(words[1:], program, command)
     # Sudo takes more options after a variable it sets.
     if words[0].startswith("-"):
         raise Unclear(words[0])
@@ -92,12 +98,25 @@ def assignments(words: list[str], functions: set[str]) -> list[str]:
     name = posixpath.basename(program[0]) if program else "cd"
     if name in _DECLARES:
         return words
-    if name in _SET_BY_NAME:
-        return [f"{word.removeprefix('-v')}=$" for word in words]
     shell = name in INTERPRETERS and INTERPRETERS[name].shell
-    if name not in _KEEP_IT and name not in functions and not shell:
-        return []
-    return words[: len(words) - len(program)]
+    kept = shell or name in _KEEP_IT or name in functions
+    before = words[: len(words) - len(program)] if kept else []
+    return before + [f"{variable}=$" for variable in _named_to(name, program[1:])]
+
+
+def set_in_sum(text: str) -> list[str]:
+    """The variables a sum may set, as ``x = 1`` and ``x++`` do: all that it names."""
+    return _IN_SUM.findall(text)
+
+
+def _named_to(builtin: str, words: list[str]) -> list[str]:
+    """The variables among ``words`` that a builtin given them sets, or may."""
+    if builtin == "let":
+        return set_in_sum(" ".join(words))
+    if builtin == "printf":  # Only what follows a `-v`: it prints the rest.
+        each = pairwise([*words, ""])
+        return [word[2:] or after for word, after in each if word.startswith("-v")]
+    return words if builtin in _SET_BY_NAME else []
 
 
 def _strip_prefixes(words: list[str]) -> list[str]:
@@ -117,7 +136,7 @@ def _strip_prefixes(words: list[str]) -> list[str]:
 
 
 def _interpreted(
-    words: list[str], program: ProgramOptions, stdin: list[str | None]
+    words: list[str], program: ProgramOptions, command: SimpleCommand
 ) -> Run:
     """What an interpreter runs: what its options load, then what it is given, else
     what feeds its stdin."""
@@ -126,14 +145,16 @@ def _interpreted(
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
     if "interactive" in kinds:
-        return Run(files=files + script + _feeding(stdin))
+        return Run(files=files + script + _feeding(command.stdin))
     if {"code", "stdin"} <= kinds:
         # Some shells then run what feeds stdin as well.
         raise Unclear("-s")
     if "code" in kinds:
         if any({option.name, option.value} & _READ_OTHERWISE for option in options):
             raise Unclear("-c")
-        return Run(files=files, code=given[0] if given else None)
+        # Code that is printed is not here to read, like code from a pipe.
+        printed = len(command.words) - len(given) in command.printed
+        return Run(files=files, code=given[0] if given and not printed else None)
     if not kinds.isdisjoint(("inline", "eval", "script")):
         return Run(files=files)
     if "tests" in kinds:
@@ -144,7 +165,7 @@ def _interpreted(
         files += [word for word in named if not _TEST_FOLDER.fullmatch(word)]
         return Run(files=files)
     if "stdin" in kinds or not given:
-        return Run(files=files + _feeding(stdin))
+        return Run(files=files + _feeding(command.stdin))
     by_name = program.shell and "/" not in given[0]
     return Run(files=files + script, on_path=given[0] if by_name else "")
 
