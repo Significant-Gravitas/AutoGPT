@@ -1,18 +1,20 @@
 "use client";
 
-import { Button } from "@/components/atoms/Button/Button";
 import { useIsBillingEnabled } from "@/hooks/useIsBillingEnabled";
 import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
+import { BillingLink } from "@/services/usageExperience/BillingLink";
+import { useBillingOrg } from "@/services/usageExperience/useBillingOrg";
 import { toast as sonnerToast } from "sonner";
 import { TEAM_ORG_PLAN_REQUIRED } from "./paywall-detail";
 
 export const PAYWALL_TOAST_KEY = "copilot-send-paywall";
-const BILLING_PATH = "/settings/billing";
 
 interface DescriptionProps {
   recovery: string;
   /** The backend's reason for the refusal, when it gave one. */
   detail?: string;
+  /** The chat's own organization; the open one when it isn't given. */
+  organizationId?: string | null;
 }
 
 // Rendered inside the Toaster, so it can read whether this install bills at
@@ -24,9 +26,10 @@ interface DescriptionProps {
 export function PaywallToastDescription({
   recovery,
   detail,
+  organizationId,
 }: DescriptionProps) {
   const isBillingEnabled = useIsBillingEnabled();
-  const { isTeamOrg } = useActiveOrgWallet();
+  const { isTeamOrg } = useBillingOrg(organizationId);
   if (isTeamOrg) {
     return `${detail ?? TEAM_ORG_PLAN_REQUIRED} ${asSentence(recovery)}`;
   }
@@ -59,25 +62,28 @@ export function MaxRequiredDescription() {
 interface ActionProps {
   label?: string;
   href?: string;
+  /** The chat's own organization; the open one when it isn't given. */
+  organizationId?: string | null;
 }
 
 export function PaywallToastAction({
   label = "See plans",
-  href = BILLING_PATH,
+  href,
+  organizationId,
 }: ActionProps) {
   const isBillingEnabled = useIsBillingEnabled();
-  const { isTeamOrg } = useActiveOrgWallet();
+  const { isTeamOrg } = useBillingOrg(organizationId);
   if (!isBillingEnabled || isTeamOrg) return null;
   return (
-    <Button
-      as="NextLink"
+    <BillingLink
+      organizationId={organizationId}
       href={href}
       size="small"
       variant="secondary"
       onClick={() => sonnerToast.dismiss(PAYWALL_TOAST_KEY)}
     >
       {label}
-    </Button>
+    </BillingLink>
   );
 }
 

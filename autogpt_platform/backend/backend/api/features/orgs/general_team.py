@@ -6,8 +6,8 @@ keeps the name "Default", which nobody sees.
 
 The roles mirror the organization's at every write that sets them: the
 organization's owner and admins are the default team's admins, and its billing
-managers its billing managers (`is_admin`, `mirror_org_roles`, and General's
-part of migration `20261219160000_data_step_4`). A personal organization that
+managers its billing managers (`is_admin`, `mirror_org_roles`, and migration
+`20261222120201_general_team`). A personal organization that
 becomes a company may have members from before this rule: the conversion puts
 them all in the default team and gives them their roles there
 (`add_to_default_teams`).
@@ -32,8 +32,8 @@ logger = logging.getLogger(__name__)
 
 # How a team's name is compared with General: the same way here
 # (`is_reserved_name`) as in the SQL that renames a default team General
-# (`_NAME_GENERAL`, and General's part of migration `20261219160000_data_step_4`,
-# which spells out the same two values below):
+# (`_NAME_GENERAL`, and migration `20261222120201_general_team`, which spells
+# out the same two values below):
 # 1. in NFKC, which turns full-width letters and the like into plain ones;
 # 2. without invisible characters: Unicode's control characters (category Cc,
 #    tabs and line breaks among them), format characters (Cf) and
@@ -244,8 +244,8 @@ _ADD_TO_DEFAULT_TEAMS = """
 # Any team of the organization counts, an archived one too: archiving renames
 # a team with a "[deleted ...]" suffix, so one never matches, and an archived
 # team keeps its name under the unique constraint. The name is compared as
-# `is_reserved_name` compares it, and as the three statements of General's
-# part of migration `20261219160000_data_step_4` that compare one do.
+# `is_reserved_name` compares it, and as the three statements of migration
+# `20261222120201_general_team` that compare one do.
 _NAME_GENERAL = """
     UPDATE {schema_prefix}"Team" t
     SET "name" = $2, "updatedAt" = now() AT TIME ZONE 'UTC'

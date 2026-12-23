@@ -67,6 +67,21 @@ def _builder_stub() -> MagicMock:
 
 
 class TestInterruptedAttemptCapture:
+    def test_the_rollback_reaches_a_copy_that_shares_the_messages(self):
+        """The executor's session, once a save handed the turn a copy of it."""
+        executors = _make_session(
+            [
+                ChatMessage(role="user", content="hi"),
+                ChatMessage(role="assistant", content="part-1"),
+            ]
+        )
+        session = executors.model_copy()
+        _InterruptedAttempt().capture(
+            session, _builder_stub(), object(), pre_attempt_msg_count=1
+        )
+        session.messages.append(ChatMessage(role="user", content="and Friday"))
+        assert [m.content for m in executors.messages] == ["hi", "and Friday"]
+
     def test_keeps_partial_when_no_marker_present(self):
         session = _make_session(
             [

@@ -353,6 +353,10 @@ class LibraryAgent(pydantic.BaseModel):
         default=prisma.enums.OwnerType.USER,
         description="Who owns the entry: its person, its team, or its organization",
     )
+    can_delete: bool | None = pydantic.Field(
+        default=None,
+        description="Whether the reader may delete it; null where it wasn't checked",
+    )
 
     is_hidden: bool = False
 
@@ -385,6 +389,7 @@ class LibraryAgent(pydantic.BaseModel):
         schedule_info: Optional[ScheduleInfo] = None,
         store_listing_version_id: Optional[str] = None,
         graph: Optional[GraphModel] = None,
+        can_delete: Optional[bool] = None,
     ) -> "LibraryAgent":
         """
         Factory method that constructs a LibraryAgent from a Prisma LibraryAgent
@@ -571,6 +576,7 @@ class LibraryAgent(pydantic.BaseModel):
             organization_id=agent.organizationId,
             team_id=agent.teamId,
             owner_type=agent.ownerType,
+            can_delete=can_delete,
             recommended_schedule_cron=agent.AgentGraph.recommendedScheduleCron,
             is_scheduled=next_scheduled_run is not None,
             next_scheduled_run=next_scheduled_run,

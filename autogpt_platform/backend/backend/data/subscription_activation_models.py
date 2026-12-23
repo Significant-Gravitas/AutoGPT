@@ -201,9 +201,17 @@ class Coupon(BaseModel):
     duration_in_months: int | None = None
 
 
-class Discount(BaseModel):
+class DiscountSource(BaseModel):
     coupon: Coupon
+
+
+class Discount(BaseModel):
+    source: DiscountSource
     end: int | None = None
+
+    @property
+    def coupon(self) -> Coupon:
+        return self.source.coupon
 
 
 class InvoicePreview(BaseModel):

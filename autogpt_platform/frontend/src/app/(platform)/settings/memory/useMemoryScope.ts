@@ -1,6 +1,6 @@
 import { useListExperts } from "@/services/experts/scoped-queries";
 import { useEffect, useState } from "react";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
   getActiveExperts,
   getScopeName,
@@ -15,7 +15,7 @@ export function useMemoryScope() {
   );
 
   const organizationID = useOrgTeamStore((state) => state.activeOrgID);
-  const isLoaded = useOrgTeamStore((state) => state.isLoaded);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
   const expertsQuery = useListExperts(undefined, undefined, {
     organizationId: organizationID,
     teamId: null,
