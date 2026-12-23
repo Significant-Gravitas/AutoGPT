@@ -266,6 +266,7 @@ class ShimConfig(BaseSettings):
         max_length=128,
         description="The label for this computer, sent in HELLO and shown beside it "
         "in the platform's folder dialog: how the person tells two computers apart. "
+        "A sign-in gives it to the approval page as well, which shows it. "
         "By default the hostname.",
     )
 

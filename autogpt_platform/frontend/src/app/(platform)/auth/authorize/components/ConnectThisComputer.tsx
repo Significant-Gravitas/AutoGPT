@@ -10,6 +10,7 @@ import {
   Folder01Icon,
 } from "@hugeicons/core-free-icons";
 import { useState } from "react";
+import { ComputerName } from "./ComputerName";
 
 // Said in full before the person connects, the screen first, since it is
 // the most that can be asked of a computer.
@@ -27,6 +28,7 @@ const WHAT_OTTO_CAN_DO = [
 
 interface Props {
   account: string | null;
+  computerName: string | null;
   isWorking: boolean;
   error: string | null;
   onConnect: () => void;
@@ -37,6 +39,7 @@ interface Props {
 // about the computer, where a third party's app is named and listed.
 export function ConnectThisComputer({
   account,
+  computerName,
   isWorking,
   error,
   onConnect,
@@ -62,6 +65,7 @@ export function ConnectThisComputer({
           <Text variant="h4" as="h3">
             AutoGPT wants to use this computer
           </Text>
+          {computerName && <ComputerName name={computerName} />}
           <Text variant="body" tone="secondary">
             The AutoGPT app on this computer is asking to connect it to your
             account{account ? `, ${account}` : ""}.

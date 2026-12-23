@@ -20,6 +20,9 @@ on:
       # The command at a deployment's root, and what it answers, which
       # tests/test_install_root_command.py and the proof run.
       - "autogpt_platform/frontend/src/app/install.sh/**"
+      # The names the approval page shows and does not show, which
+      # tests/test_computer_name.py holds the program's copy of the rule to.
+      - "autogpt_platform/frontend/src/lib/__tests__/computer-name-samples.json"
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
@@ -30,6 +33,7 @@ on:
       - "autogpt_platform/frontend/public/local-pc/**"
       - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
       - "autogpt_platform/frontend/src/app/install.sh/**"
+      - "autogpt_platform/frontend/src/lib/__tests__/computer-name-samples.json"
   workflow_dispatch:
 
 permissions:

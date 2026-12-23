@@ -288,7 +288,12 @@ Two fields of HELLO, sent on every connection
 - `display_name`, the label shown beside the computer in the platform's
   folder dialog. By default it is the hostname, which often carries the
   person's name; set another with `display_name` in the config file or
-  `AUTOGPT_SHIM_DISPLAY_NAME`.
+  `AUTOGPT_SHIM_DISPLAY_NAME`. A sign-in sends it too, as `computer_name`
+  in the address of the approval page the browser opens, so that the page
+  can say which computer is asking. It is sent only if it is a name the
+  page shows: letters, digits, spaces and a few marks, with nothing hidden
+  in it
+  ([OAUTH_FLOW.md](OAUTH_FLOW.md#the-computers-name-on-the-approval-page)).
 
 HELLO also carries the operating system, the CPU architecture, the shim's
 version and the capabilities it offers. See
