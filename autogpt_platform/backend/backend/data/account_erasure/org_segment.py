@@ -19,17 +19,19 @@ in their other organizations stays.
 """
 
 import logging
-from datetime import timedelta
 
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.data.account_erasure.memory import delete_memory_graphs
+from backend.data.account_erasure.models import (
+    ERASURE_TRANSACTION_TIMEOUT,
+    SoleOrgsHold,
+)
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
 from backend.util.clients import get_scheduler_client
 from backend.util.workspace_storage import get_workspace_storage
 
 logger = logging.getLogger(__name__)
 
-_TRANSACTION_TIMEOUT = timedelta(minutes=5)
 _EXECUTION_BATCH = 200
 
 # In every statement: $1 = the member, $2 = the organization, $3 = the team,
@@ -81,22 +83,27 @@ _EXECUTIONS = f"""
          WHERE {_IN_SCOPE}
          LIMIT {_EXECUTION_BATCH})
 """
-# An app another account still holds a live grant to keeps working: it goes
-# to the organization's owner. The rest go with the member.
-_OAUTH_APPS_TO_OWNER = """
-    UPDATE {schema_prefix}"OAuthApplication" a
-       SET "ownerId" = (
-           SELECT m."userId" FROM {schema_prefix}"OrgMember" m
-            WHERE m."orgId" = $2 AND m."isOwner" AND m."status" = 'ACTIVE'
-              AND m."userId" <> $1)
-     WHERE $3::text IS NULL AND a."ownerId" = $1 AND a."organizationId" = $2
-       AND a."isActive"
+# An OAuth app ("a") that an account other than $1, its owner, still holds a
+# live grant to.
+OAUTH_APP_OTHERS_USE = """
+       a."isActive"
        AND (EXISTS (SELECT 1 FROM {schema_prefix}"OAuthAccessToken" t
                      WHERE t."applicationId" = a."id" AND t."userId" <> $1
                        AND t."revokedAt" IS NULL AND t."expiresAt" > NOW())
             OR EXISTS (SELECT 1 FROM {schema_prefix}"OAuthRefreshToken" t
                         WHERE t."applicationId" = a."id" AND t."userId" <> $1
                           AND t."revokedAt" IS NULL AND t."expiresAt" > NOW()))
+"""
+# An app another account still holds a live grant to keeps working: it goes
+# to the organization's owner. The rest go with the member.
+_OAUTH_APPS_TO_OWNER = f"""
+    UPDATE {{schema_prefix}}"OAuthApplication" a
+       SET "ownerId" = (
+           SELECT m."userId" FROM {{schema_prefix}}"OrgMember" m
+            WHERE m."orgId" = $2 AND m."isOwner" AND m."status" = 'ACTIVE'
+              AND m."userId" <> $1)
+     WHERE $3::text IS NULL AND a."ownerId" = $1 AND a."organizationId" = $2
+       AND {OAUTH_APP_OTHERS_USE}
 """
 
 # (label, table, condition), in order.
@@ -204,17 +211,25 @@ _ROWS: list[tuple[str, str, str]] = [
 
 
 async def delete_org_segment(
-    user_id: str, organization_id: str, team_id: str | None = None
+    user_id: str,
+    organization_id: str,
+    team_id: str | None = None,
+    *,
+    hold: SoleOrgsHold | None = None,
 ) -> dict[str, int]:
     """Delete what the member still has in the organization, or in *team_id*
     there, once what others use has been handed over. Returns how much went,
-    by kind."""
+    by kind. *hold* starts each transaction here, the runs' batches and the
+    rows': account erasure's check that the organization still goes with the
+    account."""
     counts = {
         "memory_graphs": await _delete_memory(user_id, organization_id, team_id),
         "stored_files": await _delete_stored_files(user_id, organization_id, team_id),
-        "runs": await _delete_runs(user_id, organization_id, team_id),
+        "runs": await _delete_runs(user_id, organization_id, team_id, hold),
     }
-    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+    async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
+        if hold is not None:
+            await hold(tx)
         counts["oauth_apps_handed_over"] = await execute_raw_with_schema(
             _OAUTH_APPS_TO_OWNER, user_id, organization_id, team_id, client=tx
         )
@@ -269,12 +284,21 @@ async def _delete_stored_files(
     return deleted
 
 
-async def _delete_runs(user_id: str, organization_id: str, team_id: str | None) -> int:
+async def _delete_runs(
+    user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    hold: SoleOrgsHold | None,
+) -> int:
+    """Their runs, a batch to a transaction, each started by *hold*."""
     deleted = 0
     while True:
-        batch = await execute_raw_with_schema(
-            _EXECUTIONS, user_id, organization_id, team_id
-        )
+        async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
+            if hold is not None:
+                await hold(tx)
+            batch = await execute_raw_with_schema(
+                _EXECUTIONS, user_id, organization_id, team_id, client=tx
+            )
         deleted += batch
         if batch < _EXECUTION_BATCH:
             return deleted
