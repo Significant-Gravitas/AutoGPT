@@ -168,16 +168,19 @@ async def test_a_block_priced_on_usage_costs_the_same_from_a_chat_as_in_a_workfl
     run = await get_graph_execution(
         workflow_user, GraphExecutionEntry.model_validate_json(run_entry).graph_exec_id
     )
-    # How the run ended first: the pod exits 0 for a run it skipped, stopped or
-    # failed too, and its log says which and why.
+    # How the run went first: the pod exits 0 for a run it skipped, stopped or
+    # failed too, and a node that fails doesn't fail the run, so both checks
+    # below say how it ended and what the pod logged.
     assert run is not None, pod_output[-6000:]
-    assert run.status == ExecutionStatus.COMPLETED, (
+    how_it_went = (
         f"The run ended {run.status.value}, error: "
-        f"{run.stats.error if run.stats else None}. The pod said:\n"
+        f"{run.stats.error if run.stats else None}, node errors: "
+        f"{run.stats.node_error_count if run.stats else None}. The pod said:\n"
         f"{pod_output[-6000:]}"
     )
+    assert run.status == ExecutionStatus.COMPLETED, how_it_went
     # Every run reached the model: three nodes and three chat calls.
-    assert openrouter.calls == 2 * RUNS
+    assert openrouter.calls == 2 * RUNS, how_it_went
     assert all(isinstance(reply, BlockOutputResponse) for reply in chat_replies)
     # 3 runs at 12 credits each: both wallets paid 36, and the run page
     # shows what the workflow's wallet paid.
