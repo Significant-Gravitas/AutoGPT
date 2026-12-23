@@ -8,6 +8,7 @@ interface Args {
   enabled: boolean;
   usageTier?: string | null;
   subscriptionTier?: string | null;
+  isSubscriptionLoading: boolean;
 }
 
 /**
@@ -18,7 +19,12 @@ interface Args {
  * The subscription isn't, because the full-page plan picker goes by it and
  * would open over what the person is doing.
  */
-export function usePlanCheck({ enabled, usageTier, subscriptionTier }: Args) {
+export function usePlanCheck({
+  enabled,
+  usageTier,
+  subscriptionTier,
+  isSubscriptionLoading,
+}: Args) {
   const queryClient = useQueryClient();
   const userID = useAuthStore((state) => state.user?.id);
   const disagrees =
@@ -41,8 +47,11 @@ export function usePlanCheck({ enabled, usageTier, subscriptionTier }: Args) {
     // Forgotten once the two agree, so a later doubt is checked again.
     gcTime: 0,
   });
+  // Until the subscription answers, it may yet name a plan.
+  const isUnconfirmed =
+    enabled && usageTier === NO_PLAN && isSubscriptionLoading;
   return {
     tier: disagrees ? usageTier : subscriptionTier,
-    isChecking: isDoubted && check.isPending,
+    isChecking: isUnconfirmed || (isDoubted && check.isPending),
   };
 }

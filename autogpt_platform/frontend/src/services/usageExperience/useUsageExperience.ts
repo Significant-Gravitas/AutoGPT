@@ -56,6 +56,7 @@ export function useUsageExperience(organizationId?: string | null) {
     enabled: readsOwnPlan,
     usageTier: usage.data?.tier,
     subscriptionTier: subscriptionData?.tier,
+    isSubscriptionLoading: subscription.isLoading,
   });
   const payment = usePlatformPayment();
   const isBillingEnabled = payment.isPaymentEnabled;

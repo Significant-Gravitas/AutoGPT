@@ -77,6 +77,7 @@ function account(tier: SubscriptionTier, usageNow: CoPilotUsagePublic) {
   const now = {
     tier,
     usage: usageNow as CoPilotUsagePublic | Promise<CoPilotUsagePublic>,
+    subscription: undefined as Promise<void> | undefined,
     subscriptionReads: 0,
     usageReads: 0,
   };
@@ -87,8 +88,9 @@ function account(tier: SubscriptionTier, usageNow: CoPilotUsagePublic) {
     },
   });
   server.use(
-    http.get("*/api/credits/subscription", () => {
+    http.get("*/api/credits/subscription", async () => {
       now.subscriptionReads += 1;
+      await now.subscription;
       return HttpResponse.json({
         tier: now.tier,
         monthly_cost: 0,
@@ -203,6 +205,42 @@ describe.each([
     expect(queryNotice()).toBeNull();
   });
 
+  it("never says so to them either when that older answer comes before the subscription's", async () => {
+    let answerSubscription = () => {};
+    const subscriptionRead = new Promise<void>((resolve) => {
+      answerSubscription = resolve;
+    });
+    let answerUsage = (_: CoPilotUsagePublic) => {};
+    const now = account("PRO", NO_PLAN_USAGE);
+    now.subscription = subscriptionRead;
+    workIn(PERSONAL);
+    openChat(PERSONAL_CHAT, { link });
+    try {
+      await waitFor(() => {
+        expect(now.usageReads).toBe(1);
+        expect(now.subscriptionReads).toBe(1);
+      });
+      await settle();
+      expect(queryNotice()).toBeNull();
+
+      now.usage = new Promise<CoPilotUsagePublic>((resolve) => {
+        answerUsage = resolve;
+      });
+    } finally {
+      answerSubscription();
+    }
+    try {
+      await waitFor(() => expect(now.usageReads).toBe(2));
+      await settle();
+      expect(queryNotice()).toBeNull();
+    } finally {
+      answerUsage(usage("PRO", 0));
+    }
+    await waitForInputReady();
+    await settle();
+    expect(queryNotice()).toBeNull();
+  });
+
   it("goes by the usage when the saved subscription is from before the purchase", async () => {
     const now = account("NO_TIER", usage("PRO", 100));
     workIn(PERSONAL);
@@ -221,14 +259,17 @@ describe.each([
     const now = account("PRO", NO_PLAN_USAGE);
     workIn(PERSONAL);
     const client = openChat(PERSONAL_CHAT, { link });
+    await waitFor(() => {
+      expect(now.subscriptionReads).toBe(1);
+      expect(now.usageReads).toBe(2);
+    });
 
     expect(
       within(await findNotice()).getByText("Sending needs an active plan"),
     ).toBeDefined();
-    expect(now.usageReads).toBe(2);
 
     await pollUsage(client);
+    expect(await findNotice()).toBeDefined();
     expect(now.usageReads).toBe(3);
-    expect(queryNotice()).not.toBeNull();
   });
 });
