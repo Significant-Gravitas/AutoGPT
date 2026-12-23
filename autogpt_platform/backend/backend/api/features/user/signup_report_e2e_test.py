@@ -38,6 +38,7 @@ from backend.data.user import (
     mark_signup_reported,
 )
 from backend.util.test import SpinTestServer
+from backend.util.testing import wait_for_background_tasks
 
 T = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 ACCEPTED = {"marketing": True, "answered_at": T.isoformat()}
@@ -311,11 +312,7 @@ async def _settled(request):
     """*request*'s answer, once the lifecycle syncs it scheduled have sent
     theirs: they run in the background, after the request has answered."""
     answer = await request
-    while posthog_lifecycle_sync._background_tasks:
-        await asyncio.wait_for(
-            asyncio.gather(*list(posthog_lifecycle_sync._background_tasks)),
-            timeout=60,
-        )
+    await wait_for_background_tasks(posthog_lifecycle_sync._background_tasks)
     return answer
 
 

@@ -170,6 +170,23 @@ async def cancel_left_running(*tasks: asyncio.Task) -> None:
         await asyncio.wait(running, timeout=10)
 
 
+async def wait_for_background_tasks(
+    tasks: set[asyncio.Task[Any]], *, within: float = 60.0
+) -> None:
+    """Wait until *tasks* is empty: a set that code under test keeps its
+    fire-and-forget tasks in, each leaving it in a done callback. Those that
+    one of them starts are waited for too. Raises what a task raised, and
+    ``TimeoutError`` when some are left after *within* seconds.
+    """
+    async with asyncio.timeout(within):
+        while started := list(tasks):
+            await asyncio.gather(*started)
+            # Waiting for tasks that are all done doesn't yield on Python 3.12
+            # and later, so without this their callbacks, and the timeout,
+            # might never run and this would spin for ever.
+            await asyncio.sleep(0)
+
+
 def run_on_a_controlled_clock(coro: Coroutine[Any, Any, T]) -> T:
     """From a sync test, run *coro* to its end on a new event loop whose clock
     moves only while the loop waits, and return what it returns.

@@ -59,6 +59,12 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   };
 });
 
+vi.mock(
+  "../components/ChatInput/components/ConnectionPicker/useChatConnections",
+  () => ({
+    useChatConnections: () => ({ tier: "standard", isTierKnown: true }),
+  }),
+);
 vi.mock("../useChatSession", () => ({
   useChatSession: (args: { executionTarget?: unknown }) => {
     chatSessionCalls.push(args);
