@@ -2,9 +2,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useShownChatStore } from "@/app/(platform)/copilot/shownChatStore";
 import { decodeBuilderTenantScope } from "@/services/org-team/builder";
 import { type Org, useOrgTeamStore } from "@/services/org-team/store";
-
-// Where chats open; `/copilot` redirects here.
-const CHAT_PATH = "/home";
+import { HOME_PATH } from "@/services/org-team/useOrganizationNavigation";
 
 /**
  * Whether the chat on screen runs on a team's plan, so it needs no personal
@@ -19,7 +17,8 @@ export function useTeamChatPlan() {
   const chat = useShownChatStore((state) => state.chat);
 
   const sessionId = searchParams.get("sessionId");
-  if (pathname !== CHAT_PATH || !sessionId) return "none";
+  // Chats open on Home; `/copilot` redirects there.
+  if (pathname !== HOME_PATH || !sessionId) return "none";
   const link = decodeBuilderTenantScope(
     searchParams.get("organizationId"),
     searchParams.get("teamId"),

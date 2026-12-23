@@ -3,6 +3,7 @@ stand-in below answers only once all of them are being awaited."""
 
 import asyncio
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import prisma.models
@@ -148,7 +149,7 @@ async def test_a_presets_page_and_its_total_are_read_side_by_side() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("read", ["listed", "by id"])
+@pytest.mark.parametrize("read", ["listed", "by ids", "one"])
 async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_failed(
     read: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -169,6 +170,7 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
     agents = MagicMock()
     agents.find_many = AsyncMock(return_value=rows)
     agents.count = AsyncMock(return_value=2)
+    agents.find_first = AsyncMock(side_effect=rows)
 
     def from_db(
         row: SimpleNamespace, can_delete: bool | None, **_: object
@@ -186,6 +188,7 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
         patch.object(
             library_db, "_fetch_matching_store_version_ids", AsyncMock(return_value={})
         ),
+        patch.object(library_db, "_fetch_store_listing", AsyncMock(return_value=None)),
         patch.object(_get_many, "_fetch_store_listing", AsyncMock(return_value=None)),
         patch.object(graph_db, "get_sub_graphs", AsyncMock(return_value=[])),
         patch.object(graph_db, "graph_model_reusing_sub_graph_models"),
@@ -201,10 +204,15 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
     ):
         if read == "listed":
             found = (await library_db.list_library_agents(USER_ID)).agents
-        else:
+        elif read == "by ids":
             found = await _get_many.get_library_agents_by_ids(
                 ["mine", "in-a-team"], USER_ID
             )
+        else:
+            found = [
+                (await library_db._get_checked_library_agent(row, USER_ID))({})
+                for row in cast(list[prisma.models.LibraryAgent], rows)
+            ]
 
     assert [(agent.id, agent.can_delete) for agent in found] == [
         ("mine", True),

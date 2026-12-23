@@ -173,6 +173,44 @@ describe("a personal chat while a team is open", () => {
     expect(screen.queryByText("You're now in Personal")).toBeNull();
   });
 
+  it.each([
+    ["opened another organization", () => workIn(ACME)],
+    [
+      "went to another page",
+      () => {
+        window.history.pushState(null, "", "/library");
+        useOrgTeamStore.setState({ isLoaded: true });
+      },
+    ],
+  ])(
+    "leaves the person where they are when they %s while billing was opening",
+    async (_what, goElsewhere) => {
+      const start = window.location.href;
+      onTestFinished(() => window.history.replaceState(null, "", start));
+      serve({
+        personal: usage("NO_TIER", 0),
+        tier: "NO_TIER",
+        trial: PAYMENT_FAILED,
+      });
+      router.replace.mockImplementation(() => {});
+      workIn(ACME);
+      openChat(PERSONAL_CHAT);
+      await userEvent.click(
+        await within(await findNotice()).findByRole("button", {
+          name: "Review billing",
+        }),
+      );
+      await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/home"));
+
+      act(goElsewhere);
+      // Long enough for the switch to have settled, either way.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+
+      expect(router.push).not.toHaveBeenCalled();
+      expect(screen.queryByText("You're now in Personal")).toBeNull();
+    },
+  );
+
   it("offers the person's own upgrade in the limit dialog, on personal billing", async () => {
     let isOut = false;
     serve({ personal: () => usage("PRO", isOut ? 100 : 10) });
@@ -194,7 +232,7 @@ describe("a personal chat while a team is open", () => {
       timeout: 5000,
     });
     await userEvent.click(
-      await within(dialog).findByRole("button", { name: /Upgrade to Max/ }),
+      await within(dialog).findByRole("button", { name: "Upgrade to Max" }),
     );
 
     await waitFor(() =>
@@ -213,9 +251,9 @@ describe("a team chat while the personal workspace is open", () => {
     const notice = await findNotice();
     expect(within(notice).getByText(TEAM_NOTE)).toBeDefined();
     expect(
-      within(notice).queryByRole("button", { name: /Upgrade|Start Pro/ }),
+      within(notice).queryByRole("button", { name: /^(Upgrade|Start Pro)/ }),
     ).toBeNull();
-    expect(within(notice).queryByRole("link", { name: /Pay/ })).toBeNull();
+    expect(within(notice).queryByRole("link", { name: /^Pay / })).toBeNull();
   });
 
   it("isn't blocked by the person's own spent plan or failed payment", async () => {
@@ -344,6 +382,28 @@ describe("a chat whose link names no organization, in an open workspace", () => 
 
     expect(shownBefore).toBeNull();
     expect(await findNotice()).toBeDefined();
+  });
+});
+
+describe("a new chat, before the workspace opens", () => {
+  it("shows a team's member no personal limit or upgrade", async () => {
+    const { asked } = serve({
+      personal: usage("PRO", 100),
+      team: usage("PRO", 100),
+    });
+    useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+    openChat(TEAM_CHAT, { link: {} });
+    await waitFor(() => expect(asked).toContain(PERSONAL.id));
+    // Long enough for the answer to be on screen, if it were shown.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    const shownBefore = queryNotice();
+
+    act(() => workIn(ACME));
+
+    expect(
+      await within(await findNotice()).findByText(TEAM_NOTE),
+    ).toBeDefined();
+    expect(shownBefore).toBeNull();
   });
 });
 

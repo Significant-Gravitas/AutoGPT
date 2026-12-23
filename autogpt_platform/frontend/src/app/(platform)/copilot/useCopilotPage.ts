@@ -591,6 +591,7 @@ function useCopilotPageChat(
       ? sessionOrganizationId
       : createOrganizationId,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
+    usageOrganizationId,
     sendMessage: sendTimedMessage,
     createSession,
     isUserStoppingRef,

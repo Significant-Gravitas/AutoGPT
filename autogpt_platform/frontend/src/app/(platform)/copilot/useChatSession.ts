@@ -640,9 +640,11 @@ export function useChatSession({
   // can't, that is the one.
   const usageOrganizationId = sessionOrganizationId ?? requestOrganizationId;
   // A link that names no organization asks for the chat in the open
-  // workspace, which may not be the chat's.
+  // workspace, which may not be the chat's; a new chat's is the workspace
+  // that is still opening.
   const isUsageOrganizationPending =
-    !!sessionId && explicitScope === null && sessionQuery.data?.status !== 200;
+    explicitScope === null &&
+    (sessionId ? sessionQuery.data?.status !== 200 : !isOrgTeamLoaded);
   const sessionTeamId =
     sessionQuery.data?.status === 200
       ? (sessionQuery.data.data.team_id ?? null)

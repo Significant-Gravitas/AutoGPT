@@ -13,7 +13,7 @@ import { whenOrganizationOpens } from "./when-organization-opens";
 // waiting gives way to it.
 let latestOpen: symbol | null = null;
 
-const HOME_PATH = "/home";
+export const HOME_PATH = "/home";
 
 /** The person went to another page: an open still waiting is dropped. */
 export function dropPendingOpen() {

@@ -4,11 +4,13 @@ import { useRouter } from "next/navigation";
 import { getV2GetPersonalOrganizationContext } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
+import {
+  HOME_PATH,
+  useOrganizationNavigation,
+} from "@/services/org-team/useOrganizationNavigation";
 import { useBillingOrg } from "./useBillingOrg";
 
 export const BILLING_PATH = "/settings/billing";
-const HOME_PATH = "/home";
 
 /**
  * Opens Billing for `organizationId` (`useBillingOrg`). Billing shows the open

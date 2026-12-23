@@ -13,7 +13,7 @@ const TEAM_USAGE_NOTE =
 // In a chat of an organization the person can't work in any more, where no
 // plan, payment or retry of theirs would help.
 export const LOST_ORGANIZATION_NOTE =
-  "This chat belongs to it, so nothing new can be sent here.";
+  "This chat belongs to that organization, so you can't send anything new here.";
 
 export function usagePresentation(
   experience: UsageExperience,

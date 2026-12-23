@@ -28,6 +28,8 @@ interface Args {
   isSessionScopeReady: boolean;
   sessionOrganizationId?: string | null;
   sessionTeamId?: string | null;
+  /** Whose plan a refused send is about, known before the chat loads. */
+  usageOrganizationId?: string | null;
   sendMessage: SendMessageFn;
   createSession: (options?: {
     expertKickoff?: boolean;
@@ -51,6 +53,7 @@ export function useSendMessage({
   isSessionScopeReady,
   sessionOrganizationId,
   sessionTeamId,
+  usageOrganizationId,
   sendMessage,
   createSession,
   isUserStoppingRef,
@@ -103,14 +106,9 @@ export function useSendMessage({
         timing: send.timing,
       })
       .catch((error: unknown) => {
-        recoverFailedDeferredSend(
-          send.text,
-          parts,
-          error,
-          sessionOrganizationId,
-        );
+        recoverFailedDeferredSend(send.text, parts, error, usageOrganizationId);
       });
-  }, [isSessionScopeReady, sessionId, sessionOrganizationId]);
+  }, [isSessionScopeReady, sessionId, usageOrganizationId]);
 
   async function onSend(
     message: string,
