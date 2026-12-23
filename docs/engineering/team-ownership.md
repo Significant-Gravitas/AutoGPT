@@ -188,7 +188,13 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   member. The team's settings are changed by its admins and by the org's owner
   and admins. The org's owner and admins may also pause and archive a team's
   expert without being in the team, and nothing else there; the audit row
-  then has `fromOutsideTheTeam`.
+  then has `fromOutsideTheTeam`. Changing the setting is audit-logged as
+  `TEAM_EXPERT_MANAGERS_CHANGED`.
+- **Plan.** The organization's plan decides, not the person's. Hiring, raising,
+  adding a workflow and resuming need one. Reading, changing, pausing, archiving
+  and removing don't.
+- **Pictures.** Built-in ones only. An upload is private to whoever made it, so
+  opening it to the team needs a check that it belongs to whoever set it.
 - **The rule.** `expert_access` in `backend/data/expert_access.py` answers for a
   row, and `team_expert_standing` for a person in a team. Every write goes
   through `changing_team_experts`, which takes the shared side of the tenancy

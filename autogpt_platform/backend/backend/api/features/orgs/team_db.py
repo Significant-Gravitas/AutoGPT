@@ -29,6 +29,7 @@ from backend.data.tenancy import (
     lock_live_team_scope,
 )
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
+from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_NAME_LENGTH
 
 from . import general_team, team_details, team_use
@@ -364,7 +365,27 @@ async def update_team(
             ) from e
         if updated is None:
             raise NotFoundError(f"Workspace {ws_id} not found")
+        if actor_user_id and updated.expertManagers != current.expertManagers:
+            await _audit_expert_managers(tx, current, updated, actor_user_id)
         return await _team_response_after_write(tx, updated, actor_user_id)
+
+
+async def _audit_expert_managers(
+    tx: Prisma, before: Team, after: Team, actor_user_id: str
+) -> None:
+    """Who changed who may hire, change and archive the team's experts."""
+    await tx.auditlog.create(
+        data={
+            "organizationId": after.orgId,
+            "teamId": after.id,
+            "actorUserId": actor_user_id,
+            "entityType": "Team",
+            "entityId": after.id,
+            "action": "TEAM_EXPERT_MANAGERS_CHANGED",
+            "beforeJson": SafeJson({"expertManagers": str(before.expertManagers)}),
+            "afterJson": SafeJson({"expertManagers": str(after.expertManagers)}),
+        }
+    )
 
 
 async def _check_new_name(tx: Prisma, team: Team, new_name: str) -> str:

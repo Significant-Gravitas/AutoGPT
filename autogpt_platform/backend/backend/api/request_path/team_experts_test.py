@@ -7,7 +7,7 @@ outsider, a plain member; the stranger isn't in the organization.
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -24,6 +24,10 @@ from backend.api.features.experts import (
     team_expert_workflows,
     team_expert_writes,
 )
+from backend.api.features.experts.avatar_catalog import (
+    DEFAULT_AVATAR_URL,
+    IDENTITIES_BY_NAME,
+)
 from backend.api.features.experts.errors import ACTIVE_EXPERT_LIMIT
 from backend.api.features.experts.tenancy import require_expert_request_scope
 from backend.api.request_path.conftest import Account, Accounts
@@ -31,6 +35,7 @@ from backend.api.request_path.route_requests import BODY, request_for
 from backend.api.request_path.route_sweep import Route, web_routes
 from backend.api.rest_api import app
 from backend.data.db import prisma
+from backend.data.org_plan import forget_org_plan
 from backend.data.profile import ensure_profile
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -196,7 +201,7 @@ async def test_what_each_person_may_do_with_a_teams_expert(
         "hire": ("POST", "/hire", {"template_id": scene.template_id}),
         "raise": ("POST", "/raise", {"name": "Bo"}),
         "profile": ("PATCH", f"{one}/profile", PROFILE),
-        "avatar": ("PATCH", f"{one}/avatar", {"avatar_url": "/a.png"}),
+        "avatar": ("PATCH", f"{one}/avatar", {"avatar_url": DEFAULT_AVATAR_URL}),
         "budget": ("PATCH", f"{one}/budget", {"daily_budget": 500}),
         "add workflow": (
             "POST",
@@ -272,6 +277,132 @@ async def test_a_team_may_let_every_member_manage_its_experts(
         403,
         team_expert_writes.JOIN_FIRST,
     )
+
+
+async def test_changing_who_manages_a_teams_experts_is_recorded_once(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    team = f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}"
+    for change in (
+        {"expert_managers": "MEMBERS"},
+        {"expert_managers": "MEMBERS"},
+        {"description": "Ships things."},
+    ):
+        changed = await api.patch(team, json=change, headers=scene.headers(scene.owner))
+        assert changed.status_code == 200, changed.text
+
+    [row] = await prisma.auditlog.find_many(where={"entityId": scene.squad})
+    assert (row.action, row.actorUserId, row.teamId, row.beforeJson, row.afterJson) == (
+        "TEAM_EXPERT_MANAGERS_CHANGED",
+        scene.owner.user_id,
+        scene.squad,
+        {"expertManagers": "ADMINS"},
+        {"expertManagers": "MEMBERS"},
+    )
+
+
+async def test_the_organizations_plan_decides_what_adds_work(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    real_entitlement: None,
+    set_platform_payment: Callable[[bool], None],
+) -> None:
+    """Without one a team still sees, changes and stops what it has. The
+    person's own plan counts for nothing there."""
+    expert = (await _hire(api, scene)).json()["expert"]
+    one = f"/{expert['id']}"
+    await prisma.user.update(
+        where={"id": scene.lead.user_id}, data={"subscriptionTier": "BUSINESS"}
+    )
+    set_platform_payment(True)
+    adds_work: list[tuple[str, str, dict[str, Any] | None]] = [
+        ("POST", "/hire", {"template_id": scene.template_id}),
+        ("POST", "/raise", {"name": "Bo"}),
+        (
+            "POST",
+            f"{one}/workflows",
+            {"store_listing_version_id": scene.other_listing_id},
+        ),
+        ("POST", f"{one}/resume", None),
+    ]
+    stays_open: list[tuple[str, str, dict[str, Any] | None]] = [
+        ("GET", "", None),
+        ("GET", one, None),
+        ("PATCH", f"{one}/profile", PROFILE),
+        ("PATCH", f"{one}/budget", {"daily_budget": 500}),
+        ("POST", f"{one}/pause", None),
+        ("DELETE", f"{one}/workflows/{expert['workflows'][0]['id']}", None),
+        ("DELETE", one, None),
+    ]
+
+    async def answers(
+        calls: list[tuple[str, str, dict[str, Any] | None]],
+    ) -> list[int]:
+        return [
+            (
+                await api.request(
+                    method,
+                    scene.experts(path),
+                    json=body,
+                    headers=scene.headers(scene.lead),
+                )
+            ).status_code
+            for method, path, body in calls
+        ]
+
+    assert await answers(adds_work) == [402] * 4
+    await prisma.organizationsubscription.create(
+        data={
+            "organizationId": scene.org_id,
+            "planTier": "BUSINESS",
+            "status": "active",
+            "seats": 6,
+        }
+    )
+    forget_org_plan(scene.org_id)
+    assert await answers(adds_work) == [200] * 4
+    await prisma.organizationsubscription.delete_many(
+        where={"organizationId": scene.org_id}
+    )
+    forget_org_plan(scene.org_id)
+    assert await answers(stays_open) == [200] * 5 + [204] * 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/a.png",
+        "/api/store/submissions/media/somebody-else/images/a.png",
+        "/api/store/media/somebody-else/images/a.png",
+        f"{DEFAULT_AVATAR_URL}?x=1",
+        f"{DEFAULT_AVATAR_URL}/../../a.png",
+    ],
+)
+async def test_a_teams_expert_has_a_built_in_picture(
+    api: httpx.AsyncClient, scene: Scene, url: str
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+
+    async def wearing(picture: str | None) -> list[int]:
+        body = {"avatar_url": picture}
+        return [
+            (
+                await api.request(
+                    method,
+                    scene.experts(path),
+                    json=json,
+                    headers=scene.headers(scene.lead),
+                )
+            ).status_code
+            for method, path, json in (
+                ("PATCH", f"/{expert_id}/avatar", body),
+                ("POST", "/raise", {"name": "Bo", **body}),
+            )
+        ]
+
+    assert await wearing(url) == [422, 422]
+    assert await wearing(IDENTITIES_BY_NAME["Maria"].url) == [200, 200]
+    assert await wearing(None) == [200, 200]
 
 
 async def test_an_open_teams_experts_are_read_by_the_organization(

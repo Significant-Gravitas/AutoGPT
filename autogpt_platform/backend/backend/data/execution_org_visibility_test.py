@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import prisma.models
 import pytest
-from prisma.enums import ResourceVisibility
+from prisma.enums import OwnerType, ResourceVisibility
 
 from backend.data.execution import (
     _create_graph_execution_locked,
@@ -174,6 +174,7 @@ async def test_create_execution_rejects_non_private_expert_before_write(mocker):
     expert_client.find_first.assert_awaited_once_with(
         where={
             "id": "shared-expert",
+            "ownerType": OwnerType.USER,
             "ownerUserId": "owner",
             "isTemplate": False,
             "isArchived": False,

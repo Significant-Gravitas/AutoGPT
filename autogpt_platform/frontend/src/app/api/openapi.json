@@ -18180,7 +18180,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/RaisedExpertProfile" }
+              "schema": { "$ref": "#/components/schemas/RaiseForTeamRequest" }
             }
           }
         },
@@ -18340,7 +18340,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/ExpertAvatarUpdate" }
+              "schema": {
+                "$ref": "#/components/schemas/TeamExpertAvatarUpdate"
+              }
             }
           }
         },
@@ -40949,32 +40951,7 @@
         "required": ["kind", "source", "id", "reason"],
         "title": "RaiseAttachmentFailure"
       },
-      "RaiseResult": {
-        "properties": {
-          "expert": { "$ref": "#/components/schemas/Expert" },
-          "failed_attachments": {
-            "items": { "$ref": "#/components/schemas/RaiseAttachmentFailure" },
-            "type": "array",
-            "title": "Failed Attachments",
-            "default": []
-          }
-        },
-        "type": "object",
-        "required": ["expert"],
-        "title": "RaiseResult",
-        "description": "Result of raising a blank expert.\n\nAttachments are validated before the expert row is created. A later\ninstall failure is non-fatal and listed in ``failed_attachments`` so\nthe client can surface partial success."
-      },
-      "RaiseSuggestion": {
-        "properties": {
-          "role": { "type": "string", "title": "Role" },
-          "reason": { "type": "string", "title": "Reason", "default": "" }
-        },
-        "type": "object",
-        "required": ["role"],
-        "title": "RaiseSuggestion",
-        "description": "The \"raise your own\" door, prefilled for a gap the roster can't fill.\n\n``role`` is one of the ``/raise`` wizard's role ids so the link can\nseed the draft; a suggestion naming anything else is dropped."
-      },
-      "RaisedExpertProfile": {
+      "RaiseForTeamRequest": {
         "properties": {
           "name": {
             "type": "string",
@@ -40997,11 +40974,9 @@
             "title": "Job Title"
           },
           "avatar_url": {
-            "anyOf": [
-              { "type": "string", "maxLength": 2000 },
-              { "type": "null" }
-            ],
-            "title": "Avatar Url"
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Avatar Url",
+            "description": "One of the built-in pictures; null for the default one."
           },
           "color": {
             "anyOf": [
@@ -41034,8 +41009,32 @@
         },
         "type": "object",
         "required": ["name"],
-        "title": "RaisedExpertProfile",
-        "description": "What someone types to raise a blank expert."
+        "title": "RaiseForTeamRequest"
+      },
+      "RaiseResult": {
+        "properties": {
+          "expert": { "$ref": "#/components/schemas/Expert" },
+          "failed_attachments": {
+            "items": { "$ref": "#/components/schemas/RaiseAttachmentFailure" },
+            "type": "array",
+            "title": "Failed Attachments",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": ["expert"],
+        "title": "RaiseResult",
+        "description": "Result of raising a blank expert.\n\nAttachments are validated before the expert row is created. A later\ninstall failure is non-fatal and listed in ``failed_attachments`` so\nthe client can surface partial success."
+      },
+      "RaiseSuggestion": {
+        "properties": {
+          "role": { "type": "string", "title": "Role" },
+          "reason": { "type": "string", "title": "Reason", "default": "" }
+        },
+        "type": "object",
+        "required": ["role"],
+        "title": "RaiseSuggestion",
+        "description": "The \"raise your own\" door, prefilled for a gap the roster can't fill.\n\n``role`` is one of the ``/raise`` wizard's role ids so the link can\nseed the draft; a suggestion naming anything else is dropped."
       },
       "RateLimitResetResponse": {
         "properties": {
@@ -45498,6 +45497,18 @@
         ],
         "title": "TeamExpert",
         "description": "An expert a team owns, as everyone who may see the team reads it."
+      },
+      "TeamExpertAvatarUpdate": {
+        "properties": {
+          "avatar_url": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Avatar Url",
+            "description": "One of the built-in pictures; null for the default one."
+          }
+        },
+        "type": "object",
+        "required": ["avatar_url"],
+        "title": "TeamExpertAvatarUpdate"
       },
       "TeamExpertDetail": {
         "properties": {

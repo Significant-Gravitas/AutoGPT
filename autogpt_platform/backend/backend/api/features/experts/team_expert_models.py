@@ -1,14 +1,34 @@
 """What the API takes and answers for the experts a team owns."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 import prisma.models
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
+from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
 from backend.api.features.experts.experts_db import _to_model as to_expert
-from backend.api.features.experts.models import ExpertSetupStatus, ExpertWorkflowRef
+from backend.api.features.experts.models import (
+    ExpertSetupStatus,
+    ExpertWorkflowRef,
+    RaisedExpertProfile,
+)
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
+
+
+def _builtin(url: str | None) -> str | None:
+    if url is not None and not is_builtin_avatar_url(url):
+        raise ValueError("Choose one of the built-in pictures for a team's expert")
+    return url
+
+
+# An upload is private to whoever made it, so the rest of the team couldn't see
+# it, and a link would have each teammate's browser call wherever it points.
+BuiltinAvatarUrl = Annotated[
+    str | None,
+    AfterValidator(_builtin),
+    Field(description="One of the built-in pictures; null for the default one."),
+]
 
 
 class TeamExpertPermissions(BaseModel):
@@ -117,6 +137,14 @@ class TeamExpertList(BaseModel):
 class HireForTeamRequest(BaseModel):
     template_id: str = Field(max_length=128)
     name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class RaiseForTeamRequest(RaisedExpertProfile):
+    avatar_url: BuiltinAvatarUrl = None
+
+
+class TeamExpertAvatarUpdate(BaseModel):
+    avatar_url: BuiltinAvatarUrl
 
 
 class AddTeamExpertWorkflowRequest(BaseModel):

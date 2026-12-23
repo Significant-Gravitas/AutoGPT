@@ -1,5 +1,9 @@
 """The experts a team owns. Mounted under ``/api/orgs/{org_id}/workspaces``.
 
+Hiring, raising, adding a workflow and resuming need the organization's plan.
+Reading, changing, pausing, archiving and removing don't, so a team whose plan
+has ended can still see and stop what it has.
+
 Each route checks the caller's own role in the team its path names
 (`team_expert_writes.changing_team_experts`, or `team_expert_standing` for a
 read), whatever team the request's headers name. Someone who may not see the
@@ -23,14 +27,14 @@ from backend.api.features.experts.errors import (
     RaisedExpertLifetimeLimitExceededError,
 )
 from backend.api.features.experts.models import (
-    ExpertAvatarUpdate,
     ExpertBudgetUpdate,
     ExpertSoulUpdate,
-    RaisedExpertProfile,
 )
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertWorkflowRequest,
     HireForTeamRequest,
+    RaiseForTeamRequest,
+    TeamExpertAvatarUpdate,
     TeamExpertDetail,
     TeamExpertList,
 )
@@ -70,6 +74,7 @@ async def list_team_experts(org_id: str, ws_id: str, user_id: Caller) -> TeamExp
     "/hire",
     summary="Hire an expert for a team",
     operation_id="hire_team_expert",
+    dependencies=[Depends(enforce_payment_paywall)],
     responses={409: {"description": "The team has as many experts as it may"}},
 )
 async def hire_team_expert(
@@ -96,7 +101,7 @@ async def hire_team_expert(
     responses={409: {"description": "The team has as many experts as it may"}},
 )
 async def raise_team_expert(
-    org_id: str, ws_id: str, request: RaisedExpertProfile, user_id: Caller
+    org_id: str, ws_id: str, request: RaiseForTeamRequest, user_id: Caller
 ) -> TeamExpertDetail:
     """Create a blank expert that the team owns."""
     try:
@@ -146,7 +151,7 @@ async def update_team_expert_avatar(
     org_id: str,
     ws_id: str,
     expert_id: str,
-    request: ExpertAvatarUpdate,
+    request: TeamExpertAvatarUpdate,
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_avatar(
@@ -227,6 +232,7 @@ async def pause_team_expert(
     "/{expert_id}/resume",
     summary="Resume a team's expert",
     operation_id="resume_team_expert",
+    dependencies=[Depends(enforce_payment_paywall)],
 )
 async def resume_team_expert(
     org_id: str, ws_id: str, expert_id: str, user_id: Caller

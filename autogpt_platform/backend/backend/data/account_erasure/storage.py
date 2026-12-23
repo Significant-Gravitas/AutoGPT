@@ -35,7 +35,7 @@ _TRANSCRIPT_ID = re.compile(r"[0-9a-fA-F-]{8,36}")
 _TRANSCRIPT_FOLDERS = ("cli-sessions", "chat-transcripts")
 _CONCURRENT_DELETES = 16
 # URLs of the account's media that a listing staying in the marketplace,
-# another account's or a team's library entry, or a team's expert still shows.
+# or another account's or a team's library entry, still shows.
 # $1 = the account (an ID `SAFE_ID` allows, so no LIKE wildcard);
 # `_HANDED_OVER` adds $2, the listings handed over, when there are any.
 _KEPT_MEDIA_URLS = """
@@ -48,9 +48,6 @@ _KEPT_MEDIA_URLS = """
         UNION ALL
         SELECT la."imageUrl" FROM {schema_prefix}"LibraryAgent" la
          WHERE la."userId" IS DISTINCT FROM $1
-        UNION ALL
-        SELECT e."avatarUrl" FROM {schema_prefix}"Expert" e
-         WHERE e."ownerType" = 'TEAM'
     ) urls
     WHERE url LIKE '%' || $1 || '%'
 """

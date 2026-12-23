@@ -26,7 +26,7 @@ from backend.api.features.experts.experts_db import (
     _template_row,
     template_copy,
 )
-from backend.api.features.experts.models import RaisedExpertProfile
+from backend.api.features.experts.team_expert_models import RaiseForTeamRequest
 from backend.api.features.experts.team_expert_workflows import add_marketplace_workflow
 from backend.api.features.experts.team_expert_writes import (
     WORKFLOW_INCLUDE,
@@ -73,7 +73,7 @@ async def raise_for_team(
     user_id: str,
     organization_id: str,
     team_id: str,
-    profile: RaisedExpertProfile,
+    profile: RaiseForTeamRequest,
 ) -> str:
     """Raise a blank expert for the team from *profile*; its id.
 

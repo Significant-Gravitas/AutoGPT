@@ -1658,7 +1658,13 @@ async def create_session(
     if isinstance(expert, BaseException):
         raise expert
     if expert_id is not None and (expert is None or expert.is_archived):
-        if refusal := await team_experts.chat_refusal(user_id, expert_id):
+        # Read only here: a chat with the person's own expert asks nothing more.
+        refusal = (
+            await team_experts.chat_refusal(user_id, expert_id)
+            if expert is None
+            else None
+        )
+        if refusal is not None:
             raise HTTPException(status_code=409, detail=refusal)
         raise HTTPException(status_code=404, detail="Expert not found")
     if isinstance(route, BaseException):

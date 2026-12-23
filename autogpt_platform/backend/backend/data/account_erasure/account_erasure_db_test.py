@@ -1140,9 +1140,9 @@ async def test_a_team_keeps_its_expert_when_whoever_hired_it_is_erased(
     graph = await _agent(user_id, home.id)
     expert, entry = await _team_expert(user_id, org, team, graph)
     picture = f"users/{user_id}/images/ada.png"
-    await prisma.models.Expert.prisma().update(
-        where={"id": expert},
-        data={"avatarUrl": f"https://storage.googleapis.com/media/{picture}"},
+    await prisma.models.LibraryAgent.prisma().update(
+        where={"id": entry},
+        data={"imageUrl": f"https://storage.googleapis.com/media/{picture}"},
     )
     await prisma.models.ExpertWorkflow.prisma().delete_many(where={"expertId": expert})
     assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
