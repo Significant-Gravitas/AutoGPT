@@ -3,6 +3,7 @@ import {
   getPostV2CreateSessionResponseMock200,
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
+import type { ChatTransportsResponse } from "@/app/api/__generated__/models/chatTransportsResponse";
 import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
 import { server } from "@/mocks/mock-server";
 import {
@@ -104,7 +105,7 @@ const MARIA = {
   is_archived: false,
 };
 
-const TRANSPORTS = {
+const TRANSPORTS: ChatTransportsResponse = {
   transports: [
     {
       auth_provider: "platform",
