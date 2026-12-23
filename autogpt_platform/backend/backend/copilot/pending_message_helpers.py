@@ -313,7 +313,8 @@ async def queue_user_message(
     HTTP path never passes it.
 
     ``own_turn_only`` goes with ``require_turn_in_flight``: the running turn
-    must run as ``user_id``, or ``RedisHashNotTheSenders`` is raised.
+    must run as ``user_id``, or ``RedisHashNotTheSenders`` is raised. Alone it
+    is a ``ValueError``: only that push checks the sender.
 
     The text gets the same input normalisation as a message that starts a
     turn: server-only blocks are stripped here, because a queued message
@@ -321,6 +322,8 @@ async def queue_user_message(
     sanitising has run. A message with nothing left once normalised raises
     :class:`~backend.copilot.service.EmptyUserMessage` and queues nothing.
     """
+    if own_turn_only and not require_turn_in_flight:
+        raise ValueError("own_turn_only needs require_turn_in_flight")
     message = normalise_user_message(message)
     # Checked here: the message goes to Redis, and the drain writes its row
     # acting for the user, which the database manager checks in its call
