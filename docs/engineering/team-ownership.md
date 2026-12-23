@@ -215,9 +215,30 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   entry made or brought back for a marketplace workflow is hidden from the
   library, because members can't open or run it yet. Only who manages the team's
   experts may hide, archive or favorite an entry one of them has.
-- **What it can't do yet.** Chat, use a connection, remember, learn a skill, run
-  a routine or run a workflow. Those work on a person's memory, skills,
-  connections and schedules. Starting a chat with one answers 409 and says so.
+- **Connections.** It uses the ones it was given (`ExpertCredential`), one at a
+  time, by whoever manages the team's experts, who may give it a connection its
+  team or its organization owns (`team_expert_grants.py`). Giving needs a plan.
+  Each time one is given or taken away leaves an audit row. A connection is read
+  with its owner every time (`backend/data/team_expert_connections.py`), so one
+  that was removed or moved is gone at the next call, in the middle of a turn
+  too. Someone who only looks at the team sees which services, not which
+  accounts.
+- **Never a person's own.** Where work starts (a chat turn, a tool, a run, a step
+  of it, the proxy that puts keys into a sandbox's requests), `acting_as` says a
+  team's expert is at work, once it's checked that the person is in its team.
+  While it does, `turn_connections`
+  (`backend/integrations/expert_connections.py`) reads only what the expert was
+  given, and the person's own store refuses to open
+  (`PersonalConnectionsClosedError`). `architecture_team_expert_connections_test.py`
+  lists every module that opens a store and what a team's expert gets there.
+- **What that leaves out.** Its chats run on the platform's model, never on a
+  member's ChatGPT or Copilot sign-in. Its shell holds no key: behind the swap
+  proxy it gets placeholders, and without the proxy no connection at all, which
+  it says. It can't post through a posting profile, which belongs to one person,
+  and its computer doesn't mount the person's files.
+- **What it can't do yet.** Chat, remember, learn a skill, run a routine or run a
+  workflow. Those work on a person's memory, skills and schedules. Starting a
+  chat with one answers 409 and says so, so nothing uses its connections yet.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
   someone who is the only member of an org deletes the experts its teams own.
 - **Deleting a team** archives its experts in the same write, each with an audit

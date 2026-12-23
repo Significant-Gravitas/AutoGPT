@@ -129,12 +129,13 @@ class _LockedTTLCache(TTLCache):
 
 
 # (user_id, provider, scope, required_scopes, credential_id, allowed_ids) →
-# token string.  The scope is the one the lookup ran in: the organization, as the
-# same user has different connections in each of theirs, and the team's expert
-# it acted as, so that no token of the user's own is ever served to one.
-# TTLCache handles expiry + eviction.
-_Scope = tuple[str | None, str | None]
-_CacheKey = tuple[str, str, _Scope, frozenset[str], str | None, frozenset[str] | None]
+# token string.  The scope is the one the lookup ran in (`_scope`): the
+# organization, as the same user has different connections in each of theirs, or
+# the team's expert it acted as, so that no token of the user's own is ever
+# served to one.  TTLCache handles expiry + eviction.
+_CacheKey = tuple[
+    str, str, str | None, frozenset[str], str | None, frozenset[str] | None
+]
 _token_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
@@ -154,7 +155,7 @@ _credential_id_cache: _LockedTTLCache = _LockedTTLCache(
 # no account was picked, allowed_ids None outside an expert.
 # Declared here so invalidate_user_provider_cache() can reference them.
 _GH_IDENTITY_CACHE_TTL = 600.0  # 10 min — profile data rarely changes
-_IdentityKey = tuple[str, _Scope, str | None, frozenset[str] | None]
+_IdentityKey = tuple[str, str | None, str | None, frozenset[str] | None]
 _gh_identity_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
@@ -202,6 +203,10 @@ except RuntimeError:
     # Hook already registered (e.g. module re-import in tests).
     pass
 
+# Module-level singleton to avoid re-instantiating IntegrationCredentialsManager
+# on every cache-miss call to get_provider_token().  The person's own.
+_manager = IntegrationCredentialsManager()
+
 
 def _cache_key(
     user_id: str,
@@ -220,9 +225,13 @@ def _cache_key(
     )
 
 
-def _scope() -> _Scope:
+def _scope() -> str | None:
     actor = acting_team_expert()
-    return credential_organization_id(), actor.expert_id if actor else None
+    return f"team-expert:{actor.expert_id}" if actor else credential_organization_id()
+
+
+def _connections() -> IntegrationCredentialsManager:
+    return _manager if acting_team_expert() is None else turn_connections()
 
 
 async def expert_allowed_ids(
@@ -303,7 +312,7 @@ async def get_provider_token(
     if cached := _token_cache.get(cache_key):
         return cached
 
-    manager = turn_connections()
+    manager = _connections()
     try:
         creds_list = await manager.store.get_creds_by_provider(user_id, provider)
     except Exception as e:
@@ -698,8 +707,7 @@ async def leased_integration_env_vars(
     env: dict[str, str] = {}
     try:
         for provider, var_names in _permitted(providers):
-            manager = IntegrationCredentialsManager()
-            credentials = await manager.store.get_creds_by_provider(user_id, provider)
+            credentials = await _manager.store.get_creds_by_provider(user_id, provider)
             selected_id = (selected or {}).get(provider)
             if selected_id is not None:
                 credentials = [c for c in credentials if c.id == selected_id]
@@ -731,7 +739,7 @@ async def leased_integration_env_vars(
             lease = None
             for candidate in candidates:
                 try:
-                    lease = await manager.acquire_lease(user_id, candidate.id)
+                    lease = await _manager.acquire_lease(user_id, candidate.id)
                     break
                 except ValueError:
                     continue
