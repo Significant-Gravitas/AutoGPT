@@ -1,9 +1,14 @@
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import {
+  selectIsSessionUnknown,
+  useAuthStore,
+} from "@/lib/auth/hooks/useAuthStore";
 import { useState } from "react";
 
 export function useOtherAccountPage() {
   const { user, isUserLoading, logOut } = useAuth();
+  const isSessionUnknown = useAuthStore(selectIsSessionUnknown);
   const { toast } = useToast();
   const [isSigningOut, setIsSigningOut] = useState(false);
 
@@ -21,5 +26,11 @@ export function useOtherAccountPage() {
     setIsSigningOut(false);
   }
 
-  return { user, isUserLoading, isSigningOut, handleSignOut };
+  return {
+    user,
+    isUserLoading,
+    isSessionUnknown,
+    isSigningOut,
+    handleSignOut,
+  };
 }

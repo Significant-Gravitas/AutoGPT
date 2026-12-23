@@ -225,11 +225,10 @@ function openedAs(url: string, destination: string) {
 
 // A person opening a link in a browser that holds this session, or none.
 function openedBy(session: Headers | null, url: string) {
-  const request = openedAs(url, "document");
-  // Set afterwards: the test DOM's Request drops the cookies it's made with.
-  const cookie = session?.get("cookie");
-  if (cookie) request.headers.set("cookie", cookie);
-  return request;
+  const cookie = session?.get("cookie") ?? "";
+  return new Request(url, {
+    headers: { "Sec-Fetch-Dest": "document", cookie },
+  });
 }
 
 function lastResetToken(to: string, type = "set_password") {

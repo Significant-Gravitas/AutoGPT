@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
 
 import OtherAccountPage from "../page";
@@ -28,6 +29,10 @@ function answerAuth(user: { id: string; email: string } | null) {
 beforeEach(() => {
   vi.clearAllMocks();
   answerAuth({ id: "user-bob", email: "bob@other.test" });
+});
+
+afterEach(() => {
+  useAuthStore.setState({ user: null, hasLoadedUser: false });
 });
 
 describe("a link for another account", () => {
@@ -60,6 +65,20 @@ describe("a link for another account", () => {
     expect(
       screen.getByText("Open the link in your email again to use it."),
     ).toBeDefined();
+  });
+
+  it("doesn't say anyone is signed out when the session check got no answer", () => {
+    answerAuth(null);
+    useAuthStore.setState({ user: null, hasLoadedUser: true });
+
+    render(<OtherAccountPage />);
+
+    expect(
+      screen.getByRole("heading", { name: "We couldn't load your account" }),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("heading", { name: "You're signed out" }),
+    ).toBeNull();
   });
 
   it("stays signed in and says so when the sign-out fails", async () => {
