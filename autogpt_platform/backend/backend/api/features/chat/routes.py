@@ -2604,7 +2604,7 @@ async def reset_copilot_usage(
 # A delivered cancel has been measured missing this window while the executor
 # was still tearing the turn down, so timing out here is a normal outcome.
 _CANCEL_CONFIRM_TIMEOUT_SECONDS = 5.0
-_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.5
+_CANCEL_CONFIRM_POLL_INTERVAL_SECONDS = 0.1
 _TASK_NOT_STOPPED = "This chat's task could not be stopped. Try again."
 
 
@@ -2663,6 +2663,8 @@ async def cancel_session_task(
       to the executor via RabbitMQ FANOUT, then poll Redis until the
       task status flips out of ``running`` or a 5 s timeout is hit.
     """
+    # The one check of the caller's live access: every one before the stop is
+    # time the reply runs on after the user's click.
     session = await _validate_and_get_session(
         session_id,
         user_id,
@@ -2670,23 +2672,30 @@ async def cancel_session_task(
         access="execute",
         participants=True,
     )
-    async with _live_chat_session_action(
-        session, user_id, "execute", participants=True
-    ):
-        # Anyone in a multiplayer chat may stop its reply. The chat's running
-        # slot, stream and queue are its creator's, so the stop acts on those.
-        return await _cancel_session_task_live(session_id, session.user_id)
+    # Anyone in a multiplayer chat may stop its reply. The chat's running
+    # slot, stream and queue are its creator's, so the stop acts on those.
+    return await _cancel_session_task_live(
+        session_id,
+        session.user_id,
+        running=session.chat_status == CHAT_STATUS_RUNNING,
+    )
 
 
 async def _cancel_session_task_live(
-    session_id: str,
-    user_id: str,
+    session_id: str, user_id: str, *, running: bool = False
 ) -> CancelSessionResponse:
+    """*running*: the chat's stored status, just read, was "running", so with a
+    stream to match there is nothing queued to look for first."""
 
     # Stop discards the follow-ups queued before it, which would otherwise feed
     # the next unrelated turn, and holds the queue closed in the same step, so a
     # send after it starts the next turn (``stream_chat_post``).
     discarded = await _stop_follow_ups_best_effort(session_id)
+
+    if running:
+        turn, _ = await stream_registry.get_active_session(session_id, user_id)
+        if turn is not None:
+            return await _stop_running_turn(session_id, user_id, turn, discarded)
 
     await cancel_background_subtasks(user_id, session_id)
 
@@ -2729,7 +2738,17 @@ async def _cancel_session_task_live(
             reason="no_active_session",
             discarded_messages=discarded,
         )
+    return await _stop_running_turn(session_id, user_id, active_session, discarded)
 
+
+async def _stop_running_turn(
+    session_id: str,
+    user_id: str,
+    active_session: stream_registry.ActiveSession,
+    discarded: list[str] | None,
+) -> CancelSessionResponse:
+    # Before the turn is told to stop: a subtask of its own could otherwise
+    # finish as it ends and wake the chat the user just stopped.
     await cancel_background_subtasks(user_id, session_id, active_session.turn_id)
     await enqueue_cancel_task(session_id)
     logger.info(f"[CANCEL] Published cancel for session ...{session_id[-8:]}")
