@@ -1,8 +1,8 @@
+import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import {
-  getGetExpertQueryKey,
   useHireExpert,
   useUpdateExpertSoul,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+} from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { HireResult } from "@/app/api/__generated__/models/hireResult";
 import { Button } from "@/components/atoms/Button/Button";
@@ -16,6 +16,7 @@ import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-exp
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
+import { getCopilotExpertHref } from "@/services/org-team/builder";
 
 function celebrate(result: HireResult) {
   toast({
@@ -60,9 +61,16 @@ export function useHireFlow(expert: Expert | null) {
     setIsVoicePickOpen(false);
     if (completedHire) {
       celebrate(completedHire);
-      // Hiring isn't installing: hand the user straight to the expert's
-      // thread with kickoff=1 so it introduces itself and starts its job.
-      router.push(`/copilot?expertId=${completedHire.expert.id}&kickoff=1`);
+      // Hiring isn't installing: hand the user straight to the expert's thread
+      // with kickoff=1 so it introduces itself and starts its day-one job.
+      router.push(
+        getCopilotExpertHref(
+          completedHire.expert.id,
+          completedHire.expert.organization_id ?? null,
+          completedHire.expert.team_id ?? null,
+          true,
+        ),
+      );
     }
   }
 

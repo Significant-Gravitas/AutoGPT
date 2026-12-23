@@ -7,7 +7,7 @@ import type {
   Route,
 } from "@playwright/test";
 import { markChangelogSeen } from "../utils/changelog";
-import { serveHostedFlags, test } from "./fixtures";
+import { servedFlags, serveHostedFlags, test } from "./fixtures";
 import {
   BODY_READ_TIMEOUT_MS,
   type ExpectedResponse,
@@ -27,7 +27,13 @@ import {
   inAPublicFolder,
   missingPublicImage,
 } from "./public-images";
-import { APP_TITLE, PAGE_TITLES, ROUTE_RULES, type Who } from "./route-table";
+import {
+  APP_TITLE,
+  PAGE_TITLES,
+  ROUTE_RULES,
+  showsNotFound,
+  type Who,
+} from "./route-table";
 import {
   hasSettledOn,
   readTabTitle,
@@ -74,6 +80,9 @@ export interface Visit {
   /** What its tab says once it has loaded (route-table.ts's PAGE_TITLES). */
   title: string | RegExp;
   showsErrorCard: boolean;
+  /** It must show the not-found page: set when the visit starts, from the
+   *  flags its browser is served (route-table.ts's onlyWithFlag). */
+  showsNotFound?: boolean;
   expectedResponses: ExpectedResponse[];
   ownSession: boolean;
   clockAheadMs?: number;
@@ -309,7 +318,10 @@ async function visitOnce(
       visit.expectedResponses,
       test.info().annotations,
     );
-    const checked = await checkWithinTimeout(page, visit);
+    const checked = await checkWithinTimeout(page, {
+      ...visit,
+      showsNotFound: showsNotFound(visit.route, servedFlags(env.flagOverrides)),
+    });
     checks.push(...checked.problems);
     phoneMs = checked.phoneMs;
     titleMs = checked.titleMs;
@@ -845,18 +857,25 @@ function readContentState() {
 
 const ERROR_CARD = '[data-slot="error-card"]';
 
+interface ErrorPage {
+  what: string;
+  find: (page: Page) => Locator;
+}
+
+const NOT_FOUND_PAGE: ErrorPage = {
+  what: "the not-found page",
+  find: (page) => page.getByText("This page could not be found."),
+};
+
 // The app's error UI: the error card (the error boundaries, global-error and
 // the platform's error.tsx all show it, as do pages whose data failed), the
 // root error.tsx, Next's not-found page and its last-resort exception page.
-const ERROR_PAGES: { what: string; find: (page: Page) => Locator }[] = [
+const ERROR_PAGES: ErrorPage[] = [
   {
     what: "the error page",
     find: (page) => page.getByText("Oops, something went wrong!"),
   },
-  {
-    what: "the not-found page",
-    find: (page) => page.getByText("This page could not be found."),
-  },
+  NOT_FOUND_PAGE,
   {
     what: "Next.js's exception page",
     find: (page) =>
@@ -874,8 +893,14 @@ async function errorUIProblems(page: Page, visit: Visit) {
       `it shows the error card: ${await textOf(visibleOnly(card))}`,
     );
   }
-  for (const { what, find } of ERROR_PAGES) {
-    if (await isVisibleNow(find(page))) problems.push(`it shows ${what}`);
+  for (const errorPage of ERROR_PAGES) {
+    const { what, find } = errorPage;
+    if (errorPage === NOT_FOUND_PAGE && visit.showsNotFound) {
+      if (!(await isShown(find(page))))
+        problems.push(`it doesn't show ${what}`);
+    } else if (await isVisibleNow(find(page))) {
+      problems.push(`it shows ${what}`);
+    }
   }
   return problems;
 }

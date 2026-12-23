@@ -7,12 +7,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from mcp.types import (
-    CallToolRequest,
-    CallToolRequestParams,
-    CallToolResult,
-    TextContent,
-)
+from mcp.client import Client
+from mcp.types import CallToolResult, TextContent
 
 from backend.copilot.context import set_execution_context as reset_execution_context
 from backend.copilot.model import (
@@ -237,31 +233,34 @@ async def test_the_end_signal_closes_the_interview_on_this_engine_too() -> None:
     and the call is never dropped."""
     session = _session(ONBOARDING_INTERVIEW_KIND)
     sent = await _run_turn(session)
-    server = create_copilot_mcp_server(hidden_tool_names=sent["hidden"])
     close = AsyncMock(return_value=True)
 
+    # The server binds the turn's context when it is built, as a turn builds it.
     set_execution_context("test-user", session, hidden_tools=frozenset(sent["hidden"]))
     try:
+        server = create_copilot_mcp_server(hidden_tool_names=sent["hidden"])
         with (
             patch.object(end_interview, "close_on_end_signal", close),
             patch("backend.copilot.gate.gate_active", AsyncMock(return_value=False)),
+            # A tool checks the chat's organization access, a membership read.
+            patch(
+                "backend.copilot.tools.base.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
+            ),
         ):
-            result = await server["instance"].request_handlers[CallToolRequest](
-                CallToolRequest(
-                    method="tools/call",
-                    params=CallToolRequestParams(
-                        name="end_interview",
-                        arguments={"first_task": "Answer order emails in Gmail"},
-                    ),
+            async with Client(server["instance"]) as client:
+                called = await client.call_tool(
+                    "end_interview",
+                    {"first_task": "Answer order emails in Gmail"},
                 )
-            )
     finally:
         reset_execution_context(None, None)
 
     close.assert_awaited_once_with(
         session.session_id, "test-user", "Answer order emails in Gmail"
     )
-    called = result.root
     assert isinstance(called, CallToolResult)
     [content] = called.content
     assert isinstance(content, TextContent)

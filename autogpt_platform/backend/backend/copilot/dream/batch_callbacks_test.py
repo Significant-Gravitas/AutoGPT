@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -45,6 +46,10 @@ from backend.copilot.dream.store import write_stop
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.copilot.usage_activation import UsageActivationUnavailable
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessUnconfirmed,
+)
 from backend.data.dream_pass_models import DreamPassDraft
 from backend.executor.batch_executor import (
     PendingEntry,
@@ -247,7 +252,7 @@ class TestPhaseChaining:
             DreamInput(
                 user_id="u1",
                 expert_id="expert-1",
-                group_id="expert_resolved",
+                group_id=MemoryScope.for_expert("u1", "expert-1").group_id,
                 window_start=now,
                 window_end=now,
             ),
@@ -297,7 +302,7 @@ class TestPhaseChaining:
             DreamInput(
                 user_id="u1",
                 expert_id="expert-1",
-                group_id="expert_resolved",
+                group_id=MemoryScope.for_expert("u1", "expert-1").group_id,
                 window_start=now,
                 window_end=now,
             ),
@@ -584,7 +589,7 @@ class TestPhaseChaining:
             DreamInput(
                 user_id="u1",
                 expert_id="expert-1",
-                group_id="expert_resolved",
+                group_id=MemoryScope.for_expert("u1", "expert-1").group_id,
                 window_start=now,
                 window_end=now,
             ),
@@ -2225,7 +2230,7 @@ async def test_dispatch_invalid_attribution_closes_job_without_billing(
         DreamInput(
             user_id="owner",
             expert_id="expert-original",
-            group_id="expert_original",
+            group_id=MemoryScope.for_expert("owner", "expert-original").group_id,
             window_start=now,
             window_end=now,
         ),
@@ -2273,6 +2278,317 @@ async def test_dispatch_invalid_attribution_closes_job_without_billing(
     submit.assert_not_called()
     apply.assert_not_called()
     capture.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload_org", [None, "different-org", "denton"])
+async def test_callback_uses_saved_org_and_rejects_legacy_or_foreign_payload(
+    fake_redis, payload_org
+):
+    now = datetime.now(timezone.utc)
+    scope = MemoryScope.build("u1", organization_id="denton")
+    await persist_input_bundle(
+        "p1",
+        DreamInput(
+            user_id="u1",
+            organization_id="denton",
+            group_id=scope.group_id,
+            window_start=now,
+            window_end=now,
+        ),
+        lock_token="saved-token",
+    )
+    entry = _entry()
+    if payload_org is not None:
+        entry.payload["organization_id"] = payload_org
+    with patch(
+        "backend.copilot.dream.batch_callbacks._handle_phase_result", AsyncMock()
+    ) as handle:
+        await handle_dream_batch_result(entry, [])
+    if payload_org == "denton":
+        assert handle.await_args.args[1].memory_scope == scope
+    else:
+        handle.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_callback_revoked_scope_cannot_apply_or_chain(fake_redis, caplog):
+    """The owner no longer holds the pass's memory scope: the pass ends
+    refused, which is no crash, and the rollout isn't asked of a pass already
+    under way."""
+    await _persist_autopilot_bundle()
+    asked: list[bool] = []
+
+    @asynccontextmanager
+    async def revoked(scope, *, starting):
+        asked.append(starting)
+        yield None
+
+    mark_errored = AsyncMock()
+    with (
+        patch("backend.copilot.dream.batch_callbacks.memory_scope_access", revoked),
+        patch(
+            "backend.copilot.dream.batch_callbacks._handle_phase_result", AsyncMock()
+        ) as handle,
+        patch("backend.copilot.dream.job_status.mark_errored", mark_errored),
+        caplog.at_level(
+            logging.WARNING, logger="backend.copilot.dream.batch_callbacks"
+        ),
+    ):
+        await handle_dream_batch_result(_entry(), [])
+    handle.assert_not_awaited()
+    assert asked == [False]
+    assert mark_errored.call_args.kwargs["error"] == "consolidate: refused"
+    assert not [record for record in caplog.records if record.exc_info]
+
+
+async def _persist_bundle_in(organization_id: str | None) -> None:
+    """Pass ``p1`` of u1's memory in *organization_id*'s scope (None: their
+    personal one), ready for its consolidate phase to land."""
+    now = datetime.now(timezone.utc)
+    scope = MemoryScope.build("u1", organization_id=organization_id)
+    await persist_input_bundle(
+        "p1",
+        DreamInput(
+            user_id="u1",
+            organization_id=organization_id,
+            group_id=scope.group_id,
+            window_start=now,
+            window_end=now,
+        ),
+    )
+
+
+def _landed(phase: str, content: str, organization_id: str | None):
+    """The callback of *phase* landing *content* for pass ``p1``."""
+    entry = _entry(phase=phase)
+    if organization_id is not None:
+        entry.payload["organization_id"] = organization_id
+    return entry, [_row(custom_id=f"p1:{phase}", content=content)]
+
+
+@contextmanager
+def _the_real_scope_check(
+    *, rollout: AsyncMock, access: AsyncMock, organization_id: str = "denton"
+) -> Iterator[None]:
+    """The callback's real scope check (`memory_scope_access`), in place of
+    the one every other test here allows: the owner owns the scope, whose
+    organization is *organization_id*, and *access* answers whether they may
+    still write there. Its guard checks before and after the phase only: at
+    one check an hour, none of the checks made while a phase runs, however
+    slowly, takes an answer a test meant for the check after it."""
+    from backend.copilot.graphiti import scope_resolution
+
+    resolution = "backend.copilot.graphiti.scope_resolution"
+    with (
+        patch.object(LiveResourceAccessGuard, "check_interval", 3600.0),
+        patch(
+            "backend.copilot.dream.batch_callbacks.memory_scope_access",
+            scope_resolution.memory_scope_access,
+        ),
+        patch(f"{resolution}.owns_memory_scope", AsyncMock(return_value=True)),
+        patch(
+            f"{resolution}.memory_organization_id",
+            AsyncMock(return_value=organization_id),
+        ),
+        patch(f"{resolution}.background_start_refusal", rollout),
+        patch(
+            f"{resolution}.credit_db",
+            lambda: MagicMock(has_live_resource_access=access),
+        ),
+    ):
+        yield
+
+
+@contextmanager
+def _chaining() -> Iterator[AsyncMock]:
+    """A landed phase submits the next one
+    (``test_consolidate_result_submits_recombine_batch``); the mock it
+    submits through."""
+    submit_phase = AsyncMock(
+        side_effect=lambda **kwargs: MagicMock(
+            provider_batch_id=f"msgbatch_{kwargs['phase']}"
+        )
+    )
+    with (
+        patch("backend.copilot.dream.batch_callbacks.submit_phase", submit_phase),
+        patch("backend.copilot.dream.job_status.update_status_phase", AsyncMock()),
+        patch(
+            "backend.copilot.dream.batch_callbacks.anthropic_api_key",
+            return_value="sk-ant-test",
+        ),
+    ):
+        yield submit_phase
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rollout", ["off", "flag_unanswered"])
+@pytest.mark.parametrize(
+    "organization_id",
+    ["denton", None],
+    ids=["an organization's pass", "a converted account's personal pass"],
+)
+async def test_a_phase_carries_on_whatever_the_rollout_says_since_its_submit(
+    fake_redis, rollout: str, organization_id: str | None
+):
+    """Organizations turned off for the owner, or the rollout unanswered,
+    between a pass's submit and its callback: the phase applies and chains
+    the next, and the pass goes on. It passed the rollout when its batch was
+    submitted and paid for; a personal pass, in its pinned personal memory
+    organization, never asks."""
+    await _persist_bundle_in(organization_id)
+    asked = AsyncMock(return_value=rollout)
+    mark_errored = AsyncMock()
+
+    with (
+        _the_real_scope_check(
+            rollout=asked,
+            access=AsyncMock(return_value=True),
+            organization_id=organization_id or "pinned-personal-org",
+        ),
+        _chaining() as submit_phase,
+        patch("backend.copilot.dream.job_status.mark_errored", mark_errored),
+    ):
+        await handle_dream_batch_result(
+            *_landed("consolidate", _CONSOLIDATE_CONTENT, organization_id)
+        )
+
+    assert [call.kwargs["phase"] for call in submit_phase.await_args_list] == [
+        "recombine"
+    ]
+    mark_errored.assert_not_awaited()
+    asked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_pass_whose_owner_lost_access_before_its_callback_ends_refused(
+    fake_redis, caplog
+):
+    """The owner's membership of the pass's organization went before its
+    phase landed: nothing applies or chains, and the pass ends refused,
+    which is no crash."""
+    await _persist_bundle_in("denton")
+    mark_errored = AsyncMock()
+
+    with (
+        _the_real_scope_check(
+            rollout=AsyncMock(return_value=None), access=AsyncMock(return_value=False)
+        ),
+        _chaining() as submit_phase,
+        patch("backend.copilot.dream.job_status.mark_errored", mark_errored),
+        caplog.at_level(
+            logging.WARNING, logger="backend.copilot.dream.batch_callbacks"
+        ),
+    ):
+        await handle_dream_batch_result(
+            *_landed("consolidate", _CONSOLIDATE_CONTENT, "denton")
+        )
+
+    submit_phase.assert_not_awaited()
+    assert mark_errored.call_args.kwargs["error"] == "consolidate: refused"
+    assert not [record for record in caplog.records if record.exc_info]
+
+
+@pytest.mark.asyncio
+async def test_a_phase_handled_before_its_last_check_went_unanswered_keeps_the_pass(
+    fake_redis,
+):
+    """The phase chained the next one, then the guard's last check of the
+    owner's access got no answer: the pass goes on, and the next phase's
+    callback is handled in its turn."""
+    await _persist_bundle_in("denton")
+    access = AsyncMock(side_effect=[True, RuntimeError("no answer"), True, True])
+    mark_errored = AsyncMock()
+
+    with (
+        _the_real_scope_check(rollout=AsyncMock(return_value=None), access=access),
+        _chaining() as submit_phase,
+        patch("backend.copilot.dream.job_status.mark_errored", mark_errored),
+    ):
+        await handle_dream_batch_result(
+            *_landed("consolidate", _CONSOLIDATE_CONTENT, "denton")
+        )
+        await handle_dream_batch_result(
+            *_landed("recombine", _RECOMBINE_CONTENT, "denton")
+        )
+
+    assert [call.kwargs["phase"] for call in submit_phase.await_args_list] == [
+        "recombine",
+        "sanitize",
+    ]
+    mark_errored.assert_not_awaited()
+    assert access.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_a_last_check_answering_no_ends_the_pass_refused(fake_redis):
+    """The phase chained the next one, then the guard's last check answered
+    that the owner's access is gone: the pass ends refused, the phase
+    handled or not."""
+    await _persist_bundle_in("denton")
+    mark_errored = AsyncMock()
+
+    with (
+        _the_real_scope_check(
+            rollout=AsyncMock(return_value=None),
+            access=AsyncMock(side_effect=[True, False]),
+        ),
+        _chaining() as submit_phase,
+        patch("backend.copilot.dream.job_status.mark_errored", mark_errored),
+    ):
+        await handle_dream_batch_result(
+            *_landed("consolidate", _CONSOLIDATE_CONTENT, "denton")
+        )
+
+    assert [call.kwargs["phase"] for call in submit_phase.await_args_list] == [
+        "recombine"
+    ]
+    assert mark_errored.call_args.kwargs["error"] == "consolidate: refused"
+
+
+@pytest.mark.asyncio
+async def test_a_phase_its_guard_stops_unanswered_fails_the_pass(fake_redis):
+    """No check of the owner's access answered for the guard's whole grace
+    while the phase ran: the guard stops the phase, and the pass fails."""
+    await _persist_autopilot_bundle()
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def handle(*_args) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+
+    class GraceRunsOut:
+        """The guard once its grace runs out mid-phase: it stops the phase
+        and raises, as `LiveResourceAccessGuard.run` does."""
+
+        async def run(self, action, **_):
+            task = asyncio.ensure_future(action)
+            try:
+                async with asyncio.timeout(10):
+                    await started.wait()
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            raise LiveResourceAccessUnconfirmed("memory_access_unavailable")
+
+    @asynccontextmanager
+    async def access(scope, *, starting):
+        yield GraceRunsOut()
+
+    mark_errored = AsyncMock()
+    with (
+        patch("backend.copilot.dream.batch_callbacks.memory_scope_access", access),
+        patch("backend.copilot.dream.batch_callbacks._handle_phase_result", handle),
+        patch("backend.copilot.dream.job_status.mark_errored", mark_errored),
+    ):
+        await handle_dream_batch_result(_entry(), [])
+
+    assert stopped.is_set()
+    assert mark_errored.call_args.kwargs["error"] == "consolidate: crashed"
 
 
 async def _a_pass_with_consolidate_landed(fake_redis) -> None:

@@ -3,8 +3,10 @@ real held row (Postgres + Redis).
 
 A click answers the row and wakes the chat's next turn, which runs the call;
 the bot carries that turn's reply into the channel. Who may click is ``cards.ANSWER_POLICY``: anyone in the
-conversation, or only the linking owner. The card is opened from a member's
-message, so owner-only means the linking owner, not whoever was talking.
+conversation, or only the linking owner. Anyone in a linked server can talk to
+the bot, as the account that linked it
+(``platform_linking.chat.resolve_owner``); most cards here open from the
+owner's message.
 """
 
 import asyncio
@@ -52,6 +54,7 @@ from backend.data.db_accessors import review_db
 from backend.data.redis_client import get_redis_async
 from backend.platform_linking import cards
 from backend.platform_linking import chat as bot_chat
+from backend.platform_linking.manager import PlatformLinkingManager
 from backend.platform_linking.models import CardAnswer, ChannelCard, Platform
 from backend.util.exceptions import NotFoundError
 
@@ -100,6 +103,8 @@ class _InProcessBot:
         client.resolve_server_link = AsyncMock(return_value=MagicMock(linked=True))
         client.answer_channel_card = AsyncMock(side_effect=cards.answer_card)
         client.start_chat_turn = AsyncMock(side_effect=bot_chat.start_chat_turn)
+        # The linking owner is the one talking, so the link is theirs.
+        client.is_platform_link_owner = AsyncMock(return_value=True)
         self.api = BotBackend.__new__(BotBackend)
         self.api._client = client
         self.api._analytics_tasks = set()
@@ -454,11 +459,12 @@ async def _held_card(
 ) -> tuple[ChatSession, str, ChannelCard]:
     session = await _linked_session(user_id, channel.platform)
     decision = await _hold(user_id, session, text, "call-1")
-    # Opened from a member's message: the card is still the owner's to answer.
+    # The card opens from the owner's message; who may answer it is the
+    # policy's to say.
     card = await cards.open_card(
         Platform(channel.platform.upper()),
         channel.server_id,
-        channel.member,
+        channel.owner,
         session.session_id,
         decision.review_id,
     )
@@ -496,10 +502,9 @@ async def test_the_owners_approve_runs_the_call_in_the_channels_next_turn(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_owner_only_a_members_click_changes_nothing_and_the_owner_answers(
-    linked: _Channel, test_user_id, gate_on, monkeypatch
+async def test_by_default_a_members_click_changes_nothing_and_the_owner_answers(
+    linked: _Channel, test_user_id, gate_on
 ):
-    monkeypatch.setattr(cards, "ANSWER_POLICY", "linking_owner")
     _, review_id, card = await _held_card(linked, test_user_id)
 
     await linked.click(card, linked.member)
@@ -510,6 +515,38 @@ async def test_owner_only_a_members_click_changes_nothing_and_the_owner_answers(
 
     await linked.click(card, linked.owner, index=len(card.options) - 1)
     assert await _status(review_id, test_user_id) == ReviewStatus.REJECTED
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_members_chat_runs_as_the_linking_account_and_the_owner_answers(
+    linked: _Channel, test_user_id, gate_on
+):
+    """Anyone in a linked server chats as the account that linked it, and the
+    link stays live for their reply; the card their chat raises is still
+    answered by the owner only."""
+    platform = Platform(linked.platform.upper())
+    member = linked.member
+
+    assert (
+        await bot_chat.resolve_owner(platform.value, linked.server_id, member)
+        == test_user_id
+    )
+    assert await PlatformLinkingManager().is_platform_link_owner(
+        platform, linked.server_id, member, test_user_id
+    )
+    session = await _linked_session(test_user_id, linked.platform)
+    decision = await _hold(test_user_id, session, "hello", "call-1")
+    card = await cards.open_card(
+        platform, linked.server_id, member, session.session_id, decision.review_id
+    )
+    assert card is not None
+
+    await linked.click(card, member)
+    assert await _status(decision.review_id, test_user_id) == ReviewStatus.WAITING
+    assert "Only the person who linked this server" in linked.shown()
+
+    await linked.click(card, linked.owner)
+    assert await _status(decision.review_id, test_user_id) == ReviewStatus.APPROVED
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -680,8 +717,8 @@ async def test_the_card_offers_the_web_cards_choices_and_each_sets_its_rule(
 async def test_a_rule_set_from_the_channel_holds_only_in_that_bot_chat(
     one_linked: _Channel, test_user_id, gate_on
 ):
-    """Anyone in the channel may click, so no click may change how the owner's
-    own web chats ask."""
+    """A rule answered from the channel holds in that bot chat only, so no click
+    there changes how the owner's own web chats ask."""
     _, _, first = await _held_card(one_linked, test_user_id)
     rules = [o for o in first.options if o not in ("Approve", "Reject")]
     platform = Platform(one_linked.platform.upper())
@@ -695,13 +732,14 @@ async def test_a_rule_set_from_the_channel_holds_only_in_that_bot_chat(
     try:
         for label in rules:
             bot, _, card = await _held_card(one_linked, test_user_id, label)
-            await cards.answer_card(
+            answered = await cards.answer_card(
                 platform,
                 one_linked.server_id,
-                one_linked.member,
+                one_linked.owner,
                 card.token,
                 card.options.index(label),
             )
+            assert answered.follow is not None, label
             web = await upsert_chat_session(
                 ChatSession.new(user_id=test_user_id, dry_run=False)
             )
@@ -734,7 +772,7 @@ async def test_a_card_opens_only_for_a_row_its_own_conversation_raised(
         await cards.open_card(
             platform,
             one_linked.server_id,
-            one_linked.member,
+            one_linked.owner,
             other.session_id,
             review_id,
         )
@@ -744,7 +782,7 @@ async def test_a_card_opens_only_for_a_row_its_own_conversation_raised(
         await cards.open_card(
             platform,
             "unlinked-server",
-            one_linked.member,
+            one_linked.owner,
             session.session_id,
             review_id,
         )
@@ -777,7 +815,7 @@ async def test_a_held_read_card_quotes_the_passage_and_offers_release(
     card = await cards.open_card(
         Platform(one_linked.platform.upper()),
         one_linked.server_id,
-        one_linked.member,
+        one_linked.owner,
         session.session_id,
         read_review_id(
             session.session_id,
@@ -1013,7 +1051,7 @@ async def _another_card(
     card = await cards.open_card(
         Platform(channel.platform.upper()),
         channel.server_id,
-        channel.member,
+        channel.owner,
         session.session_id,
         decision.review_id,
     )

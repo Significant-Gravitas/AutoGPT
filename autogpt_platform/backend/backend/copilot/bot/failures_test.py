@@ -11,7 +11,7 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 from backend.copilot.executor.processor import RATE_LIMIT_UNAVAILABLE_CODE
 from backend.copilot.provider_failure import ProviderFailureKind
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
-from backend.util.exceptions import NotFoundError
+from backend.util.exceptions import NotFoundError, PlatformLinkUnconfirmedError
 from backend.util.llm.provider_billing import PROVIDER_UNAVAILABLE_CODE
 
 from . import failures
@@ -78,6 +78,13 @@ from .bot_backend import BotStreamError
         ),
         (BotStreamError("backend_stream_error", "boom"), failures.INTERNAL),
         (NotFoundError("no such session"), failures.START_FAILED),
+        # A check of the platform link that got no answer, the bot's own or
+        # the linking service's: no sign the link is gone.
+        (
+            BotStreamError("link_check_unanswered", "no answer"),
+            failures.LINK_CHECK_FAILED,
+        ),
+        (PlatformLinkUnconfirmedError("no answer"), failures.LINK_CHECK_FAILED),
         (RuntimeError("anything else"), failures.INTERNAL),
     ],
 )

@@ -5,11 +5,20 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+# What a cursor's ``group_id`` holds: a personal wallet's pages are keyed by
+# each group's id (1), an organization's by a hash of it (2,
+# `queries._ORGANIZATION`). A cursor of another version keys its position
+# differently, so it would skip or repeat the charges sharing its time; it is
+# refused.
+CursorVersion = Literal[1, 2]
+PERSONAL_CURSOR: CursorVersion = 1
+ORGANIZATION_CURSOR: CursorVersion = 2
+
 
 class CreditHistoryCursor(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    version: Literal[1] = 1
+    version: CursorVersion = PERSONAL_CURSOR
     snapshot_at: datetime
     transaction_time: datetime
     group_id: str
@@ -23,6 +32,10 @@ def cursor_scope(user_id: str, organization_id: str | None, kind: str | None) ->
     return hashlib.sha256(f"{ledger}|{kind or ''}".encode()).hexdigest()
 
 
+def cursor_version(organization_id: str | None) -> CursorVersion:
+    return PERSONAL_CURSOR if organization_id is None else ORGANIZATION_CURSOR
+
+
 def as_utc(value: datetime) -> datetime:
     return (
         value.replace(tzinfo=timezone.utc)
@@ -31,7 +44,9 @@ def as_utc(value: datetime) -> datetime:
     )
 
 
-def decode_cursor(cursor: str, scope: str) -> CreditHistoryCursor:
+def decode_cursor(
+    cursor: str, scope: str, version: CursorVersion = PERSONAL_CURSOR
+) -> CreditHistoryCursor:
     try:
         if len(cursor) > 4096:
             raise ValueError("Cursor too long")
@@ -40,7 +55,8 @@ def decode_cursor(cursor: str, scope: str) -> CreditHistoryCursor:
         )
         position = CreditHistoryCursor.model_validate_json(decoded)
         if (
-            position.scope != scope
+            position.version != version
+            or position.scope != scope
             or position.snapshot_at.tzinfo is None
             or position.transaction_time.tzinfo is None
             or position.transaction_time > position.snapshot_at

@@ -5,6 +5,7 @@ import { useQueryState } from "nuqs";
 import { AgentsTabIntro } from "./components/AgentsTabIntro/AgentsTabIntro";
 import { LibraryActionHeader } from "./components/LibraryActionHeader/LibraryActionHeader";
 import { LibraryAgentList } from "./components/LibraryAgentList/LibraryAgentList";
+import { SharedWithTeamsSection } from "./components/SharedWithTeamsSection/SharedWithTeamsSection";
 import { useLibraryListPage } from "./components/useLibraryListPage";
 import { FavoriteAnimationProvider } from "./context/FavoriteAnimationContext";
 import type { LibraryTab, AgentStatusFilter } from "./types";
@@ -42,12 +43,13 @@ export default function LibraryPage() {
     <FavoriteAnimationProvider
       onAnimationComplete={handleFavoriteAnimationComplete}
     >
-      <main className="container min-h-screen space-y-4 pt-16 pb-20 sm:px-8 md:px-12">
+      <main className="group/library container min-h-screen space-y-4 px-6 pb-20 sm:px-8 md:px-12 md:pt-16">
         <LibraryActionHeader
           setSearchTerm={setSearchTerm}
           isImportOpen={isImportOpen}
           onImportOpenChange={setIsImportOpen}
         />
+        <SharedWithTeamsSection />
         <LibraryAgentList
           searchTerm={searchTerm}
           librarySort={librarySort}

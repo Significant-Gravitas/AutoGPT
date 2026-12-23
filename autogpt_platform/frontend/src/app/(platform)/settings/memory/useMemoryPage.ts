@@ -15,6 +15,8 @@ import {
 } from "@/app/api/__generated__/endpoints/memory/memory";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { useMemoryScope } from "./useMemoryScope";
 import { RECENT_FACTS_LIMIT } from "./helpers";
 
@@ -22,25 +24,59 @@ export function useMemoryPage() {
   const scope = useMemoryScope();
   const { scopeExpertID } = scope;
   const queryClient = useQueryClient();
+  const organizationID = useOrgTeamStore((state) => state.activeOrgID);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
+  const request = getTenantRequestInit(organizationID, null, isLoaded);
 
+  function scopedKey(key: readonly unknown[]) {
+    return ["organization-memory", organizationID, ...key];
+  }
   const accountFacts = useListMyMemoryFacts(
     { limit: RECENT_FACTS_LIMIT },
-    { query: { enabled: scopeExpertID === null } },
+    {
+      query: {
+        queryKey: scopedKey(
+          getListMyMemoryFactsQueryKey({ limit: RECENT_FACTS_LIMIT }),
+        ),
+        enabled: isLoaded && scopeExpertID === null,
+      },
+      request,
+    },
   );
   const expertFacts = useListMyExpertMemoryFacts(
     scopeExpertID ?? "",
     { limit: RECENT_FACTS_LIMIT },
-    { query: { enabled: scopeExpertID !== null } },
+    {
+      query: {
+        queryKey: scopedKey(
+          getListMyExpertMemoryFactsQueryKey(scopeExpertID ?? "", {
+            limit: RECENT_FACTS_LIMIT,
+          }),
+        ),
+        enabled: isLoaded && scopeExpertID !== null,
+      },
+      request,
+    },
   );
   const factsQuery = scopeExpertID === null ? accountFacts : expertFacts;
   const facts =
     factsQuery.data?.status === 200 ? factsQuery.data.data.items : [];
 
   const accountOverview = useGetMyMemoryOverview({
-    query: { enabled: scopeExpertID === null },
+    query: {
+      queryKey: scopedKey(getGetMyMemoryOverviewQueryKey()),
+      enabled: isLoaded && scopeExpertID === null,
+    },
+    request,
   });
   const expertOverview = useGetMyExpertMemoryOverview(scopeExpertID ?? "", {
-    query: { enabled: scopeExpertID !== null },
+    query: {
+      queryKey: scopedKey(
+        getGetMyExpertMemoryOverviewQueryKey(scopeExpertID ?? ""),
+      ),
+      enabled: isLoaded && scopeExpertID !== null,
+    },
+    request,
   });
   const overviewQuery =
     scopeExpertID === null ? accountOverview : expertOverview;
@@ -50,10 +86,10 @@ export function useMemoryPage() {
   function invalidateScopeQueries() {
     if (scopeExpertID === null) {
       queryClient.invalidateQueries({
-        queryKey: getListMyMemoryFactsQueryKey(),
+        queryKey: scopedKey(getListMyMemoryFactsQueryKey()),
       });
       queryClient.invalidateQueries({
-        queryKey: getGetMyMemoryOverviewQueryKey(),
+        queryKey: scopedKey(getGetMyMemoryOverviewQueryKey()),
       });
       queryClient.invalidateQueries({
         queryKey: getGetMyBusinessUnderstandingQueryKey(),
@@ -61,10 +97,10 @@ export function useMemoryPage() {
       return;
     }
     queryClient.invalidateQueries({
-      queryKey: getListMyExpertMemoryFactsQueryKey(scopeExpertID),
+      queryKey: scopedKey(getListMyExpertMemoryFactsQueryKey(scopeExpertID)),
     });
     queryClient.invalidateQueries({
-      queryKey: getGetMyExpertMemoryOverviewQueryKey(scopeExpertID),
+      queryKey: scopedKey(getGetMyExpertMemoryOverviewQueryKey(scopeExpertID)),
     });
   }
 
@@ -82,9 +118,11 @@ export function useMemoryPage() {
   }
 
   const forgetAccountFact = useForgetMyMemoryFact({
+    request,
     mutation: { onSuccess: onForgotten, onError: onForgetError },
   });
   const forgetExpertFact = useForgetMyExpertMemoryFact({
+    request,
     mutation: { onSuccess: onForgotten, onError: onForgetError },
   });
 
@@ -124,9 +162,11 @@ export function useMemoryPage() {
   }
 
   const eraseAccount = useEraseMyMemory({
+    request,
     mutation: { onSuccess: onErased, onError: onEraseError },
   });
   const eraseExpert = useEraseMyExpertMemory({
+    request,
     mutation: { onSuccess: onErased, onError: onEraseError },
   });
 
@@ -147,7 +187,8 @@ export function useMemoryPage() {
   return {
     ...scope,
     facts,
-    isLoadingFacts: factsQuery.isLoading,
+    // Still waiting for the workspace counts as loading, not "no memories".
+    isLoadingFacts: factsQuery.isLoading || !isLoaded,
     isFactsError: factsQuery.isError,
     factsError: factsQuery.error,
     refetchFacts: factsQuery.refetch,

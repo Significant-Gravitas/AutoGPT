@@ -1,4 +1,5 @@
 import type { CreditTransactionItem } from "@/app/api/__generated__/models/creditTransactionItem";
+import { beautifyString } from "@/lib/utils";
 import { formatCents } from "../../../helpers";
 
 export type Transaction = CreditTransactionItem & {
@@ -18,7 +19,9 @@ const transactionNames: Record<string, string> = {
 
 export function activityName(transaction: Transaction): string {
   if (transaction.activity_type === "agent_run")
-    return transaction.agent_name || "Workflow unavailable";
+    return transaction.details_hidden
+      ? "Workflow run"
+      : transaction.agent_name || "Workflow unavailable";
   if (transaction.activity_type === "copilot_tools") return "Expert tool use";
   if (transaction.activity_type === "block_usage") return "Direct block usage";
   if (transaction.transaction_type === "USAGE")
@@ -29,6 +32,7 @@ export function activityName(transaction: Transaction): string {
 }
 
 export function activityDescription(transaction: Transaction): string {
+  if (transaction.details_hidden) return "";
   if (transaction.parent_agent_name)
     return `Part of ${transaction.parent_agent_name}`;
   if (transaction.activity_type === "agent_run") return "Workflow run";
@@ -125,6 +129,29 @@ export function receiptNote(transaction: Transaction) {
     return "This payment was taken from your credit balance.";
   if (transaction.amount === 0) return "No change to your credit balance.";
   return "";
+}
+
+// Who an organization's charge was for and the team it was in; nothing for a
+// personal wallet's, which are all its owner's. Granted credits come from
+// AutoGPT staff, who aren't the organization's people.
+export function chargedTo(transaction: Transaction) {
+  if (!transaction.initiated_by_user_id) return null;
+  if (transaction.transaction_type === "GRANT") return "AutoGPT";
+  const person = transaction.initiated_by_you
+    ? "You"
+    : transaction.initiated_by_name || "Former member";
+  const team = transaction.team_id
+    ? transaction.team_name || "Team"
+    : "Organization";
+  return `${person} · ${team}`;
+}
+
+export function isSomeoneElses(transaction: Transaction) {
+  return !!transaction.initiated_by_user_id && !transaction.initiated_by_you;
+}
+
+export function stepName(blockName: string) {
+  return beautifyString(blockName.replace(/Block$/, "")).trim();
 }
 
 export function chargeLabel(type: string) {
