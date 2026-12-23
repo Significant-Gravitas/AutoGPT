@@ -120,6 +120,17 @@ def is_answer_row(message: "ChatMessage") -> bool:
     )
 
 
+def is_result_row(message: "ChatMessage") -> bool:
+    """The late result of an answered card's call. Whichever turn runs next takes
+    it up as it starts, so it never starts one itself."""
+    return _RESULT_KEY in (message.metadata or {})
+
+
+def answered_review_id(message: "ChatMessage") -> str | None:
+    """The card a result row answers. The call's own tool result names it too."""
+    return ((message.metadata or {}).get(_RESULT_KEY) or {}).get("review_id")
+
+
 class HeldResult(PendingMessage):
     """A late result is capped by the engine, as a direct one is, not by the
     32,000-character limit on a typed follow-up."""

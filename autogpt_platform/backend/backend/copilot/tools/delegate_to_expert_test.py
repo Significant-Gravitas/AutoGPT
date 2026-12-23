@@ -22,6 +22,7 @@ from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
+from backend.copilot.turn_queue import _REFUSED_KEY, TURN_CANCELLED
 
 from . import get_sub_session_result
 from .delegate_to_expert import DelegateToExpertTool
@@ -373,14 +374,17 @@ class TestTheUserGoesOnInTheThread:
             thread.messages.append(answer)
 
         async def streams(**_):
+            # Saved meanwhile: the poll has to read the chat again to see it.
+            rows = [*thread.messages]
             if registered == "the delegated":
-                thread.messages.append(answer)
-            thread.messages += [
+                rows.append(answer)
+            rows += [
                 ChatMessage(
                     role="user", content="between us", created_at=datetime.now(UTC)
                 ),
                 ChatMessage(role="assistant", content="Private"),
             ]
+            mock_sessions[:] = [thread.model_copy(update={"messages": rows})]
             return "completed", SessionResult(response_text="Private")
 
         turn = MagicMock(
@@ -399,6 +403,51 @@ class TestTheUserGoesOnInTheThread:
             "completed",
             "The answer you asked for",
         )
+        assert "Private" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("waits", [False, True])
+    async def test_a_task_cancelled_in_the_queue_is_not_completed(
+        self, waits, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The queue leaves a note in its place, and the user went on after it."""
+        parent, thread = await _delegate(mock_sessions)
+        note = ChatMessage(
+            role="assistant", content=TURN_CANCELLED, metadata={_REFUSED_KEY: True}
+        )
+        rest = [
+            note,
+            ChatMessage(role="user", content="between us"),
+            ChatMessage(role="assistant", content="Private"),
+        ]
+        thread.messages = [_task_from(parent), *([] if waits else rest)]
+
+        async def streams(**_):
+            rows = [*thread.messages, *rest]
+            mock_sessions[:] = [thread.model_copy(update={"messages": rows})]
+            return "completed", SessionResult(response_text="Private")
+
+        polled = await _poll(parent, thread, monkeypatch, wait=streams)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert polled.message == TURN_CANCELLED
+
+    @pytest.mark.asyncio
+    async def test_a_task_too_far_back_says_so(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            ChatMessage(role="user", content="between us", sequence=1400),
+            ChatMessage(role="assistant", content="Private", sequence=1401),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "too far back in Bea's thread" in (polled.message or "")
         assert "Private" not in polled.model_dump_json()
 
     @pytest.mark.asyncio

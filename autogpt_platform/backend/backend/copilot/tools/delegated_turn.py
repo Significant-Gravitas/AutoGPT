@@ -5,9 +5,16 @@ types there later starts a turn of their own, which is not the delegator's to
 read.
 """
 
+from itertools import takewhile
+
 from pydantic import BaseModel
 
-from backend.copilot.gate.held import is_answer_row
+from backend.copilot.background_task import BACKGROUND_TASK_KEY
+from backend.copilot.gate.held import (
+    answered_review_id,
+    is_answer_row,
+    is_result_row,
+)
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
 
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
@@ -17,10 +24,10 @@ class DelegatedTurn(BaseModel):
     """The rows of the delegator's last task, once the user went on after it."""
 
     messages: list[ChatMessage]
-    # False when the user's message came before an answer to the task, so what
-    # follows can't be told apart.
+    # False when the thread went on before an answer to the task, so what follows
+    # can't be told apart.
     ended: bool
-    # The message the user went on with, when it is known.
+    # The message it went on with, when it is known.
     went_on: ChatMessage | None
 
     def thread_then(self, thread: ChatSession) -> ChatSession:
@@ -50,7 +57,9 @@ def delegated_turn(
         start = -1
     for index in range(start + 1, len(rows)):
         row = rows[index]
-        if row.role != "user" or is_answer_row(row) or _is_from(row, delegator_id):
+        if row.role != "user" or _is_from(row, delegator_id):
+            continue
+        if is_answer_row(row) and (start < 0 or _carries_on(rows, start, index)):
             continue
         ended = index > 0 and _is_an_ending(rows[index - 1])
         if ended or not runs_last:
@@ -58,6 +67,26 @@ def delegated_turn(
                 messages=rows[max(start, 0) : index], ended=ended, went_on=row
             )
     return None
+
+
+def _carries_on(rows: list[ChatMessage], start: int, index: int) -> bool:
+    """Whether the answer row at *index* belongs to the turn that began at *start*.
+
+    A wake or a background follow-up starts a turn, which is the task's only if
+    the task opened every call it brings an answer to. A card or a background
+    subtask of the user's can be answered after it too."""
+    if is_result_row(rows[index]):
+        return True
+    after = rows[index + 1 :]
+    results = takewhile(lambda row: row.role == "user", after)
+    opened = [review for row in results if (review := answered_review_id(row))]
+    if background := (rows[index].metadata or {}).get(BACKGROUND_TASK_KEY):
+        opened = [background]
+    if not opened:
+        # Nothing said yet: whose answers it brings shows with its first row.
+        return not any(row.role == "assistant" for row in after)
+    told = [row.content or "" for row in rows[start:index] if row.role == "tool"]
+    return all(any(call in result for result in told) for call in opened)
 
 
 def _asked_at(rows: list[ChatMessage], delegator_id: str) -> int | None:

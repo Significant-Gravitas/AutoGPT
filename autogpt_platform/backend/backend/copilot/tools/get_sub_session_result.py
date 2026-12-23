@@ -267,7 +267,7 @@ class GetSubSessionResultTool(BaseTool):
         if asked is not None:
             sub, queued = asked.thread_then(sub), False
             terminal_result = _already_terminal_result(sub)
-            refusal = None if asked.ended else _overtaken(actor)
+            refusal = _no_answer(asked, sub, actor)
         if registry_session is None and _nothing_reached(sub) and asked is None:
             return apply_delegated_expert(
                 _nothing_reached_response(
@@ -331,7 +331,7 @@ class GetSubSessionResultTool(BaseTool):
             elif asked is not None:
                 sub = asked.thread_then(latest)
                 stopped = sub if asked.ended and was_stopped(sub) else None
-                outcome, result = _outcome_of(asked, actor)
+                outcome, result = _outcome_of(asked, sub, actor)
 
         elapsed = time.monotonic() - started_at
 
@@ -486,17 +486,29 @@ def _runs_last(
 
 
 def _outcome_of(
-    asked: DelegatedTurn, actor: str
+    asked: DelegatedTurn, thread_then: ChatSession, actor: str
 ) -> tuple[SessionOutcome, SessionResult]:
-    if not asked.ended:
-        return "refused", SessionResult(refusal=_overtaken(actor))
+    if refusal := _no_answer(asked, thread_then, actor):
+        return "refused", SessionResult(refusal=refusal)
     last = asked.messages[-1]
     if is_failure_marker(last):
         return "failed", SessionResult()
     return "completed", SessionResult(response_text=last.content or "")
 
 
-def _overtaken(actor: str) -> str:
+def _no_answer(
+    asked: DelegatedTurn, thread_then: ChatSession, actor: str
+) -> str | None:
+    """Why there is no answer to the task to give, if there is none."""
+    if asked.ended:
+        # A task cancelled or refused in the queue ends on the note saying so.
+        return queued_turn_refusal(thread_then)
+    if not asked.messages:
+        return (
+            f"This task is too far back in {actor}'s thread to be read from here, "
+            "and what came after it can be the user's own chat. Point them to the "
+            "thread, or ask for what you still need."
+        )
     return (
         f"The user went on in {actor}'s thread before this task had an answer "
         "there, and what follows can't be told apart from their own chat. Point "

@@ -1,14 +1,17 @@
 import pytest
 
+from backend.copilot.background_task import BACKGROUND_STAGE_KEY, BACKGROUND_TASK_KEY
 from backend.copilot.gate.held import _RESULT_KEY, _WAKE_KEY
 from backend.copilot.model import ChatMessage, ChatSession
 
 from .delegated_turn import delegated_turn
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
+from .models import ApprovalRequiredResponse
 
 _SENT = {"from_session_id": "delegator"}
 _TASK = {**_SENT, DELEGATED_TASK_KEY: True}
 _NOTE = f'{SESSION_MESSAGE_OPENING}"delegator">\nby the way\n</session_message>'
+_WAKE = {_WAKE_KEY: True}
 
 
 def _user(content: str, metadata: dict | None = None) -> ChatMessage:
@@ -21,6 +24,30 @@ def _said(content: str) -> ChatMessage:
 
 def _calling() -> ChatMessage:
     return ChatMessage(role="assistant", content="", tool_calls=[{"id": "a"}])
+
+
+def _tool(content: str) -> ChatMessage:
+    return ChatMessage(role="tool", content=content, tool_call_id="a")
+
+
+def _stub(review_id: str) -> str:
+    return ApprovalRequiredResponse(
+        message="Held", tool_name="lookup", reason="It asks first", review_id=review_id
+    ).model_dump_json()
+
+
+def _held(review_id: str) -> ChatMessage:
+    """What a call held for approval leaves as its result, as the gate says it."""
+    return _tool(_stub(review_id))
+
+
+def _result_of(review_id: str) -> dict:
+    """Its late result names a call id the SDK engine makes up, not the saved one."""
+    return {_RESULT_KEY: {"review_id": review_id, "tool_call_id": "sdk-1"}}
+
+
+def _followup(task_id: str) -> dict:
+    return {BACKGROUND_TASK_KEY: task_id, BACKGROUND_STAGE_KEY: "followup"}
 
 
 @pytest.mark.parametrize("runs_last", [False, True])
@@ -39,24 +66,94 @@ def _calling() -> ChatMessage:
             id="a second task after the user",
         ),
         pytest.param(
-            [_user("a", _TASK), _said("b"), _user("ran", {_RESULT_KEY: 1}), _said("c")],
+            [_user("a", _TASK), _said("b"), _user("ran", _result_of("r1")), _said("c")],
             None,
-            id="a card of the task was answered",
-        ),
-        pytest.param(
-            [_user("a", _TASK), _said("b"), _user("ran", {_WAKE_KEY: 1}), _said("c")],
-            None,
-            id="an answered card woke it",
+            id="a turn of the task's took up a result",
         ),
         pytest.param(
             [
                 _user("a", _TASK),
+                _held("r1"),
                 _said("b"),
-                _user("done", {"background_task_stage": "followup"}),
+                _user("I answered", _WAKE),
+                _user("ran", _result_of("r1")),
+                _said("c"),
+            ],
+            None,
+            id="an answered card of the task woke it",
+        ),
+        pytest.param(
+            [
+                _user("mine"),
+                _held("r1"),
+                _said("waiting"),
+                _user("a", _TASK),
+                _said("b"),
+                _user("I answered", _WAKE),
+                _user("ran", _result_of("r1")),
+                _said("private"),
+            ],
+            ["a", "b"],
+            id="a card from before the task was answered after it",
+        ),
+        pytest.param(
+            [
+                _user("mine"),
+                _held("r1"),
+                _user("a", _TASK),
+                _held("r2"),
+                _said("b"),
+                _user("I answered", _WAKE),
+                _user("ran", _result_of("r1")),
+                _user("ran", _result_of("r2")),
+                _said("both"),
+            ],
+            ["a", _stub("r2"), "b"],
+            id="cards of both were answered at once",
+        ),
+        pytest.param(
+            [
+                _user("mine"),
+                _held("r1"),
+                _user("a", _TASK),
+                _user("ran", _result_of("r1")),
+                _said("b"),
+            ],
+            None,
+            id="the task's turn took up an older result",
+        ),
+        pytest.param(
+            [_user("a", _TASK), _held("r1"), _said("b"), _user("I answered", _WAKE)],
+            None,
+            id="woken, with nothing said yet",
+        ),
+        pytest.param(
+            [_user("a", _TASK), _said("b"), _user("I answered", _WAKE), _said("c")],
+            ["a", "b"],
+            id="woken by nobody knows what",
+        ),
+        pytest.param(
+            [
+                _user("a", _TASK),
+                _tool('{"background_task_id": "t1"}'),
+                _said("b"),
+                _user("done", _followup("t1")),
                 _said("c"),
             ],
             None,
             id="its background work came back",
+        ),
+        pytest.param(
+            [
+                _user("mine"),
+                _tool('{"background_task_id": "t1"}'),
+                _user("a", _TASK),
+                _said("b"),
+                _user("done", _followup("t1")),
+                _said("private"),
+            ],
+            ["a", "b"],
+            id="background work from before the task came back",
         ),
         pytest.param(
             [_user("a", _TASK), _said("b"), _user(_NOTE, _SENT), _said("c")],
@@ -142,8 +239,13 @@ def test_a_task_older_than_the_loaded_messages_gives_nothing(rows):
     assert (turn.ended, turn.messages) == (False, [])
 
 
-def test_a_turn_longer_than_the_loaded_messages_is_its_own():
-    thread = _loaded_from(400, [_said("still looking"), _said("found it")])
+@pytest.mark.parametrize("woken", [False, True])
+def test_a_turn_longer_than_the_loaded_messages_is_its_own(woken):
+    """Its cards were opened further back too."""
+    wake = [_user("I answered", _WAKE), _user("ran", _result_of("r1"))]
+    thread = _loaded_from(
+        400, [_said("still looking"), *(wake if woken else []), _said("found it")]
+    )
 
     assert delegated_turn(thread, "delegator", runs_last=True) is None
 
