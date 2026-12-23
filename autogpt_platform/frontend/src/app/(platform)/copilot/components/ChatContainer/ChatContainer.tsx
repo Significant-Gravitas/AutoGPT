@@ -80,6 +80,8 @@ export interface ChatContainerProps {
   /** The connection the chat runs on, or for a new chat the one it will
    *  start on. Only a platform chat waits for the AutoPilot budget. */
   chatAuthProvider?: string | null;
+  /** The account of that connection an open chat runs on, when it has one. */
+  chatCredentialId?: string | null;
   messages: UIMessage<unknown, UIDataTypes, UITools>[];
   status: string;
   error: Error | undefined;
@@ -210,6 +212,7 @@ export const ChatContainer = ({
   usageRefresh,
   usage = null,
   chatAuthProvider = null,
+  chatCredentialId = null,
   isResolvingExpertIdentity,
   isAdoptingExpertSession,
   isKickoffStarting,
@@ -545,7 +548,8 @@ export const ChatContainer = ({
       teamId={sessionTeamId}
     >
       <ChatConnectionProvider
-        authProvider={sessionId ? (chatAuthProvider ?? null) : null}
+        authProvider={sessionId ? chatAuthProvider : null}
+        credentialId={sessionId ? chatCredentialId : null}
       >
         <CopilotChatActionsProvider
           onSend={guardedOnSend}

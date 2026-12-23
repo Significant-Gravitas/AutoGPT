@@ -40,7 +40,7 @@ from pydantic import BaseModel
 from backend.copilot import rate_limit
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db_accessors import org_plan_db
-from backend.data.org_plan import OrgPlan, OrgPlanSnapshot, get_org_plan_snapshot
+from backend.data.org_plan import OrgPlanSnapshot, get_org_plan_snapshot
 from backend.util.exceptions import OrgAccessRefusedError, UserPaywalledError
 from backend.util.platform_payment import is_platform_payment_enabled
 
@@ -295,18 +295,11 @@ async def covering_org_id(user_id: str) -> str | None:
     they joined most recently: the company they work in now."""
     for org_id in await org_plan_db().query_member_org_ids(user_id):
         team = await team_org_snapshot(org_id)
-        if team is not None and await plan_covering_member(user_id, team) is not None:
+        if team is None or team.counting_plan() is None:
+            continue
+        if await _org_paywall_reason(user_id, team) is None:
             return org_id
     return None
-
-
-async def plan_covering_member(user_id: str, team: OrgPlanSnapshot) -> OrgPlan | None:
-    """The plan *user_id* works under in *team*: a live organization's plan
-    that counts, for an active member. None for anyone else."""
-    plan = team.counting_plan()
-    if plan is None or await _org_paywall_reason(user_id, team) is not None:
-        return None
-    return plan
 
 
 async def require_entitlement(

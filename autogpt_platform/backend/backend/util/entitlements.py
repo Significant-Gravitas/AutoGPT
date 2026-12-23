@@ -5,7 +5,7 @@ from typing import Mapping
 from prisma.enums import SubscriptionTier
 from pydantic import BaseModel, ConfigDict
 
-from backend.data.entitlement import org_whose_plan_decides, plan_covering_member
+from backend.data.entitlement import org_whose_plan_decides, works_in_org
 from backend.data.org_plan import OrgPlanSnapshot
 from backend.util.clients import get_database_manager_async_client
 from backend.util.settings import BehaveAs, Settings
@@ -62,6 +62,8 @@ class EntitlementVerdict(BaseModel):
     granted: bool
     # A team organization's plan decided, not the person's own.
     by_org_plan: bool = False
+    # Refused whatever that plan gives: they may not work there any more.
+    no_access: bool = False
 
 
 class EntitlementRequiredError(Exception):
@@ -112,23 +114,24 @@ async def entitlement_verdict(
     if policy.org_plan_decides:
         team = await org_whose_plan_decides(org_id)
         if team is not None:
-            granted = await _team_plan_grants(user_id, team, entitlement, policy)
-            return EntitlementVerdict(granted=granted, by_org_plan=True)
+            if not await works_in_org(user_id, team.org_id):
+                return EntitlementVerdict(
+                    granted=False, by_org_plan=True, no_access=True
+                )
+            return EntitlementVerdict(
+                granted=_team_plan_grants(team, entitlement, policy), by_org_plan=True
+            )
 
     tier = await _get_user_subscription_tier(user_id)
     return EntitlementVerdict(granted=_meets_minimum(tier, policy))
 
 
-async def _team_plan_grants(
-    user_id: str,
-    team: OrgPlanSnapshot,
-    entitlement: Entitlement,
-    policy: EntitlementPolicy,
+def _team_plan_grants(
+    team: OrgPlanSnapshot, entitlement: Entitlement, policy: EntitlementPolicy
 ) -> bool:
-    """Whether *team*'s plan gives *user_id* the entitlement: only while the
-    plan counts and they are an active member. An override set for the
-    organization beats the plan's tier."""
-    plan = await plan_covering_member(user_id, team)
+    """Whether *team*'s plan gives its members the entitlement: only while the
+    plan counts. An override set for the organization beats the plan's tier."""
+    plan = team.counting_plan()
     if plan is None:
         return False
     override = team.feature_overrides.get(entitlement.value)

@@ -20,6 +20,7 @@ import {
 export function useChatConnections(
   organizationId?: string | null,
   chatAuthProvider: string | null = null,
+  chatCredentialId: string | null = null,
 ) {
   const scope = useOrgConnectionScope("connections", organizationId);
   const query = useGetV2ListChatConnections({
@@ -41,11 +42,12 @@ export function useChatConnections(
   // Only ever consider what can actually run: a locked offer is listed to
   // explain itself, never to be landed on.
   const choosable = offers.filter(isSelectable);
-  const chatOwn = choosable.find(
+  const onChatProvider = choosable.filter(
     (offer) => offer.auth_provider === chatAuthProvider,
   );
   const selected =
-    chatOwn ??
+    onChatProvider.find((offer) => offer.credential_id === chatCredentialId) ??
+    onChatProvider[0] ??
     choosable.find((offer) => matchesSelection(offer, copilotLlmAuth));
 
   // Nothing chosen yet, or the chosen connection is gone: show the one the

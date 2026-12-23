@@ -214,7 +214,8 @@ async def test_require_entitlement_asks_about_the_organization_it_is_given():
 
 
 @pytest.mark.asyncio
-async def test_a_verdict_names_the_plan_it_was_read_from():
+@pytest.mark.parametrize("member", [True, False])
+async def test_a_verdict_names_the_plan_it_was_read_from(member: bool):
     """The team gets a plan right after: the answer is still the person's own
     plan's, and says so."""
     team = OrgPlanSnapshot(org_id="org-1", exists=True, is_live=True)
@@ -232,7 +233,7 @@ async def test_a_verdict_names_the_plan_it_was_read_from():
         )
         assert reads.await_count == 1
         with patch.object(
-            entitlements, "plan_covering_member", new=AsyncMock(return_value=None)
+            entitlements, "works_in_org", new=AsyncMock(return_value=member)
         ):
             teams = await entitlements.entitlement_verdict(
                 "user-1", Entitlement.ADVANCED_MODEL_TIER, "org-1"
@@ -240,3 +241,4 @@ async def test_a_verdict_names_the_plan_it_was_read_from():
 
     assert (own.granted, own.by_org_plan) == (False, False)
     assert (teams.granted, teams.by_org_plan) == (False, True)
+    assert teams.no_access is not member

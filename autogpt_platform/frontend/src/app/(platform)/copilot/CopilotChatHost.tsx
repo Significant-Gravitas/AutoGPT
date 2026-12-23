@@ -126,6 +126,7 @@ function ChatHostView({
     sessionAutopilotMode,
     isInterviewSession,
     chatLlmAuthProvider,
+    sessionLlmCredentialId,
     expertIdentity,
     isResolvingExpertIdentity,
     isAdoptingExpertSession,
@@ -192,6 +193,7 @@ function ChatHostView({
             usageRefresh={usageRefresh}
             usage={usage}
             chatAuthProvider={chatLlmAuthProvider}
+            chatCredentialId={sessionLlmCredentialId}
             messages={messages}
             status={status}
             error={error}

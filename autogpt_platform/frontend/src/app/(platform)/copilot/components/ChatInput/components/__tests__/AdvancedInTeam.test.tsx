@@ -94,7 +94,9 @@ it("falls back to Balanced in the team only, keeping the person's Advanced for t
     await screen.findByRole("button", { name: /^Model tier Balanced/ }),
   ).toBeDefined();
   await openPicker();
-  await userEvent.click(screen.getByRole("radio", { name: /^Balanced/ }));
+  await userEvent.click(
+    await screen.findByRole("radio", { name: /^Balanced/ }),
+  );
 
   act(() => open(PERSONAL));
 
@@ -123,7 +125,7 @@ it("goes by the lock of the connection the open chat runs on, not the one picked
   open(ACME);
 
   const { rerender } = render(
-    <ChatConnectionProvider authProvider="codex">
+    <ChatConnectionProvider authProvider="codex" credentialId="cred-1">
       <ConnectionPicker connectionLocked />
     </ChatConnectionProvider>,
   );
@@ -132,11 +134,40 @@ it("goes by the lock of the connection the open chat runs on, not the one picked
   ).toBeDefined();
 
   rerender(
-    <ChatConnectionProvider authProvider="platform">
+    <ChatConnectionProvider authProvider="platform" credentialId={null}>
       <ConnectionPicker connectionLocked />
     </ChatConnectionProvider>,
   );
   expect(
     await screen.findByRole("button", { name: /^Model tier Balanced/ }),
+  ).toBeDefined();
+});
+
+it("shows the ChatGPT account the open chat runs on when there are several", async () => {
+  const account = (credentialID: string, name: string): AIConnectionOffer => ({
+    ...offerLocked(null),
+    offer_id: `codex:${credentialID}`,
+    auth_provider: "codex",
+    provider_family: "openai",
+    display_name: name,
+    auth_method: "chatgpt_oauth",
+    credential_id: credentialID,
+    is_default: false,
+  });
+  mockMaxUpgrade([
+    offerLocked(null),
+    account("cred-1", "Work account"),
+    account("cred-2", "Home account"),
+  ]);
+  open(PERSONAL);
+
+  render(
+    <ChatConnectionProvider authProvider="codex" credentialId="cred-2">
+      <ConnectionPicker />
+    </ChatConnectionProvider>,
+  );
+
+  expect(
+    await screen.findByRole("button", { name: /^Runs on Home account/ }),
   ).toBeDefined();
 });

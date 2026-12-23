@@ -224,6 +224,7 @@ TEAM_ADVANCED_TIER_LOCK_REASON = (
     "Your team's plan doesn't include Advanced. Ask your organization's owner "
     "about adding it."
 )
+NO_ORG_ACCESS_LOCK_REASON = "You can no longer work in this organization."
 OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON = (
     "Advanced on your own ChatGPT connection needs a personal Max plan or higher."
 )
@@ -285,6 +286,8 @@ async def advanced_tier_lock(
         verdict = await advanced_tier_verdict(user_id, org_id, route)
         if verdict.granted:
             return None
+        if verdict.no_access:
+            return NO_ORG_ACCESS_LOCK_REASON
         if verdict.by_org_plan:
             return TEAM_ADVANCED_TIER_LOCK_REASON
         # In a team, say that it is this connection that goes by their own plan.

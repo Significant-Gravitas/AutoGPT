@@ -31,6 +31,7 @@ cancels manually.
 
 import logging
 import uuid
+from collections import Counter
 from datetime import datetime
 from typing import Any, Literal, Mapping
 
@@ -103,13 +104,23 @@ _ENVELOPE_TREE_ID_KEY = "envelope_tree_id"
 _REFUSED_KEY = "queued_turn_refused"
 # Names the closing row after the message it closes, so it is saved once.
 _CLOSING_ROWS = uuid.UUID("5d1c4c1e-6f0a-4c57-9a35-0f6f6f1f3b52")
-StartDecision = Literal["start", "wait", "send_back"]
+StartDecision = Literal["start", "wait", "team_lacks_advanced", "no_access"]
+# How often one pass acts on one chat, so it ends whatever its steps report.
+_TRIES_PER_CHAT = 3
 WAKE_LATER = "Your answer is kept and reaches the assistant with your next message."
 TEAM_LACKS_ADVANCED = (
     "Your team's plan no longer includes Advanced, so Otto didn't start on this "
     "message. Switch to Balanced and send it again, or ask your organization's "
     "owner about adding Advanced."
 )
+NO_LONGER_IN_THE_ORG = (
+    "You can no longer work in this organization, so Otto didn't start on this "
+    "message."
+)
+_SENT_BACK_WITH: Mapping[StartDecision, str] = {
+    "team_lacks_advanced": TEAM_LACKS_ADVANCED,
+    "no_access": NO_LONGER_IN_THE_ORG,
+}
 TURN_CANCELLED = "This task was cancelled before it started."
 QUEUE_UNAVAILABLE = "Could not queue this task right now; try again shortly."
 UNREADABLE_SPAWN = (
@@ -339,7 +350,7 @@ async def enqueue_turn(
             # double-submit (session already queued/running) leaves the state
             # alone; the second pending message persists as a normal ChatMessage
             # row.  When the session eventually promotes, the dispatcher reads
-            # the most-recent user row via ``get_latest_user_message_in_session``;
+            # the most-recent user row via ``get_queued_chat_message``;
             # earlier pending rows aren't independently scheduled, they sit in
             # the chat history and the model sees them as context.
             if not only_if_idle:
@@ -389,7 +400,7 @@ async def cancel_queued_turn(
         # Under the lock a waiter reads under: it never sees idle without the note.
         async with _get_session_lock(session_id):
             # Read before the flip: once idle, a new message can become the latest.
-            pending = await db.get_latest_user_message_in_session(session_id)
+            pending = await db.get_queued_chat_message(session_id)
             if expected_turn_id is not None and (
                 pending is None
                 or (pending.metadata or {}).get("turn_id") != expected_turn_id
@@ -464,7 +475,8 @@ async def dispatch_next_for_user(user_id: str) -> bool:
     """
     # A head that may never start is closed and the next one tried, in a loop:
     # recursing once per closed row overflows on a long run of them.
-    while (promoted := await _promote_head(user_id)) is None:
+    tries: Counter[str] = Counter()
+    while (promoted := await _promote_head(user_id, tries)) is None:
         pass
     return promoted
 
@@ -489,7 +501,9 @@ async def resume_queued_turns(organization_id: str) -> int:
     for user_id in user_ids:
         try:
             # One turn a pass, as many as the user has room for.
-            while await dispatch_next_for_user(user_id):
+            for _ in range(get_running_turn_limit()):
+                if not await dispatch_next_for_user(user_id):
+                    break
                 started += 1
         except Exception:
             logger.warning(
@@ -504,9 +518,11 @@ async def resume_queued_turns(organization_id: str) -> int:
     return started
 
 
-async def _promote_head(user_id: str) -> bool | None:
+async def _promote_head(user_id: str, tries: Counter[str]) -> bool | None:
     """One promotion attempt: whether a session was promoted, or ``None`` when
-    the head was closed as one that may never start, so the next can be tried."""
+    the head was closed as one that may never start, so the next can be tried.
+    ``tries`` counts this pass's attempts on each session; one that used them up
+    waits for the next pass."""
     # ``executor.utils`` stays a local import: it pulls
     # ``turn_queue.count_inflight_turns`` lazily back through this module,
     # so top-leveling it here would deadlock the import graph.
@@ -518,7 +534,11 @@ async def _promote_head(user_id: str) -> bool | None:
     # The user's own turns go before sub-work, oldest first in each, so sub-work
     # that does not fit means nothing behind it does; one that may not start yet
     # does not hold up the rest.
-    queued = await list_queued_sessions(user_id)
+    queued = [
+        session
+        for session in await list_queued_sessions(user_id)
+        if tries[session.session_id] < _TRIES_PER_CHAT
+    ]
     sub_work = {s.session_id: await _is_sub_work(s) for s in queued}
     candidates = sorted(queued, key=lambda s: sub_work[s.session_id])
     gates = _UserGates(user_id)
@@ -530,11 +550,11 @@ async def _promote_head(user_id: str) -> bool | None:
             if decision == "start":
                 head = candidate
                 break
-            if (
-                decision == "send_back"
-                and checked is not None
-                and await _send_back_advanced(candidate, checked)
-            ):
+            reason = _SENT_BACK_WITH.get(decision)
+            if reason is None or checked is None:
+                continue
+            tries[candidate.session_id] += 1
+            if await _send_back_advanced(candidate, checked, reason):
                 return None
     except _QueueOnHold as hold:
         logger.warning(
@@ -545,6 +565,7 @@ async def _promote_head(user_id: str) -> bool | None:
     if head is None:
         return False
 
+    tries[head.session_id] += 1
     claim = await claim_queued_session(head, sub_work=sub_work[head.session_id])
     if claim == "full":
         return False
@@ -565,7 +586,7 @@ async def _promote_head(user_id: str) -> bool | None:
         # writes its row, inside the same lock.
         async with _get_session_lock(head.session_id) as locked:
             pending = (
-                await chat_db().get_latest_user_message_in_session(head.session_id)
+                await chat_db().get_queued_chat_message(head.session_id)
                 if locked
                 else None
             )
@@ -767,7 +788,7 @@ async def _is_sub_work(session: ChatSessionInfo) -> bool:
     # Local: the gate imports this module back.
     from backend.copilot.gate.held import is_answer_row
 
-    waiting = await chat_db().get_latest_user_message_in_session(session.session_id)
+    waiting = await chat_db().get_queued_chat_message(session.session_id)
     return waiting is not None and (is_answer_row(waiting) or _is_spawned(waiting))
 
 
@@ -791,7 +812,7 @@ async def _start_decision(
     # promotes itself once entitlement returns, and can be cancelled meanwhile.
     # In a team organization a member can't bring the plan back, so the message
     # goes back to them with the reason.
-    pending = await chat_db().get_latest_user_message_in_session(head.session_id)
+    pending = await chat_db().get_queued_chat_message(head.session_id)
     if pending is None or (pending.metadata or {}).get("model") != "advanced":
         return "start", pending
     decision = await gates.advanced_tier(head)
@@ -803,9 +824,11 @@ async def _start_decision(
     return decision, pending
 
 
-async def _send_back_advanced(head: ChatSessionInfo, pending: ChatMessage) -> bool:
-    """Close ``pending``, a queued Advanced turn its team's plan no longer
-    allows, saying why in its chat. False when it still waits, as the reason
+async def _send_back_advanced(
+    head: ChatSessionInfo, pending: ChatMessage, reason: str
+) -> bool:
+    """Close ``pending``, a queued Advanced turn that may not start in its
+    team, saying ``reason`` in its chat. False when it still waits, as the reason
     couldn't be saved, or is no longer what the session is queued for: started,
     cancelled, replaced, or moved to another connection since it was read. The chat is never claimed for
     this, so a failure or a cancel on the way leaves it queued, not running. No
@@ -821,7 +844,7 @@ async def _send_back_advanced(head: ChatSessionInfo, pending: ChatMessage) -> bo
                 message_id=pending.id,
                 route=head.metadata.llm_auth_provider,
                 closing_id=str(uuid.uuid5(_CLOSING_ROWS, pending.id)),
-                content=TEAM_LACKS_ADVANCED,
+                content=reason,
                 metadata={_REFUSED_KEY: True},
             ):
                 return False
@@ -879,8 +902,10 @@ class _UserGates:
                 verdict = await advanced_tier_verdict(self.user_id, org_id, "platform")
                 if verdict.granted:
                     self._advanced[org_id] = "start"
+                elif verdict.no_access:
+                    self._advanced[org_id] = "no_access"
                 elif verdict.by_org_plan:
-                    self._advanced[org_id] = "send_back"
+                    self._advanced[org_id] = "team_lacks_advanced"
                 else:
                     self._advanced[org_id] = "wait"
             except Exception:
@@ -914,7 +939,7 @@ async def _queued_by_admin(session_id: str) -> bool:
     """Whether an admin acting as the user queued the turn waiting in
     *session_id*, as its row recorded it; False when the row can't be read."""
     try:
-        pending = await chat_db().get_latest_user_message_in_session(session_id)
+        pending = await chat_db().get_queued_chat_message(session_id)
     except Exception:
         logger.warning(
             f"dispatch_next_for_user: could not read the queued turn of "

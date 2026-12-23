@@ -1,0 +1,189 @@
+import {
+  getGetV2ListChatTransportsMockHandler200,
+  getPostV2CreateSessionResponseMock200,
+} from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { makeDashboard } from "@/app/(platform)/home/__tests__/heldItems";
+import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  assistantTextChunks,
+  streamSseResponse,
+} from "@/tests/integrations/copilot-sse";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
+import { cleanup, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { delay, http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deploymentOffer } from "../components/ChatInput/components/__tests__/maxUpgradeFixtures";
+import { useCopilotStreamStore } from "../copilotStreamStore";
+import { useCopilotUIStore } from "../store";
+import {
+  renderHost,
+  resetChatRuntimes,
+  sessionDetail,
+  TEST_BACKEND_BASE_URL,
+  TEST_SESSION_ID,
+  typeAndSend,
+} from "./sse-helpers";
+
+vi.mock("@/services/environment", async (importActual) => {
+  const actual = await importActual<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: {
+      ...actual.environment,
+      getAGPTServerBaseUrl: () => TEST_BACKEND_BASE_URL,
+    },
+  };
+});
+
+vi.mock("../helpers", async (importActual) => {
+  const actual = await importActual<typeof import("../helpers")>();
+  return {
+    ...actual,
+    getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
+  };
+});
+
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({ isUserLoading: false, isLoggedIn: true }),
+}));
+
+const TEAM_LOCK =
+  "Your team's plan doesn't include Advanced. Ask your organization's owner about adding it.";
+const PERSONAL_LOCK = "A Max plan or higher is required for Advanced.";
+
+function offer(lock: string | null) {
+  const base = deploymentOffer();
+  return {
+    ...base,
+    tiers: base.tiers.map((tier) =>
+      tier.tier === "advanced"
+        ? { ...tier, selectable: !lock, lock_reason: lock }
+        : tier,
+    ),
+  };
+}
+
+// The server as it answers for each organization: the team's plan in Acme, the
+// person's own anywhere else, one named by no header included.
+function serve(locks: { acme: string | null; own: string | null }) {
+  const sent: { model: unknown }[] = [];
+  const asked: (string | null)[] = [];
+  server.use(
+    http.get(/\/api\/proxy\/api\/home(?:\?.*)?$/, () =>
+      HttpResponse.json(makeDashboard([])),
+    ),
+    getGetV2ListChatTransportsMockHandler200({
+      transports: [
+        {
+          auth_provider: "platform",
+          credential_id: null,
+          label: "AutoGPT Platform",
+          available: true,
+          default: true,
+        },
+      ],
+    }),
+    http.get("*/api/chat/connections", ({ request }) => {
+      const org = request.headers.get("X-Org-Id");
+      asked.push(org);
+      return HttpResponse.json({
+        offers: [offer(org === ACME.id ? locks.acme : locks.own)],
+      });
+    }),
+    http.post("*/api/chat/sessions", () =>
+      HttpResponse.json(
+        getPostV2CreateSessionResponseMock200({ id: TEST_SESSION_ID }),
+      ),
+    ),
+    http.post(
+      `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}/stream`,
+      async ({ request }) => {
+        sent.push((await request.json()) as { model: unknown });
+        return streamSseResponse(assistantTextChunks("On it."), {
+          abortSignal: request.signal,
+        });
+      },
+    ),
+  );
+  return { sent, asked };
+}
+
+beforeEach(() => {
+  resetChatRuntimes();
+  useCopilotStreamStore.getState().resetAll();
+  window.localStorage.clear();
+  useCopilotUIStore.setState({
+    initialPrompt: null,
+    copilotLlmAuth: null,
+    copilotLlmModel: "standard",
+  });
+  useOrgTeamStore.setState({
+    activeOrgID: ACME.id,
+    activeTeamID: null,
+    orgs: [PERSONAL, ACME],
+    teams: [],
+    isLoaded: true,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  resetChatRuntimes();
+  useCopilotStreamStore.getState().resetAll();
+  useOrgTeamStore.setState({ activeOrgID: null, orgs: [], isLoaded: false });
+});
+
+function renderNewChat() {
+  renderHost({
+    newChat: true,
+    // The new chat's own answer, which names its organization, comes late.
+    sessionResponse: http.get("*/api/chat/sessions/:id", async () => {
+      await delay(200);
+      return HttpResponse.json({
+        ...sessionDetail(),
+        organization_id: ACME.id,
+        team_id: null,
+      });
+    }),
+  });
+}
+
+describe("a new chat in a team organization", { timeout: 15_000 }, () => {
+  it("offers and sends Advanced to a member with no plan when the team's has it", async () => {
+    const { sent, asked } = serve({ acme: null, own: PERSONAL_LOCK });
+    renderNewChat();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Model tier Balanced/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("radio", { name: /^Advanced/ }),
+    );
+    expect(screen.queryByText(PERSONAL_LOCK)).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await screen.findByRole("button", { name: /^Model tier Advanced/ });
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(sent.map((s) => s.model)).toEqual(["advanced"]));
+    expect(new Set(asked)).toEqual(new Set([ACME.id]));
+  });
+
+  it("shows and sends Balanced to a personal Max holder when the team's plan lacks Advanced", async () => {
+    const { sent, asked } = serve({ acme: TEAM_LOCK, own: null });
+    useCopilotUIStore.getState().setCopilotLlmModel("advanced");
+    renderNewChat();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: /^Model tier Balanced/ }),
+    );
+    expect(await screen.findByText(TEAM_LOCK)).toBeDefined();
+    await userEvent.keyboard("{Escape}");
+    await typeAndSend("plan the launch");
+
+    await waitFor(() => expect(sent.map((s) => s.model)).toEqual(["standard"]));
+    expect(new Set(asked)).toEqual(new Set([ACME.id]));
+    expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
+  });
+});

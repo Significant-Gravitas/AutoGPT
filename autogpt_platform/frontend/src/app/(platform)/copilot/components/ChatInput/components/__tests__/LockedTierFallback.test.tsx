@@ -57,7 +57,7 @@ describe("a stored tier the server has locked", () => {
     render(<ConnectionPicker />);
 
     expect(
-      await screen.findByRole("button", { name: /Balanced/ }),
+      await screen.findByRole("button", { name: /^Model tier Balanced/ }),
     ).toBeDefined();
     expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
     expect(window.localStorage.getItem("copilot-model")).toBe("advanced");
@@ -74,7 +74,7 @@ describe("a stored tier the server has locked", () => {
     render(<ConnectionPicker />);
 
     expect(
-      await screen.findByRole("button", { name: /Advanced/ }),
+      await screen.findByRole("button", { name: /^Model tier Advanced/ }),
     ).toBeDefined();
     expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
   });
@@ -90,7 +90,7 @@ describe("a stored tier the server has locked", () => {
     render(<ConnectionPicker />);
 
     expect(
-      await screen.findByRole("button", { name: /Balanced/ }),
+      await screen.findByRole("button", { name: /^Model tier Balanced/ }),
     ).toBeDefined();
     expect(useCopilotUIStore.getState().copilotLlmModel).toBe("standard");
     expect(window.localStorage.getItem("copilot-model")).toBe("standard");

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // drag) must not re-render it, because it re-renders the whole chat host.
 
 const sentWith = vi.hoisted(() => ({ model: undefined as string | undefined }));
+const chat = vi.hoisted(() => ({ status: "idle" }));
 const streamState = vi.hoisted(() => ({
   status: "ready" as "ready" | "submitted" | "streaming" | "error",
 }));
@@ -75,7 +76,7 @@ vi.mock("../useChatSession", () => ({
     isCreatingSession: false,
     refetchSession: vi.fn(),
     sessionDryRun: false,
-    sessionChatStatus: "idle",
+    sessionChatStatus: chat.status,
   }),
 }));
 
@@ -149,6 +150,7 @@ const initialState = useCopilotUIStore.getState();
 beforeEach(() => {
   server.use(getGetV2ListChatConnectionsMockHandler200({ offers: [] }));
   streamState.status = "ready";
+  chat.status = "idle";
   sendNewMessage.mockResolvedValue(undefined);
   useCopilotUIStore.setState({
     contextPanelWidth: DEFAULT_PANEL_WIDTH,
@@ -192,6 +194,24 @@ describe("useCopilotPage — copilot UI store reads", () => {
 
     await waitFor(() => expect(sentWith.model).toBe("standard"));
     expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
+  });
+
+  it("asks what the picker may offer again once a queued turn left the queue", async () => {
+    const asked = vi.fn();
+    server.use(
+      getGetV2ListChatConnectionsMockHandler200(() => {
+        asked();
+        return { offers: [] };
+      }),
+    );
+    chat.status = "queued";
+    const { rerender } = renderCountedPage();
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+
+    chat.status = "idle";
+    rerender();
+
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
   });
 
   it("does not re-render for writes to fields it does not read", async () => {

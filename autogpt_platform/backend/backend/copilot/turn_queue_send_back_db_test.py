@@ -6,6 +6,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -27,10 +28,11 @@ from backend.copilot.model import (
     update_session_llm_route,
 )
 from backend.copilot.tree import TurnEnvelope
-from backend.copilot.turn_queue import TEAM_LACKS_ADVANCED
+from backend.copilot.turn_queue import NO_LONGER_IN_THE_ORG, TEAM_LACKS_ADVANCED
 from backend.data.db_accessors import chat_db
 from backend.util.entitlements import EntitlementVerdict
 from backend.util.test import SpinTestServer
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -115,13 +117,88 @@ async def test_a_pass_cancelled_midway_leaves_the_message_waiting(
         a_pass = asyncio.create_task(turn_queue.dispatch_next_for_user(rig.user_id))
         try:
             await asyncio.wait_for(holding.wait(), 30)
-        finally:
             a_pass.cancel()
-            await asyncio.gather(a_pass, return_exceptions=True)
+            await asyncio.wait({a_pass}, timeout=10)
+        finally:
+            await cancel_left_running(a_pass)
 
     assert a_pass.cancelled()
     assert await _status(rig) == CHAT_STATUS_QUEUED
     assert await _thread(rig) == ["the first message"]
+
+
+@pytest.mark.parametrize(
+    "model, starts", [("standard", True), (None, True), ("advanced", False)]
+)
+async def test_a_chat_queued_again_without_a_user_message_is_judged_by_that_turn(
+    rig: Rig, model: str | None, starts: bool
+):
+    """After the Advanced message was sent back, the chat is queued again for a
+    turn with no user message, as the chat route queues one at the running cap.
+    The turn starts or goes back for what it asks itself, and the pass ends."""
+    await _one_pass(rig)
+    assert await _status(rig) == CHAT_STATUS_IDLE
+
+    await _queue(rig, "carry on", model=model, is_user_message=False)
+    promoted = await _one_pass(rig)
+
+    assert promoted is starts
+    if starts:
+        rig.dispatched.assert_awaited_once()
+        assert rig.dispatched.await_args.kwargs["message"] == "carry on"
+        assert rig.dispatched.await_args.kwargs["model"] == model
+        assert rig.dispatched.await_args.kwargs["is_user_message"] is False
+        return
+    rig.dispatched.assert_not_awaited()
+    assert await _status(rig) == CHAT_STATUS_IDLE
+    assert (await _thread(rig))[-2:] == ["carry on", TEAM_LACKS_ADVANCED]
+
+
+async def test_a_late_resend_does_not_answer_for_the_turn_queued_since(rig: Rig):
+    judged = await chat_db().get_queued_chat_message(rig.session.session_id)
+    assert judged is not None and judged.id is not None
+    close = partial(
+        chat_db().close_queued_chat_turn,
+        session_id=rig.session.session_id,
+        message_id=judged.id,
+        route="platform",
+        closing_id=str(uuid.uuid4()),
+        content=TEAM_LACKS_ADVANCED,
+        metadata={},
+    )
+
+    assert await close()
+    assert await close()
+    await _queue(rig, "carry on", is_user_message=False)
+
+    assert not await close()
+    assert await _status(rig) == CHAT_STATUS_QUEUED
+
+
+async def test_a_pass_ends_though_its_steps_report_progress_and_make_none(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+):
+    closer = AsyncMock(return_value=True)
+    monkeypatch.setattr(turn_queue, "_send_back_advanced", closer)
+
+    assert await _one_pass(rig) is False
+
+    assert closer.await_count == turn_queue._TRIES_PER_CHAT
+    assert await _status(rig) == CHAT_STATUS_QUEUED
+
+
+async def test_someone_who_left_the_organization_is_told_that_instead(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+):
+    left = EntitlementVerdict(granted=False, by_org_plan=True, no_access=True)
+    monkeypatch.setattr(
+        turn_queue, "advanced_tier_verdict", AsyncMock(return_value=left)
+    )
+
+    await _one_pass(rig)
+
+    assert await _status(rig) == CHAT_STATUS_IDLE
+    assert await _thread(rig) == ["the first message", NO_LONGER_IN_THE_ORG]
 
 
 async def test_without_the_chats_lock_the_message_keeps_waiting(
@@ -260,14 +337,14 @@ async def test_a_slow_closer_leaves_a_turn_that_started_alone(
 async def test_a_message_sent_after_the_closing_is_left_queued(rig: Rig):
     """The other order: the closer is done first, and a second closer with the
     old decision, or a resend of the first, changes nothing more."""
-    judged = await chat_db().get_latest_user_message_in_session(rig.session.session_id)
+    judged = await chat_db().get_queued_chat_message(rig.session.session_id)
     assert judged is not None
     await turn_queue.dispatch_next_for_user(rig.user_id)
     await _queue(rig, "the second message")
 
     head = await get_chat_session(rig.session.session_id, rig.user_id)
     assert head is not None
-    await turn_queue._send_back_advanced(head, judged)
+    await turn_queue._send_back_advanced(head, judged, TEAM_LACKS_ADVANCED)
 
     assert await _status(rig) == CHAT_STATUS_QUEUED
     assert await _thread(rig) == [
@@ -293,14 +370,20 @@ def _meanwhile(
     real = turn_queue._send_back_advanced
     results: list[bool] = []
 
-    async def late(head, pending) -> bool:
+    async def late(head, pending, reason: str) -> bool:
         if not results:
             await happens()
-        results.append(await real(head, pending))
+        results.append(await real(head, pending, reason))
         return results[-1]
 
     monkeypatch.setattr(turn_queue, "_send_back_advanced", late)
     return results
+
+
+async def _one_pass(rig: Rig) -> bool:
+    """A pass over the queue, which must end: a time limit's cancel reaches a
+    loop that never does, as each turn of it awaits the database."""
+    return await asyncio.wait_for(turn_queue.dispatch_next_for_user(rig.user_id), 30)
 
 
 async def _cancel(rig: Rig) -> None:
@@ -309,7 +392,12 @@ async def _cancel(rig: Rig) -> None:
     )
 
 
-async def _queue(rig: Rig, text: str, model: str = "advanced") -> None:
+async def _queue(
+    rig: Rig,
+    text: str,
+    model: str | None = "advanced",
+    is_user_message: bool = True,
+) -> None:
     await turn_queue.try_enqueue_turn(
         user_id=rig.user_id,
         inflight_cap=15,
@@ -318,6 +406,7 @@ async def _queue(rig: Rig, text: str, model: str = "advanced") -> None:
         team_id=rig.session.team_id,
         message=text,
         model=model,
+        is_user_message=is_user_message,
     )
     assert await _status(rig) == CHAT_STATUS_QUEUED
 

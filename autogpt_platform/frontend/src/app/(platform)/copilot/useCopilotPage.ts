@@ -194,13 +194,27 @@ function useCopilotPageSession() {
     createRequestInit: teamRequestInit,
   });
 
-  const chatOrganizationId = sessionId
+  // The one organization a send, the picker and the plan notices all use: the
+  // open chat's, or the one a new chat is created in. The server opens a chat
+  // only in the organization the request names, so until it loads, as right
+  // after a first send creates it, that is the one.
+  const chatOrganizationId = sessionTenantScope
     ? sessionOrganizationId
     : createOrganizationId;
-  const { tier: chatTier } = useChatConnections(
+  const { tier: chatTier, refetch: refetchConnections } = useChatConnections(
     chatOrganizationId,
     sessionLlmAuthProvider,
+    sessionLlmCredentialId,
   );
+  const wasQueuedRef = useRef(false);
+  const isQueued = sessionChatStatus === "queued";
+  useEffect(() => {
+    // A turn that leaves the queue may have been sent back because the plan
+    // changed, so ask again what the picker may offer.
+    if (wasQueuedRef.current && !isQueued) void refetchConnections();
+    wasQueuedRef.current = isQueued;
+  }, [isQueued, refetchConnections]);
+
   const {
     expertsById,
     isLoadingExperts,
@@ -320,10 +334,10 @@ function useCopilotPageSession() {
     isExpertSendLocked,
     streamArgs,
     expertId,
-    sessionOrganizationId,
+    chatOrganizationId,
+    sessionLlmCredentialId,
     sessionTeamId,
     sessionTenantScope,
-    createOrganizationId,
     createTeamId,
     setCreateTeamId,
     hasCreateTeams,
@@ -380,10 +394,10 @@ function useCopilotPageChat(
     isResolvingExpertIdentity,
     isExpertSendLocked,
     expertId,
-    sessionOrganizationId,
+    chatOrganizationId,
+    sessionLlmCredentialId,
     sessionTeamId,
     sessionTenantScope,
-    createOrganizationId,
     createTeamId,
     setCreateTeamId,
     hasCreateTeams,
@@ -588,9 +602,7 @@ function useCopilotPageChat(
   } = useSendMessage({
     sessionId,
     isSessionScopeReady: sessionTenantScope !== undefined,
-    sessionOrganizationId: sessionId
-      ? sessionOrganizationId
-      : createOrganizationId,
+    sessionOrganizationId: chatOrganizationId,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
     sendMessage: sendTimedMessage,
     createSession,
@@ -738,7 +750,7 @@ function useCopilotPageChat(
   });
 
   const { isKickoffStarting } = useExpertKickoff({
-    organizationId: sessionId ? sessionOrganizationId : createOrganizationId,
+    organizationId: chatOrganizationId,
     userId: user?.id ?? null,
     expertId: kickoffExpertId,
     kickoff: kickoffParam === "1",
@@ -770,9 +782,7 @@ function useCopilotPageChat(
 
   return {
     sessionId,
-    sessionOrganizationId: sessionId
-      ? sessionOrganizationId
-      : createOrganizationId,
+    sessionOrganizationId: chatOrganizationId,
     sessionTeamId: sessionId ? sessionTeamId : createTeamId,
     messages: displayMessages,
     status,
@@ -824,6 +834,7 @@ function useCopilotPageChat(
     sessionIsMultiplayer,
     isInterviewSession,
     chatLlmAuthProvider,
+    sessionLlmCredentialId,
     expertIdentity,
     isResolvingExpertIdentity,
     isAdoptingExpertSession,
