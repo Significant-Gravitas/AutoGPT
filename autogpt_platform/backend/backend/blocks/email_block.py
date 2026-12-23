@@ -17,6 +17,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.helpers.host_bound_login import login_may_go_to
 from backend.blocks.helpers.smtp import (
     PinnedSMTP,
@@ -72,6 +73,9 @@ class SMTPConfig(BaseModel):
 
 
 class SendEmailBlock(Block):
+    # Asks whether a saved login may go to the server.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         to_email: str = SchemaField(
             description="Recipient email address",
