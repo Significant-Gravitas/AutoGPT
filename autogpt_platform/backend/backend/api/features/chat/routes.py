@@ -1213,7 +1213,7 @@ async def list_sessions(
     pinned: bool | None = Query(
         default=None,
         description=(
-            "Only pinned (true) or only unpinned (false) chats; both when " "left out."
+            "Only pinned (true) or only unpinned (false) chats; both when left out."
         ),
     ),
 ) -> ListSessionsResponse:
@@ -2222,6 +2222,7 @@ async def get_session(
     ctx: Annotated[auth.RequestContext, Security(_view_resource_context)],
     limit: int = Query(default=50, ge=1, le=200),
     before_sequence: int | None = Query(default=None, ge=0),
+    background_task_id: str | None = Query(default=None),
 ) -> SessionDetailResponse:
     """
     Retrieve the details of a specific chat session.
@@ -2258,7 +2259,7 @@ async def get_session(
                 session_id, user_id, shared=session.is_multiplayer
             ),
             background_task_db().get_session_background_state(
-                session_id, session.user_id
+                session_id, session.user_id, background_task_id
             ),
         )
         if active_session:

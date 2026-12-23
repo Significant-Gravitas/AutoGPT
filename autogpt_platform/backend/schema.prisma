@@ -1076,7 +1076,7 @@ model ChatSession {
 
   Messages           ChatMessage[]
   BackgroundChildren ChatBackgroundTask[] @relation("BackgroundParent")
-  BackgroundTask     ChatBackgroundTask?  @relation("BackgroundChild")
+  BackgroundTasks    ChatBackgroundTask[] @relation("BackgroundChild")
 
   // Expert this session is scoped to; null = plain Autopilot session.
   // Sessions keep expertId for history when the expert is archived (soft delete).
@@ -1174,7 +1174,7 @@ model ChatBackgroundTask {
   userId            String
   parentSessionId   String
   Parent            ChatSession @relation("BackgroundParent", fields: [parentSessionId], references: [id], onDelete: Cascade)
-  childSessionId    String      @unique
+  childSessionId    String
   Child             ChatSession @relation("BackgroundChild", fields: [childSessionId], references: [id], onDelete: Cascade)
   launchTurnId      String
   childTurnId       String      @unique
@@ -1192,6 +1192,7 @@ model ChatBackgroundTask {
 
   @@index([followupState, updatedAt])
   @@index([userId, parentSessionId, launchTurnId])
+  @@index([childSessionId])
 }
 
 model ChatMessage {

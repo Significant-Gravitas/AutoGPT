@@ -518,6 +518,7 @@ class TestTransfer:
             "from_session_id": "s-parent",
             "from_expert_id": "expert-a",
             "from_expert_name": "Ari",
+            "tool_call_id": "handoff:s-parent",
         }
 
     @pytest.mark.asyncio

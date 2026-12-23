@@ -5687,6 +5687,15 @@
               ],
               "title": "Before Sequence"
             }
+          },
+          {
+            "name": "background_task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "title": "Background Task Id"
+            }
           }
         ],
         "responses": {

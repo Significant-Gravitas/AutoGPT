@@ -132,12 +132,17 @@ export function ChainRowView({
       ? (row.output as Record<string, unknown>)
       : null;
   const isSubTool = !!row.tool && SUB_SESSION_TOOLS.has(row.tool);
+  const backgroundTaskId =
+    isSubTool && typeof output?.background_task_id === "string"
+      ? output.background_task_id
+      : undefined;
   const effectiveStatus = useSubSessionEffectiveStatus(
     isSubTool && typeof output?.sub_session_id === "string"
       ? output.sub_session_id
       : null,
     isSubTool && typeof output?.status === "string" ? output.status : null,
-    isSubTool && typeof output?.background_task_id === "string",
+    !!backgroundTaskId,
+    backgroundTaskId,
   );
   // "unknown" means the poll died, not that the teammate finished — the row
   // only has a running label and a done label, and claiming a result landed

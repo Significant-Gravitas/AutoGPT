@@ -62,6 +62,7 @@ from .run_sub_session import (
     apply_delegated_expert,
     list_sub_workspace_files,
     response_from_outcome,
+    running_wake_guidance,
 )
 from .stopped_sub_session import stopped_response, stopped_while_waiting
 
@@ -93,10 +94,9 @@ class GetSubSessionResultTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Poll / wait / cancel a child session from run_sub_session. "
-            f"Waits up to wait_if_running sec (max {MAX_SUB_SESSION_WAIT_SECONDS}); "
-            "cancel=true aborts; include_progress=true returns recent messages "
-            "from the still-running sub. Works across turns."
+            "Poll, wait, or cancel a child from run_sub_session. "
+            f"Waits up to wait_if_running sec (max {MAX_SUB_SESSION_WAIT_SECONDS}). "
+            "cancel=true aborts. include_progress=true shows recent messages."
         )
 
     @property
@@ -107,8 +107,7 @@ class GetSubSessionResultTool(BaseTool):
                 "sub_session_id": {
                     "type": "string",
                     "description": (
-                        "The sub's session_id returned by run_sub_session "
-                        "(also accepted: sub_autopilot_session_id — same value)."
+                        "The sub's session_id returned by run_sub_session."
                     ),
                 },
                 "wait_if_running": {
@@ -134,6 +133,10 @@ class GetSubSessionResultTool(BaseTool):
                     ),
                     "default": False,
                 },
+                "background_task_id": {
+                    "type": "string",
+                    "description": "Task id from the wake message.",
+                },
             },
             "required": ["sub_session_id"],
         }
@@ -144,11 +147,19 @@ class GetSubSessionResultTool(BaseTool):
         session: ChatSession,
         *,
         sub_session_id: str = "",
-        wait_if_running: int = 60,
+        wait_if_running: int | None = None,
+        wait_for_result: int | None = None,
         cancel: bool = False,
         include_progress: bool = False,
+        background_task_id: str = "",
         **kwargs,
     ) -> ToolResponseBase:
+        # The tools that start a sub-session call this argument
+        # ``wait_for_result``. A caller reusing that name used to have it
+        # swallowed by ``**kwargs``, silently waiting the 60s default instead
+        # of the time it asked for.
+        if wait_if_running is None:
+            wait_if_running = wait_for_result if wait_for_result is not None else 60
         inner_session_id = sub_session_id.strip()
         if not inner_session_id:
             return ErrorResponse(
@@ -241,9 +252,12 @@ class GetSubSessionResultTool(BaseTool):
         # answer comes from the turn recorded when it ended, so a later turn
         # in its chat is never handed back as its result, and until that
         # record exists a partial transcript is not a result either.
-        recorded = await background_task_db().background_child_result(
-            inner_session_id, user_id
+        recorded = await _background_record(
+            inner_session_id, user_id, background_task_id, session.session_id
         )
+        if isinstance(recorded, ErrorResponse):
+            return recorded
+        named_task = background_task_id.strip() or None
         outcome: SessionOutcome
         result: SessionResult
         if registry_session is None and _nothing_reached(sub):
@@ -256,7 +270,12 @@ class GetSubSessionResultTool(BaseTool):
         if (
             refusal is not None
             and not queued
-            and (recorded is None or recorded.outcome != "completed")
+            # A named task's own record says how it ended: a refusal left by
+            # a later task in the reused child is not its outcome.
+            and (
+                recorded is None
+                or (named_task is None and recorded.outcome != "completed")
+            )
         ):
             # A turn refused as it was promoted says why in its chat, a
             # background child's included; its record, which the sweep closes
@@ -319,12 +338,17 @@ class GetSubSessionResultTool(BaseTool):
                 sub.organization_id,
                 sub.team_id,
             )
+            wakes_chat = (
+                recorded is not None
+                and recorded.parent_session_id == session.session_id
+            )
             return apply_delegated_expert(
                 SubSessionStatusResponse(
                     message=(
                         f"{actor} still running after {elapsed:.0f}s."
                         f"{f' Watch live at {link}.' if link else ''} "
-                        "Call again to keep waiting, or cancel=true to abort."
+                        "Call again to keep waiting, or cancel=true to abort. "
+                        + running_wake_guidance(wakes_chat)
                     ),
                     session_id=session.session_id,
                     status="running",
@@ -333,6 +357,7 @@ class GetSubSessionResultTool(BaseTool):
                     sub_autopilot_session_link=link,
                     elapsed_seconds=round(elapsed, 2),
                     progress=progress,
+                    background_task_id=named_task,
                 ).from_outside(progress),
                 delegate,
             )
@@ -350,20 +375,46 @@ class GetSubSessionResultTool(BaseTool):
             if outcome == "completed"
             else None
         )
-        return apply_delegated_expert(
-            response_from_outcome(
-                outcome=outcome,
-                result=result,
-                inner_session_id=inner_session_id,
-                parent_session_id=session.session_id,
-                elapsed=elapsed,
-                workspace_files=workspace_files,
-                organization_id=sub.organization_id,
-                team_id=sub.team_id,
-                actor=actor,
+        response = response_from_outcome(
+            outcome=outcome,
+            result=result,
+            inner_session_id=inner_session_id,
+            parent_session_id=session.session_id,
+            elapsed=elapsed,
+            workspace_files=workspace_files,
+            organization_id=sub.organization_id,
+            team_id=sub.team_id,
+            actor=actor,
+            wakes_chat=(
+                recorded is not None
+                and recorded.parent_session_id == session.session_id
             ),
-            delegate,
         )
+        # The card keeps asking for its own task's status only if the poll
+        # names it.
+        if named_task is not None:
+            response = response.model_copy(update={"background_task_id": named_task})
+        return apply_delegated_expert(response, delegate)
+
+
+async def _background_record(
+    inner_session_id: str,
+    user_id: str,
+    background_task_id: str,
+    parent_session_id: str,
+) -> BackgroundChildResult | ErrorResponse | None:
+    """The background record a poll should read. A named task that is not on
+    this child is an error, so a later turn is not returned in its place."""
+    named_task = background_task_id.strip() or None
+    recorded = await background_task_db().background_child_result(
+        inner_session_id, user_id, named_task
+    )
+    if named_task and recorded is None:
+        return ErrorResponse(
+            message="That background task was not found on this sub-session.",
+            session_id=parent_session_id,
+        ).from_outside()
+    return recorded
 
 
 async def _sub_workspace_files(

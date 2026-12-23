@@ -1,6 +1,5 @@
 """Durable subtask handoffs; creation and wake enqueueing are transactional."""
 
-import json
 from datetime import datetime
 from typing import Any, Literal
 
@@ -9,6 +8,9 @@ from prisma.models import ChatMessage, ChatSession
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
+from backend.copilot.background_child_lookup import (
+    background_child_result as _background_child_result,
+)
 from backend.copilot.background_task import (
     BACKGROUND_TIMEOUT_MESSAGE,
     BackgroundChildResult,
@@ -40,30 +42,39 @@ async def get_background_task(task_id: str, user_id: str) -> BackgroundTask | No
 class _TaskState(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
+    id: str
     outcome: BackgroundOutcome | None = None
     child_session_id: str
     parent_session_id: str
     followup_state: str
+    created_at: datetime
 
 
 async def get_session_background_state(
-    session_id: str, user_id: str
+    session_id: str, user_id: str, task_id: str | None = None
 ) -> BackgroundSessionState:
     """What a chat shows about background work without reading its transcript:
     a child's recorded outcome, and whether a parent still has a continuation
-    to come."""
+    to come. *task_id* selects that task's outcome for its card; otherwise the
+    in-flight or latest child task is the session-level state."""
     rows = await db.query_raw_with_schema(
-        """SELECT outcome, "childSessionId", "parentSessionId", "followupState"
+        """SELECT id, outcome, "childSessionId", "parentSessionId", "followupState",
+                  "createdAt"
         FROM {schema_prefix}"ChatBackgroundTask"
-        WHERE "userId"=$2 AND ("childSessionId"=$1 OR "parentSessionId"=$1)""",
+        WHERE "userId"=$2 AND ("childSessionId"=$1 OR "parentSessionId"=$1)
+        ORDER BY "createdAt" DESC""",
         session_id,
         user_id,
         model=_TaskState,
     )
+    child_rows = [row for row in rows if row.child_session_id == session_id]
+    if task_id:
+        latest = next((row for row in child_rows if row.id == task_id), None)
+    else:
+        inflight = next((row for row in child_rows if row.outcome is None), None)
+        latest = inflight or (child_rows[0] if child_rows else None)
     return BackgroundSessionState(
-        outcome=next(
-            (row.outcome for row in rows if row.child_session_id == session_id), None
-        ),
+        outcome=latest.outcome if latest else None,
         pending=any(
             row.parent_session_id == session_id
             and row.followup_state in ("waiting", "queued")
@@ -79,7 +90,7 @@ async def create_background_task(
     async with db.transaction() as tx:
         parent = await _lock_session(tx, task.parent_session_id)
         child = await _lock_session(tx, task.child_session_id)
-        if not _matches(parent, task) or not _matches(child, task):
+        if not _matches(parent, task) or not _matches(child, task, child=True):
             raise ValueError("The subtask's owner or scope changed.")
         if (
             parent is None
@@ -89,6 +100,16 @@ async def create_background_task(
         ):
             raise ValueError("The launching turn is no longer running.")
         if child is None or child.chatStatus != "idle":
+            raise ValueError("The subtask already has work in progress.")
+        # An idle child can still have a record waiting on work of its own, and
+        # the table allows one unfinished record per child.
+        unfinished = await db.query_raw_with_schema(
+            """SELECT id FROM {schema_prefix}"ChatBackgroundTask"
+            WHERE "childSessionId"=$1 AND outcome IS NULL LIMIT 1""",
+            task.child_session_id,
+            client=tx,
+        )
+        if unfinished:
             raise ValueError("The subtask already has work in progress.")
         await db.execute_raw_with_schema(
             """INSERT INTO {schema_prefix}"ChatBackgroundTask"
@@ -128,7 +149,7 @@ async def claim_background_turn(
     ):
         return False
     session = await ChatSession.prisma().find_unique(where={"id": session_id})
-    if not _matches(session, task):
+    if not _matches(session, task, child=stage == "child"):
         raise ValueError("The background subtask's owner or scope changed.")
     updated = await db.execute_raw_with_schema(
         f"""UPDATE {{schema_prefix}}"ChatBackgroundTask" SET {field}=CURRENT_TIMESTAMP
@@ -472,91 +493,9 @@ async def release_abandoned_background_turn(
 
 
 async def background_child_result(
-    session_id: str, user_id: str
+    session_id: str, user_id: str, task_id: str | None = None
 ) -> BackgroundChildResult | None:
-    """A background child's recorded state. None for a chat that is not a
-    background child; an outcome of None while the child's turn has not been
-    recorded; otherwise the answer and tool calls of that turn, read up to the
-    row recorded when it ended, so a later turn in the chat is never mistaken
-    for it, and the window the turn's files were written in."""
-    tasks = await db.query_raw_with_schema(
-        """SELECT * FROM {schema_prefix}"ChatBackgroundTask"
-        WHERE "userId"=$1 AND "childSessionId"=$2""",
-        user_id,
-        session_id,
-        model=BackgroundTask,
-    )
-    task = tasks[0] if tasks else None
-    if task is None:
-        return None
-    if task.outcome is None:
-        return BackgroundChildResult()
-    if task.result_sequence is None:
-        # Ended without an answer row: the turn's window still bounds its
-        # files, from its launch to the next user row after it.
-        windows = await db.query_raw_with_schema(
-            """SELECT launch."createdAt" AS "writtenFrom", (
-                SELECT min(next."createdAt") FROM {schema_prefix}"ChatMessage" next
-                WHERE next."sessionId"=$1 AND next.role='user'
-                  AND next.sequence>launch.sequence
-              ) AS "writtenUntil"
-            FROM {schema_prefix}"ChatMessage" launch WHERE launch.id=$2""",
-            session_id,
-            task.child_turn_id,
-            model=_TurnWindow,
-        )
-        window = windows[0] if windows else None
-        return BackgroundChildResult(
-            outcome=task.outcome,
-            written_from=window.written_from if window else None,
-            written_until=window.written_until if window else None,
-        )
-    rows = await db.query_raw_with_schema(
-        """SELECT message.content, message."toolCalls",
-          launch."createdAt" AS "writtenFrom", (
-            SELECT min(next."createdAt") FROM {schema_prefix}"ChatMessage" next
-            WHERE next."sessionId"=$1 AND next.role='user' AND next.sequence>$3
-          ) AS "writtenUntil"
-        FROM {schema_prefix}"ChatMessage" message
-        JOIN {schema_prefix}"ChatMessage" launch ON launch.id=$2
-        WHERE message."sessionId"=$1 AND message.role='assistant'
-          AND message.sequence>launch.sequence AND message.sequence<=$3
-        ORDER BY message.sequence""",
-        session_id,
-        task.child_turn_id,
-        task.result_sequence,
-        model=_RecordedRow,
-    )
-    return BackgroundChildResult(
-        outcome=task.outcome,
-        response_text=(rows[-1].content or "") if rows else "",
-        tool_calls=[call for row in rows for call in _tool_calls_of(row.tool_calls)],
-        written_from=rows[0].written_from if rows else None,
-        written_until=rows[0].written_until if rows else None,
-    )
-
-
-class _TurnWindow(BaseModel):
-    """The recorded turn's window: from its launch row to the next user row
-    after its answer, if any."""
-
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
-    written_from: datetime
-    written_until: datetime | None = None
-
-
-class _RecordedRow(_TurnWindow):
-    """An assistant row of the recorded turn, with the turn's window."""
-
-    content: str | None = None
-    tool_calls: Any = None
-
-
-def _tool_calls_of(raw: Any) -> list[dict[str, Any]]:
-    """The tool calls a persisted assistant row carries, however the driver
-    returned the JSON column."""
-    calls = json.loads(raw) if isinstance(raw, str) else raw
-    return [call for call in (calls or []) if isinstance(call, dict)]
+    return await _background_child_result(session_id, user_id, task_id)
 
 
 async def cancel_queued_background_followup(user_id: str, session_id: str) -> bool:
@@ -711,8 +650,10 @@ async def _lock_session(tx: Prisma, session_id: str) -> ChatSession | None:
     return await ChatSession.prisma(tx).find_unique(where={"id": session_id})
 
 
-def _matches(session: ChatSession | None, task: BackgroundTask) -> bool:
-    if session is None or not _matches_scope(session, task):
+def _matches(
+    session: ChatSession | None, task: BackgroundTask, *, child: bool = False
+) -> bool:
+    if session is None or not _matches_scope(session, task, child=child):
         return False
     route = ChatSessionMetadata.model_validate(session.metadata)
     return (route.llm_auth_provider, route.llm_credential_id) == (
@@ -728,13 +669,29 @@ async def _in_stored_scope(task: BackgroundTask) -> BackgroundTask:
     organization_id, team_id = await canonical_personal_scope(
         task.context.organization_id, task.context.team_id
     )
-    context = task.context.model_copy(
-        update={"organization_id": organization_id, "team_id": team_id}
-    )
+    updates: dict[str, Any] = {
+        "organization_id": organization_id,
+        "team_id": team_id,
+    }
+    child_scope = task.context.child_scope
+    if child_scope is not None:
+        child_org, child_team = await canonical_personal_scope(
+            child_scope.organization_id, child_scope.team_id
+        )
+        updates["child_scope"] = child_scope.model_copy(
+            update={"organization_id": child_org, "team_id": child_team}
+        )
+    context = task.context.model_copy(update=updates)
     return task.model_copy(update={"context": context})
 
 
-def _matches_scope(session: ChatSession | None, task: BackgroundTask) -> bool:
+def _matches_scope(
+    session: ChatSession | None, task: BackgroundTask, *, child: bool = False
+) -> bool:
+    # A delegated child is checked against the teammate's scope it was opened
+    # in; the parent, and any child in the parent's own scope, against the
+    # launching chat's.
+    scope = task.context.child_scope if child else None
     return session is not None and (
         session.userId,
         session.organizationId,
@@ -742,9 +699,9 @@ def _matches_scope(session: ChatSession | None, task: BackgroundTask) -> bool:
         session.expertId,
     ) == (
         task.user_id,
-        task.context.organization_id,
-        task.context.team_id,
-        task.context.expert_id,
+        scope.organization_id if scope else task.context.organization_id,
+        scope.team_id if scope else task.context.team_id,
+        scope.expert_id if scope else task.context.expert_id,
     )
 
 

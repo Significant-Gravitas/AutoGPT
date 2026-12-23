@@ -89,4 +89,27 @@ describe("background subtask recovery status", () => {
       vi.useRealTimers();
     }
   });
+
+  it("asks for the card's own background task", async () => {
+    const seen: string[] = [];
+    server.use(
+      http.get(SESSION_ROUTE, ({ request }) => {
+        seen.push(
+          new URL(request.url).searchParams.get("background_task_id") ?? "",
+        );
+        return HttpResponse.json(idleSession("cancelled"));
+      }),
+    );
+    render(
+      <SubSessionCard
+        output={{
+          status: "queued",
+          sub_session_id: "sub-1",
+          background_task_id: "task-a",
+        }}
+      />,
+    );
+    expect(await screen.findByText(/^cancelled$/i)).toBeDefined();
+    expect(seen).toContain("task-a");
+  });
 });

@@ -200,7 +200,9 @@ class RunSubSessionTool(BaseTool):
                     else (
                         "completed"
                         if task.outcome == "completed"
-                        else "cancelled" if task.outcome == "cancelled" else "error"
+                        else "cancelled"
+                        if task.outcome == "cancelled"
+                        else "error"
                     )
                 ),
                 sub_session_id=task.child_session_id,
@@ -356,7 +358,7 @@ class RunSubSessionTool(BaseTool):
             # write to it; depth bounds how far it may spawn onward.
             spawn=SpawnRequest(may_spawn=True, shares_memory=True),
             allow_queue=False,
-            message_metadata=sent_from_metadata(session),
+            message_metadata=sent_from_metadata(session, spawn="sub"),
         )
         elapsed = time.monotonic() - started_at
         discarded = opened_here and await discard_unused_sub_session(
@@ -584,6 +586,25 @@ async def discard_unused_sub_session(
     return True
 
 
+def running_wake_guidance(wakes_chat: bool) -> str:
+    """What a still-running poll tells the model about being woken."""
+    if wakes_chat:
+        return (
+            "It runs in the background and wakes this chat with its "
+            "result when it finishes, so you can end your turn; "
+            "tool:get_sub_session_result checks on it meanwhile."
+        )
+    return (
+        "Nothing wakes this chat when it finishes, so keep "
+        "polling with tool:get_sub_session_result "
+        f"(wait_if_running up to {MAX_SUB_SESSION_WAIT_SECONDS}; "
+        "include_progress=true shows progress). If you have to "
+        "end your turn first, tell the user you cannot report "
+        "back on your own and that they can ask you for the "
+        "result."
+    )
+
+
 def response_from_outcome(
     *,
     outcome: SessionOutcome,
@@ -593,6 +614,7 @@ def response_from_outcome(
     elapsed: float,
     workspace_files: list[WorkspaceFileInfoData] | None = None,
     actor: str = "Subtask",
+    wakes_chat: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> SubSessionStatusResponse:
@@ -604,6 +626,11 @@ def response_from_outcome(
     when the caller already knows it (e.g. ``delegate_to_expert``), so the
     message is built correctly once instead of via a post-hoc string
     substitution against this function's own wording.
+
+    ``wakes_chat`` is true for a background task, whose record wakes the
+    parent chat with the result on its own; a foreground sub gets the
+    "keep polling" guidance on ``running`` instead, because nothing wakes the
+    chat for it.
 
     ``completed`` surfaces the aggregated response text, plus a manifest of
     any workspace files the sub wrote (SECRT-2377). Pass ``workspace_files``
@@ -654,8 +681,7 @@ def response_from_outcome(
             message=(
                 f"{actor} is still running after {elapsed:.0f}s."
                 f"{f' Watch live at {link}.' if link else ''} "
-                "Call tool:get_sub_session_result (optionally with "
-                "include_progress=true) to wait, poll, or inspect progress."
+                + running_wake_guidance(wakes_chat)
             ),
             session_id=parent_session_id,
             status="running",

@@ -41,6 +41,7 @@ interface Props {
   subSessionId: string;
   active: boolean;
   background?: boolean;
+  backgroundTaskId?: string;
 }
 
 const POLL_MS = 3000;
@@ -67,12 +68,14 @@ export function SubSessionLive({
   subSessionId,
   active,
   background = false,
+  backgroundTaskId,
 }: Props) {
   const scope = useCopilotTenantScope();
   const { session, isError, isPaused } = useLiveSubSession(
     subSessionId,
     active,
     background,
+    backgroundTaskId,
   );
   if (!active) return null;
 
@@ -110,6 +113,7 @@ function useLiveSubSession(
   subSessionId: string,
   active: boolean,
   background = false,
+  backgroundTaskId?: string,
 ) {
   const scope = useCopilotTenantScope();
   // Background work records its outcome durably, so its card follows it to
@@ -123,11 +127,17 @@ function useLiveSubSession(
     },
     [active, background],
   );
-  const { data, isError } = useGetV2GetSession(subSessionId, undefined, {
+  const sessionParams = backgroundTaskId
+    ? { background_task_id: backgroundTaskId }
+    : undefined;
+  const { data, isError } = useGetV2GetSession(subSessionId, sessionParams, {
     query: {
       enabled: active && !!subSessionId,
       queryKey: getTeamScopedQueryKey(
-        getGetV2GetSessionQueryKey(subSessionId),
+        [
+          ...getGetV2GetSessionQueryKey(subSessionId, sessionParams),
+          backgroundTaskId ?? "",
+        ],
         scope.organizationId,
         scope.teamId,
       ),
@@ -439,12 +449,14 @@ export function useSubSessionEffectiveStatus(
   subSessionId: string | null,
   status: string | null,
   background = false,
+  backgroundTaskId?: string,
 ) {
   const stale = ["running", "queued"].includes(status?.toLowerCase() ?? "");
   const { session, isError, isPaused } = useLiveSubSession(
     subSessionId ?? "",
     stale && !!subSessionId,
     background,
+    backgroundTaskId,
   );
   if (!stale) return status;
   // The frozen status is only trustworthy while the poll can refute it. A

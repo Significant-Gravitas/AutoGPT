@@ -2,9 +2,12 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.background_task import (
+    BackgroundChildScope,
     BackgroundContext,
     BackgroundTask,
     operation_id,
@@ -49,11 +52,36 @@ logger = logging.getLogger(__name__)
 RESULT_TOOL = "get_sub_session_result"
 
 
+async def _inherited_credential_pins(
+    parent_session_id: str,
+) -> dict[str, CredentialPin]:
+    """Credentials the parent turn holds: stored selections plus this turn's
+    pins. The follow-up reuses them. A delegated child's queued metadata omits
+    them so the teammate thread keeps its own account choices."""
+    return {
+        key: CredentialPin(id=value)
+        for key, value in (await selected_credentials(parent_session_id)).items()
+    } | dict(turn_credential_pins())
+
+
 async def start_background_subtask(
     user_id: str,
     parent: ChatSession,
     prompt: str,
+    *,
+    open_delegated_child: Callable[[], Awaitable[ChatSession]] | None = None,
+    discard_child_on_failure: bool = True,
+    message_metadata: dict[str, Any] | None = None,
 ) -> BackgroundTask:
+    """Accept *prompt* as a background child of *parent* and return its record.
+
+    By default the child is a fresh chat in the parent's own scope.
+    ``open_delegated_child`` hands the work to a teammate instead: it returns
+    the teammate's thread (opened, or an earlier one resumed) and the child is
+    then recorded in that thread's scope, with the teammate's own memory and
+    spawn rights, while the finished work still wakes the parent.
+    ``discard_child_on_failure`` is False for a thread that existed before.
+    """
     if not await is_feature_enabled(Flag.COPILOT_BACKGROUND_SUBTASKS, user_id):
         raise TreeRefusal("Background subtasks are not enabled for this account.")
     envelope, call_id, turn_id = (
@@ -81,29 +109,18 @@ async def start_background_subtask(
         )
     child_envelope = derive_child_envelope(
         envelope,
-        SpawnRequest(may_spawn=True, shares_memory=True),
+        SpawnRequest(may_spawn=True, shares_memory=open_delegated_child is None),
         spawner_permissions=permissions,
     )
     await admit_turn(child_envelope, user_id=user_id, org_id=parent.organization_id)
     child: ChatSession | None = None
     try:
-        child = await create_chat_session(
-            user_id=user_id,
-            dry_run=parent.dry_run,
-            organization_id=parent.organization_id,
-            team_id=parent.team_id,
-            expert_id=parent.expert_id,
-            origin="automation",
-            # The parent receives only the child's final text.
-            text_only_result=True,
-            delegated_by_session_id=parent.session_id,
-            delegated_by_expert_id=parent.expert_id,
-            llm_auth_provider=parent.metadata.llm_auth_provider,
-            llm_credential_id=parent.metadata.llm_credential_id,
-            # It starts in the mode the parent's gate enforces, as a foreground
-            # subtask does, so Ask First still asks for what the child calls.
-            inherited_autopilot_mode=child_autopilot_mode(parent, None),
-        )
+        if open_delegated_child is not None:
+            child = await open_delegated_child()
+            if child.user_id != user_id or child.expert_id == parent.expert_id:
+                raise TreeRefusal("That teammate's thread could not be used.")
+        else:
+            child = await _open_own_child(user_id, parent)
         task = BackgroundTask(
             id=task_id,
             user_id=user_id,
@@ -124,21 +141,29 @@ async def start_background_subtask(
                 expert_id=parent.expert_id,
                 llm_auth_provider=parent.metadata.llm_auth_provider,
                 llm_credential_id=parent.metadata.llm_credential_id,
-                credential_pins={
-                    key: CredentialPin(id=value)
-                    for key, value in (
-                        await selected_credentials(parent.session_id)
-                    ).items()
-                }
-                | dict(turn_credential_pins()),
+                credential_pins=await _inherited_credential_pins(parent.session_id),
                 impersonated=is_turn_impersonated(),
+                child_scope=(
+                    BackgroundChildScope(
+                        organization_id=child.organization_id,
+                        team_id=child.team_id,
+                        expert_id=child.expert_id,
+                    )
+                    if open_delegated_child is not None
+                    else None
+                ),
             ),
         )
         async with _get_session_lock(child.session_id) as locked:
             if not locked:
                 raise RuntimeError("Could not queue this subtask. Try again.")
             await background_task_db().create_background_task(
-                task, prompt, task_metadata(task, "child", child_envelope)
+                task,
+                prompt,
+                {
+                    **(message_metadata or {}),
+                    **task_metadata(task, "child", child_envelope),
+                },
             )
     except BaseException as error:
         # An ambiguous commit is recovered from its durable operation identity.
@@ -149,7 +174,7 @@ async def start_background_subtask(
             child and committed.child_session_id != child.session_id
         ):
             await release_turn(child_envelope)
-            if child:
+            if child and discard_child_on_failure:
                 await delete_chat_session(child.session_id, user_id)
         if committed is not None:
             if isinstance(error, asyncio.CancelledError):
@@ -167,6 +192,27 @@ async def start_background_subtask(
     except Exception:
         logger.exception(f"Background subtask {task.id} awaits dispatcher recovery")
     return task
+
+
+async def _open_own_child(user_id: str, parent: ChatSession) -> ChatSession:
+    """A fresh chat in the parent's own scope."""
+    return await create_chat_session(
+        user_id=user_id,
+        dry_run=parent.dry_run,
+        organization_id=parent.organization_id,
+        team_id=parent.team_id,
+        expert_id=parent.expert_id,
+        origin="automation",
+        # The parent receives only the child's final text.
+        text_only_result=True,
+        delegated_by_session_id=parent.session_id,
+        delegated_by_expert_id=parent.expert_id,
+        llm_auth_provider=parent.metadata.llm_auth_provider,
+        llm_credential_id=parent.metadata.llm_credential_id,
+        # It starts in the mode the parent's gate enforces, as a foreground
+        # subtask does, so Ask First still asks for what the child calls.
+        inherited_autopilot_mode=child_autopilot_mode(parent, None),
+    )
 
 
 def _can_read_result(

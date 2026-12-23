@@ -20,6 +20,7 @@ from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
+from backend.copilot.tree import TreeRefusal
 
 from .delegate_to_expert import DelegateToExpertTool
 from .expert_delegation import CALLER_NAME_LIMIT
@@ -740,6 +741,9 @@ class TestDelegation:
             "from_session_id": "s-parent",
             "from_expert_id": "expert-a",
             "from_expert_name": "Ari",
+            # A foreground spawn dispatched at once carries the marker a
+            # poll uses to tell it from a plain later message.
+            "tool_call_id": "delegate:s-parent",
         }
 
     @pytest.mark.asyncio
@@ -1404,3 +1408,116 @@ class TestASendThatFailed:
         with pytest.raises(TurnNotDispatched):
             await self._delegate(delegated_session_id="inner-1")
         deleted.assert_not_awaited()
+
+
+class TestBackgroundDelegation:
+    """``background=True`` queues the work and wakes the chat when it ends."""
+
+    @pytest.fixture
+    def launched(self, monkeypatch):
+        task = MagicMock()
+        task.id = "task-1"
+        task.outcome = None
+        task.child_session_id = "inner-1"
+        start = AsyncMock(return_value=task)
+        monkeypatch.setattr(
+            "backend.copilot.tools.delegate_to_expert.start_background_subtask", start
+        )
+        return start
+
+    def test_background_is_optional_and_off_by_default(self):
+        params = DelegateToExpertTool().parameters
+        assert params["properties"]["background"]["default"] is False
+        assert "background" not in params["required"]
+
+    def test_the_description_says_the_chat_is_woken(self):
+        assert "woken" in DelegateToExpertTool().description
+
+    @pytest.mark.asyncio
+    async def test_it_returns_at_once_without_running_a_turn(
+        self, roster, mock_turn, mock_sessions, launched
+    ):
+        result = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=_session(),
+            expert_id="expert-b",
+            prompt="do the thing",
+            background=True,
+        )
+        assert isinstance(result, SubSessionStatusResponse)
+        assert result.status == "queued"
+        assert result.background_task_id == "task-1"
+        assert result.sub_session_id == "inner-1"
+        mock_turn.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_teammate_gets_the_framed_task_and_sent_from_metadata(
+        self, roster, mock_turn, mock_sessions, launched
+    ):
+        await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=_session(),
+            expert_id="expert-b",
+            prompt="do the thing",
+            system_context="be brief",
+            background=True,
+        )
+        args = launched.await_args
+        assert "do the thing" in args.args[2]
+        assert "be brief" in args.args[2]
+        assert args.kwargs["message_metadata"]["from_session_id"] == "s1"
+        assert args.kwargs["message_metadata"]["from_expert_id"] == "expert-a"
+        assert args.kwargs["discard_child_on_failure"] is True
+
+    @pytest.mark.asyncio
+    async def test_the_thread_opens_in_the_teammates_scope(
+        self, roster, mock_turn, mock_sessions, launched
+    ):
+        parent = _session()
+        await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="hi",
+            background=True,
+        )
+        child = await launched.await_args.kwargs["open_delegated_child"]()
+        assert child.expert_id == "expert-b"
+        assert child.metadata.delegated_by_session_id == parent.session_id
+
+    @pytest.mark.asyncio
+    async def test_a_resumed_thread_is_kept_when_the_launch_fails(
+        self, roster, mock_turn, mock_sessions, launched
+    ):
+        parent = _session()
+        first = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="hi",
+            wait_for_result=0,
+        )
+        await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="more",
+            delegated_session_id=first.sub_session_id,
+            background=True,
+        )
+        assert launched.await_args.kwargs["discard_child_on_failure"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_refused_launch_is_a_plain_error(
+        self, roster, mock_turn, mock_sessions, launched
+    ):
+        launched.side_effect = TreeRefusal("Too many background tasks.")
+        result = await DelegateToExpertTool()._execute(
+            user_id="alice",
+            session=_session(),
+            expert_id="expert-b",
+            prompt="hi",
+            background=True,
+        )
+        assert isinstance(result, ErrorResponse)
+        assert "Too many background tasks." in result.message
