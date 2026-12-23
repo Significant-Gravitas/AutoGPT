@@ -16,6 +16,7 @@ export function startPendingOpen() {
 
 /** What the switch under way left running, stopped when it is dropped. */
 export function stopWithPendingOpen(stop: () => void) {
+  stopWatching?.();
   stopWatching = stop;
 }
 
