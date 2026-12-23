@@ -585,7 +585,11 @@ async def test_a_rule_set_on_a_bare_tool_card_decides_its_next_call(
         patch(f"{_GATE}.chat_rules.get_redis_async", AsyncMock(return_value=_Redis())),
         patch(
             f"{_GATE}.chat_rules.get_chat_session_metadata",
-            AsyncMock(return_value=SimpleNamespace(expert_id=None)),
+            AsyncMock(
+                return_value=SimpleNamespace(
+                    expert_id=None, metadata=SimpleNamespace(team_expert=False)
+                )
+            ),
         ),
         patch(f"{_GATE}.supervise", supervisor),
     ):

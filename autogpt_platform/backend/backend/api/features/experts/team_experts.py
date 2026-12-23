@@ -26,7 +26,10 @@ from backend.api.features.experts.team_expert_writes import (
     TEAM_NOT_FOUND,
     changing_team_experts,
 )
-from backend.api.features.orgs.rollout import org_collaboration_enabled
+from backend.api.features.orgs.rollout import (
+    org_collaboration_enabled,
+    team_expert_chats_enabled,
+)
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import (
     TeamExpertStanding,
@@ -242,12 +245,6 @@ async def permissions_of(
     return TeamExpertPermissions.of(standing, chats=chats)
 
 
-async def team_expert_chats_enabled(user_id: str) -> bool:
-    return await org_collaboration_enabled(user_id) and await is_feature_enabled(
-        Flag.TEAM_EXPERT_CHATS, user_id, default=False
-    )
-
-
 async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | None:
     """Why, when the expert is one a team they may see owns; None when it isn't,
     and so is simply not found."""
@@ -265,6 +262,11 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
         return None
     if chats:
         return f"{row.name} belongs to a team. Join the team to chat with it."
+    if await is_feature_enabled(Flag.TEAM_EXPERT_CHATS, user_id, default=False):
+        return (
+            f"{row.name} belongs to a team, which decides what it asks about first. "
+            "Approvals aren't on for your account yet, so you can't chat with it."
+        )
     return (
         f"{row.name} belongs to a team, and you can't chat with a team's "
         "experts yet. Chat with Otto or one of your own experts instead."

@@ -104,7 +104,7 @@ Raise `BlockInputError` when the user has to change an input, and `BlockExecutio
 
 ### What belongs to the person
 
-`run` can ask for `user_id` and the `execution_context`, which say whose run it is. A block that asks for either's user, or that calls another part of the platform, says what it does with the person: `person_use = PersonUse.THEIR_ACCOUNT` in the class body when it reads or changes something of theirs that no connection guards, such as their library or what an earlier run saved, and `PersonUse.NOTHING_OF_THEIRS` when it doesn't. An expert that a team owns can't run the first kind, nor a block that should say and doesn't. `architecture_block_person_test.py` names the blocks that still have to.
+`run` can ask for `user_id` and the `execution_context`, which say whose run it is. A block that asks for either's user, passes on what else `run` is handed (`**kwargs`), or imports another part of the platform, says what it does with the person: `person_use = PersonUse.THEIR_ACCOUNT` in the class body when it reads or changes something of theirs that no connection guards, such as their library or what an earlier run saved, and `PersonUse.NOTHING_OF_THEIRS` when it doesn't. An expert that a team owns can't run the first kind, nor a block that should say and doesn't. `architecture_block_person_test.py` names the blocks that still have to.
 
 ### HTTP requests
 

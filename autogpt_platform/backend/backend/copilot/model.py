@@ -215,6 +215,9 @@ class ChatSessionMetadata(BaseModel):
     origin: ChatSessionOrigin | None = None
     # The chat's approval mode; None means the default (``copilot/gate``).
     autopilot_mode: AutopilotMode | None = None
+    # The looser one it had until those who manage its expert, a team's, set a
+    # stricter one.
+    autopilot_mode_before: AutopilotMode | None = None
 
     # The chat's expert is one a team owns. Set by the server where the chat is
     # made, and never changed, as an expert's owner never is. It says what the
@@ -1382,6 +1385,7 @@ async def upsert_chat_session(
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
+                    "autopilot_mode_before": cached_meta.autopilot_mode_before,
                     "onboarding_interview_stage": (
                         cached_meta.onboarding_interview_stage
                     ),
@@ -2593,9 +2597,14 @@ async def update_session_llm_route(
 
 
 async def update_session_autopilot_mode(
-    session_id: str, user_id: str, mode: AutopilotMode
+    session_id: str,
+    user_id: str,
+    mode: AutopilotMode,
+    *,
+    instead_of: AutopilotMode | None = None,
 ) -> bool:
-    """Set the chat's approval mode from the next tool call on.
+    """Set the chat's approval mode from the next tool call on. *instead_of* is
+    the one it had, where the person didn't ask for the change.
 
     Written through the cache under the session lock, as the route change is,
     so a stale cached copy cannot put the chat back on its old mode.
@@ -2607,7 +2616,7 @@ async def update_session_autopilot_mode(
             )
 
         updated = await chat_db().update_chat_session_autopilot_mode(
-            session_id, user_id, mode
+            session_id, user_id, mode, instead_of
         )
         if not updated:
             return False
@@ -2616,6 +2625,7 @@ async def update_session_autopilot_mode(
             cached = await _get_session_from_cache(session_id)
             if cached:
                 cached.metadata.autopilot_mode = mode
+                cached.metadata.autopilot_mode_before = instead_of
                 await cache_chat_session(cached)
         except Exception as e:
             logger.warning(

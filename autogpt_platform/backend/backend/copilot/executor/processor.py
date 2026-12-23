@@ -21,6 +21,7 @@ from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
 from autogpt_libs.auth.dependencies import ACCOUNT_BANNED_DETAIL
 
 from backend.api.features.experts.models import CheckedExpert
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot import after_turn, stream_registry
 from backend.copilot.ai_spans import set_turn_span, trace_id_for
 from backend.copilot.autopilot_mode import DEFAULT_MODE, kept_to_the_teams
@@ -118,7 +119,6 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
 )
-from backend.util.feature_flag import Flag, is_feature_enabled
 from backend.util.logging import TruncatedLogger, configure_logging
 from backend.util.process import set_service_name
 from backend.util.retry import func_retry
@@ -426,7 +426,9 @@ async def _keep_to_the_teams_mode(session: "ChatSession", check: CheckedExpert) 
     chosen = session.metadata.autopilot_mode
     mode = kept_to_the_teams(check.expert.autopilot_mode, chosen)
     if mode != (chosen or DEFAULT_MODE):
-        await update_session_autopilot_mode(session.session_id, session.user_id, mode)
+        await update_session_autopilot_mode(
+            session.session_id, session.user_id, mode, instead_of=chosen
+        )
         session.metadata.autopilot_mode = mode
 
 
@@ -438,9 +440,7 @@ async def _read_expert_check(session: "ChatSession", expert_id: str) -> CheckedE
     that was waiting included."""
     if not session.metadata.team_expert:
         return await _read_private_expert_check(session.user_id, expert_id)
-    if not await is_feature_enabled(
-        Flag.TEAM_EXPERT_CHATS, session.user_id, default=False
-    ):
+    if not await team_expert_chats_enabled(session.user_id):
         raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE)
     from backend.data.db_accessors import team_expert_chats_db
 

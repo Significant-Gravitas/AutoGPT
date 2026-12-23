@@ -155,6 +155,7 @@ def review_payload(
     turn: int = 0,
     references: list[Reference] | None = None,
     workflow: WorkflowStep | None = None,
+    offer_rules: bool = True,
 ) -> dict[str, Any]:
     """The subject is kept as decided when the card opened: what the user saw,
     not a recomputation over a tree that may have moved since."""
@@ -181,7 +182,11 @@ def review_payload(
         reason=" ".join(reason.split())[:300],
         reason_kind=reason_kind,
         decided_by=decided_by,
-        chat_rules_allowed=_rules_offered(tool_name, subject, spend, reason_kind),
+        chat_rules_allowed=(
+            _rules_offered(tool_name, subject, spend, reason_kind)
+            if offer_rules
+            else []
+        ),
         headline=_headline(tool_name, args, subject, references),
         spend=spend,
         workflow=workflow,
@@ -312,6 +317,8 @@ async def open_review(
             tool_call_id=tool_call_id,
             turn=turn_of(session),
             references=references,
+            # How much a team's expert may do is for whoever manages it to say.
+            offer_rules=not session.metadata.team_expert,
         )
     except Exception:
         logger.warning(

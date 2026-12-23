@@ -46,6 +46,7 @@ from .policy import (
     Verdict,
     effect_for,
     estimate_for,
+    is_stricter,
     strictest_mode,
     verdict_for_effect,
 )
@@ -370,7 +371,10 @@ async def rule_on(
     """The user's rule on the subject in this chat, else the mode's verdict for
     its effect, the supervisor deciding where either says judge. ``mode``
     stands in for the chat's own. ``read_rule`` reads the rule in place of the store, so
-    several rulings can share one reading."""
+    several rulings can share one reading.
+
+    In a chat with a team's expert, whoever manages the team's experts set the
+    mode, so a rule counts there only where it is stricter."""
     mode = mode or resolve_mode(session)
     # Only a subject that can be parked can carry a rule, so reads and
     # workspace work skip the Redis round trip.
@@ -379,9 +383,7 @@ async def rule_on(
     elif read_rule is not None:
         hit = await read_rule()
     else:
-        hit = await chat_rules.rule_for(
-            session.session_id, rule_key, user_id, session.expert_id
-        )
+        hit = await _rule_for(session, rule_key, user_id)
     rule = hit.rule if hit else None
     if hit and rule in ("ask", "unreadable"):
         return Ruling(run=False, reason=hit.reason, reason_kind="rule", by="rule")
@@ -391,7 +393,11 @@ async def rule_on(
     if rule == "judge" and subject is not None and subject.schedules:
         rule = None
     # A judge rule covers irreversible subjects too: the user chose the supervisor.
-    verdict = _RULE_VERDICTS[rule] if rule else verdict_for_effect(mode, effect)
+    by_mode = verdict_for_effect(mode, effect)
+    if session.metadata.team_expert and rule:
+        if not is_stricter(_RULE_VERDICTS[rule], than=by_mode):
+            rule = None
+    verdict = _RULE_VERDICTS[rule] if rule else by_mode
     by = "rule" if rule else "mode"
     if verdict is Verdict.RUN:
         return Ruling(run=True, by=by)
@@ -410,6 +416,18 @@ async def rule_on(
         reason_kind="supervisor",
         by="supervisor",
         decided_by=judgement.decided_by,
+    )
+
+
+async def _rule_for(
+    session: ChatSession, rule_key: str, user_id: str
+) -> chat_rules.RuleHit | None:
+    return await chat_rules.rule_for(
+        session.session_id,
+        rule_key,
+        user_id,
+        session.expert_id,
+        this_chat_only=session.metadata.team_expert,
     )
 
 
@@ -552,11 +570,7 @@ async def _shadow_finding(
     async def rule_once() -> chat_rules.RuleHit | None:
         # Every mode is ruled on one reading of the user's rule.
         if not rule_read:
-            rule_read.append(
-                await chat_rules.rule_for(
-                    session.session_id, rule_key, user_id, session.expert_id
-                )
-            )
+            rule_read.append(await _rule_for(session, rule_key, user_id))
         return rule_read[0]
 
     rulings: dict[AutopilotMode, Ruling] = {

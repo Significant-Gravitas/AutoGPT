@@ -8,7 +8,12 @@ from backend.data.org_access import (
     has_org_access_now,
     has_own_org_access,
 )
-from backend.util.feature_flag import Flag, _env_flag_override, evaluate_feature_flag
+from backend.util.feature_flag import (
+    Flag,
+    _env_flag_override,
+    evaluate_feature_flag,
+    is_feature_enabled,
+)
 
 # The one refusal both the route checks and the request boundary give.
 COLLABORATION_REFUSED = "Organization collaboration is not enabled for this account"
@@ -48,6 +53,20 @@ async def org_collaboration_enabled(
     if await _flag_on(user_id):
         return True
     return recheck_refusal and await org_access_granted_now(user_id)
+
+
+async def team_expert_chats_enabled(user_id: str) -> bool:
+    """Whether *user_id* may chat with the experts their teams own. Asked where a
+    chat starts, for each message and before each of its turns.
+
+    Only where approvals are enforced for them (`copilot/gate`): how much such an
+    expert may do without asking is its managers' to say, and without approvals
+    it would ask nothing."""
+    return (
+        await org_collaboration_enabled(user_id)
+        and await is_feature_enabled(Flag.TEAM_EXPERT_CHATS, user_id, default=False)
+        and await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False)
+    )
 
 
 async def org_collaboration_answer(user_id: str) -> tuple[bool, bool]:

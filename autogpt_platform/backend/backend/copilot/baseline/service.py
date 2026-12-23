@@ -2356,7 +2356,8 @@ async def stream_chat_completion_baseline(
             is_first_turn and is_user_message and persisted_invocation is None
         )
 
-        if should_inject_user_context:
+        # What the person told Otto about themselves isn't for a team's expert.
+        if should_inject_user_context and not session.metadata.team_expert:
             prompt_task = _build_system_prompt(user_id)
         else:
             prompt_task = _build_system_prompt(None)

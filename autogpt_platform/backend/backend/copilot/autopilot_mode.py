@@ -24,5 +24,5 @@ def kept_to_the_teams(
 ) -> AutopilotMode:
     """The mode a chat with a team's expert has: the one asked for, unless what
     whoever manages the team's experts set (*teams*) is stricter."""
-    wanted = [mode for mode in asked if mode is not None]
+    wanted: list[AutopilotMode] = [mode for mode in asked if mode is not None]
     return strictest_mode(teams or DEFAULT_MODE, *wanted)

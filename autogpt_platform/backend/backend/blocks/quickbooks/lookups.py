@@ -208,8 +208,6 @@ class QuickBooksFindVendorsBlock(Block):
 class QuickBooksFindItemsBlock(Block):
     """Find the products and services an invoice line can bill."""
 
-    person_use = PersonUse.NOTHING_OF_THEIRS
-
     class Input(BlockSchemaInput):
         credentials: QuickBooksCredentialsInput = quickbooks.credentials_field(
             description="Your QuickBooks company"

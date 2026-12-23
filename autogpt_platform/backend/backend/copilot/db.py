@@ -735,18 +735,21 @@ async def update_chat_session_llm_route(
 
 
 async def update_chat_session_autopilot_mode(
-    session_id: str, user_id: str, mode: str
+    session_id: str, user_id: str, mode: str, before: str | None = None
 ) -> bool:
-    """Merge only the mode key into stored metadata, scoped to the owner."""
+    """Merge only the mode, and the one it had *before*, into stored metadata,
+    scoped to the owner."""
     result = await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "
-        "jsonb_build_object('autopilot_mode', $3::text), "
+        "jsonb_build_object("
+        "'autopilot_mode', $3::text, 'autopilot_mode_before', $4::text), "
         '"updatedAt" = NOW() '
         'WHERE "id" = $1 AND "userId" = $2',
         session_id,
         user_id,
         mode,
+        before,
     )
     return result > 0
 

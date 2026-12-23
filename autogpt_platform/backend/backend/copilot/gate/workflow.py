@@ -148,7 +148,11 @@ async def _ask_from_now_on(user_id: str, card: PendingHumanReviewModel) -> None:
     try:
         chat = await get_chat_session_metadata(card.session_id, user_id)
         await chat_rules.set_ask(
-            card.session_id, key, user_id, chat.expert_id if chat else None
+            card.session_id,
+            key,
+            user_id,
+            chat.expert_id if chat else None,
+            this_chat_only=chat is not None and chat.metadata.team_expert,
         )
     except Exception:
         # The step already has its answer; a lost rule must not strand its run.

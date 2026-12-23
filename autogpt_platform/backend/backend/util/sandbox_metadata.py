@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from backend.integrations.credential_scope import acting_team_expert_id
 from backend.util.settings import Config
 
 if TYPE_CHECKING:
@@ -46,6 +47,8 @@ class SandboxMetadata(BaseModel):
     user: Optional[str] = None
     session: Optional[str] = None
     expert: Optional[str] = None
+    # Set where the expert is one a team owns, to its id.
+    teams_expert: Optional[str] = None
     graph: Optional[str] = None
     graph_exec: Optional[str] = None
     node_exec: Optional[str] = None
@@ -104,6 +107,7 @@ class SandboxMetadata(BaseModel):
             user=context.user_id,
             session=context.session_id,
             expert=context.expert_id,
+            teams_expert=acting_team_expert_id(),
             graph=context.graph_id,
             graph_exec=context.graph_exec_id,
             node_exec=context.node_exec_id,
@@ -155,8 +159,9 @@ def owned_by_user(
     box with no parseable metadata is not ours, or predates stamping, and is
     refused either way.  *kind* keeps a reconnect to the boxes its own block
     makes: a box made for another use holds what that use put in it.
-    *teams_expert* is the expert a team owns that is at work for the user, which
-    goes back to boxes made for it and to none of the user's own.
+    *teams_expert* is the expert a team owns that is at work for the user, if
+    one is. It goes back to boxes made for it and to none of the user's own, nor
+    does the user go back to its.
     """
     parsed = SandboxMetadata.parse(metadata)
     return (
@@ -164,7 +169,7 @@ def owned_by_user(
         and parsed is not None
         and parsed.user == user_id
         and (kind is None or parsed.kind == kind)
-        and (teams_expert is None or parsed.expert == teams_expert)
+        and parsed.teams_expert == teams_expert
     )
 
 

@@ -266,7 +266,10 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     each expert and person.
   - The approval mode its managers give it is the loosest a chat with it may
     have. A member may choose a stricter one. Asking for a looser one answers
-    409, and an open chat that is looser moves to it at its next turn.
+    409. An open chat that is looser moves to it at its next turn, and a page
+    that still names the old mode with its messages isn't refused. A member's
+    standing answers ("always allow") only count where they ask more: those for
+    all their Experts don't reach these chats, and the cards here offer none.
   - The person's own Otto neither finds the chat nor writes into it.
   - `POST /api/chat/sessions` refuses it (409) unless `llm_auth_provider` is
     `platform`, so the page has to send that, whatever sign-in the person uses
@@ -281,7 +284,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     expert or deleting the team removes neither.
   - **Turning it on.** An older worker has none of these checks. Switch the flag
     on only once the database manager, the copilot and graph executors and the
-    credential swap service all run this release. Switching it off stops new
+    credential swap service all run this release, and only for people whose
+    approvals are enforced (`copilot-auto-mode`): without them the expert would
+    ask nothing, so these chats are refused. Switching it off stops new
     chats, new messages and turns still waiting; one that runs finishes.
 - **What it can't do yet.** Remember, learn a skill, run a routine or run a
   workflow. Those work on a person's memory, skills and schedules.

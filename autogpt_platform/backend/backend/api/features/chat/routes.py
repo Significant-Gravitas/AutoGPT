@@ -2866,6 +2866,9 @@ async def _apply_autopilot_mode(
     if mode is None or mode == session.metadata.autopilot_mode:
         return
     if session.metadata.team_expert and session.expert_id is not None:
+        if mode == session.metadata.autopilot_mode_before:
+            # An open page still names the mode the managers have since tightened.
+            return
         await _refuse_a_looser_mode(user_id, session.expert_id, mode)
     if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
         return

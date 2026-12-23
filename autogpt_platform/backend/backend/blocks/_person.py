@@ -6,14 +6,21 @@ and never with what is theirs, so a block that can tell who the person is has to
 say what it does with that (`Block.person_use`), and is refused for a team's
 expert until it does.
 
-Whether it can tell is read from its source: `run` takes an id of theirs, or the
-block's file, or one it imports from `backend.blocks`, reads their id from the
-run's context or imports a part of the platform that isn't listed as harmless
-below. `architecture_block_person_test.py` keeps the declarations complete.
+Whether it can tell is read from its source: `run` takes an id of theirs or uses
+whatever else it is handed (`**kwargs`), or the block's file, or one it imports
+from `backend.blocks`, reads their id from the run's context or imports a part of
+the platform that isn't listed as harmless below.
+`architecture_block_person_test.py` keeps the declarations complete.
+
+What the scan doesn't see: the context read as a whole (`model_dump`, `getattr`),
+its workspace or chat id, and a module imported by name at run time. Files go
+through `store_media_file`, which keeps to the chat's own, and the person's time
+zone, which six blocks may read, is accepted as it is.
 """
 
 import ast
 import inspect
+import textwrap
 from enum import Enum
 from functools import cache
 from pathlib import Path
@@ -35,34 +42,63 @@ class PersonUse(Enum):
 
 
 _BACKEND = Path(__file__).parents[1]
-_IDS = frozenset({"user_id", "graph_id", "graph_exec_id"})
-_PLATFORM = (
-    "backend.api",
-    "backend.copilot",
-    "backend.data",
-    "backend.executor",
-    "backend.integrations.creds_manager",
-    "backend.integrations.credentials_store",
-    "backend.integrations.expert_connections",
-    "backend.notifications",
-    "backend.util.clients",
-    "backend.util.cloud_storage",
-    "backend.util.workspace",
+_IDS = frozenset({"user_id", "graph_id", "graph_exec_id", "session_id", "workspace_id"})
+# The parts of the platform that reach nobody's things: types, constants, pure
+# functions, calls to other services. Any other import counts, so one that is
+# missing here asks for a declaration, or for its place in this list.
+_HARMLESS_MODULES = frozenset(
+    {
+        "backend.api.features.store.exceptions",
+        "backend.copilot.constants",
+        "backend.data.block",
+        "backend.data.cost",
+        "backend.data.dynamic_fields",
+        "backend.data.model",
+        "backend.integrations.ayrshare",
+        "backend.integrations.codex.models",
+        "backend.integrations.credential_lease",
+        "backend.integrations.credential_scope",
+        "backend.integrations.providers",
+        "backend.util.e2b_network",
+        "backend.util.exceptions",
+        "backend.util.file",
+        "backend.util.file_content_parser",
+        "backend.util.filename",
+        "backend.util.html_to_text",
+        "backend.util.json",
+        "backend.util.logging",
+        "backend.util.mock",
+        "backend.util.prompt",
+        "backend.util.request",
+        "backend.util.retry",
+        "backend.util.sandbox_files",
+        "backend.util.sandbox_metadata",
+        "backend.util.sandbox_output",
+        "backend.util.security",
+        "backend.util.settings",
+        "backend.util.test",
+        "backend.util.text",
+        "backend.util.text_limits",
+        "backend.util.tool_call_loop",
+        "backend.util.truncate",
+        "backend.util.type",
+        "backend.util.url_redaction",
+        "backend.util.user_regex",
+        "backend.util.virus_scanner",
+    }
 )
-# Types, constants and pure functions, which reach nobody's things.
-_HARMLESS_MODULES = (
-    "backend.api.features.store.exceptions",
-    "backend.copilot.constants",
-    "backend.data.block",
-    "backend.data.cost",
-    "backend.data.dynamic_fields",
+_PACKAGES = ("backend", "backend.data", "backend.integrations", "backend.util")
+_HARMLESS_PACKAGES = (
+    "backend.blocks",
     "backend.data.llm_registry",
-    "backend.data.model",
+    "backend.integrations.oauth",
+    "backend.integrations.webhooks",
+    "backend.sdk",
+    "backend.util.llm",
 )
 _HARMLESS_NAMES = frozenset(
     {
         ("backend.api.features.library.model", "preset_trigger_configs"),
-        ("backend.data", "integrations"),
         ("backend.data.credential_scope", "ServerTarget"),
         ("backend.data.execution", "ExecutionContext"),
         ("backend.data.integrations", "Webhook"),
@@ -90,10 +126,8 @@ def refusal_for_a_teams_expert(block: "Block[Any, Any]") -> str | None:
 def knows_the_person(block_type: "type[Block[Any, Any]]") -> bool:
     """Whether *block_type* can tell whose run it is, or reaches the platform by
     itself. One whose source can't be read counts as if it could."""
-    if _IDS & set(inspect.signature(block_type.run).parameters):
-        return True
     try:
-        return any(
+        return _takes_the_person(block_type) or any(
             _reaches(Path(inspect.getfile(made_from)), frozenset())
             for made_from in block_type.__mro__
             if made_from.__module__.startswith("backend.blocks.")
@@ -101,6 +135,16 @@ def knows_the_person(block_type: "type[Block[Any, Any]]") -> bool:
         )
     except (OSError, TypeError, SyntaxError, UnicodeDecodeError):
         return True
+
+
+def _takes_the_person(block_type: "type[Block[Any, Any]]") -> bool:
+    """`run` asks for an id of theirs, or uses what else it is handed."""
+    parameters = inspect.signature(block_type.run).parameters
+    rest = {name for name, p in parameters.items() if p.kind is p.VAR_KEYWORD}
+    source = ast.parse(textwrap.dedent(inspect.getsource(block_type.run)))
+    return bool(_IDS & set(parameters)) or any(
+        isinstance(node, ast.Name) and node.id in rest for node in ast.walk(source)
+    )
 
 
 def _reaches(path: Path, seen: frozenset[Path]) -> bool:
@@ -130,34 +174,22 @@ def _facts(path: Path) -> tuple[bool, frozenset[Path]]:
 
 
 def _reads_the_person(node: ast.AST) -> bool:
-    """``context.user_id``, whatever the context is called, or the id looked up
-    in ``kwargs``."""
-    if isinstance(node, ast.Attribute):
-        return node.attr == "user_id" and not (
-            isinstance(node.value, ast.Name) and node.value.id == "input_data"
-        )
-    if isinstance(node, ast.Subscript):
-        return _is_kwargs(node.value) and _is_an_id(node.slice)
+    """``context.user_id``, whatever the context is called."""
     return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and _is_kwargs(node.func.value)
-        and any(_is_an_id(argument) for argument in node.args[:1])
+        isinstance(node, ast.Attribute)
+        and node.attr == "user_id"
+        and not (isinstance(node.value, ast.Name) and node.value.id == "input_data")
     )
 
 
-def _is_kwargs(node: ast.AST) -> bool:
-    return isinstance(node, ast.Name) and node.id == "kwargs"
-
-
-def _is_an_id(node: ast.AST) -> bool:
-    return isinstance(node, ast.Constant) and node.value in _IDS
-
-
 def _is_platform(module: str, name: str) -> bool:
+    if module in _PACKAGES:
+        # `from backend.util import json` imports the module `backend.util.json`.
+        module, name = f"{module}.{name}", ""
     return (
-        _within(module, _PLATFORM)
-        and not _within(module, _HARMLESS_MODULES)
+        module.startswith("backend.")
+        and not _within(module, _HARMLESS_PACKAGES)
+        and module not in _HARMLESS_MODULES
         and (module, name) not in _HARMLESS_NAMES
     )
 
@@ -180,5 +212,6 @@ def _imported(node: ast.AST, path: Path) -> list[tuple[str, str]]:
 
 
 def _file(module: str) -> Path | None:
-    path = _BACKEND.parent.joinpath(*module.split(".")).with_suffix(".py")
-    return path if path.exists() else None
+    path = _BACKEND.parent.joinpath(*module.split("."))
+    files = path.with_suffix(".py"), path / "__init__.py"
+    return next((file for file in files if file.exists()), None)
