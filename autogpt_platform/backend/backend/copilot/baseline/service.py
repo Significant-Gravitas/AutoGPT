@@ -2303,8 +2303,12 @@ async def stream_chat_completion_baseline(
                     template=config.e2b_sandbox_template,
                     timeout=config.e2b_sandbox_timeout,
                     on_timeout=config.e2b_sandbox_on_timeout,
-                    volume_mounts=workspace_volume_mounts(user_id, session.expert_id),
-                    expert_id=session.expert_id,
+                    volume_mounts=workspace_volume_mounts(
+                        user_id,
+                        session.expert_id,
+                        team_expert=session.metadata.team_expert,
+                    ),
+                    expert_id=session.box_expert_id,
                     user_id=user_id,
                     providers=allowed_providers(permissions),
                     # Counted just before the try/finally that releases it, below:
@@ -2321,7 +2325,7 @@ async def stream_chat_completion_baseline(
             if refusal is not None:
                 # E2B is configured but the box did not start: the turn ends
                 # here rather than running its commands on the local fallback.
-                await forget_turn_ceiling(session_id, session.expert_id)
+                await forget_turn_ceiling(session_id, session.box_expert_id)
                 await _requeue_pending(session_id, drained_at_start_pending)
                 # Saved before the yield, as on the outer error path, so a
                 # reloaded chat still shows why the turn did not run.
@@ -2968,12 +2972,12 @@ async def stream_chat_completion_baseline(
         # Closed or cancelled while suspended on the first yield: the finally
         # that pauses the box sits further down and would never run.
         if e2b_sandbox is not None:
-            _pause_uncounted_box(e2b_sandbox, session_id, session.expert_id)
+            _pause_uncounted_box(e2b_sandbox, session_id, session.box_expert_id)
         raise
 
     if e2b_sandbox is not None:
         # From here the finally below always runs, so the turn can be counted.
-        await count_expert_turn(session_id, session.expert_id)
+        await count_expert_turn(session_id, session.box_expert_id)
 
     # After the execution context: an approved held call runs here, in this
     # turn's sandbox and tool bounds, and its result opens the turn.
@@ -2996,7 +3000,7 @@ async def stream_chat_completion_baseline(
         if held_results:
             await persist_session_safe(session, "[Baseline]")
         if e2b_sandbox is not None:
-            _pause_counted_box(e2b_sandbox, session_id, session.expert_id)
+            _pause_counted_box(e2b_sandbox, session_id, session.box_expert_id)
         raise
     if folded:
         opening_entries.append(drained_rows_entry(held_results))
@@ -3541,7 +3545,7 @@ async def stream_chat_completion_baseline(
         # cleanup below. An expert's box is left running while another of
         # its turns is still active.
         if e2b_sandbox is not None:
-            _pause_counted_box(e2b_sandbox, session_id, session.expert_id)
+            _pause_counted_box(e2b_sandbox, session_id, session.box_expert_id)
 
         # Pending messages are drained atomically at turn start and
         # between tool rounds, so there's nothing to clear in finally.

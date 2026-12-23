@@ -105,6 +105,8 @@ from backend.copilot.sandbox_status import (
     sandbox_replaced_key,
 )
 from backend.data.redis_client import get_redis_async
+from backend.integrations.credential_scope import acting_as
+from backend.integrations.expert_connections import chat_actor
 from backend.util.e2b_network import (
     EgressOwner,
     connect_sandbox,
@@ -879,17 +881,20 @@ async def _placeholder_grants(
         return {}
     assert egress_owner.user_id is not None  # ``swaps`` requires one
     try:
+        user_id = egress_owner.user_id
         selected = await selected_credentials(session_id) if session_id else None
-        allowed_ids = await expert_allowed_ids(
-            egress_owner.user_id,
-            egress_owner.id if egress_owner.kind == "expert" else None,
-        )
-        return await placeholder_grants(
-            egress_owner.user_id,
-            providers=egress_owner.providers,
-            selected=selected,
-            allowed_ids=allowed_ids,
-        )
+        expert_id = egress_owner.id if egress_owner.kind == "expert" else None
+        # Asked here too, not taken from a turn: the page opens a box outside one.
+        actor = await chat_actor(user_id, session_id) if session_id else None
+        with acting_as(actor):
+            return await placeholder_grants(
+                user_id,
+                providers=egress_owner.providers,
+                selected=selected,
+                allowed_ids=await expert_allowed_ids(
+                    user_id, actor.expert_id if actor else expert_id
+                ),
+            )
     except Exception as exc:
         # Commands still get theirs; a box without them is no less safe.
         logger.warning("[E2B] No placeholder env for %s: %s", egress_owner, exc)

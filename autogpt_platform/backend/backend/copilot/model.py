@@ -214,6 +214,12 @@ class ChatSessionMetadata(BaseModel):
     # The chat's approval mode; None means the default (``copilot/gate``).
     autopilot_mode: AutopilotMode | None = None
 
+    # The chat's expert is one a team owns. Set by the server where the chat is
+    # made, and never changed, as an expert's owner never is. It says what the
+    # chat is given and shown; whether its person may still work with the expert
+    # is asked for every turn (``integrations.expert_connections``).
+    team_expert: bool = False
+
     # Session kind — distinguishes regular chats from dream-pass and
     # daydream artifacts so the frontend can render them differently
     # (and so analytics / retention rules can filter them out).
@@ -639,6 +645,13 @@ class ChatSessionInfo(BaseModel):
     def dry_run(self) -> bool:
         """Convenience accessor for ``metadata.dry_run``."""
         return self.metadata.dry_run
+
+    @property
+    def box_expert_id(self) -> str | None:
+        """The expert whose own lasting computer this chat runs on. None for a
+        plain chat, and for one with a team's expert: that gets a box of its own,
+        so nothing one member did on it is there for another."""
+        return None if self.metadata.team_expert else self.expert_id
 
     @classmethod
     def from_db(cls, prisma_session: PrismaChatSession) -> Self:

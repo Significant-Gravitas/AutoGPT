@@ -49,6 +49,12 @@ def turn_connections(
     return TeamExpertConnections(actor)
 
 
+def _worth_another_try(error: BaseException) -> bool:
+    return isinstance(error, UNANSWERED_CALL_ERRORS) and not isinstance(
+        error, MissingRouteError
+    )
+
+
 async def team_expert_actor(
     user_id: str | None, expert_id: str | None
 ) -> TeamExpertActor | None:
@@ -67,6 +73,31 @@ async def team_expert_actor(
     return await team_expert_connections_db().team_expert_actor(user_id, expert_id)
 
 
+async def chat_actor(user_id: str, session_id: str) -> TeamExpertActor | None:
+    """The team's expert the chat is with, at work for *user_id*, for work that
+    knows only the chat: what its own computer asks for, from the proxy or the
+    page. None for any other chat.
+
+    Raises:
+        ExpertNotFoundError: as `team_expert_actor`.
+    """
+    try:
+        expert_id = await _team_expert_of_chat(session_id)
+    except MissingRouteError:
+        # An older database manager runs before any chat with a team's expert
+        # can be made (`Flag.TEAM_EXPERT_CHATS`).
+        return None
+    return await team_expert_actor(user_id, expert_id)
+
+
+@cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS)
+@create_retry_decorator(max_attempts=5, max_wait=5, retry_if=_worth_another_try)
+async def _team_expert_of_chat(session_id: str) -> str | None:
+    return await team_expert_connections_db(should_retry=False).team_expert_of_chat(
+        session_id
+    )
+
+
 async def _is_teams(user_id: str | None, expert_id: str) -> bool:
     try:
         teams = await _is_team_expert(expert_id)
@@ -80,12 +111,6 @@ async def _is_teams(user_id: str | None, expert_id: str) -> bool:
     if teams is None:
         raise ExpertNotFoundError(expert_id)
     return teams
-
-
-def _worth_another_try(error: BaseException) -> bool:
-    return isinstance(error, UNANSWERED_CALL_ERRORS) and not isinstance(
-        error, MissingRouteError
-    )
 
 
 # Asked by every tool call, step and turn of every expert, so a lost answer is

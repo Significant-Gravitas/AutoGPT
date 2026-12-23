@@ -143,7 +143,7 @@ class DesktopBrowserTool(BaseTool):
         # package imports this tool.
         from backend.copilot.computer import computer_owner, screen_is_on
 
-        owner = computer_owner(session_id, session.expert_id)
+        owner = computer_owner(session_id, session.box_expert_id)
         if not await screen_is_on(owner, sandbox.sandbox_id):
             return ErrorResponse(
                 message="The desktop is off. Call start_desktop first, then retry.",

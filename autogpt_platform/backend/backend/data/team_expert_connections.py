@@ -41,6 +41,16 @@ async def is_team_expert(expert_id: str) -> bool | None:
     return None if row is None else row.ownerType == OwnerType.TEAM
 
 
+async def team_expert_of_chat(session_id: str) -> str | None:
+    """The team's expert the chat is with; None for any other chat. Says nothing
+    about who may work with it. A chat's expert never changes."""
+    chat = await prisma.chatsession.find_unique(
+        where={"id": session_id}, include={"Expert": True}
+    )
+    expert = chat.Expert if chat else None
+    return expert.id if expert and expert.ownerType == OwnerType.TEAM else None
+
+
 async def team_expert_actor(user_id: str, expert_id: str) -> TeamExpertActor:
     """The team's expert that a turn *user_id* started acts as.
 

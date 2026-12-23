@@ -1601,7 +1601,7 @@ class TestExpertShellBox:
         sb.commands = MagicMock()
         sb.commands.run = AsyncMock()
         redis = _keyed_redis({})
-        mounts = workspace_volume_mounts(_USER_ID, _EXPERT_ID)
+        mounts = workspace_volume_mounts(_USER_ID, _EXPERT_ID, team_expert=False)
         with (
             _patch_sdk() as mock_cls,
             # Volumes already exist -> mounted by name.  Patched where the
@@ -2048,7 +2048,7 @@ class TestExpertBoxRecovery:
         sb.commands = MagicMock()
         sb.commands.run = AsyncMock()
         redis = _keyed_redis({})
-        mounts = workspace_volume_mounts(_USER_ID, _EXPERT_ID)
+        mounts = workspace_volume_mounts(_USER_ID, _EXPERT_ID, team_expert=False)
         with (
             _patch_sdk() as mock_cls,
             patch(
@@ -2155,6 +2155,13 @@ class TestCreationEnvBehindTheSwapProxy:
     what does not run through a command, and those credentials are granted to
     it; without the proxy it starts with no integration env at all, as
     before."""
+
+    @pytest.fixture(autouse=True)
+    def _no_teams_expert(self):
+        with patch(
+            "backend.copilot.tools.e2b_sandbox.chat_actor", AsyncMock(return_value=None)
+        ):
+            yield
 
     def _create(self, *, proxy: str | None, user_id: str | None) -> dict:
         new_sb = _mock_sandbox("sb-new")

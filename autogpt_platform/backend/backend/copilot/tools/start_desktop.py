@@ -105,7 +105,7 @@ class StartDesktopTool(BaseTool):
                 session_id=session_id,
             )
 
-        expert_id = session.expert_id if session else None
+        expert_id = session.box_expert_id if session else None
         # Imported here: ``computer`` imports the sandbox module, whose package
         # imports this tool, so a module-level import is a cycle.
         from backend.copilot.computer import computer_owner, mounts_for, open_desktop
@@ -114,7 +114,11 @@ class StartDesktopTool(BaseTool):
         try:
             stream, first_time, shared = await open_desktop(
                 owner,
-                mounts_for(user_id, expert_id),
+                mounts_for(
+                    user_id,
+                    expert_id,
+                    team_expert=session is not None and session.metadata.team_expert,
+                ),
                 api_key,
                 user_id=user_id,
                 session_id=session_id,

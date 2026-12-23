@@ -1807,8 +1807,12 @@ async def get_session_computer(
     # Metadata only: the panel polls this, and the history is not needed.
     session = await _validate_and_get_session(session_id, user_id)
     return await describe_computer(
-        computer_owner(session_id, session.expert_id),
-        mounts_for(user_id, session.expert_id),
+        computer_owner(session_id, session.box_expert_id),
+        mounts_for(
+            user_id,
+            session.expert_id,
+            team_expert=session.metadata.team_expert,
+        ),
     )
 
 
@@ -1854,8 +1858,12 @@ async def start_session_desktop(
         )
     try:
         stream, _created, _shared = await open_desktop_from_ui(
-            computer_owner(session_id, session.expert_id),
-            mounts_for(user_id, session.expert_id),
+            computer_owner(session_id, session.box_expert_id),
+            mounts_for(
+                user_id,
+                session.expert_id,
+                team_expert=session.metadata.team_expert,
+            ),
             api_key,
             user_id=user_id,
             session_id=session_id,

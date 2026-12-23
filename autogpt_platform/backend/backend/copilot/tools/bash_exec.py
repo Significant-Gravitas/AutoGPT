@@ -322,7 +322,7 @@ class BashExecTool(BaseTool):
                 user_id,
                 required_scopes=requested_scopes(session),
                 owner=(
-                    SandboxOwner.for_session(session.session_id, session.expert_id)
+                    SandboxOwner.for_session(session.session_id, session.box_expert_id)
                     if session
                     else None
                 ),

@@ -664,6 +664,7 @@ class DatabaseManager(AppService):
     # (backend.integrations.expert_connections).
     is_team_expert = _(team_expert_connections.is_team_expert)
     team_expert_actor = _(team_expert_connections.team_expert_actor)
+    team_expert_of_chat = _(team_expert_connections.team_expert_of_chat)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
     )
@@ -1375,6 +1376,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_usable_shared_credential = d.get_usable_shared_credential
     is_team_expert = d.is_team_expert
     team_expert_actor = d.team_expert_actor
+    team_expert_of_chat = d.team_expert_of_chat
     list_team_expert_connections = d.list_team_expert_connections
     get_team_expert_connection = d.get_team_expert_connection
 

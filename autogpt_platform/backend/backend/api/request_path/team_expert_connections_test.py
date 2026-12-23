@@ -32,7 +32,7 @@ from backend.blocks.mcp.helpers import (
 from backend.copilot import integration_creds, swap_credentials
 from backend.copilot.capabilities.resolve import load_connection_state
 from backend.copilot.gate import references
-from backend.copilot.tools import ayrshare_managed, bash_exec
+from backend.copilot.tools import ayrshare_managed, bash_exec, e2b_sandbox
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.bash_exec_test import _make_sandbox
@@ -64,6 +64,7 @@ from backend.integrations.expert_connections import (
 )
 from backend.util import service as service_module
 from backend.util.exceptions import ExpertNotFoundError
+from backend.util.json import SafeJson
 from backend.util.service import get_service_client
 from backend.util.service_auth import internal_auth_headers
 from backend.util.testing import cancel_left_running
@@ -834,13 +835,15 @@ async def test_an_archived_expert_comes_back_without_its_connections(
     assert not await prisma.expertcredential.count(where={"expertId": scene.expert_id})
 
 
+@pytest.mark.parametrize("box", ["the expert's", "the chat's"])
 async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
-    scene: Scene, opened: Opened
+    scene: Scene, opened: Opened, box: str
 ) -> None:
     own = await _own_ids(scene.member)
     before = opened.times
+    chat = await _chat(scene, scene.expert_id)
     record = {
-        "owner": f"expert:{scene.expert_id}",
+        "owner": f"session:{chat}" if "chat" in box else f"expert:{scene.expert_id}",
         "user_id": scene.member.user_id,
         "organization_id": scene.org_id,
         "swaps": True,
@@ -873,6 +876,48 @@ async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
 
 
 # ------------------------------------------------------------ what people read
+
+
+async def test_a_new_box_for_the_chat_starts_with_the_teams_keys_only(
+    scene: Scene, opened: Opened, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the page opens it, outside any turn."""
+    monkeypatch.setattr(e2b_sandbox, "proxy_address", lambda: "proxy:1080")
+    await _grant(scene, scene.github)
+    before, person = opened.times, scene.member.user_id
+    with_team = await _chat(scene, scene.expert_id)
+    with_otto = await _chat(scene, None)
+
+    async def starts_with(chat: str) -> set[str]:
+        owner = SandboxOwner.for_session(chat, None).egress_owner(person)
+        with credential_scope(scene.org_id):
+            return set((await e2b_sandbox._placeholder_grants(owner, chat)).values())
+
+    assert await starts_with(with_team) == {scene.github}
+    assert opened.times == before
+    own = await starts_with(with_otto)
+    assert own and own <= set(await _own_ids(scene.member))
+
+
+async def test_the_page_shows_the_chats_own_computer_with_no_volume(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """The page's routes run outside any turn, so nothing there says who acts."""
+
+    async def computer(chat: str) -> tuple[str, str, dict[str, str]]:
+        answer = await api.get(
+            f"/api/chat/sessions/{chat}/computer",
+            headers=scene.member.headers(scene.org_id, scene.squad),
+        )
+        assert answer.status_code == 200, answer.text
+        found = answer.json()
+        return found["owner_kind"], found["owner_id"], found["mounts"]
+
+    with_team = await _chat(scene, scene.expert_id)
+    with_otto = await _chat(scene, None)
+    assert await computer(with_team) == ("session", with_team, {})
+    kind, owner, mounts = await computer(with_otto)
+    assert (kind, owner, len(mounts)) == ("session", with_otto, 1)
 
 
 async def test_an_approval_card_names_the_teams_connection(scene: Scene) -> None:
@@ -931,20 +976,16 @@ async def test_what_belongs_to_one_person_stays_out_of_a_teams_expert(
     A server that refuses the team's connection doesn't remove it either."""
     await _grant(scene, scene.mcp)
     user_id = scene.member.user_id
-    from backend.copilot.computer import mounts_for
 
     with (
         _acting(await scene.actor(), scene),
         patch.object(ayrshare_managed, "provision_profile", AsyncMock()) as made,
     ):
         refused = await ayrshare_managed.ensure_profile(user_id)
-        mounts = mounts_for(user_id, scene.expert_id)
         await invalidate_mcp_credential(user_id, scene.mcp)
 
     assert refused and refused.error == "ayrshare_not_for_team_experts"
     made.assert_not_awaited()
-    assert len(mounts) == 1
-    assert len(mounts_for(user_id, "an expert of their own")) == 2
     assert await prisma.integrationcredential.count(
         where={"id": scene.mcp, "status": "active"}
     )
@@ -989,6 +1030,21 @@ async def _own_chat_caches(person: Account, scene: Scene) -> None:
             person.user_id, "github", SCOPES, allowed_ids=None
         )
     assert token == f"SECRET-OWN-{person.user_id}"
+
+
+async def _chat(scene: Scene, expert_id: str | None) -> str:
+    """A chat of the member's, as creating one leaves it."""
+    chat = await prisma.chatsession.create(
+        data={
+            "id": str(uuid.uuid4()),
+            "userId": scene.member.user_id,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+            "metadata": SafeJson({"team_expert": expert_id is not None}),
+            **({"expertId": expert_id} if expert_id else {}),
+        }
+    )
+    return chat.id
 
 
 async def _grant(scene: Scene, *credential_ids: str) -> None:

@@ -379,10 +379,12 @@ def _owner_bound(
     return stream.model_copy(update={"url": link, "requires_auth": True})
 
 
-def mounts_for(user_id: Optional[str], expert_id: Optional[str]) -> dict[str, str]:
+def mounts_for(
+    user_id: Optional[str], expert_id: Optional[str], *, team_expert: bool
+) -> dict[str, str]:
     """The screen is on the same box as the shell, so it mounts what the shell mounts.
 
     Same rule as ``workspace_volume_mounts``: an expert always gets its own
     home, the user's shared volume only when there is a user.
     """
-    return workspace_volume_mounts(user_id, expert_id)
+    return workspace_volume_mounts(user_id, expert_id, team_expert=team_expert)

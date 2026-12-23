@@ -97,10 +97,13 @@ class TestComputerOwner:
 
     def test_mounts_follow_the_shells_rule(self):
         # An expert always has its home; the shared volume needs a user.
-        assert set(mounts_for(None, _EXPERT)) == {WORKSPACE_PATH}
-        assert set(mounts_for(_USER, _EXPERT)) == {WORKSPACE_PATH, SHARED_PATH}
-        assert set(mounts_for(_USER, None)) == {WORKSPACE_PATH}
-        assert mounts_for(None, None) == {}
+        assert set(mounts_for(None, _EXPERT, team_expert=False)) == {WORKSPACE_PATH}
+        assert set(mounts_for(_USER, _EXPERT, team_expert=False)) == {
+            WORKSPACE_PATH,
+            SHARED_PATH,
+        }
+        assert set(mounts_for(_USER, None, team_expert=False)) == {WORKSPACE_PATH}
+        assert mounts_for(None, None, team_expert=False) == {}
 
 
 class TestDescribeComputer:
@@ -117,7 +120,9 @@ class TestDescribeComputer:
             patch(f"{_C}.DesktopSession") as desktop_cls,
         ):
             cfg.active_e2b_api_key = "k"
-            info = await describe_computer(owner, mounts_for(_USER, _EXPERT))
+            info = await describe_computer(
+                owner, mounts_for(_USER, _EXPERT, team_expert=False)
+            )
 
         assert isinstance(info, ComputerInfo)
         assert info.owner_kind == "expert" and info.e2b_active
@@ -340,7 +345,7 @@ class TestOpenDesktop:
     @pytest.mark.asyncio
     async def test_turns_the_screen_on_in_the_owners_own_box(self):
         owner = SandboxOwner(kind="expert", id=_EXPERT)
-        mounts = mounts_for(_USER, _EXPERT)
+        mounts = mounts_for(_USER, _EXPERT, team_expert=False)
         redis, sandbox, desktop = _redis(None), _sandbox("sb-1"), _desktop("sb-1")
         redis_p, get_p, cls_p, cfg_p = self._patches(redis, sandbox, desktop)
         with redis_p, get_p as get_mock, cls_p as desktop_cls, cfg_p as cfg:

@@ -5721,7 +5721,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Captured outside the closure: `session` is narrowed to ChatSession
         # here, but that narrowing does not carry into nested functions.
-        owner_expert_id = session.expert_id
+        owner_expert_id = session.box_expert_id
+        team_expert = session.metadata.team_expert
         execution_target = session.metadata.execution_target
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
@@ -5756,7 +5757,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     template=config.e2b_sandbox_template,
                     timeout=config.e2b_sandbox_timeout,
                     on_timeout=config.e2b_sandbox_on_timeout,
-                    volume_mounts=workspace_volume_mounts(user_id, owner_expert_id),
+                    volume_mounts=workspace_volume_mounts(
+                        user_id, owner_expert_id, team_expert=team_expert
+                    ),
                     expert_id=owner_expert_id,
                     user_id=user_id,
                     providers=allowed_providers(permissions),
@@ -7575,7 +7578,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 pause_sandbox_direct(
                     e2b_sandbox,
                     session_id,
-                    expert_id=session.expert_id if session else None,
+                    expert_id=session.box_expert_id if session else None,
                 )
             )
             _background_tasks.add(task)
