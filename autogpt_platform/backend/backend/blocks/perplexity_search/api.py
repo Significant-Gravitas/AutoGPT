@@ -19,6 +19,7 @@ from ._api import (
     MAX_DOMAIN_FILTERS,
     PerplexityRecencyFilter,
     PerplexitySearchResponse,
+    PerplexitySearchResponseError,
     PerplexitySearchResult,
     PerplexitySearchType,
     check_domain_filter,
@@ -130,15 +131,17 @@ class PerplexitySearchBlock(Block):
         if input_data.search_recency_filter:
             payload["search_recency_filter"] = input_data.search_recency_filter.value
 
-        response = await self._search(credentials, payload)
-
-        # A successful request is billed even when it returns no results.
-        self.merge_stats(
-            NodeExecutionStats(
-                provider_cost=search_cost_usd(input_data.search_type),
-                provider_cost_type="cost_usd",
-            )
+        cost = NodeExecutionStats(
+            provider_cost=search_cost_usd(input_data.search_type),
+            provider_cost_type="cost_usd",
         )
+        try:
+            response = await self._search(credentials, payload)
+        except PerplexitySearchResponseError:
+            self.merge_stats(cost)
+            raise
+        # A successful request is billed even when it returns no results.
+        self.merge_stats(cost)
 
         results = response.results
         yield "results", results

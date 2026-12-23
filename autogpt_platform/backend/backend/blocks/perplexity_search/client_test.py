@@ -353,3 +353,64 @@ async def test_key_that_cannot_be_a_header_fails_before_sending(key: str):
     ):
         await search(credentials, PAYLOAD)
     requests_cls.assert_not_called()
+
+
+def _block_with_cost_spy() -> tuple[PerplexitySearchBlock, mock.Mock]:
+    """A block on the real client, with a spy that counts each recorded cost."""
+    block = PerplexitySearchBlock()
+    spy = mock.Mock(wraps=block.merge_stats)
+    block.merge_stats = spy
+    return block, spy
+
+
+@pytest.mark.asyncio
+async def test_block_records_the_cost_once_for_a_parsed_response():
+    block, record_cost = _block_with_cost_spy()
+    with _mocked_requests(return_value=mock_response(200)):
+        out = await run_block(block, query="Artemis launch")
+
+    assert len(out["result"]) == len(ROWS)
+    assert record_cost.call_count == 1
+    assert block.execution_stats.provider_cost == 0.005
+    assert block.execution_stats.provider_cost_type == "cost_usd"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body", [b"{}", b"<html>s3cr3t</html>"], ids=["no-results-field", "not-json"]
+)
+async def test_block_records_the_cost_once_when_a_success_body_is_malformed(
+    body: bytes,
+):
+    block, record_cost = _block_with_cost_spy()
+    with (
+        _mocked_requests(return_value=mock_response(200, body)),
+        pytest.raises(BlockExecutionError) as exc_info,
+    ):
+        await run_block(block, query="Artemis launch")
+
+    assert str(exc_info.value) == INVALID_RESPONSE
+    assert "s3cr3t" not in exception_chain_text(exc_info.value)
+    assert record_cost.call_count == 1
+    assert block.execution_stats.provider_cost == 0.005
+    assert block.execution_stats.provider_cost_type == "cost_usd"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "post",
+    [
+        {"return_value": mock_response(401)},
+        {"return_value": mock_response(422, BODY_422)},
+        {"return_value": mock_response(500)},
+        {"side_effect": ClientConnectorError(mock.Mock(), OSError("refused"))},
+    ],
+    ids=["401", "422", "500", "transport-error"],
+)
+async def test_block_records_no_cost_when_the_request_fails(post: dict[str, Any]):
+    block, record_cost = _block_with_cost_spy()
+    with _mocked_requests(**post), pytest.raises(BlockExecutionError):
+        await run_block(block, query="Artemis launch")
+
+    assert record_cost.call_count == 0
+    assert block.execution_stats.provider_cost is None

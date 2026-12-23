@@ -77,12 +77,17 @@ class PerplexitySearchResponse(BaseModel):
     results: list[PerplexitySearchResult]
 
 
+class PerplexitySearchResponseError(ValueError):
+    """The Search API returned a 2xx status with an invalid response body."""
+
+
 async def search(
     credentials: APIKeyCredentials, payload: dict[str, Any]
 ) -> PerplexitySearchResponse:
     """Return parsed search results. Raise ValueError for invalid keys, request
-    failures, non-2xx responses, or invalid response data. Error text excludes
-    credentials, transport text, and response bodies."""
+    failures, or non-2xx responses. Raise PerplexitySearchResponseError, a
+    ValueError, for invalid response data after a 2xx status. Error text
+    excludes credentials, transport text, and response bodies."""
     api_key = credentials.api_key.get_secret_value()
     if not api_key or _FORBIDDEN_HEADER_CHARS.search(api_key):
         raise ValueError(
@@ -127,7 +132,7 @@ async def search(
     except ValueError:
         # Covers JSON decoding and pydantic ValidationError. Their text quotes
         # the offending input, so the body is not forwarded.
-        raise ValueError(
+        raise PerplexitySearchResponseError(
             "Perplexity Search returned an invalid response. Retry the request. "
             "If the error persists, contact Perplexity support."
         ) from None
