@@ -18,7 +18,7 @@ from backend.sdk import (
     ProviderBuilder,
     Requests,
 )
-from backend.util.request import ResponseTooLargeError
+from backend.util.request import Response, ResponseTooLargeError
 
 API_URL = "https://api.sam.gov"
 
@@ -64,8 +64,9 @@ class SamGovBlockBase(Block):
     ) -> dict | None:
         """GET one SAM.gov API path.
 
-        ``empty_on_404`` returns ``None`` for a 404, for an API that documents
-        404 as "no data found"; otherwise a 404 is an error.
+        ``empty_on_404`` returns ``None`` for a 404 with a JSON body, for an API
+        that documents 404 as "no data found". SAM.gov's gateway also answers
+        404 with no body when the API is unavailable, which stays an error.
         """
         if credentials.provider != "sam_gov":
             raise ValueError("Select a SAM.gov connection.")
@@ -87,7 +88,7 @@ class SamGovBlockBase(Block):
             ) from None
         except (ClientError, OSError, ValueError):
             raise ValueError("Could not reach SAM.gov. Try again later.") from None
-        if response.status == 404 and empty_on_404:
+        if response.status == 404 and empty_on_404 and _json_object(response):
             return None
         if response.status in (401, 403):
             raise ValueError(
@@ -104,10 +105,18 @@ class SamGovBlockBase(Block):
             raise ValueError(
                 f"SAM.gov returned HTTP {response.status}. Try again later."
             )
-        try:
-            return response.json()
-        except ValueError:
-            raise ValueError("SAM.gov returned unreadable data.") from None
+        data = _json_object(response)
+        if data is None:
+            raise ValueError("SAM.gov returned unreadable data.")
+        return data
+
+
+def _json_object(response: Response) -> dict | None:
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def parse(model: type[T], data: object) -> T:

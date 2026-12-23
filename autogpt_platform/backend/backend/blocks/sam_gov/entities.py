@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, StringConstraints
 
 from backend.sdk import (
     APIKeyCredentials,
@@ -56,7 +56,7 @@ class SamGovGetRegistrationBlock(SamGovBlockBase):
             effect=BlockEffect.READ,
             test_input={**TEST_INPUT, "uei": "ABCD1234EF56"},
             test_credentials=TEST_CREDENTIALS,
-            test_mock={"request": lambda *_: {"entityData": []}},
+            test_mock={"request": lambda *_, **__: {"entityData": []}},
             test_output=[("found", False)],
         )
 
@@ -103,4 +103,4 @@ class _Entity(BaseModel):
 
 
 class _Entities(BaseModel):
-    entityData: list[_Entity] = Field(default_factory=list)
+    entityData: list[_Entity]

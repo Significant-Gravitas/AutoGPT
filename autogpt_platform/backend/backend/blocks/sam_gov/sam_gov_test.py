@@ -287,6 +287,47 @@ async def test_unparseable_body_is_reported_without_its_text(get):
     assert KEY not in str(caught.value)
 
 
+SEARCH = (opportunities.SamGovSearchOpportunitiesBlock, DATES)
+LOOKUP = (entities.SamGovGetRegistrationBlock, {"uei": UEI})
+
+
+@pytest.mark.parametrize("block, inputs", [SEARCH, LOOKUP], ids=["search", "lookup"])
+@pytest.mark.parametrize(
+    "payload",
+    [None, [], {"totalRecords": 2}, {"error": "backend unavailable"}],
+    ids=["null", "list", "no_data_member", "error_envelope"],
+)
+async def test_a_success_without_its_data_list_is_an_error(get, block, inputs, payload):
+    get.return_value = reply(payload)
+    with pytest.raises(BlockExecutionError, match="unreadable|invalid"):
+        await execute(block(), **inputs)
+
+
+async def test_an_empty_gateway_404_is_an_outage_not_an_empty_search(get):
+    response = reply({}, 404)
+    response.json.side_effect = ValueError("empty body")
+    get.return_value = response
+    with pytest.raises(BlockExecutionError, match="HTTP 404"):
+        await execute(opportunities.SamGovSearchOpportunitiesBlock(), **DATES)
+
+
+async def test_a_public_match_without_its_status_is_an_error(get):
+    record = entity()
+    del record["entityRegistration"]["registrationStatus"]
+    get.return_value = reply({"entityData": [record]})
+    with pytest.raises(BlockExecutionError, match="incomplete registration"):
+        await execute(entities.SamGovGetRegistrationBlock(), uei=UEI)
+
+
+async def test_a_match_without_an_expiry_date_leaves_it_out(get):
+    record = entity(status="Active")
+    del record["entityRegistration"]["registrationExpirationDate"]
+    get.return_value = reply({"entityData": [record]})
+    out = await execute(entities.SamGovGetRegistrationBlock(), uei=UEI)
+    assert out["found"] is True
+    assert "expiration_date" not in out
+
+
 async def test_an_oversized_page_asks_for_a_smaller_page_size(get):
     get.side_effect = ResponseTooLargeError(1024)
     with pytest.raises(BlockExecutionError, match="smaller page size"):

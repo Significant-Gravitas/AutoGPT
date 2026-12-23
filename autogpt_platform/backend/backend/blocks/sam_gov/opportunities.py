@@ -226,4 +226,4 @@ class SamGovSearchOpportunitiesBlock(SamGovBlockBase):
 
 class _Results(BaseModel):
     totalRecords: int = Field(ge=0)
-    opportunitiesData: list[Opportunity] = Field(default_factory=list)
+    opportunitiesData: list[Opportunity]
