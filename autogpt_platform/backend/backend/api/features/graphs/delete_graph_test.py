@@ -22,7 +22,7 @@ from backend.blocks.basic import StoreValueBlock
 from backend.data.graph import Graph, Node
 from backend.data.user import DEFAULT_USER_ID
 from backend.usecases.sample import create_test_user
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 
 async def _create_graph(server: SpinTestServer):
@@ -48,6 +48,7 @@ async def _library_rows(graph_id: str, user_id: str) -> int:
 
 
 async def _create_preset(created, user_id: str):
+    await join_test_org(user_id)
     return await prisma.models.AgentPreset.prisma().create(
         data={
             "organizationId": "org-test",
@@ -145,6 +146,7 @@ async def test_delete_graph_keeps_versions_saved_under_another_org(
             "organizationId": other_org.id,
         }
     )
+    await join_test_org(DEFAULT_USER_ID)
     other_org_preset = await prisma.models.AgentPreset.prisma().create(
         data={
             "organizationId": "org-test",
@@ -199,6 +201,7 @@ async def test_delete_graph_after_library_soft_delete(server: SpinTestServer):
 
 
 async def _add_other_users_library_entry(created, user_id: str) -> None:
+    await join_test_org(user_id)
     await prisma.models.LibraryAgent.prisma().create(
         data={
             "organizationId": "org-test",

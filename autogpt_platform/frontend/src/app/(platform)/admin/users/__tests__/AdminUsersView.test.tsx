@@ -362,6 +362,36 @@ describe("/admin/users", () => {
     );
   });
 
+  it("says when a customer setup goes on waiting after turning an account off", async () => {
+    server.use(
+      http.get(`*/api/admin/org-access/users/${ALEX.id}`, () =>
+        HttpResponse.json(orgAccess(ALEX, true)),
+      ),
+      http.delete(`*/api/admin/org-access/users/${ALEX.id}`, () =>
+        HttpResponse.json({
+          ...orgAccess(ALEX, false),
+          setup_keeps_waiting: true,
+        }),
+      ),
+    );
+    renderPage(`?user=${ALEX.id}`);
+
+    const control = await screen.findByTestId("org-access-control");
+    fireEvent.click(
+      await within(control).findByRole("button", { name: "Turn off" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: `Organizations are off for ${ALEX.email}`,
+        description: expect.stringMatching(/still waiting for this address/),
+        variant: "success",
+      }),
+    );
+  });
+
   it("links to the team plans of the account being looked up", async () => {
     renderPage(`?user=${ALEX.id}`);
 

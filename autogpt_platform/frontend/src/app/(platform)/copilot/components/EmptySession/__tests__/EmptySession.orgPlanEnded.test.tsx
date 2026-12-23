@@ -121,7 +121,7 @@ describe("Otto's chat input", () => {
     await waitFor(() =>
       expect(screen.getByTestId("plan-state").textContent).toBe("ending"),
     );
-    const input = await screen.findByPlaceholderText(/What's your role/);
+    const input = await screen.findByPlaceholderText("What should we work on?");
     expect((input as HTMLTextAreaElement).disabled).toBe(false);
   });
 });

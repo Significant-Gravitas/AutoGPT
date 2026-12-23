@@ -32,7 +32,7 @@ from prisma.models import CreditTransaction, User
 from pydantic import BaseModel, ConfigDict
 
 from backend.data.model import TopUpType
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 from backend.data.top_up_reconciliation_run import OutOfTime, RunDeadline
 from backend.util.metrics import DiscordChannel, discord_send_alert
 
@@ -104,7 +104,7 @@ def paid_for(payment: stripe.PaymentIntent, transaction: CreditTransaction) -> b
     """Whether *payment*'s metadata names *transaction*: its key, its user and
     the attempt that wrote it, which a later top-up reusing the key can't
     share."""
-    metadata = payment.get("metadata") or {}
+    metadata = stripe_dict(payment.metadata)
     attempt_id = metadata.get(ATTEMPT_ID_METADATA)
     return bool(
         attempt_id
@@ -156,7 +156,7 @@ async def tagged_payments(
     )
     tagged: list[stripe.PaymentIntent] = []
     for listed in range(1, MAX_PAYMENT_PAGES + 1):
-        tagged += [p for p in page.data if p.metadata.get(TRANSACTION_KEY_METADATA)]
+        tagged += [p for p in page.data if TRANSACTION_KEY_METADATA in p.metadata]
         if not page.has_more:
             return tagged
         if listed == MAX_PAYMENT_PAGES:
@@ -199,14 +199,11 @@ async def unactivated_top_up(payment_intent_id: str) -> UnactivatedTopUp | None:
     )
     # Read without assuming the fields: a payment that isn't a tagged top-up
     # of ours (a subscription invoice's) is simply not one.
-    metadata = payment_intent.get("metadata") or {}
+    fields = stripe_dict(payment_intent)
+    metadata = fields.get("metadata") or {}
     transaction_key = metadata.get(TRANSACTION_KEY_METADATA)
     user_id = metadata.get(USER_ID_METADATA)
-    if (
-        not transaction_key
-        or not user_id
-        or payment_intent.get("status") != "succeeded"
-    ):
+    if not transaction_key or not user_id or fields.get("status") != "succeeded":
         return None
     user = await User.prisma().find_unique(where={"id": user_id})
     if user is not None and user.stripeCustomerId != payment_intent.customer:

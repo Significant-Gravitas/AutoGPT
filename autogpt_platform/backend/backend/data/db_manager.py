@@ -366,7 +366,7 @@ SCOPED_WRITES: frozenset[str] = frozenset(
         "bulk_move_agents_to_folder",
         # Expert writes Otto's tools make: a routine set up, switched on or
         # off, an expert's soul rewritten, its skills named. Not every expert
-        # write is checked yet: hiring an expert or installing a workflow,
+        # write is on this list: hiring an expert or installing a workflow,
         # for two, isn't.
         "create_routine",
         "enable_routine",
@@ -1121,6 +1121,8 @@ class DatabaseManager(AppService):
     list_chat_session_users_by_status = _(chat_db.list_chat_session_users_by_status)
     update_chat_session_status = _(chat_db.update_chat_session_status)
     admit_chat_session_turn = _(chat_db.admit_chat_session_turn)
+    close_queued_chat_turn = _(chat_db.close_queued_chat_turn)
+    get_queued_chat_message = _(chat_db.get_queued_chat_message)
     record_chat_session_turn = _(chat_db.record_chat_session_turn)
     get_chat_session_status = _(chat_db.get_chat_session_status)
     get_latest_user_message_in_session = _(chat_db.get_latest_user_message_in_session)
@@ -1794,6 +1796,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_chat_session_users_by_status = d.list_chat_session_users_by_status
     update_chat_session_status = d.update_chat_session_status
     admit_chat_session_turn = d.admit_chat_session_turn
+    close_queued_chat_turn = d.close_queued_chat_turn
+    get_queued_chat_message = d.get_queued_chat_message
     record_chat_session_turn = d.record_chat_session_turn
     get_chat_session_status = d.get_chat_session_status
     get_latest_user_message_in_session = d.get_latest_user_message_in_session

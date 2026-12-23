@@ -5,7 +5,7 @@ import {
   decodeBuilderTenantScope,
   type BuilderTenantScope,
 } from "@/services/org-team/builder";
-import { useOrgTeamStore } from "@/services/org-team/store";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export function useBuilderTenantScope(): BuilderTenantScope & {
   isReady: boolean;
@@ -17,7 +17,7 @@ export function useBuilderTenantScope(): BuilderTenantScope & {
   const explicitScope = decodeBuilderTenantScope(organizationId, teamId);
   const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
-  const isLoaded = useOrgTeamStore((s) => s.isLoaded);
+  const isLoaded = useOrgTeamStore(isWorkspaceOpen);
 
   return explicitScope
     ? { ...explicitScope, isReady: true }

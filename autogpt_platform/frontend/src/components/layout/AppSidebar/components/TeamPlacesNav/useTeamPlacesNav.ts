@@ -15,13 +15,16 @@ export function useTeamPlacesNav() {
   const orgID = useOrgTeamStore((state) => state.activeOrgID);
   const teams = useOrgTeamStore((state) => state.teams);
   const listedTeamIDs = useOrgTeamStore((state) => state.listedTeamIDs);
+  const isLoaded = useOrgTeamStore((state) => state.isLoaded);
   const pathname = usePathname();
   const isShown = orgsOn && isTeamOrg && orgID !== null;
 
   // Every team the All teams page lists for them: their own and the ones
-  // they may look at. The settings page reads the same list.
+  // they may look at. The settings page reads the same list, and
+  // OrgTeamProvider leaves it here as the teams load, so this asks only when
+  // that failed or the list has gone stale.
   const visibleTeams = useGetV2ListWorkspaces(orgID ?? "", undefined, {
-    query: { select: okData, enabled: isShown },
+    query: { select: okData, enabled: isShown && isLoaded },
   });
 
   const places = getTeamPlaces(teams, listedTeamIDs);

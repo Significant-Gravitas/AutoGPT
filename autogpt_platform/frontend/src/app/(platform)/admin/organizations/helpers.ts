@@ -1,3 +1,4 @@
+import type { OrgAccessStatus } from "@/app/api/__generated__/models/orgAccessStatus";
 import type { OwnedOrganizationAccess } from "@/app/api/__generated__/models/ownedOrganizationAccess";
 
 export const PAGE_SIZE = 25;
@@ -22,6 +23,11 @@ export function getErrorMessage(error: unknown) {
 
 export function pageCount(total: number, pageSize: number) {
   return Math.max(1, Math.ceil(total / pageSize));
+}
+
+export function describeWaitingSetup(status: OrgAccessStatus | undefined) {
+  if (!status?.setup_keeps_waiting) return undefined;
+  return "A customer setup is still waiting for this address and starts once they verify it. To stop it too, cancel it under Set up a customer on the Organization access page.";
 }
 
 export function describeOwnedTurnedOn(owned: OwnedOrganizationAccess[]) {
