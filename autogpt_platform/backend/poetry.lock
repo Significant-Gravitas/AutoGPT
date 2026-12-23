@@ -3602,6 +3602,27 @@ files = [
 ]
 
 [[package]]
+name = "luxor-ai"
+version = "1.14.0"
+description = "Luxor AI Python SDK: cloud sandboxes (microVMs) for AI agents and code execution on Luxor Agent Cloud"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "luxor_ai-1.14.0-py3-none-any.whl", hash = "sha256:edab4eeb90df8a95a586a2a5b2424968d044e58540039bca4b6bfb7f6d826a92"},
+    {file = "luxor_ai-1.14.0.tar.gz", hash = "sha256:89e6dff4ac326f551f0853a4ba7c377447aca63be97ceb41a07f378cc967d702"},
+]
+
+[package.dependencies]
+grpcio = ">=1.73"
+protobuf = ">=5.29.5"
+websocket-client = ">=1.6"
+
+[package.extras]
+async = ["websockets (>=12)"]
+dev = ["grpcio-tools (>=1.73)", "hypothesis (>=6.100)", "pytest (>=8.0)", "pytest-asyncio (>=0.23)", "websockets (>=12)"]
+
+[[package]]
 name = "markdown-it-py"
 version = "4.0.0"
 description = "Python port of markdown-it. Markdown parsing, done right!"
@@ -8660,4 +8681,4 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "998e33c60c7e733d7905e360302d05739bf056d883fb53d083d38d9ed462ec19"
+content-hash = "ed672232744a4ef7f4b0cfc671c0aece167e573a49b7486bca6cdd2466001374"

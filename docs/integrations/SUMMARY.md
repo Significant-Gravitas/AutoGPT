@@ -151,6 +151,7 @@
 * [Linear Projects](block-integrations/linear/projects.md)
 * [LLM](block-integrations/llm.md)
 * [Logic](block-integrations/logic.md)
+* [Luxor Code Execution](block-integrations/luxor/code_execution.md)
 * [Mcp Block](block-integrations/mcp/block.md)
 * [Misc](block-integrations/misc.md)
 * [Notion Append To Page](block-integrations/notion/append_to_page.md)
