@@ -254,7 +254,7 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "which nvm; id; ls ~/.nvm 2>&1 | head -2; python3 --version",
         "hash -r; hash pip 2>/dev/null",
         # Turned off, they change nothing.
-        "set +o posix +eo physical; shopt -u extglob; shopt -uo posix; ls",
+        "set +o posix +eo physical; ls",
         "set -H; ls",
         "mapfile -t a < list; jobs -p; compgen -c | head -3",
         # A heredoc inside `"$(...)"` is still one: its body is data.
@@ -294,6 +294,7 @@ def test_other_commands_name_nothing(command):
         "compgen -C ./x.sh a",
         "mapfile -tC ./x.sh -c 1 < list",
         "readarray -C ./x.sh < list",
+        'compgen "$option" ./x.sh',
         # Root's home folder is another, as may be one the command sets.
         "sudo bash -c 'cd && ./x.sh'",
         "HOME=/srv; bash ~/x.sh",
@@ -413,6 +414,7 @@ def test_an_unclear_run_is_named_as_written(command, unclear):
         # Any word may be an alias where one is made, which `sh` always follows.
         "alias ls=./x.sh\nls",
         "sh -c 'alias ls=./x.sh\nls'",
+        'alias "$as"; ls',
         # Or be given the file it runs.
         "hash -p ./x.sh ls; ls",
         "hash -rp./x.sh ls; ls",
@@ -429,6 +431,8 @@ def test_an_unclear_run_is_named_as_written(command, unclear):
         "history -s ./x.sh; fc -s ./x",
         # Such an option may be spelled in another way.
         "shopt -so physical; cd l/..; ./x.sh",
+        # The `-u` comes too late: `lastpipe` is on by then.
+        "shopt -s lastpipe -u; true | cd a; ./x.sh",
         "shopt -s -o posix; PATH=/srv true; ls",
         "set $o; cd l/..; ./x.sh",
         "shopt -s $o; true | cd a; ./x.sh",

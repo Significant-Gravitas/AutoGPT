@@ -52,6 +52,7 @@ _SHOPTS = frozenset({"lastpipe", "expand_aliases", "cdable_vars", "extglob"})
 _SET_OPTIONS = re.compile(r"physical|posix|keyword|history|-[A-Za-z]*[Pk][A-Za-z]*")
 # The option with which a builtin runs a command it is given, or has a name run one.
 _RUN_WITH = {"compgen": "C", "mapfile": "C", "readarray": "C", "hash": "p", "jobs": "x"}
+_SWITCHES = frozenset({"alias", "fc", "set", "shopt", *_RUN_WITH})
 # The next word is an option that `set` turns off.
 _OFF = re.compile(r"\+[A-Za-z]*o[A-Za-z]*")
 _OPTION_VARIABLES = re.compile(
@@ -172,22 +173,22 @@ def _is_misread(found: ShellCommands) -> bool:
 def _switches(words: list[str]) -> bool:
     """Whether it says what a name runs, or turns on such an option, or may."""
     name, *args = own(words)
+    if name not in _SWITCHES:
+        return False
+    if name == "set" and "--" in args:
+        args = args[: args.index("--")]
+    # `fc` runs an earlier command again, whatever it is given.
+    if name == "fc" or any(map(FILLED_IN.search, args)):
+        return True
     if name == "alias":  # `sh` takes it for what it stands for, as bash can.
         return any("=" in word for word in args)
-    if name == "fc":  # It runs an earlier command again.
-        return True
     if letter := _RUN_WITH.get(name):
         return any(word.startswith("-") and letter in word for word in args)
     if name == "shopt":  # With `-o`, it takes the options of `set`.
-        off = any(word.startswith("-") and "u" in word for word in args)
-        on = [w for w in args if w in _SHOPTS or _SET_OPTIONS.fullmatch(w)]
-        return bool(on and not off) or any(map(FILLED_IN.search, args))
-    if name != "set":
-        return False
-    options = args[: args.index("--")] if "--" in args else args
+        return any(w in _SHOPTS or _SET_OPTIONS.fullmatch(w) for w in args)
+    options = zip(["", *args], args)
     return any(
-        FILLED_IN.search(word) or _SET_OPTIONS.fullmatch(word) and not _OFF.match(last)
-        for last, word in zip(["", *options], options)
+        _SET_OPTIONS.fullmatch(w) and not _OFF.match(last) for last, w in options
     )
 
 
