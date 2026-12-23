@@ -21,7 +21,7 @@ its transaction.
 
 The check finds the tables' schema itself, so it also runs on a connection
 whose search_path holds none of them, as psql's does unless they are in
-public, and reads only the schema an operator names for it."""
+public."""
 
 import asyncio
 import os
@@ -99,22 +99,6 @@ async def test_the_check_finds_the_tables_schema_on_its_own(server: SpinTestServ
 
     assert ("env", f"tables read with search_path {_schema()}, public", 0) in rows
     assert {section for section, _, _ in rows} == SECTIONS
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_schema_named_for_the_check_is_the_only_one_it_reads(
-    server: SpinTestServer,
-):
-    named = await asyncio.to_thread(
-        _run_check, search_path=NO_TABLES, check_schema=_schema()
-    )
-    assert ("env", f"tables read with search_path {_schema()}, public", 0) in named
-
-    # A schema without the tables: no first line, and the first table fails.
-    with pytest.raises(psycopg2.errors.UndefinedTable):
-        await asyncio.to_thread(
-            _run_check, search_path=NO_TABLES, check_schema=NO_TABLES
-        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -213,22 +197,18 @@ def _leftovers(
 
 
 def _run_check(
-    seed: list[str] | None = None,
-    *,
-    search_path: str | None = None,
-    check_schema: str | None = None,
+    seed: list[str] | None = None, *, search_path: str | None = None
 ) -> list[tuple[str, str, int]]:
     """The check's statements in order on a connection of its own, and the
     rows they print. *seed* runs first, in a transaction it opens: the
     check's BEGIN then only warns that one is open, and its ROLLBACK ends
     it. The connection's search_path is the tables' schema unless
-    *search_path* says otherwise; *check_schema* names a schema for the
-    check, as an operator does with PGOPTIONS."""
+    *search_path* says otherwise."""
     url = urlsplit(os.environ["DATABASE_URL"])
-    options = f"-c search_path={search_path or _schema()} -c lock_timeout=30s"
-    if check_schema is not None:
-        options += f" -c autogpt.check_schema={check_schema}"
-    connection = psycopg2.connect(urlunsplit(url._replace(query="")), options=options)
+    connection = psycopg2.connect(
+        urlunsplit(url._replace(query="")),
+        options=f"-c search_path={search_path or _schema()} -c lock_timeout=30s",
+    )
     rows: list[tuple[str, str, int]] = []
     try:
         connection.autocommit = True

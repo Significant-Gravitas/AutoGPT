@@ -195,6 +195,10 @@ async def _run(
         if not subject.request_completed:
             return report
         steps = _repair_steps()
+    elif not dry_run:
+        # An earlier run's record could name a step this run gets past: if
+        # this one crashes, the page shows no step rather than that one.
+        await clear_stop(subject.user_id)
     for name, step in steps:
         if keepalive is not None and not await keepalive():
             # Another run may be on this account now: leave it to that one.
@@ -213,7 +217,7 @@ async def _run(
         report.steps.append(result)
         if result.status == StepStatus.FAILED and not dry_run:
             break
-    await _keep_where_it_stopped(report)
+    await _keep_where_it_stopped(report, keepalive)
     logger.info(
         f"Account erasure of {subject.user_id}: dry_run={dry_run}, "
         f"complete={report.complete}, not_claimed={report.not_claimed}, "
@@ -222,15 +226,19 @@ async def _run(
     return report
 
 
-async def _keep_where_it_stopped(report: ErasureReport) -> None:
+async def _keep_where_it_stopped(
+    report: ErasureReport, keepalive: KeepAlive | None
+) -> None:
     """For the page about an erasure that started and did not finish
-    (`stops.py`): the step an --apply stopped at, with its note, until a run
-    finishes the erasure."""
-    if report.complete:
-        await clear_stop(report.user_id)
-    elif not report.dry_run and report.failed:
-        stop = report.steps[-1]
-        await record_stop(report.user_id, f"{stop.name}: {stop.note}")
+    (`stops.py`): the step a claimed --apply stopped at, with its note. A run
+    that no longer holds the lease records nothing, so it can't replace the
+    record of the run that took the account over."""
+    if report.dry_run or report.not_claimed or not report.failed:
+        return
+    if keepalive is not None and not await keepalive():
+        return
+    stop = report.steps[-1]
+    await record_stop(report.user_id, f"{stop.name}: {stop.note}")
 
 
 async def _claim(subject: Subject, report: ErasureReport) -> bool:

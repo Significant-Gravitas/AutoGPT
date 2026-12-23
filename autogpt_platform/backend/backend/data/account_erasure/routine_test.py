@@ -6,7 +6,7 @@ resume."""
 
 import contextlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from prisma.enums import AccountDeletionSource
@@ -117,11 +117,14 @@ def lease(monkeypatch):
 @pytest.fixture(autouse=True)
 def stops(monkeypatch):
     """Where an --apply stopped, as the page about stalled erasures reads it
-    (Redis in `stops.py`)."""
-    record = SimpleNamespace(record=AsyncMock(), clear=AsyncMock())
-    monkeypatch.setattr(routine, "record_stop", record.record)
-    monkeypatch.setattr(routine, "clear_stop", record.clear)
-    return record
+    (Redis in `stops.py`), with the calls in the order they came."""
+    calls = MagicMock()
+    record, clear = AsyncMock(), AsyncMock()
+    calls.attach_mock(record, "record")
+    calls.attach_mock(clear, "clear")
+    monkeypatch.setattr(routine, "record_stop", record)
+    monkeypatch.setattr(routine, "clear_stop", clear)
+    return SimpleNamespace(record=record, clear=clear, calls=calls)
 
 
 @pytest.fixture
@@ -244,27 +247,30 @@ async def test_a_failed_step_stops_the_apply_and_keeps_the_rows(monkeypatch, acc
 
 
 @pytest.mark.asyncio
-async def test_an_apply_records_where_it_stopped_until_a_run_finishes(
+async def test_an_apply_clears_the_last_stop_and_records_its_own(
     monkeypatch, account, stops
 ):
-    """The step a failed --apply stopped at, with its note, is recorded for
-    the page about stalled erasures; a dry run records nothing, and the run
-    that finishes the erasure clears the record."""
+    """A claimed --apply clears the earlier run's record before its first
+    step, so one that crashes leaves no step named rather than a step it got
+    past, and records its own stop with the step's note, which never quotes
+    the exception's message (an email here). A dry run does neither."""
     Steps(monkeypatch, failing="files")
     await routine.erase_account(USER_ID)
-    stops.record.assert_not_called()
+    assert stops.calls.mock_calls == []
 
     report = await routine.erase_account(USER_ID, dry_run=False)
 
-    stops.record.assert_awaited_once_with(USER_ID, f"files: {report.steps[-1].note}")
-    assert "sam@example.com" not in stops.record.call_args.args[1]
-    stops.clear.assert_not_called()
+    assert stops.calls.mock_calls == [
+        call.clear(USER_ID),
+        call.record(USER_ID, f"files: {report.steps[-1].note}"),
+    ]
+    assert "sam@example.com" not in report.steps[-1].note
 
+    stops.calls.reset_mock()
     Steps(monkeypatch)
     await routine.erase_account(USER_ID, dry_run=False)
 
-    stops.clear.assert_awaited_once_with(USER_ID)
-    stops.record.assert_awaited_once()
+    assert stops.calls.mock_calls == [call.clear(USER_ID)]
 
 
 @pytest.mark.asyncio
@@ -543,10 +549,12 @@ async def test_the_lease_is_renewed_before_each_step(monkeypatch, account, lease
 
 @pytest.mark.asyncio
 async def test_a_lost_lease_stops_the_erasure_before_the_next_step(
-    monkeypatch, account, lease
+    monkeypatch, account, lease, stops
 ):
-    """A long erasure whose lease lapsed may have another run on it now."""
-    renewals = iter([True, True, False])
+    """A long erasure whose lease lapsed may have another run on it now, so
+    it records no stop either: that run's record is the one that counts."""
+    # The last answer: asked once more before a stop would be recorded.
+    renewals = iter([True, True, False, False])
     lease.keep.side_effect = lambda *_: next(renewals)
     steps = Steps(monkeypatch)
 
@@ -558,6 +566,7 @@ async def test_a_lost_lease_stops_the_erasure_before_the_next_step(
     assert "lease" in report.steps[-1].note
     assert not report.complete
     lease.release.assert_awaited_once()
+    stops.record.assert_not_called()
 
 
 @pytest.mark.asyncio

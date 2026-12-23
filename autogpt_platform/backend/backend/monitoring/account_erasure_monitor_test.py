@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from backend.data.account_erasure import stops as stops_module
 from backend.monitoring import account_erasure_monitor as monitor
 from backend.util.settings import Config
 
@@ -87,14 +88,19 @@ def test_the_page_says_where_each_erasure_stopped(wiring, mocker):
 
 
 def test_the_page_goes_out_when_redis_cant_say_where_they_stopped(wiring, mocker):
+    """The records are read on a client of their own with one short try, so a
+    Redis that can't answer costs the page that try, not the shared client's
+    retries."""
     db, notifications, sentry = wiring
     db.stalled_account_erasures.return_value = [STALLED]
-    mocker.patch.object(
-        monitor, "recorded_stops", side_effect=RedisConnectionError("down")
+    mocker.patch.object(monitor, "recorded_stops", stops_module.recorded_stops)
+    connect = mocker.patch.object(
+        stops_module, "connect_once", side_effect=RedisConnectionError("down")
     )
 
     monitor.report_stalled_account_erasures()
 
+    connect.assert_called_once_with(stops_module.READ_TIMEOUT_SECONDS)
     sentry.assert_called_once()
     message = notifications.discord_system_alert.call_args.args[0]
     assert message.endswith(f"User IDs: {STALLED}")

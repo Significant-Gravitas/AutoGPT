@@ -22,10 +22,7 @@
 -- It reads the schema that holds _prisma_migrations ("platform" first, if
 -- more than one does), not DB_SCHEMA, and its first env line names it:
 -- compare it with DB_SCHEMA. A database without that table prints no such
--- line (0 rows) and isn't the platform's. To read another schema, name it
--- with PGOPTIONS='-c autogpt.check_schema=<schema>' (with Docker Compose:
--- docker compose exec -T -e PGOPTIONS='-c autogpt.check_schema=<schema>' db
--- psql ...); without that table there, it prints no such line either.
+-- line (0 rows) and isn't the platform's.
 --
 -- With psql and the database's URL (without Prisma's ?schema= parameter):
 --   psql "$URL" -v ON_ERROR_STOP=1 -f check_before_tenancy_keys.sql
@@ -51,11 +48,9 @@ SET LOCAL lock_timeout = '5s';
 -- The platform's tables are in the schema where Prisma keeps
 -- _prisma_migrations. The check reads that schema ("platform" first, if more
 -- than one has the table, then the first by name) and prints its name for the
--- reader to compare with DB_SCHEMA, an app setting SQL can't read; the
--- setting autogpt.check_schema, when the reader gives it, names the only one
--- it may read. A database without the table prints no line here (0 rows): it
--- isn't the platform's, and the check stops at its first table, "relation
--- ... does not exist".
+-- reader to compare with DB_SCHEMA, an app setting SQL can't read. A database
+-- without the table prints no line here (0 rows): it isn't the platform's,
+-- and the check stops at its first table, "relation ... does not exist".
 SELECT 'env' AS section,
        'tables read with search_path ' || set_config(
            'search_path', quote_ident(app.nspname) || ', public', true
@@ -65,8 +60,6 @@ FROM (
     SELECT s.nspname
     FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
     WHERE c.relname = '_prisma_migrations' AND c.relkind = 'r'
-      AND s.nspname = coalesce(
-          nullif(current_setting('autogpt.check_schema', true), ''), s.nspname)
     ORDER BY s.nspname <> 'platform', s.nspname
     LIMIT 1
 ) app;
