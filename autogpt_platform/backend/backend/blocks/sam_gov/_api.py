@@ -88,7 +88,11 @@ class SamGovBlockBase(Block):
             ) from None
         except (ClientError, OSError, ValueError):
             raise ValueError("Could not reach SAM.gov. Try again later.") from None
-        if response.status == 404 and empty_on_404 and _json_object(response):
+        if (
+            response.status == 404
+            and empty_on_404
+            and _json_object(response) is not None
+        ):
             return None
         if response.status in (401, 403):
             raise ValueError(

@@ -131,9 +131,16 @@ async def test_a_full_year_range_is_accepted(get):
     assert (params["postedFrom"], params["postedTo"]) == ("03/01/2025", "03/01/2026")
 
 
-@pytest.mark.parametrize("status", [200, 404])
-async def test_no_matching_notices(get, status):
-    get.return_value = reply({"totalRecords": 0, "opportunitiesData": []}, status)
+@pytest.mark.parametrize(
+    "payload, status",
+    [
+        ({"totalRecords": 0, "opportunitiesData": []}, 200),
+        ({"message": "No Data found"}, 404),
+        ({}, 404),
+    ],
+)
+async def test_no_matching_notices(get, payload, status):
+    get.return_value = reply(payload, status)
     out = await execute(opportunities.SamGovSearchOpportunitiesBlock(), **DATES)
     assert out == {"notices": [], "total_records": 0}
 
