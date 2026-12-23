@@ -9,20 +9,15 @@ import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import {
   draftService,
   getTempFlowId,
-  getOrCreateTempFlowId,
 } from "@/services/builder-draft/draft-service";
 import { BuilderDraft } from "@/lib/dexie/db";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
-import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
-import {
-  calculateDraftDiff,
-  DraftDiff,
-  isSameCanvas,
-} from "@/lib/dexie/draft-utils";
+import { calculateDraftDiff, DraftDiff } from "@/lib/dexie/draft-utils";
 import { useNodeStore } from "../../../stores/nodeStore";
 import { useEdgeStore } from "../../../stores/edgeStore";
 import { useGraphStore } from "../../../stores/graphStore";
 import { useHistoryStore } from "../../../stores/historyStore";
+import { writeDraft } from "../../../helpers/writeDraft";
 import { useBuilderTenantScope } from "../../../hooks/useBuilderTenantScope";
 
 const AUTO_SAVE_INTERVAL_MS = 15000; // 15 seconds
@@ -58,64 +53,12 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
 
   const { organizationId } = useBuilderTenantScope();
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  // The draft this canvas last wrote, to withdraw if its edits are undone.
-  const writtenRef = useRef<BuilderDraft | null>(null);
-  // The version a restored draft was made on, until the canvas is saved or
-  // loaded again.
-  const restoredRef = useRef<{
-    over: ReturnType<typeof useGraphStore.getState>["savedCanvas"];
-    version: number | undefined;
-  } | null>(null);
 
-  // Writes what the canvas holds and the saved workflow doesn't, under the
-  // workflow and organization of the render that made this function. The stores
-  // are read at once, so the canvas may be emptied right after the call.
-  const saveDraft = useCallback(async () => {
-    if (!userId || useAuthStore.getState().user?.id !== userId) return;
-    const { nodes, nodeCounter } = useNodeStore.getState();
-    const { edges } = useEdgeStore.getState();
-    const graph = useGraphStore.getState();
-    // While the workflow in the URL loads, the canvas isn't showing it.
-    if (flowID && graph.loadedGraph?.id !== flowID) return;
-
-    try {
-      if (isSameCanvas(graph.savedCanvas, { nodes, edges })) {
-        // Undone since the last write, so there is nothing left to restore.
-        const written = writtenRef.current;
-        writtenRef.current = null;
-        if (written && (!flowID || written.id === flowID)) {
-          await draftService.withdrawDraft(written);
-        }
-        return;
-      }
-      if (nodes.length === 0 && edges.length === 0) return;
-      // Edits made while a save was on its way belong to what it saved.
-      const savedAs = graph.savedCanvas?.savedAs;
-      const restored = restoredRef.current;
-      const madeOnVersion =
-        restored && restored.over === graph.savedCanvas
-          ? restored.version
-          : (savedAs?.version ?? graph.loadedGraph?.version);
-      const id = savedAs?.id ?? flowID ?? getOrCreateTempFlowId(organizationId);
-      writtenRef.current = await draftService.saveDraft(
-        id,
-        {
-          nodes,
-          edges,
-          graphSchemas: {
-            input: graph.inputSchema,
-            credentials: graph.credentialsInputSchema,
-            output: graph.outputSchema,
-          },
-          nodeCounter,
-          flowVersion: flowID || savedAs ? madeOnVersion : undefined,
-        },
-        userId,
-      );
-    } catch (error) {
-      console.error("[DraftPersistence] Failed to save draft:", error);
-    }
-  }, [userId, flowID, organizationId]);
+  // Under the workflow and organization of the render that made this function.
+  const saveDraft = useCallback(
+    () => writeDraft({ ownerId: userId, flowID, organizationId }),
+    [userId, flowID, organizationId],
+  );
 
   useEffect(() => {
     function scheduleSave() {
@@ -157,13 +100,12 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     };
   }, [saveDraft]);
 
-  // Leaving the builder, or opening another workflow or version in it. A layout effect's
-  // cleanup runs before every ordinary one, and so before useFlow empties the
-  // canvas.
+  // Leaving the builder, or opening another workflow or version in it. A layout
+  // effect's cleanup runs before every ordinary one, and so before useFlow
+  // empties the canvas.
   useLayoutEffect(() => {
     return () => {
       void saveDraft();
-      writtenRef.current = null;
     };
   }, [saveDraft, flowVersion]);
 
@@ -198,7 +140,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
           currentEdges,
         );
         const shownVersion = useGraphStore.getState().loadedGraph?.version;
-        if (isDifferent && (draft.nodes.length > 0 || draft.edges.length > 0)) {
+        if (isDifferent) {
           setRecovery({
             flowId: flowID,
             draft,
@@ -216,7 +158,6 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
           });
         } else {
           setRecovery(null);
-          await draftService.deleteDraft(id);
         }
       } catch (error) {
         console.error("[DraftRecovery] Failed to check for draft:", error);
@@ -227,14 +168,14 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     };
   }, [flowID, organizationId, isInitialLoadComplete, userId]);
 
-  const loadDraft = useCallback(async () => {
+  const loadDraft = useCallback(() => {
     if (!draft) return;
 
     try {
-      restoredRef.current = {
-        over: useGraphStore.getState().savedCanvas,
-        version: draft.flowVersion,
-      };
+      const { savedCanvas, setSavedCanvas } = useGraphStore.getState();
+      if (savedCanvas) {
+        setSavedCanvas({ ...savedCanvas, version: draft.flowVersion });
+      }
       useNodeStore.getState().setNodes(draft.nodes);
       useEdgeStore.getState().setEdges(draft.edges);
       draft.nodes.forEach((node) => {
@@ -256,9 +197,6 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
       }
 
       useHistoryStore.getState().initializeHistory();
-
-      await draftService.deleteDraft(draft.id);
-
       setRecovery(null);
     } catch (error) {
       console.error("[DraftRecovery] Failed to load draft:", error);

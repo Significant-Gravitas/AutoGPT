@@ -33,8 +33,10 @@ function renewLoadSignal() {
 interface SavedCanvas {
   nodes: CustomNode[];
   edges: CustomEdge[];
-  // What a save made of it, until that version is loaded.
-  savedAs?: { id: string; version: number };
+  // The workflow and version that edits to it are made on, where that isn't the
+  // one loaded: one just saved, or the one a restored draft came from.
+  id?: string;
+  version?: number;
 }
 
 interface GraphStore {
@@ -68,6 +70,10 @@ interface GraphStore {
   // Null for a workflow with nothing saved yet.
   savedCanvas: SavedCanvas | null;
   setSavedCanvas: (canvas: SavedCanvas) => void;
+  // Whether the stored draft was written from this canvas since then. A write
+  // that ends after the canvas has moved on doesn't count (`from`).
+  hasDraft: boolean;
+  setHasDraft: (from: Pick<GraphStore, "savedCanvas" | "loadSignal">) => void;
   loadRequest: LoadRequest;
   requestLoad: (graphID: string | null, version: number | null) => void;
   resolveLatestVersion: (graphID: string, version: number) => void;
@@ -95,6 +101,7 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
   loadedGraph: null,
   loadedForVersion: null,
   savedCanvas: null,
+  hasDraft: false,
   loadRequest: NO_LOAD_REQUEST,
   loadSignal: loadController.signal,
   loadFailed: false,
@@ -123,7 +130,13 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
       loadedForVersion: loadRequest.forLatest ? null : loadRequest.version,
     })),
 
-  setSavedCanvas: (canvas) => set({ savedCanvas: canvas }),
+  setSavedCanvas: (canvas) => set({ savedCanvas: canvas, hasDraft: false }),
+  setHasDraft: (from) => {
+    const { savedCanvas, loadSignal } = get();
+    if (savedCanvas === from.savedCanvas && loadSignal === from.loadSignal) {
+      set({ hasDraft: true });
+    }
+  },
 
   requestLoad: (graphID, version) => {
     const request = get().loadRequest;
@@ -180,6 +193,7 @@ export const useGraphStore = create<GraphStore>((set, get) => ({
       loadedGraph: null,
       loadedForVersion: null,
       savedCanvas: null,
+      hasDraft: false,
       loadRequest: NO_LOAD_REQUEST,
       loadSignal: renewLoadSignal(),
       loadFailed: false,

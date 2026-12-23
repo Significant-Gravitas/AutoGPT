@@ -3,10 +3,15 @@ import {
   BuilderDraft,
   DRAFT_EXPIRY_MS,
   cleanupExpiredDrafts,
+  deleteDraftIf,
 } from "../../lib/dexie/db";
 import type { CustomNode } from "@/app/(platform)/build/components/FlowEditor/nodes/CustomNode/CustomNode";
 import type { CustomEdge } from "@/app/(platform)/build/components/FlowEditor/edges/CustomEdge";
-import { cleanNodes, cleanEdges } from "../../lib/dexie/draft-utils";
+import {
+  cleanNodes,
+  cleanEdges,
+  isSameCanvas,
+} from "../../lib/dexie/draft-utils";
 import isEqual from "lodash/isEqual";
 import { environment } from "@/services/environment";
 import {
@@ -22,8 +27,8 @@ function tempFlowKey(organizationId: string | null) {
     : BUILDER_TEMP_FLOW_ID_KEY;
 }
 
-// One started before an organization was known, or before each had its own:
-// the organization open now takes it over, once.
+// The key without an organization, used before one is known and by older
+// builds, is taken over once, by the first organization that reads it.
 function readTempFlowId(organizationId: string | null) {
   const key = tempFlowKey(organizationId);
   const own = sessionStorage.getItem(key);
@@ -83,7 +88,7 @@ export const draftService = {
     flowId: string,
     data: DraftData,
     ownerId: string,
-  ): Promise<BuilderDraft> {
+  ): Promise<void> {
     const draft: BuilderDraft = {
       id: flowId,
       ownerId,
@@ -96,7 +101,6 @@ export const draftService = {
     };
 
     await db.drafts.put(draft);
-    return draft;
   },
 
   // Another account's draft, or one saved before drafts recorded their
@@ -127,10 +131,22 @@ export const draftService = {
     await db.drafts.delete(flowId);
   },
 
-  /** Deletes the draft unless something else has been saved under it since. */
-  async withdrawDraft({ id, savedAt }: BuilderDraft): Promise<void> {
-    const stored = await db.drafts.get(id);
-    if (stored?.savedAt === savedAt) await this.deleteDraft(id);
+  /** After a save: deletes the draft if it is what was saved. Answers whether
+   *  it was. */
+  async deleteSavedDraft(
+    flowId: string,
+    saved: { nodes: CustomNode[]; edges: CustomEdge[] },
+  ): Promise<boolean> {
+    try {
+      const deleted = await deleteDraftIf(flowId, (draft) =>
+        isSameCanvas(saved, draft),
+      );
+      return deleted > 0;
+    } catch (error) {
+      // The save went through all the same.
+      console.error("[DraftPersistence] Failed to delete draft:", error);
+      return false;
+    }
   },
 
   async hasDraft(flowId: string): Promise<boolean> {

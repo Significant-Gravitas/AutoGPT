@@ -38,12 +38,11 @@ interface Canvas {
   edges: CustomEdge[];
 }
 
-/** Whether a draft would hold nothing the saved canvas doesn't. */
+/** Whether both hold the same content. Nothing saved yet is an empty canvas. */
 export function isSameCanvas(saved: Canvas | null, current: Canvas) {
   return (
-    saved !== null &&
-    isEqual(cleanNodes(saved.nodes), cleanNodes(current.nodes)) &&
-    isEqual(cleanEdges(saved.edges), cleanEdges(current.edges))
+    isEqual(cleanNodes(saved?.nodes ?? []), cleanNodes(current.nodes)) &&
+    isEqual(cleanEdges(saved?.edges ?? []), cleanEdges(current.edges))
   );
 }
 

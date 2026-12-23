@@ -26,7 +26,8 @@ export async function clearAccountDrafts(
     for (const key of Object.keys(window.sessionStorage)) {
       if (
         key === RAISE_DRAFT_STORAGE_KEY ||
-        key.startsWith(BUILDER_TEMP_FLOW_ID_KEY)
+        key === BUILDER_TEMP_FLOW_ID_KEY ||
+        key.startsWith(`${BUILDER_TEMP_FLOW_ID_KEY}:`)
       )
         window.sessionStorage.removeItem(key);
     }

@@ -309,11 +309,8 @@ export const useFlow = () => {
       useNodeStore.getState().setNodes([]);
       useNodeStore.getState().clearResolutionState();
       useEdgeStore.getState().setEdges([]);
-      useHistoryStore.getState().initializeHistory();
-    }
-    const isEmpty = useNodeStore.getState().nodes.length === 0;
-    if (!graph.nodes?.length && isEmpty && !showsSavedGraph(graph)) {
       rememberSavedCanvas();
+      useHistoryStore.getState().initializeHistory();
     }
     setLoadedGraph(graph);
   }, [graph, customNodes, flowVersion, setLoadedGraph]);

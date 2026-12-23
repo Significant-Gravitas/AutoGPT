@@ -22,6 +22,10 @@ import {
   getTempFlowId,
 } from "@/services/builder-draft/draft-service";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { CustomEdge } from "../components/FlowEditor/edges/CustomEdge";
+import type { CustomNode } from "../components/FlowEditor/nodes/CustomNode/CustomNode";
+import { writeDraft } from "../helpers/writeDraft";
 import { useBuilderTenantScope } from "./useBuilderTenantScope";
 import {
   describeSaveError,
@@ -32,6 +36,12 @@ import {
   isSaveCancelled,
   waitForLoadedGraph,
 } from "../helpers/waitForLoadedGraph";
+
+interface SentCanvas {
+  nodes: CustomNode[];
+  edges: CustomEdge[];
+  loadSignal: AbortSignal;
+}
 
 export type SaveGraphOptions = {
   showToast?: boolean;
@@ -64,28 +74,34 @@ export const useSaveGraph = ({
   // Saves waiting while the canvas is still loading the workflow they'd save.
   const [canvasWaits, setCanvasWaits] = useState(0);
 
-  // For each save, by what it was called with, how to mark the canvas it sent
-  // as saved. One save can start while another is on its way.
-  const sentCanvases = useRef(
-    new WeakMap<object, (saved: GraphModel) => void>(),
-  );
+  // The canvas each save sent, by what the save was called with: one save can
+  // start while another is on its way.
+  const sentCanvases = useRef(new WeakMap<object, SentCanvas>());
 
+  // Also stores it as the draft, so the draft is exactly what is being saved.
   function rememberSent<Request extends object>(request: Request) {
-    const { loadSignal, setSavedCanvas } = useGraphStore.getState();
-    const canvas = {
+    void writeDraft({
+      ownerId: useAuthStore.getState().user?.id,
+      flowID,
+      organizationId: tenantScope.organizationId,
+    });
+    sentCanvases.current.set(request, {
       nodes: useNodeStore.getState().nodes,
       edges: useEdgeStore.getState().edges,
-    };
-    sentCanvases.current.set(request, ({ id, version }) => {
-      // Unless the builder has moved on to something else.
-      if (loadSignal.aborted || !id) return;
-      setSavedCanvas({ ...canvas, savedAs: { id, version: version ?? 1 } });
+      loadSignal: useGraphStore.getState().loadSignal,
     });
     return request;
   }
 
-  function markSaved(request: object, saved: GraphModel) {
-    sentCanvases.current.get(request)?.(saved);
+  // Unless the builder has moved on, what was sent is now the saved canvas.
+  function takeSent(request: object, { id, version }: GraphModel) {
+    const sent = sentCanvases.current.get(request);
+    if (!sent) return null;
+    const { loadSignal, ...canvas } = sent;
+    if (!loadSignal.aborted) {
+      useGraphStore.getState().setSavedCanvas({ ...canvas, id, version });
+    }
+    return canvas;
   }
 
   const { mutateAsync: createNewGraph, isPending: isCreating } =
@@ -94,15 +110,18 @@ export const useSaveGraph = ({
       mutation: {
         onSuccess: async (response, request) => {
           const data = response.data as GraphModel;
-          markSaved(request, data);
+          const sent = takeSent(request, data);
           setQueryStates({
             flowID: data.id,
             flowVersion: data.version,
           });
 
           const tempFlowId = getTempFlowId(tenantScope.organizationId);
-          if (tempFlowId) {
-            await draftService.deleteDraft(tempFlowId);
+          if (
+            tempFlowId &&
+            sent &&
+            (await draftService.deleteSavedDraft(tempFlowId, sent))
+          ) {
             clearTempFlowId(tenantScope.organizationId);
           }
 
@@ -124,7 +143,7 @@ export const useSaveGraph = ({
         onSuccess: async (response, request) => {
           const { graphId } = request;
           const data = (response.data as UpdateGraphResponse).graph;
-          markSaved(request, data);
+          const sent = takeSent(request, data);
           setQueryStates({
             flowID: data.id,
             flowVersion: data.version,
@@ -132,7 +151,7 @@ export const useSaveGraph = ({
 
           // A save can answer with a copy under a new ID; the draft sits under the one sent.
           for (const id of new Set([graphId, data.id])) {
-            if (id) await draftService.deleteDraft(id);
+            if (id && sent) await draftService.deleteSavedDraft(id, sent);
           }
 
           onSuccess?.(data);

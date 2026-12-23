@@ -63,6 +63,7 @@ vi.mock("@/lib/autogpt-server-api/context", () => {
 
 // IndexedDB does not exist in happy-dom; drafts live in memory instead.
 const drafts = vi.hoisted(() => new Map<string, unknown>());
+const writes = vi.hoisted(() => ({ before: async () => {} }));
 // The drafts the builder has looked for since the last `shown`.
 const lookups = vi.hoisted(() => new Set<string>());
 vi.mock("@/lib/dexie/db", () => ({
@@ -70,7 +71,9 @@ vi.mock("@/lib/dexie/db", () => ({
   db: {
     drafts: {
       put: async (draft: { id: string }) => {
-        drafts.set(draft.id, structuredClone(draft));
+        const stored = structuredClone(draft);
+        await writes.before();
+        drafts.set(draft.id, stored);
       },
       get: async (id: string) => {
         lookups.add(id);
@@ -82,6 +85,10 @@ vi.mock("@/lib/dexie/db", () => ({
     },
   },
   cleanupExpiredDrafts: async () => 0,
+  deleteDraftIf: async (id: string, condition: (draft: unknown) => boolean) => {
+    const draft = drafts.get(id);
+    return draft && condition(draft) && drafts.delete(id) ? 1 : 0;
+  },
 }));
 
 const BLOCK: BlockInfo = {
@@ -238,6 +245,23 @@ function hideTab() {
   });
 }
 
+/** Workflow two's draft from an earlier visit. */
+function draftOfTwo() {
+  const nodes = workflow("two", 1, "waiting").nodes!.map((node) =>
+    convertNodesPlusBlockInfoIntoCustomNodes(node, BLOCK),
+  );
+  return {
+    id: "two",
+    ownerId: "user-1",
+    nodes,
+    edges: [],
+    graphSchemas: { input: null, credentials: null, output: null },
+    nodeCounter: 2,
+    savedAt: Date.now(),
+    flowVersion: 1,
+  };
+}
+
 /** Holds every save from here on; each is let through by calling its entry. */
 function holdSaves() {
   const saves: (() => void)[] = [];
@@ -248,6 +272,10 @@ function holdSaves() {
 function draftOf(id: string) {
   const draft = drafts.get(id) as BuilderDraft | undefined;
   return draft?.nodes.map((node) => node.data.hardcodedValues.input);
+}
+
+function expectDraft(id: string, values: string[]) {
+  return waitFor(() => expect(draftOf(id)).toEqual(values));
 }
 
 function findRestore() {
@@ -287,6 +315,7 @@ beforeEach(() => {
   lookups.clear();
   versions.clear();
   beforeSave = () => Promise.resolve();
+  writes.before = async () => {};
   versions.set("one", [workflow("one", 1, "first")]);
   versions.set("two", [workflow("two", 1, "other")]);
   setTabIntroSeen("build", "user-1");
@@ -370,7 +399,7 @@ test("an edit made just before opening another workflow stays with its own", asy
   await press("Leave");
 
   expect([...drafts.keys()]).toEqual(["one"]);
-  expect(draftOf("one")).toEqual(["edited", "second"]);
+  await expectDraft("one", ["edited", "second"]);
 });
 
 test("an edit made just before opening another version is kept on its own version", async () => {
@@ -382,7 +411,7 @@ test("an edit made just before opening another version is kept on its own versio
   await press("Open one version 1");
   await shown("one", "first");
 
-  expect(draftOf("one")).toEqual(["edited", "second"]);
+  await expectDraft("one", ["edited", "second"]);
   expect(drafts.get("one")).toMatchObject({ flowVersion: 2 });
   await userEvent.click(await findRestore());
   await waitFor(() => expect(inputs()).toEqual(["edited", "second"]));
@@ -410,7 +439,19 @@ test("an edit is written at once when the tab is hidden, as it is on the way out
 
   hideTab();
 
-  expect(draftOf("one")).toEqual(["edited", "second"]);
+  await expectDraft("one", ["edited", "second"]);
+});
+
+test("closing or reloading the tab writes an edit too", async () => {
+  openBuilder("one");
+  await shown("one");
+  edit("edited");
+
+  act(() => {
+    window.dispatchEvent(new Event("beforeunload"));
+  });
+
+  await expectDraft("one", ["edited", "second"]);
 });
 
 test("leaving without an edit keeps a draft that was offered and not answered", async () => {
@@ -418,7 +459,7 @@ test("leaving without an edit keeps a draft that was offered and not answered", 
 
   await press("Leave");
 
-  expect(draftOf("one")).toEqual(["edited", "second"]);
+  await expectDraft("one", ["edited", "second"]);
 });
 
 test("a saved edit leaves no draft behind, and a later one is kept on the version saved", async () => {
@@ -480,20 +521,87 @@ test("a save that lands after another workflow was opened costs that one no edit
   await waitFor(() => expect(versions.get("one")).toHaveLength(2), WAIT);
   await press("Leave");
 
-  await waitFor(() =>
-    expect(draftOf("two")).toEqual(["edited in two", "second"]),
-  );
+  await expectDraft("two", ["edited in two", "second"]);
 });
 
-test("an edit undone after its draft was written takes the draft with it", async () => {
+test("an edit undone after its draft was written isn't offered", async () => {
   openBuilder("one");
   await shown("one");
   edit("edited");
   hideTab();
-  await waitFor(() => expect(draftOf("one")).toEqual(["edited", "second"]));
+  await expectDraft("one", ["edited", "second"]);
 
   edit("first");
   await press("Leave");
+  await press("Come back");
+  await shown("one");
+
+  await expectNothingToRestore();
+});
+
+test("deleting every block is an edit, and is offered", async () => {
+  openBuilder("one");
+  await shown("one");
+  act(() => {
+    useNodeStore.getState().setNodes([]);
+    useEdgeStore.getState().setEdges([]);
+  });
+
+  await press("Leave");
+  await press("Come back");
+  await shown("one");
+
+  await userEvent.click(await findRestore());
+  await waitFor(() => expect(inputs()).toEqual([]));
+});
+
+test("a write from the last workflow that ends late costs the next one no draft", async () => {
+  drafts.set("two", draftOfTwo());
+  openBuilder("one");
+  await shown("one");
+  let finish = () => {};
+  writes.before = () => new Promise<void>((resolve) => (finish = resolve));
+  edit("edited");
+  hideTab();
+
+  await press("Open two");
+  await shown("two");
+  await findRestore();
+  await act(async () => finish());
+  writes.before = async () => {};
+  await press("Leave");
+
+  await expectDraft("two", ["waiting", "second"]);
+});
+
+test("a save that fails leaves what it sent as the draft", async () => {
+  server.use(
+    http.put("*/api/graphs/:id", () =>
+      HttpResponse.json({ detail: "Down" }, { status: 500 }),
+    ),
+  );
+  openBuilder("one");
+  await shown("one");
+  edit("edited");
+  await press("Save it");
+  await expectDraft("one", ["edited", "second"]);
+
+  await press("Leave");
+  await press("Come back");
+
+  await findRestore();
+});
+
+test("saving on from an autosaved edit leaves no draft of the step between", async () => {
+  openBuilder("one");
+  await shown("one");
+  edit("halfway");
+  hideTab();
+  await expectDraft("one", ["halfway", "second"]);
+  edit("done");
+
+  await press("Save it");
+  await shown("one", "done");
 
   await waitFor(() => expect(drafts.has("one")).toBe(false));
 });
@@ -561,12 +669,16 @@ async function openWithDraft() {
   await shown("one");
   edit("edited");
   await press("Leave");
-  await press("Come back");
-  await shown("one");
-  await findRestore();
-  // The popup listens for clicks outside it 100 ms after it opens; a timer
-  // set later for longer always runs after that one.
-  await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await press("Come back");
+    await shown("one");
+    await findRestore();
+    // The popup listens for clicks outside it 100 ms after it opens.
+    await act(() => vi.advanceTimersByTimeAsync(100));
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 async function expectPopupClosed() {
@@ -589,7 +701,7 @@ test.each(CLOSE)(
 
     await close();
     await expectPopupClosed();
-    expect(draftOf("one")).toEqual(["edited", "second"]);
+    await expectDraft("one", ["edited", "second"]);
 
     // Looking around: a block picked and moved, which edits nothing.
     act(() => {
@@ -603,7 +715,7 @@ test.each(CLOSE)(
       );
     });
     await press("Leave");
-    expect(draftOf("one")).toEqual(["edited", "second"]);
+    await expectDraft("one", ["edited", "second"]);
 
     await press("Come back");
     await userEvent.click(await findRestore());
@@ -619,7 +731,7 @@ test("an edit made after closing the popup replaces the draft", async () => {
   edit("new edit");
   await press("Leave");
 
-  expect(draftOf("one")).toEqual(["new edit", "second"]);
+  await expectDraft("one", ["new edit", "second"]);
 });
 
 test("an edit undone after closing the popup leaves the draft as it was", async () => {
@@ -631,7 +743,7 @@ test("an edit undone after closing the popup leaves the draft as it was", async 
   edit("first");
   await press("Leave");
 
-  expect(draftOf("one")).toEqual(["edited", "second"]);
+  await expectDraft("one", ["edited", "second"]);
 });
 
 test("Discard changes deletes the draft", async () => {
@@ -662,11 +774,12 @@ test("a save still on its way keeps its edit as a draft when an earlier one land
   await waitFor(() => expect(versions.get("one")).toHaveLength(2), WAIT);
   await waitFor(() => expect(drafts.has("one")).toBe(true), WAIT);
 
-  expect(draftOf("one")).toEqual(["saved second", "second"]);
+  await expectDraft("one", ["saved second", "second"]);
   await act(async () => saves[1]());
+  await shown("one", "saved second");
 });
 
-test("a block added to a blank workflow and removed again leaves no draft", async () => {
+test("a block added to a blank workflow and removed again isn't offered", async () => {
   versions.set("two", [
     { ...workflow("two", 1, ""), nodes: [], links: [] } as GraphModel,
   ]);
@@ -677,12 +790,17 @@ test("a block added to a blank workflow and removed again leaves no draft", asyn
   );
   await build("added");
   hideTab();
-  await waitFor(() => expect(draftOf("two")).toEqual(["added"]));
+  await expectDraft("two", ["added"]);
 
   act(() => useNodeStore.getState().setNodes([]));
   await press("Leave");
 
-  await waitFor(() => expect(drafts.has("two")).toBe(false));
+  await press("Come back");
+  await waitFor(
+    () => expect(useGraphStore.getState().loadedGraph?.id).toBe("two"),
+    WAIT,
+  );
+  await expectNothingToRestore();
 });
 
 test("an edit made the moment the workflow appears is kept", async () => {
@@ -700,7 +818,7 @@ test("an edit made the moment the workflow appears is kept", async () => {
 
   await press("Leave");
 
-  expect(draftOf("one")).toEqual(["quick edit", "second"]);
+  await expectDraft("one", ["quick edit", "second"]);
 });
 
 test("an edit made after saving is kept when the saved version replaces it", async () => {

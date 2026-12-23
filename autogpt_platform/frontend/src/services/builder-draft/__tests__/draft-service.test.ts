@@ -1,5 +1,13 @@
 import type { BuilderDraft } from "@/lib/dexie/db";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { environment } from "@/services/environment";
 import {
   clearTempFlowId,
@@ -11,6 +19,7 @@ import {
 
 // IndexedDB does not exist in happy-dom; drafts live in memory instead.
 const drafts = vi.hoisted(() => new Map<string, unknown>());
+const broken = vi.hoisted(() => ({ value: false }));
 vi.mock("@/lib/dexie/db", () => ({
   DRAFT_EXPIRY_MS: 24 * 60 * 60 * 1000,
   db: {
@@ -25,6 +34,11 @@ vi.mock("@/lib/dexie/db", () => ({
     },
   },
   cleanupExpiredDrafts: async () => 0,
+  deleteDraftIf: async (id: string, condition: (draft: unknown) => boolean) => {
+    if (broken.value) throw new Error("storage is unavailable");
+    const draft = drafts.get(id);
+    return draft && condition(draft) && drafts.delete(id) ? 1 : 0;
+  },
 }));
 
 const TEMP_ID = /^temp_[0-9a-f-]{36}$/;
@@ -78,28 +92,52 @@ describe("the unsaved workflow of each organization", () => {
   });
 });
 
-describe("withdrawing a draft", () => {
-  const DATA: DraftData = {
-    nodes: [],
-    edges: [],
-    graphSchemas: { input: null, credentials: null, output: null },
-    nodeCounter: 1,
-  };
+describe("a draft once a save is confirmed", () => {
+  function canvas(input: string) {
+    return {
+      nodes: [{ id: "1", data: { hardcodedValues: { input } } }],
+      edges: [],
+    } as unknown as Pick<DraftData, "nodes" | "edges">;
+  }
 
-  afterEach(() => vi.useRealTimers());
-
-  it("deletes the one written, not a later one from another tab", async () => {
-    vi.useFakeTimers();
+  beforeEach(async () => {
     drafts.clear();
-    const mine = await draftService.saveDraft("flow", DATA, "user-1");
-    vi.advanceTimersByTime(1);
-    const theirs = await draftService.saveDraft("flow", DATA, "user-1");
+    await draftService.saveDraft(
+      "flow",
+      {
+        ...canvas("stored"),
+        graphSchemas: { input: null, credentials: null, output: null },
+        nodeCounter: 1,
+      },
+      "user-1",
+    );
+  });
 
-    await draftService.withdrawDraft(mine);
-    expect(drafts.get("flow")).toEqual(theirs);
-
-    await draftService.withdrawDraft(theirs);
+  it("goes if it is what was saved", async () => {
+    expect(await draftService.deleteSavedDraft("flow", canvas("stored"))).toBe(
+      true,
+    );
     expect(drafts.has("flow")).toBe(false);
+  });
+
+  it("doesn't fail the save if it can't be deleted", async () => {
+    broken.value = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => {
+      broken.value = false;
+      vi.restoreAllMocks();
+    });
+
+    expect(await draftService.deleteSavedDraft("flow", canvas("stored"))).toBe(
+      false,
+    );
+  });
+
+  it("stays if it is anything else", async () => {
+    expect(await draftService.deleteSavedDraft("flow", canvas("saved"))).toBe(
+      false,
+    );
+    expect(drafts.has("flow")).toBe(true);
   });
 });
 
