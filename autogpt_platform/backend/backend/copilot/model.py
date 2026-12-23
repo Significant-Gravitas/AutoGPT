@@ -240,6 +240,10 @@ class ChatSessionMetadata(BaseModel):
     # written on its own key and never round-tripped from a turn's copy. An
     # empty list is a chat with one folder, as every chat before this field.
     local_folders: list[LocalFolderGrant] = Field(default_factory=list)
+    # The highest folder number ever handed out in this chat. A removed
+    # folder's id stays retired, so a stale remove from another tab can never
+    # hit a newer folder that took the same id. Written with ``local_folders``.
+    last_folder_number: int = 0
     # Extra-folder roots last named in a ``<folder_update>`` notice. None means
     # no notice has been sent, so the first-message list is the comparison.
     folder_notice_roots: list[str] | None = None
@@ -1234,16 +1238,19 @@ async def _settle_folders_after_cache_fill(session: ChatSession) -> ChatSession:
             f"Could not re-check folders after caching session {session.session_id}: {e}"
         )
         return session
-    if (
-        stored is None
-        or stored.metadata.local_folders == session.metadata.local_folders
+    if stored is None or (
+        stored.metadata.local_folders == session.metadata.local_folders
+        and stored.metadata.last_folder_number == session.metadata.last_folder_number
     ):
         return session
     await invalidate_session_cache(session.session_id)
     return session.model_copy(
         update={
             "metadata": session.metadata.model_copy(
-                update={"local_folders": stored.metadata.local_folders}
+                update={
+                    "local_folders": stored.metadata.local_folders,
+                    "last_folder_number": stored.metadata.last_folder_number,
+                }
             )
         }
     )
@@ -1459,6 +1466,7 @@ async def upsert_chat_session(
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
                     "local_folders": cached_meta.local_folders,
+                    "last_folder_number": cached_meta.last_folder_number,
                     "onboarding_interview_stage": (
                         cached_meta.onboarding_interview_stage
                     ),
@@ -2756,8 +2764,18 @@ async def update_session_local_folders(
         if stored is None or stored.user_id != user_id:
             return None
         folders = change(list(stored.metadata.local_folders))
+        last_number = max(
+            [
+                stored.metadata.last_folder_number,
+                *(int(f.folder_id[1:]) for f in stored.metadata.local_folders),
+                *(int(f.folder_id[1:]) for f in folders),
+            ]
+        )
         updated = await chat_db().update_chat_session_local_folders(
-            session_id, user_id, [folder.model_dump() for folder in folders]
+            session_id,
+            user_id,
+            [folder.model_dump() for folder in folders],
+            last_number,
         )
         if not updated:
             return None
@@ -2766,6 +2784,7 @@ async def update_session_local_folders(
             cached = await _get_session_from_cache(session_id)
             if cached:
                 cached.metadata.local_folders = folders
+                cached.metadata.last_folder_number = last_number
                 await cache_chat_session(cached)
         except Exception as e:
             logger.warning(
@@ -2821,6 +2840,7 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
         "local_folders": stored.metadata.local_folders,
+        "last_folder_number": stored.metadata.last_folder_number,
         "folder_notice_roots": stored.metadata.folder_notice_roots,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,

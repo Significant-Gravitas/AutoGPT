@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { CopilotTenantScopeProvider } from "../../../CopilotTenantScopeContext";
 import { useChatFolders } from "../useChatFolders";
 
 const { toast, postAdd } = vi.hoisted(() => ({
@@ -76,6 +77,33 @@ describe("useChatFolders refusals", () => {
       expect.objectContaining({
         description: "Check that your computer is connected and try again.",
       }),
+    );
+  });
+
+  test("sends the chat's own tenant scope, not the nav's", async () => {
+    postAdd.mockResolvedValue({ status: 200, data: {} });
+    const scoped = ({ children }: { children: ReactNode }) =>
+      wrapper({
+        children: (
+          <CopilotTenantScopeProvider organizationId="org-b" teamId="team-b">
+            {children}
+          </CopilotTenantScopeProvider>
+        ),
+      });
+    const { result } = renderHook(
+      () => useChatFolders({ sessionID: "s1", machineID: "m1" }),
+      { wrapper: scoped },
+    );
+
+    await act(async () => {
+      await result.current.addFolder(machine, "browse", directory);
+    });
+
+    const init = postAdd.mock.calls[0][2] as {
+      headers: Record<string, string>;
+    };
+    expect(Object.values(init.headers)).toEqual(
+      expect.arrayContaining(["org-b", "team-b"]),
     );
   });
 });

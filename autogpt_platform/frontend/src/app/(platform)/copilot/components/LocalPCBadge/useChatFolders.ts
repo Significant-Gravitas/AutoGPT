@@ -8,10 +8,12 @@ import {
 import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEntry";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 
 const NO_MACHINES: ExecutorMachine[] = [];
 
@@ -24,6 +26,13 @@ interface Props {
 // from the next message, so the chat's own list is refetched to show it.
 export function useChatFolders({ sessionID, machineID }: Props) {
   const queryClient = useQueryClient();
+  // The chat's own organization and team, not the nav's: the routes check
+  // them, and a chat opened from a link can belong to another scope.
+  const tenantScope = useCopilotTenantScope();
+  const requestInit = getTenantRequestInit(
+    tenantScope.organizationId,
+    tenantScope.teamId,
+  );
   const [isPickerOpen, setPickerOpen] = useState(false);
   const [isBusy, setBusy] = useState(false);
 
@@ -55,11 +64,15 @@ export function useChatFolders({ sessionID, machineID }: Props) {
       return Promise.resolve();
     setPickerOpen(false);
     setBusy(true);
-    return postV2AddLocalFolder(sessionID, {
-      expected_connection_id: machine.connection_id,
-      browse_id: browseID,
-      directory_ref: directory.directory_ref,
-    })
+    return postV2AddLocalFolder(
+      sessionID,
+      {
+        expected_connection_id: machine.connection_id,
+        browse_id: browseID,
+        directory_ref: directory.directory_ref,
+      },
+      requestInit,
+    )
       .then((response) => {
         if (response.status !== 200) {
           toast({
@@ -94,7 +107,7 @@ export function useChatFolders({ sessionID, machineID }: Props) {
   function removeFolder(folderID: string) {
     if (!sessionID) return Promise.resolve();
     setBusy(true);
-    return deleteV2RemoveLocalFolder(sessionID, folderID)
+    return deleteV2RemoveLocalFolder(sessionID, folderID, requestInit)
       .then((response) => {
         if (response.status !== 200) {
           toast({

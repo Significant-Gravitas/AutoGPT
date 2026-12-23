@@ -91,14 +91,14 @@ def local_folders(chat_id: str, metadata: ChatSessionMetadata) -> list[LocalFold
 
 
 def next_folder_id(metadata: ChatSessionMetadata) -> str:
-    """The lowest free folder id in the accepted range (f1 to f999).
+    """The next folder id in the accepted range (f1 to f999).
 
-    Ids above the highest in use are preferred so a removed folder's id is not
-    reused at once; once those run out, a freed lower id is taken. Removing a
-    folder closes its session on the computer, so reuse is safe. Raises when
-    all 999 are held."""
+    Ids count up from the chat's high-water mark (the highest number ever
+    handed out, kept in metadata), so a removed folder's id is never reused at
+    once, even when it was the highest. Once the range runs out, a freed lower
+    id is taken. Raises when all 999 are held."""
     used = {int(folder.folder_id[1:]) for folder in metadata.local_folders}
-    candidate = max(used, default=0) + 1
+    candidate = max(used | {metadata.last_folder_number}) + 1
     if candidate > MAX_FOLDER_ID:
         candidate = next((n for n in range(1, MAX_FOLDER_ID + 1) if n not in used), 0)
     if not 1 <= candidate <= MAX_FOLDER_ID:

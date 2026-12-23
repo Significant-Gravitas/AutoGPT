@@ -2206,20 +2206,18 @@ async def remove_local_folder(
             raise _FolderChangeRefused("Folder not found")
         return [f for f in current if f.folder_id != folder_id]
 
-    # Re-read before cleanup: a delayed DELETE must not detach a replacement
-    # that reused this id after the original grant was removed.
-    latest = await _validate_and_get_writable_session(session_id, user_id, ctx)
-    held = next(
-        (f for f in latest.metadata.local_folders if f.folder_id == folder_id),
-        None,
-    )
-    if held is None or not same_grant(held):
-        raise HTTPException(status_code=404, detail="Folder not found")
+    # The grant goes first, under the session lock: a turn that starts after
+    # this reads the chat without the folder and never restores it. The id
+    # stays retired (the chat's high-water mark), so a folder added meanwhile
+    # is given another one. The computer's session and the relay channel are
+    # released after, which stops any command still running in the folder.
+    try:
+        stored = await update_session_local_folders(session_id, user_id, remove)
+    except _FolderChangeRefused as exc:
+        raise HTTPException(status_code=404, detail=exc.detail) from exc
+    if stored is None:
+        raise HTTPException(status_code=404, detail="Session not found")
 
-    # The computer's session and the relay channel are released first, while
-    # the chat still holds the id: a folder added in the meantime is given
-    # another one, so this cleanup can never close its session. The id is
-    # freed only once the cleanup is over.
     extra_session_id = folder_session_id(session_id, folder_id)
     try:
         presence = await get_machine_presence(
@@ -2235,13 +2233,6 @@ async def remove_local_folder(
             exc_info=True,
         )
     await _best_effort_close_folder_channel(extra_session_id)
-
-    try:
-        stored = await update_session_local_folders(session_id, user_id, remove)
-    except _FolderChangeRefused as exc:
-        raise HTTPException(status_code=404, detail=exc.detail) from exc
-    if stored is None:
-        raise HTTPException(status_code=404, detail="Session not found")
     return LocalFoldersResponse(
         folders=[
             *_public_folders(session_id, session.metadata).folders[:1],

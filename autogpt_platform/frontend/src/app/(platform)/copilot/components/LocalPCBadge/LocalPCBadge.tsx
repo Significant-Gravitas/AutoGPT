@@ -8,6 +8,7 @@ import {
   PopoverTrigger,
 } from "@/components/molecules/Popover/Popover";
 import { Button } from "@/components/atoms/Button/Button";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { ComputerIcon, FolderAddIcon } from "@hugeicons/core-free-icons";
 import { MAX_CHAT_FOLDERS } from "../../store";
 import { LocalFolderPicker } from "../EmptySession/components/ExecutionTargetPicker/components/LocalFolderPicker/LocalFolderPicker";
@@ -224,7 +225,14 @@ export function LocalPCBadge({
         onSelectDirectory={(machine, browseID, directory) =>
           void chatFolders.addFolder(machine, browseID, directory)
         }
-        onStale={() => chatFolders.setPickerOpen(false)}
+        onStale={(message) => {
+          chatFolders.setPickerOpen(false);
+          toast({
+            variant: "destructive",
+            title: "Could not add the folder",
+            description: message,
+          });
+        }}
       />
     </>
   );

@@ -746,19 +746,24 @@ async def update_chat_session_autopilot_mode(
 
 
 async def update_chat_session_local_folders(
-    session_id: str, user_id: str, folders: list[dict[str, Any]]
+    session_id: str,
+    user_id: str,
+    folders: list[dict[str, Any]],
+    last_folder_number: int,
 ) -> bool:
-    """Replace only the folders-after-the-first key of stored metadata, scoped
-    to the owner."""
+    """Replace only the folders-after-the-first key and the folder-number
+    high-water mark of stored metadata, scoped to the owner."""
     result = await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "
-        "jsonb_build_object('local_folders', $3::jsonb), "
+        "jsonb_build_object('local_folders', $3::jsonb, "
+        "'last_folder_number', $4::int), "
         '"updatedAt" = NOW() '
         'WHERE "id" = $1 AND "userId" = $2',
         session_id,
         user_id,
         dumps(folders),
+        last_folder_number,
     )
     return result > 0
 
@@ -1665,7 +1670,8 @@ async def get_sessions_with_pending_question(
     params.append(limit)
     sessions = await db.query_raw_with_schema(
         f"SELECT {_SESSION_INFO_COLUMNS} "
-        'FROM {schema_prefix}"ChatSession" WHERE ' + " AND ".join(conditions)
+        'FROM {schema_prefix}"ChatSession" WHERE '
+        + " AND ".join(conditions)
         # Lexicographic text sort — only correct because every writer emits
         # a UTC ``datetime.isoformat()`` timestamp (fixed-width, zero-padded
         # fields, so ISO-8601 string order matches chronological order).

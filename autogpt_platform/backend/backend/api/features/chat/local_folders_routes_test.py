@@ -106,7 +106,15 @@ class _World:
             row = self.rows.get(session_id)
             if row is None or row.user_id != user_id:
                 return None
-            row.metadata.local_folders = change(list(row.metadata.local_folders))
+            before = list(row.metadata.local_folders)
+            row.metadata.local_folders = change(before)
+            row.metadata.last_folder_number = max(
+                [
+                    row.metadata.last_folder_number,
+                    *(int(f.folder_id[1:]) for f in before),
+                    *(int(f.folder_id[1:]) for f in row.metadata.local_folders),
+                ]
+            )
             return row.metadata.local_folders
 
         manager = MagicMock()
@@ -359,14 +367,33 @@ async def test_remove_a_folder_detaches_it_and_leaves_the_others(world: _World):
 
 
 @pytest.mark.asyncio
-async def test_a_removed_folders_id_is_held_until_its_cleanup_is_over(world: _World):
+async def test_a_removed_folders_grant_is_gone_before_the_computer_lets_go(
+    world: _World,
+):
     session = await world.create("dir-2", "dir-3")
     removed = folder_session_id(session.session_id, "f1")
 
     await chat_routes.remove_local_folder(session.session_id, "f1", "user-1", CTX)
 
-    assert "f1" in world.held_at_detach[removed]
+    assert "f1" not in world.held_at_detach[removed]
     assert world.closed == [removed]
+
+
+@pytest.mark.asyncio
+async def test_a_removed_folders_id_is_not_reused_by_the_next_add(world: _World):
+    session = await world.create("dir-2")
+
+    await chat_routes.remove_local_folder(session.session_id, "f1", "user-1", CTX)
+    added = await chat_routes.add_local_folder(
+        session.session_id,
+        world.add_request("dir-3"),
+        "user-1",
+        CTX,
+    )
+
+    stored = world.rows[session.session_id].metadata.local_folders
+    assert [f.folder_id for f in stored] == ["f2"]
+    assert _roots(added)[-1] == "/work/three"
 
 
 @pytest.mark.asyncio
@@ -384,25 +411,19 @@ async def test_the_first_folder_cannot_be_removed(world: _World):
 async def test_a_delayed_delete_does_not_remove_a_replacement_folder(world: _World):
     session = await world.create("dir-2")
     row = world.rows[session.session_id]
-    original = row.metadata.local_folders[0]
-    reads = {"n": 0}
+    stale = row.model_copy(deep=True)
+    # The folder was replaced after this request's session read.
+    row.metadata.local_folders = [
+        row.metadata.local_folders[0].model_copy(
+            update={
+                "allowed_root": "/work/three",
+                "root_grant": "grant-for-replacement",
+            }
+        )
+    ]
 
     async def owned(session_id, user_id, ctx=None):
-        if session_id != row.session_id or user_id != row.user_id:
-            raise HTTPException(status_code=404, detail="Session not found")
-        reads["n"] += 1
-        if reads["n"] == 1:
-            return row
-        replacement = row.model_copy(deep=True)
-        replacement.metadata.local_folders = [
-            original.model_copy(
-                update={
-                    "allowed_root": "/work/three",
-                    "root_grant": "grant-for-replacement",
-                }
-            )
-        ]
-        return replacement
+        return stale
 
     previous = chat_routes._validate_and_get_writable_session
     chat_routes._validate_and_get_writable_session = owned
@@ -416,8 +437,8 @@ async def test_a_delayed_delete_does_not_remove_a_replacement_folder(world: _Wor
         chat_routes._validate_and_get_writable_session = previous
 
     assert refused.value.status_code == 404
-    stored = world.rows[session.session_id].metadata.local_folders
-    assert stored[0].allowed_root == "/work/two"
+    stored = row.metadata.local_folders
+    assert stored[0].allowed_root == "/work/three"
     assert world.detached == detached_before
 
 
