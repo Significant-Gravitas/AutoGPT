@@ -57,6 +57,7 @@ from backend.data.expert_access import owner_access_where
 from backend.data.expert_run_output import reconstruct_run_outputs
 from backend.data.expert_spend import SpendReceipt
 from backend.data.keyed_writes import created_once, inserted_once
+from backend.data.personal_scope import personal_org_ids
 from backend.data.run_visibility import run_access_filters
 from backend.data.sharing.execution_shares import (
     live_execution_share,
@@ -710,8 +711,9 @@ async def get_graph_executions(
     if personal_only:
         if organization_id is not None or team_id is not None:
             raise ValueError("personal_only cannot be combined with org/team filters")
-        where_filter["organizationId"] = None
-        where_filter["teamId"] = None
+        if not user_id:
+            raise ValueError("personal_only requires a user_id")
+        where_filter["organizationId"] = {"in": await personal_org_ids(user_id)}
     if graph_id:
         where_filter["agentGraphId"] = graph_id
     if graph_version is not None:

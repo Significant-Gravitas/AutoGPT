@@ -120,7 +120,10 @@ interface Props {
   sessionId?: string | null;
   /** When true, the submit button is hidden until there is something to send. */
   hideSubmitWhenEmpty?: boolean;
-  /** Recipient picker chip rendered before the mode chips (new-task state). */
+  /** Id of text about the message, read out when the field takes focus. */
+  describedBy?: string;
+  /** The chips rendered beside the + (new-task state): who the chat goes to,
+   *  and where it starts. */
   recipientPicker?: ReactNode;
   /** Card composer: the text always keeps its own row above the controls,
    *  instead of sharing a single pill row until it wraps. Empty state only. */
@@ -180,6 +183,7 @@ export const ChatInput = memo(function ChatInput({
   hasSession = false,
   sessionId = null,
   hideSubmitWhenEmpty = false,
+  describedBy,
   recipientPicker,
   stacked = false,
   voiceMode,
@@ -605,6 +609,7 @@ export const ChatInput = memo(function ChatInput({
           >
             <CredentialMentionEditor
               id={inputId}
+              describedBy={describedBy}
               value={value}
               onInputReady={mentions.bindInput}
               onChange={handleChange}
