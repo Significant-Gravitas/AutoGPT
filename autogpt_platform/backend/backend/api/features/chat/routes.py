@@ -161,6 +161,7 @@ from backend.copilot.rate_limit import (
     acquire_reset_lock,
     get_daily_reset_count,
     increment_daily_reset_count,
+    read_under_one_plan,
     release_reset_lock,
 )
 from backend.copilot.reply_timing import is_answer_text, is_model_output
@@ -2373,9 +2374,6 @@ async def _with_checkpointed_rows(
     )
 
 
-_USAGE_READ_ATTEMPTS = 3
-
-
 @router.get(
     "/usage",
 )
@@ -2402,17 +2400,8 @@ async def get_copilot_usage(
 
 
 async def _read_usage(user_id: str, org_id: str | None = None) -> CoPilotUsageStatus:
-    """The usage of *user_id* under the plan they have in *org_id*.
-
-    A plan can change between reading its limits and its usage: both are read
-    again then. Raises ``PlanChangedDuringRead`` if it keeps changing.
-    """
-    for _ in range(_USAGE_READ_ATTEMPTS - 1):
-        try:
-            return await _read_usage_once(user_id, org_id)
-        except PlanChangedDuringRead:
-            continue
-    return await _read_usage_once(user_id, org_id)
+    """The usage of *user_id* under the plan they have in *org_id*."""
+    return await read_under_one_plan(lambda: _read_usage_once(user_id, org_id))
 
 
 async def _read_usage_once(user_id: str, org_id: str | None) -> CoPilotUsageStatus:

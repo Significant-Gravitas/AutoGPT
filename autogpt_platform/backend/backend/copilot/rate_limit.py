@@ -56,9 +56,10 @@ boundary above is the contract.
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from enum import Enum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from prisma.models import User as PrismaUser
 from pydantic import BaseModel, Field
@@ -577,6 +578,22 @@ class PlanChangedDuringRead(RateLimitUnavailable):
 
     def __init__(self):
         super().__init__("Subscription changed while resolving usage limits")
+
+
+_USAGE_READ_ATTEMPTS = 3
+_Reading = TypeVar("_Reading")
+
+
+async def read_under_one_plan(read: Callable[[], Awaitable[_Reading]]) -> _Reading:
+    """What *read* finds, limits and usage both, read again when the plan
+    changes between the two. Raises ``PlanChangedDuringRead`` if it keeps
+    changing."""
+    for _ in range(_USAGE_READ_ATTEMPTS - 1):
+        try:
+            return await read()
+        except PlanChangedDuringRead:
+            continue
+    return await read()
 
 
 async def get_usage_status(
