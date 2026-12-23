@@ -16,6 +16,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `datadog.png`     | [Datadog app icon](https://corp.dd-static.net/img/favicons/apple-touch-icon.png), linked from [datadoghq.com](https://www.datadoghq.com); rounded to match the other logos
 | `dataforb2b.png`  | [DataForB2B favicon](https://dataforb2b.ai/asset/favicon-192x192.png)                                                                                                            |
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
+| `gusto.png`       | [Gusto Mobile app icon](https://apps.apple.com/app/id1478804271), 256x256 from the App Store; rounded to match the other logos                                                  |
 | `heygen.png`      | [HeyGen app icon](https://app.heygen.com/apple-touch-icon.png), linked from [app.heygen.com](https://app.heygen.com)                                                            |
 | `launchdarkly.png` | [LaunchDarkly MCP install page icon](https://mcp.launchdarkly.com/favicon.ico), served at [mcp.launchdarkly.com](https://mcp.launchdarkly.com); rounded to match the other logos |
 | `mercury.png`     | [Mercury app icon](https://mercury.com/apple-icon.png), rounded to match the other logos                                                                                         |
