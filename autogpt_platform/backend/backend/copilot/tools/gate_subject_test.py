@@ -284,7 +284,11 @@ async def test_an_ask_first_block_runs_once_allowed_at_any_scope(gate, ran, scop
         patch(f"{_GATE}.chat_rules.get_redis_async", AsyncMock(return_value=_Redis())),
         patch(
             f"{_GATE}.chat_rules.get_chat_session_metadata",
-            AsyncMock(return_value=SimpleNamespace(expert_id=None)),
+            AsyncMock(
+                return_value=SimpleNamespace(
+                    expert_id=None, metadata=ChatSessionMetadata()
+                )
+            ),
         ),
         patch(f"{_GATE}.supervise", judge),
     ):
