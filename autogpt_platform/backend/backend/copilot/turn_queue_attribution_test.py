@@ -32,7 +32,7 @@ def fifo(monkeypatch: pytest.MonkeyPatch):
     db.update_chat_session_status = AsyncMock(return_value=True)
     db.admit_chat_session_turn = AsyncMock(return_value="admitted")
     db.record_chat_session_turn = AsyncMock(return_value=True)
-    db.get_latest_user_message_in_session = AsyncMock()
+    db.get_queued_chat_message = AsyncMock()
     session = ChatSessionInfo(
         session_id="session-1",
         user_id="user-1",
@@ -153,7 +153,7 @@ async def test_queued_turn_keeps_admission_context_across_activation(
         )
     metadata = db.add_chat_message.call_args.kwargs["metadata"]
     assert metadata["cost_context"] == original.model_dump(mode="json")
-    db.get_latest_user_message_in_session.return_value = pending(metadata)
+    db.get_queued_chat_message.return_value = pending(metadata)
     completing_turn = TrialCostContext(
         user_id="user-1", trial_id=None, generation="other-generation"
     )
@@ -172,7 +172,7 @@ async def test_queued_turn_keeps_admission_context_across_activation(
 async def test_retry_uses_persisted_trial_snapshot_after_publish_failure(fifo):
     db, publisher, current = fifo
     snapshot = TrialCostContext(user_id="user-1", trial_id="trial-1")
-    db.get_latest_user_message_in_session.return_value = pending(
+    db.get_queued_chat_message.return_value = pending(
         {"cost_context": snapshot.model_dump(mode="json")}
     )
     publisher.publish_message.side_effect = [RuntimeError("RabbitMQ blip"), None]
@@ -206,7 +206,7 @@ async def test_unknown_queued_attribution_stays_queued_without_publishing(
     fifo, metadata
 ):
     db, publisher, current = fifo
-    db.get_latest_user_message_in_session.return_value = pending(metadata)
+    db.get_queued_chat_message.return_value = pending(metadata)
     with pytest.raises(ValueError):
         await turn_queue.dispatch_next_for_user("user-1")
     db.update_chat_session_status.assert_any_await(

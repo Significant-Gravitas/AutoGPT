@@ -17,19 +17,23 @@ from openai.types.chat.chat_completion_message_tool_call_param import (
     Function,
 )
 from prisma.enums import OwnerType
+from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import Expert
 from pytest_mock import MockerFixture
 
+from backend.copilot import db as chat_db
 from backend.copilot import model as chat_model
 from backend.copilot.constants import COPILOT_ERROR_PREFIX, COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
+from backend.copilot.shared_copy import share_as_copy
 from backend.data.redis_client import get_redis_async
-from backend.util.exceptions import NotFoundError, RedisError
+from backend.util.exceptions import DatabaseError, NotFoundError, RedisError
 
 from .db import add_chat_messages_batch
 from .model import (
     INTERVIEW_STAGE_CLOSED,
     ONBOARDING_INTERVIEW_KIND,
+    ChatDeletedError,
     ChatMessage,
     ChatSession,
     ChatSessionInfo,
@@ -283,7 +287,7 @@ async def test_update_session_llm_route_fails_before_writing_without_lock(
 @pytest.mark.asyncio(loop_scope="session")
 async def test_chatsession_serialization_deserialization():
     s = ChatSession.new(user_id="abc123", dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s.usage = [Usage(prompt_tokens=100, completion_tokens=200, total_tokens=300)]
     serialized = s.model_dump_json()
     s2 = ChatSession.model_validate_json(serialized)
@@ -294,7 +298,7 @@ async def test_chatsession_serialization_deserialization():
 async def test_chatsession_redis_storage(setup_test_user, test_user_id):
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
 
     s = await upsert_chat_session(s)
 
@@ -314,7 +318,7 @@ async def test_upsert_preserves_pinned_set_concurrently(setup_test_user, test_us
     from .model import update_session_pinned
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
 
     # Pin out-of-band (writes both DB and cache), as the PATCH route does.
@@ -338,7 +342,7 @@ async def test_upsert_keeps_an_approval_mode_changed_mid_turn(
     from .model import update_session_autopilot_mode
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     s.metadata.autopilot_mode = "unsupervised"
 
@@ -363,7 +367,7 @@ async def test_a_mode_whose_cache_write_failed_is_not_undone_by_a_stale_turn(
     from .model import update_session_autopilot_mode
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     s.metadata.autopilot_mode = "unsupervised"
 
@@ -392,7 +396,7 @@ async def test_an_unreadable_stored_mode_leaves_the_cache_empty(
     from .model import _get_session_from_cache
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     await invalidate_session_cache(s.session_id)
 
@@ -412,7 +416,7 @@ async def test_chatsession_redis_storage_user_id_mismatch(
 ):
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
 
     s2 = await get_chat_session(s.session_id, "different_user_id")
@@ -427,7 +431,8 @@ async def test_chatsession_db_storage(setup_test_user, test_user_id):
 
     # Create session with messages including assistant message
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages  # Contains user, assistant, and tool messages
+    # Contains user, assistant, and tool messages
+    s.messages = [message.model_copy() for message in messages]
     assert s.session_id is not None, "Session id is not set"
     # Upsert to save to both cache and DB
     s = await upsert_chat_session(s)
@@ -486,6 +491,100 @@ async def test_a_chats_messages_sent_one_at_a_time_are_all_saved(
     assert [(m.role, m.content, m.sequence) for m in saved.messages] == [
         (role, content, sequence) for sequence, (role, content) in enumerate(sent)
     ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_chat_deleted_while_its_reply_stops_stays_deleted(
+    setup_test_user, test_user_id
+):
+    """The delete can go ahead once a slow Stop is reported as done, before the
+    reply's final save."""
+    session = await create_chat_session(test_user_id, dry_run=False)
+    chat_id = session.session_id
+    await append_and_save_message(chat_id, ChatMessage(role="user", content="first"))
+    reply = await get_chat_session(chat_id)
+    assert reply is not None
+    assert await delete_chat_session(chat_id, test_user_id)
+
+    reply.messages.append(ChatMessage(role="assistant", content="partial"))
+    await upsert_chat_session(reply)
+    # A turn that asks for a new scope has no chat to run in.
+    with pytest.raises(ChatDeletedError):
+        await upsert_chat_session(reply, persist_tenancy=True)
+
+    assert await get_chat_session(chat_id) is None
+    assert await _get_session_from_db(chat_id) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("failing", ["create_chat_session", "add_chat_messages_batch"])
+async def test_a_new_chat_whose_first_save_failed_is_saved_by_the_next(
+    failing, setup_test_user, test_user_id, mocker: MockerFixture
+):
+    """Before its row was made, or between that and its messages."""
+    chat = ChatSession.new(test_user_id, dry_run=False)
+    chat.messages = [ChatMessage(role="user", content="first")]
+    broken = mocker.patch.object(chat_db, failing, side_effect=RuntimeError("down"))
+    with pytest.raises(DatabaseError):
+        await upsert_chat_session(chat)
+    mocker.stop(broken)
+
+    await upsert_chat_session(chat)
+
+    assert await _saved_contents(chat.session_id) == ["first"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_copied_chat_takes_replies_after_its_source_is_deleted(
+    setup_test_user, test_user_id
+):
+    source = await create_chat_session(test_user_id, dry_run=False)
+    await append_and_save_message(
+        source.session_id, ChatMessage(role="user", content="first")
+    )
+    stored = await chat_db.get_chat_session_metadata(source.session_id)
+    assert stored is not None
+    copy_id = await share_as_copy(stored, test_user_id, [], "all", None)
+    assert await delete_chat_session(source.session_id, test_user_id)
+
+    copy = await get_chat_session(copy_id)
+    assert copy is not None
+    copy.messages.append(ChatMessage(role="assistant", content="reply"))
+    await upsert_chat_session(copy)
+
+    assert await _saved_contents(copy_id) == ["first", "reply"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_reply_is_not_dropped_when_its_chat_is_only_hard_to_see(
+    setup_test_user, test_user_id, mocker: MockerFixture
+):
+    """A save finds none of the chat's messages. A failed lookup of the chat is
+    an error, not a deleted chat."""
+    session = await create_chat_session(test_user_id, dry_run=False)
+    chat_id = session.session_id
+    await append_and_save_message(chat_id, ChatMessage(role="user", content="first"))
+    reply = await get_chat_session(chat_id)
+    assert reply is not None
+    reply.messages.append(ChatMessage(role="assistant", content="reply"))
+    await PrismaChatMessage.prisma().delete_many(where={"sessionId": chat_id})
+
+    broken = mocker.patch.object(
+        chat_db, "get_chat_session_metadata", side_effect=RuntimeError("down")
+    )
+    with pytest.raises(DatabaseError):
+        await upsert_chat_session(reply)
+    mocker.stop(broken)
+
+    await upsert_chat_session(reply)
+
+    assert await _saved_contents(chat_id) == ["first", "reply"]
+
+
+async def _saved_contents(session_id: str) -> list[str | None]:
+    saved = await _get_session_from_db(session_id)
+    assert saved is not None
+    return [message.content for message in saved.messages]
 
 
 @pytest.mark.asyncio(loop_scope="session")

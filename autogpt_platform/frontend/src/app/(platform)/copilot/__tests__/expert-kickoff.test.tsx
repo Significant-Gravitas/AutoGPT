@@ -73,6 +73,8 @@ function SendMessageHost({
   const { onSend } = useSendMessage({
     sessionId,
     isSessionScopeReady,
+    isTierKnown: true,
+    trackDispatch: (send) => send(),
     sendMessage,
     createSession,
     isUserStoppingRef,
