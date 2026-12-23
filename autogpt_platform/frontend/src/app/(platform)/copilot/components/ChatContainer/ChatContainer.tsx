@@ -648,7 +648,14 @@ export const ChatContainer = ({
                         ) : null
                       }
                     >
-                      <SharedChatNotice sessionId={sessionId} />
+                      {/* A chat says whose it is once it has loaded. */}
+                      {!isLoadingSession && !isSessionError && (
+                        <SharedChatNotice
+                          sessionId={sessionId}
+                          organizationId={sessionOrganizationId}
+                          teamId={sessionTeamId}
+                        />
+                      )}
                       {hasComposerTab && (
                         <ComposerPanelTab expert={chatExpert} />
                       )}

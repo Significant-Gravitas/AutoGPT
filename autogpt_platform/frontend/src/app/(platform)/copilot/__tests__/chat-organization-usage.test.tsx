@@ -407,6 +407,38 @@ describe("a chat whose link names no organization, in an open workspace", () => 
   });
 });
 
+describe("a shared team chat while the personal workspace is open", () => {
+  it("says it is shared, asked in the chat's organization alone", async () => {
+    const asked: (string | null)[] = [];
+    serve({});
+    server.use(
+      http.get(
+        `*/api/chat/sessions/${TEAM_CHAT}/share/state`,
+        ({ request }) => {
+          const organization = request.headers.get("X-Org-Id");
+          asked.push(organization);
+          // As the server does: not this organization's chat.
+          if (organization !== ACME.id)
+            return HttpResponse.json({ detail: "Not found" }, { status: 404 });
+          return HttpResponse.json({
+            is_shared: true,
+            share_token: "11111111-2222-3333-4444-555555555555",
+            auto_share_executions: false,
+            message_count: 1,
+            linked_run_count: 0,
+            file_count: 0,
+          });
+        },
+      ),
+    );
+    workIn(PERSONAL);
+    openChat(TEAM_CHAT);
+
+    expect(await screen.findByText("This chat is shared")).toBeDefined();
+    expect(new Set(asked)).toEqual(new Set([ACME.id]));
+  });
+});
+
 describe("a new chat, before the workspace opens", () => {
   it("shows a team's member no personal limit or upgrade", async () => {
     const { asked } = serve({
