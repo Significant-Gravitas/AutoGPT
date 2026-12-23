@@ -1852,10 +1852,11 @@ async def test_a_payment_reference_adds_its_credits_once_whoever_it_is_for(
     [
         str.lower,
         lambda typed: typed.replace("-", " - "),
-        lambda typed: f"{typed}\u200b",
+        # Zero-width space, soft hyphen, joiner, filler, two variation selectors.
+        lambda typed: f"\u00ad{typed}\u200b\u034f\u3164\ufe0f\U000e0100",
         lambda typed: typed.replace("INV", "\uff29\uff2e\uff36"),
     ],
-    ids=["capitals", "spaces inside", "zero-width space", "full width"],
+    ids=["capitals", "spaces inside", "unseen characters", "full width"],
 )
 async def test_a_payment_reference_is_the_same_however_it_is_typed(
     shop: Shop, respell: Callable[[str], str]

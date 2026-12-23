@@ -158,7 +158,7 @@ export function describeState(setup: PendingCustomerSetup): StateView {
       return {
         label: "Hasn't signed up",
         variant: "info",
-        detail: `When they sign up with this email, ${gets}.`,
+        detail: `When they sign up with this email and verify it, ${gets}.`,
       };
     case PendingCustomerSetupState.email_not_verified:
       return {

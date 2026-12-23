@@ -146,6 +146,7 @@ describe("Set up a customer", () => {
     const row = await screen.findByTestId("customer-setup");
     expect(within(row).getByText(EMAIL)).toBeDefined();
     expect(within(row).getByText("Hasn't signed up")).toBeDefined();
+    expect(within(row).getByText(/this email and verify it/)).toBeDefined();
     expect(
       within(row).getByText(
         "Business · 10 seats · through 31 Jan 2027 · 50,000 credits ($500.00) for INV-1042 · Annual plan",

@@ -37,6 +37,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { TEAM_PLAN_REFRESH_MS } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
 import OnboardingPage from "../page";
 import { useOnboardingWizardStore } from "../store";
 import { landDraftSave, type StoredDraft } from "./draft-save-rule";
@@ -415,6 +416,45 @@ describe("onboarding for someone a team organization's plan covers", () => {
     refuse({ covered: false });
     expect(await screen.findByTestId("step-team")).toBeDefined();
     expect(screen.queryByText("Your team plan is ready")).toBeNull();
+  });
+
+  it("shows a team plan set up during onboarding in place of the personal checkout, and cuts no step before it short", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const ready = { name: "Your team plan is ready" };
+    serveAccount({ covered: false, teamPlanWaiting: null });
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-team")).toBeDefined();
+
+    serveAccount({ covered: false, teamPlanWaiting: true });
+    const looks = readsOfTheAccount;
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    await waitFor(() => expect(readsOfTheAccount).toBeGreaterThan(looks));
+    await walkToThePlanStepsPlace();
+    expect(await screen.findByRole("heading", ready)).toBeDefined();
+  });
+
+  it("follows a team plan that is set up, then canceled, while they are at the personal checkout", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    stoppedAtThePlanStep();
+    serveAccount({ covered: false });
+    render(<OnboardingPage />);
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+
+    serveAccount({
+      covered: false,
+      teamPlanWaiting: true,
+      teamPlanName: "Acme",
+    });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(await screen.findByText(/^Create Acme to start\./)).toBeDefined();
+    expect(screen.queryByTestId("step-subscription")).toBeNull();
+
+    serveAccount({ covered: false });
+    await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+    expect(await screen.findByTestId("step-subscription")).toBeDefined();
+    expect(useOrgTeamStore.getState().activeOrgID).toBe(PERSONAL_ORG);
   });
 
   it("takes someone who stopped at the paywall before past it, to connecting their tools", async () => {

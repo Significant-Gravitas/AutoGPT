@@ -39,16 +39,12 @@ class ExistingAccount(BaseModel):
         return self.has_only_a_password or confirmed_account_id is not None
 
 
-async def account_signing_in_with(
-    email: str, client: Prisma | None = None
-) -> ExistingAccount | None:
+async def account_signing_in_with(email: str) -> ExistingAccount | None:
     """The account that signs in with *email*, in lowercase.
 
     Raises:
         ConflictError: more than one account does, in different capitals."""
-    accounts = await query_raw_with_schema(
-        _ACCOUNTS, email, client=client, model=ExistingAccount
-    )
+    accounts = await query_raw_with_schema(_ACCOUNTS, email, model=ExistingAccount)
     if len(accounts) > 1:
         raise ConflictError(
             "More than one account signs in with this address, in different "
@@ -60,15 +56,25 @@ async def account_signing_in_with(
 async def refuse_another_account(
     tx: Prisma, email: str, account: ExistingAccount | None
 ) -> None:
-    """Save nothing when another account than *account*, which the admin saw,
-    signs in with *email* by now."""
-    now = await account_signing_in_with(email, tx)
-    if (now and now.id) != (account and account.id):
+    """Save nothing when *account*, which the admin saw, no longer signs in with
+    *email*. Read by its id, as the caller holds its lock and a sign-in may be
+    waiting. With no account there is none to compare: one that comes to use the
+    address has to prove it first."""
+    if account is None:
+        return
+    if not await query_raw_with_schema(
+        _STILL_SIGNS_IN_WITH, account.id, email, client=tx
+    ):
         raise ConflictError(
             "The account that signs in with this address changed meanwhile, so "
             "nothing was saved. Save it again to check the account it is now."
         )
 
+
+_STILL_SIGNS_IN_WITH = """
+    SELECT 1 FROM {schema_prefix}"UserAuthIdentity"
+    WHERE "id" = $1 AND lower("email") = $2
+"""
 
 _ACCOUNTS = """
     SELECT account."id", account."createdAt" AS created_at,

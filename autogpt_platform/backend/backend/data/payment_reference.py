@@ -6,9 +6,9 @@ It is kept and shown as an admin typed it, and compared by its
 :func:`reference_key`.
 """
 
-import re
 import unicodedata
 
+import regex
 from prisma import Prisma
 from prisma.models import Organization, OrgCreditTransaction, OrgCustomerSetup
 
@@ -16,15 +16,16 @@ from backend.data.db import query_raw_with_schema
 
 CREDIT_AUDIT_ENTITY = "OrgCreditGrant"
 
-# Characters nobody sees that Unicode counts as letters or marks.
-_UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\ufe00-\ufe0f]")
+# Every character that Unicode says to show nothing for, whatever its category:
+# zero-width ones, joiners, fillers and variation selectors.
+_UNSEEN = regex.compile(r"\p{Default_Ignorable_Code_Point}")
 
 
 def reference_key(reference: str) -> str:
     """What makes two references the same one: the text without its spaces,
     unseen characters and capitals."""
-    plain = unicodedata.normalize("NFKC", reference).casefold()
-    plain = _UNSEEN.sub("", unicodedata.normalize("NFKC", plain))
+    plain = unicodedata.normalize("NFKC", _UNSEEN.sub("", reference))
+    plain = unicodedata.normalize("NFKC", plain.casefold())
     return "".join(c for c in plain if unicodedata.category(c)[0] not in "ZC")
 
 
