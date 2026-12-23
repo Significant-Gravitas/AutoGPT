@@ -141,12 +141,12 @@ async def lock_setup(tx: Prisma, user_id: str) -> OrgCustomerSetup | None:
     """The setup waiting for *user_id*, held until *tx* ends, or None when none
     does (any more) or the account was closed. After the account's own lock
     (``lock_account_orgs``)."""
-    if await AccountDeletionRequest.prisma(tx).find_first(where={"userId": user_id}):
-        return None
     rows = await query_raw_with_schema(
         _SETUP_OF_USER + " FOR UPDATE", user_id, client=tx
     )
     if not rows:
+        return None
+    if await AccountDeletionRequest.prisma(tx).find_first(where={"userId": user_id}):
         return None
     setup = await OrgCustomerSetup.prisma(tx).find_unique(where={"id": rows[0]["id"]})
     if setup is not None and known_tier(setup) is None:
