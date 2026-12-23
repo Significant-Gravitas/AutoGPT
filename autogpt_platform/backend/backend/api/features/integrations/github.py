@@ -6,10 +6,10 @@ import logging
 from typing import Annotated
 
 import aiohttp
-from autogpt_libs.auth import get_user_id
 from fastapi import APIRouter, Depends, HTTPException, Path, Security, status
 from pydantic import BaseModel
 
+from backend.api.credential_scope import credential_user_id
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import Credentials, OAuth2Credentials, is_sdk_default
 from backend.integrations.credentials_store import provider_matches
@@ -78,7 +78,7 @@ def install_url(slug: str) -> str | None:
 )
 async def list_github_installations(
     cred_id: Annotated[str, Path(title="The GitHub credential to list with")],
-    user_id: Annotated[str, Security(get_user_id)],
+    user_id: Annotated[str, Security(credential_user_id)],
 ) -> GithubInstallationsResponse:
     url = install_url(Settings().secrets.github_app_slug)
     credential = await _github_credential(user_id, cred_id)

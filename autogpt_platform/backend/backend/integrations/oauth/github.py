@@ -147,8 +147,11 @@ class GitHubOAuthHandler(BaseOAuthHandler):
             new_credentials.id = current_credentials.id
         return new_credentials
 
-    # Permissions the installer asks the GitHub App to grant. A user token
-    # cannot use OAuth scopes outside this set (notifications, webhooks, …).
+    # The scopes the installer's GitHub App grant can serve: Contents, Issues,
+    # Pull requests, Webhooks, Checks and Commit statuses (read and write),
+    # Administration and Metadata (read). Keep this in step with the permission
+    # list in installer/setup-autogpt.sh and docs/platform/installer.md. A user
+    # token cannot use OAuth scopes outside it (notifications, …).
     _APP_TOKEN_SCOPES = frozenset(
         {"repo", "public_repo", "repo:status", "read:user", "user:email"}
     )

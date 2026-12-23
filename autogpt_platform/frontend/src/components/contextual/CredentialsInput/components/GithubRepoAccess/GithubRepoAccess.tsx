@@ -20,7 +20,9 @@ export function GithubRepoAccess({ credentialId, className }: Props) {
   const { data, isError, error, refetch } = useGetV1ListGithubInstallations(
     credentialId,
     {
-      query: { select: okData, retry: false, refetchOnWindowFocus: "always" },
+      // The focus listener below covers a tab switch too, so React Query's
+      // own refocus refetch is off to avoid two calls to GitHub per switch.
+      query: { select: okData, retry: false, refetchOnWindowFocus: false },
     },
   );
 
@@ -34,7 +36,10 @@ export function GithubRepoAccess({ credentialId, className }: Props) {
     return () => window.removeEventListener("focus", refreshOnFocus);
   }, [refetch]);
 
-  if (isError) {
+  // A failed refetch keeps the data from the last good one. If that says this
+  // is no App connection, there is nothing to show, so the error is moot.
+  const isAppConnection = Boolean(data?.is_app_connection && data.install_url);
+  if (isError && (!data || isAppConnection)) {
     return (
       <div className={className}>
         <ErrorCard

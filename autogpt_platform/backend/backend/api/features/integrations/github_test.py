@@ -11,6 +11,7 @@ import pytest
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from pydantic import SecretStr
 
+from backend.api.credential_scope import credential_user_id
 from backend.api.features.integrations.github import install_url, router
 from backend.data.entitlement import enforce_payment_paywall
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
@@ -31,6 +32,7 @@ URL = "/github/credentials/cred-1/installations"
 @pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[credential_user_id] = lambda: mock_jwt_user["user_id"]
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
     yield
     app.dependency_overrides.clear()
@@ -304,3 +306,10 @@ def test_only_the_callers_own_connection_is_ever_loaded(test_user_id):
 def test_listing_installations_checks_the_paywall():
     route = next(r for r in router.routes if r.path.endswith("/installations"))
     assert enforce_payment_paywall in [d.call for d in route.dependant.dependencies]
+
+
+def test_the_lookup_runs_in_the_callers_organization():
+    """An organization-owned connection is only found under the caller's
+    organization, so the route must bind it like its sibling routes do."""
+    route = next(r for r in router.routes if r.path.endswith("/installations"))
+    assert credential_user_id in [d.call for d in route.dependant.dependencies]

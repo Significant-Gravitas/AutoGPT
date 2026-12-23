@@ -366,6 +366,22 @@ init_env() {
     print_color "GREEN" "✓ Secrets ready"
 }
 
+# awk helper (as a function, so a test can load it) shared by set_env_value and get_env_value so both see the same
+# assignments: optional leading `export`, blanks around the `=`. env_rest()
+# returns the text after the `=` for a line that assigns KEY, else "\001".
+env_awk_lib() {
+    printf '%s' '
+    function env_rest(line, key,    rest) {
+        sub(/^[ \t]*(export[ \t]+)?/, "", line)
+        if (index(line, key) != 1) return "\001"
+        rest = substr(line, length(key) + 1)
+        if (rest !~ /^[ \t]*=/) return "\001"
+        sub(/^[ \t]*=[ \t]*/, "", rest)
+        return rest
+    }
+'
+}
+
 # Set KEY=VALUE in an env file: replace the first KEY= line, else append one.
 # The value is written double-quoted with \ and " escaped, which Docker Compose
 # and python-dotenv both read back as the same text. A value with a $ (both
@@ -380,7 +396,8 @@ set_env_value() {
             return 1 ;;
     esac
     tmp="$(mktemp "$file.XXXXXX")" || return 1
-    if SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk '
+    if SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk "$(env_awk_lib)
+"'
         function escape(s,    i, c, out) {
             out = ""
             for (i = 1; i <= length(s); i++) {
@@ -394,7 +411,7 @@ set_env_value() {
         BEGIN {
             key = ENVIRON["SET_ENV_KEY"]; value = escape(ENVIRON["SET_ENV_VALUE"])
         }
-        !done && index($0, key "=") == 1 { print key "=\"" value "\""; done = 1; next }
+        !done && env_rest($0, key) != "\001" { print key "=\"" value "\""; done = 1; next }
         { print }
         END { if (!done) print key "=\"" value "\"" }
     ' "$file" > "$tmp" && mv -f "$tmp" "$file"; then
@@ -404,18 +421,43 @@ set_env_value() {
     return 1
 }
 
-# Read KEY from an env file as a dotenv reader would; empty when it is missing,
-# blank or an empty pair of quotes.
+# Read KEY from an env file as a dotenv reader would: an optional `export`,
+# blanks around the `=`, a quoted value (a quote ends it, so a trailing comment
+# is dropped) or a bare one (cut at a ` #` comment). Empty when the key is
+# missing, blank or an empty pair of quotes.
 get_env_value() {
-    local file="$1" key="$2" line
-    line="$(grep -m1 "^${key}=" "$file" 2>/dev/null)" || return 0
-    line="${line#*=}"
-    case "$line" in
-        \"*\") line="${line#\"}"; line="${line%\"}"
-            printf '%s' "$line" | sed -e 's/\\\(["\\]\)/\1/g' ;;
-        \'*\') line="${line#\'}"; printf '%s' "${line%\'}" ;;
-        *) printf '%s' "$line" ;;
-    esac
+    local file="$1" key="$2"
+    [ -r "$file" ] || return 0
+    ENV_KEY="$key" awk "$(env_awk_lib)"'
+        BEGIN { key = ENVIRON["ENV_KEY"] }
+        {
+            rest = env_rest($0, key)
+            if (rest == "\001") next
+            c = substr(rest, 1, 1)
+            out = ""
+            if (c == "\"") {
+                for (i = 2; i <= length(rest); i++) {
+                    ch = substr(rest, i, 1)
+                    if (ch == "\\" && i < length(rest)) {
+                        nx = substr(rest, i + 1, 1)
+                        if (nx == "\\" || nx == "\"") { out = out nx; i++; continue }
+                    }
+                    if (ch == "\"") break
+                    out = out ch
+                }
+            } else if (c == "\x27") {
+                rest = substr(rest, 2)
+                j = index(rest, "\x27")
+                out = j ? substr(rest, 1, j - 1) : rest
+            } else {
+                if (match(rest, /[ \t]#/)) rest = substr(rest, 1, RSTART - 1)
+                sub(/[ \t\r]+$/, "", rest)
+                out = rest
+            }
+            printf "%s", out
+            exit
+        }
+    ' "$file"
 }
 
 configure_github_app() {
@@ -449,7 +491,7 @@ configure_github_app() {
         echo "   - Callback URL: http://localhost:3000/auth/integrations/oauth_callback"
         echo "   - Tick 'Expire user authorization tokens'"
         echo "   - Untick 'Webhook' > Active"
-        echo "   - Repository permissions: Contents, Issues, Pull requests (read and write), Metadata (read)"
+        echo "   - Repository permissions: Contents, Issues, Pull requests, Webhooks, Checks, Commit statuses (read and write), Administration (read), Metadata (read)"
         echo "2. Generate a client secret on the app's page."
         echo
         read -r -p "Client ID: " client_id

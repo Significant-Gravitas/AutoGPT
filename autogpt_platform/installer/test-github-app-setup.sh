@@ -8,7 +8,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
 # Load only the functions under test; sourcing the script would run main.
-for fn in set_env_value get_env_value configure_github_app; do
+for fn in env_awk_lib set_env_value get_env_value configure_github_app; do
 	eval "$(awk -v fn="${fn}" 'index($0, fn "() {") == 1 { on = 1 } on { print } on && $0 == "}" { exit }' "${script}")"
 done
 print_color() { printf '%s\n' "$2"; }
@@ -73,6 +73,18 @@ printf "ONE=''\nTWO=\"\"\nTHREE='x y'\n" >"${ENV_FILE}"
 check "single-quoted empty is empty" '' "$(get_env_value "${ENV_FILE}" ONE)"
 check "double-quoted empty is empty" '' "$(get_env_value "${ENV_FILE}" TWO)"
 check "single-quoted value is unwrapped" 'x y' "$(get_env_value "${ENV_FILE}" THREE)"
+
+# Assignments are read as a dotenv reader would: blanks around the `=`, an
+# `export` prefix and trailing comments.
+printf 'ONE = Iv1.spaced\nexport TWO=Iv1.exported # note\nTHREE="" # optional\nFOUR=a#b\nFIVE="q # not a comment" # c\n' >"${ENV_FILE}"
+check "blanks around the equals sign" 'Iv1.spaced' "$(get_env_value "${ENV_FILE}" ONE)"
+check "an export prefix and a comment" 'Iv1.exported' "$(get_env_value "${ENV_FILE}" TWO)"
+check "empty quotes then a comment are empty" '' "$(get_env_value "${ENV_FILE}" THREE)"
+check "a hash without a blank before it stays" 'a#b' "$(get_env_value "${ENV_FILE}" FOUR)"
+check "a hash inside quotes stays" 'q # not a comment' "$(get_env_value "${ENV_FILE}" FIVE)"
+set_env_value "${ENV_FILE}" ONE "replaced"
+check "a spaced assignment is replaced in place" 'replaced' "$(get_env_value "${ENV_FILE}" ONE)"
+check "and not appended again" 1 "$(grep -c '^ *\(export \)\{0,1\}ONE *=' "${ENV_FILE}")"
 
 # Flags wire all three settings in.
 new_repo flags

@@ -57,7 +57,8 @@ describe("GithubRepoAccess", () => {
     renderIt();
     const options = vi.mocked(useGetV1ListGithubInstallations).mock
       .calls[0][1] as { query?: { refetchOnWindowFocus?: unknown } };
-    expect(options.query?.refetchOnWindowFocus).toBe("always");
+    // The focus listener is the only refetch on a tab switch.
+    expect(options.query?.refetchOnWindowFocus).toBe(false);
     window.dispatchEvent(new Event("focus"));
     expect(refetch).toHaveBeenCalled();
   });
@@ -121,6 +122,30 @@ describe("GithubRepoAccess", () => {
     respondWith(undefined);
     const { container } = renderIt();
     expect(container.innerHTML).toBe("");
+  });
+
+  it("hides a failed refresh for a connection that is not a GitHub App one", () => {
+    respondWith(
+      { install_url: null, is_app_connection: false, installations: [] },
+      200,
+      { isError: true, error: new Error("GitHub refused this connection") },
+    );
+    const { container } = renderIt();
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("keeps a failed refresh visible for an App connection", () => {
+    respondWith(
+      {
+        install_url: "https://github.com/apps/my-app/installations/new",
+        is_app_connection: true,
+        installations: [],
+      },
+      200,
+      { isError: true, error: new Error("GitHub refused this connection") },
+    );
+    renderIt();
+    expect(screen.getByText(/GitHub refused this connection/)).toBeDefined();
   });
 
   it("shows a lookup error and lets the user retry", () => {
