@@ -1,5 +1,9 @@
 "use client";
 
+import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
+
 import { useGetV2ListChatConnections } from "@/app/api/__generated__/endpoints/chat/chat";
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 import { useOAuthConnect } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useOAuthConnect";
@@ -15,8 +19,20 @@ import {
 import { useLockedTierFallback } from "./useLockedTierFallback";
 
 export function useConnectionPicker() {
+  const tenantScope = useCopilotTenantScope();
+  const planScope = usePlanScope(tenantScope.organizationId);
+  const connectionsScope = useOrgConnectionScope(
+    "connections",
+    tenantScope.organizationId,
+  );
   const query = useGetV2ListChatConnections({
-    query: { refetchOnWindowFocus: true, staleTime: 0 },
+    request: connectionsScope.request,
+    query: {
+      queryKey: connectionsScope.queryKey,
+      enabled: connectionsScope.ready,
+      refetchOnWindowFocus: true,
+      staleTime: 0,
+    },
   });
   const copilotLlmAuth = useCopilotUIStore((s) => s.copilotLlmAuth);
   const setCopilotLlmAuth = useCopilotUIStore((s) => s.setCopilotLlmAuth);
@@ -48,6 +64,7 @@ export function useConnectionPicker() {
 
   const { connect: connectChatGPT, isPending: isConnecting } = useOAuthConnect({
     provider: "codex",
+    request: connectionsScope.request,
     onSuccess: () => {
       query.refetch();
     },
@@ -62,6 +79,8 @@ export function useConnectionPicker() {
   return {
     offers,
     active,
+    // A person picks a plan only for themselves, in their own organization.
+    offersPlans: planScope === "personal",
     chooseConnection,
     tier: copilotLlmModel,
     setTier: setCopilotLlmModel,

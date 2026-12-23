@@ -1,0 +1,365 @@
+# Organization rollout
+
+Organizations (team workspaces, the organization switcher and settings, sharing
+and transfers) are off for every account until they are turned on for it.
+Shared memory and shared chats stay off even then (see
+[Left out of the rollout](#left-out-of-the-rollout)). One gate decides,
+`org_collaboration_enabled` in `backend/api/features/orgs/rollout.py`, and
+`GET /api/feature-flags` gives the browser the same answer as
+`SHOW_ORG_SETTINGS`. It checks, in order:
+
+1. **Installation override.** `FORCE_FLAG_SHOW_ORG_SETTINGS=true` or `false` on
+   the backend decides for every account, and the web app follows it through
+   `GET /api/feature-flags`, with nothing to rebuild. Leave it unset to decide
+   per account. The frontend's `NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS` is
+   for development and tests only: it shows or hides the organization screens
+   without asking the backend, so with it on and the backend's gate off for an
+   account, those screens show and their requests fail with a 403.
+2. **An admin's grant.** **Admin → Organization Access** turns organizations on
+   for one account, found by its sign-in email, with an optional note such as the
+   plan. The Users page shows the same switch for the account being looked up.
+   The account may then create team organizations. Each one it creates, or
+   converts from its personal organization, is switched on
+   (`OrganizationAccess`) and passes access on to its active members and to
+   everyone with a pending invitation, whoever owns it later, so a customer's
+   team can join without an admin turning each person on. Personal, archived and
+   deleted organizations pass nothing on.
+3. **The PostHog flag** `SHOW_ORG_SETTINGS`, for the internal cohort. An
+   organization created by an account that has only the flag is not switched
+   on: its members need the flag too.
+
+Every grant and revoke writes an `AuditLog` row (`entityType` `OrgAccessGrant`,
+actor = the admin), and so does every organization an admin's switch turns on
+or off (`entityType` `OrganizationAccess`, with the organization's id). An
+organization switched on as it is created records the grant's admin and the
+account on its own row instead. Each account's answer is cached in Redis for up
+to a minute. A switch reaches the account itself, and the active members of the
+organizations it turned on or off, at once; their invitees within that minute.
+A transfer of ownership changes nobody's answer.
+
+## Testing or selling a team plan
+
+A team plan is sold, not bought in the product: sales invoices the customer,
+then an AutoGPT admin sets the plan up.
+
+1. Turn organizations on for the buyer's account on **Admin → Organization
+   Access**, with a note such as the invoice. Only an account with its own grant
+   (or the installation override forced on, or the PostHog flag for that account)
+   can create a team organization or convert its personal one. Access inherited
+   through someone else's organization lets an invitee join, not start one;
+   `GET /api/orgs/default` says which with `can_create_organization`.
+2. The buyer creates the team organization.
+3. Find it with `GET /api/admin/org-plans/orgs?email=<buyer>` and set its plan with
+   `PUT /api/admin/org-plans/orgs/{org_id}`: `tier` (BASIC, PRO, MAX, BUSINESS or
+   ENTERPRISE), `seats`, `ends_at` (optional), `status` (`active` or `canceled`)
+   and a `note`.
+4. Add the credits the invoice bought with
+   `POST /api/admin/org-plans/orgs/{org_id}/credits` (`amount`, `reference`,
+   `note`). The reference, such as the invoice number, makes it safe to repeat:
+   sending the same reference again adds nothing and answers `granted: false`.
+   Runs in the organization spend its wallet, not the members' own.
+5. The buyer invites the team.
+
+The buyer may later hand the organization to a colleague (**Transfer
+ownership** in its settings) without an admin; everyone in it keeps access.
+
+### What the plan decides
+
+One check decides whether someone may use paid features, and at which tier:
+`backend/data/entitlement.py`. Every paywalled route
+(`Depends(enforce_payment_paywall)`, which reads the verified request context),
+every background job and every Otto tool passes it the organization the work
+runs in. `backend/data/entitlement_architecture_test.py` fails when code calls
+the per-user checks in `backend/copilot/rate_limit.py` directly.
+
+- **Personal organization, or no organization known:** the user's own plan, as
+  before, trials included.
+- **Team organization:** the organization's plan and an active membership. The
+  plan counts while its status is `active` and `ends_at` has not passed. Members'
+  own plans don't count there, so an owner with personal Pro is refused in their
+  team organization until it has a plan, and the refusal asks for the
+  organization's plan rather than a personal upgrade.
+- With `ENABLE_PLATFORM_PAYMENT` off (self-hosted), nobody is refused and seats
+  aren't counted.
+
+### When the plan ends
+
+The organization never disappears, and nothing in it is removed
+(`backend/data/org_plan_status.py`):
+
+- **From 14 days before the end date,** its owners, admins and billing managers
+  see a banner in the organization: "Acme's plan ends on Jan 15. Contact us to
+  renew." Members don't.
+- **At the end date, plus the grace days,** it turns read-only. The grace days
+  are one installation setting, `ORG_PLAN_GRACE_DAYS` (0 by default). During
+  them everyone keeps full access under a banner: "The plan ended on Jan 15.
+  Full access until Jan 22."
+- **Read-only:** everything stays visible, so workflows, chats and past results
+  still open. Runs, Otto turns (on any AI connection, onboarding interview
+  turns included) and scheduled runs are refused with the `org_plan_ended`
+  message, which ends "Contact AutoGPT to renew it." for owners, admins and
+  billing managers and "Ask its owner to renew it." for everyone else. In
+  the app (chats and the routes behind its paywall), an active member who
+  can't renew it is told the owner's display name instead, as the banner
+  names them; a refusal never shows an email. The External API, MCP tools
+  and background runs name nobody, and logs record the refusal's reason and
+  organization, not its words. Run,
+  Simulate, Schedule, a schedule's Run now, Rerun and Otto's chat input are
+  disabled with that reason, and everyone sees a banner; owners, admins and
+  billing managers get a **Renew** action that emails sales. The builder shows
+  the banner's notice above its toolbar (the warning, the grace days, then
+  the reason, with Renew for those the banner offers it to); a run already
+  going can still be stopped.
+- **Each page asks about the organization its work runs in:** a workflow's
+  views about the workflow's organization (a schedule's about the
+  schedule's), a chat's about the chat's, and a new chat with an expert about
+  the organization the expert was hired into, whichever organization is open
+  in the app. Work with no organization is never read-only. One predicate,
+  `OrgPlanSnapshot.ended_plan`, decides both the banner and the refusals; a
+  plan that can't be read lets the work through, a workflow schedule's tick
+  included (its run's own entitlement check reads the plan again). The chat
+  entry points all ask through one helper, `admit_chat_turn`.
+- **Schedules pause.** A workflow schedule skips each time before a run is
+  created, so no failed runs pile up. A scheduled Otto chat skips without a
+  note; a one-shot one, and a chat's "Send at reset" or "Resume at reset",
+  checks again hourly instead of being dropped, for up to 90 days. Each check
+  starts the job's outage retries over, and a renewal starts the 90 days
+  over: a plan read as live, not one that couldn't be read. A held follow-up
+  is recorded as created only once; its retries after a refused fire are
+  recorded as before.
+- **Renewal:** when an admin extends or replaces the plan, everything works
+  again at once, with nothing for the organization to do: chat turns queued
+  while it had ended start then, in the background of the admin's change,
+  and held schedules within the hour. A plan change while that resume runs
+  asks it for one more pass, so a turn the earlier pass refused still
+  starts.
+- Otto's usage limits and workspace storage use the plan's tier for each member:
+  every seat gets that tier's whole allowance, nothing is pooled. Each person's
+  usage counters are their own in every organization.
+
+### What Billing shows
+
+In a team organization, **Settings → Billing** shows the organization's plan
+(`GET /api/orgs/{org_id}/plan`), never the person's own, and offers no personal
+plan or upgrade. `backend/data/org_plan_details.py` decides who sees what:
+
+- **Everyone:** the tier, whether the plan is in effect, has ended, was
+  canceled or was never set up, their own usage, and who to ask for a change.
+  With payments off, that no plan is needed.
+- **Owners, admins and billing managers:** also the seats, how many are taken,
+  and the last day, with a link that emails sales. Members are told a date only
+  once it has passed, as in the banner. The roles are those the live check
+  reads, so someone demoted while their request waits gets a member's answer.
+
+The page says only what the server refuses: without a plan, running workflows
+and chatting on AutoGPT's models, but not a chat on the person's own AI
+connection; once the plan has ended, everything.
+
+The plan's note is staff's, so nobody in the organization sees it.
+
+### Where the plan lives
+
+`OrganizationSubscription`: `planTier`, `status`, and the `seats`, `endsAt` and
+`note` columns (migration `20261104130000_org_plan_seats_and_end`). Every
+process reads it through a shared cache for up to a minute; an admin's change,
+and converting a personal organization, drop the cached copy at once.
+
+### Seats and roles
+
+- Active members plus pending invitations (unexpired, not accepted, declined or
+  revoked) may not exceed the plan's seats. Both creating and accepting an
+  invitation are checked, under the organization's membership lock. Without a
+  plan that counts, the owner holds the only seat, so nobody can be invited.
+- Invitations are rate-limited per organization: 60 creates and resends an
+  hour, and 3 resends of one invitation an hour. Each create and resend emails
+  the invitation's link, so the limits bound the emails too. Resending an
+  expired invitation takes a seat again, since expiring gave its seat back.
+- Only the owner makes someone an admin or billing manager, or takes that away,
+  on a member or on an invitation. Admins still invite and remove plain members.
+- One invitation to an address is pending at a time; creating another is
+  refused. The exception: the owner's invitation of a plain member revokes a
+  pending one that makes the same address an admin or billing manager, and takes
+  its place and its seat. Accepting such a role needs a proved address, so
+  this lets someone who can't prove theirs join and be given the role after.
+
+### Joining
+
+- The invitation email links to `/org/invite/<token>` on `FRONTEND_BASE_URL`;
+  the inviter also sees that same link, with a copy button, after creating or
+  resending. The page works signed out: it sends the visitor through sign-up
+  or sign-in and back to itself, then shows the organization with Accept and
+  Decline. Accepting makes that organization the active one.
+- Only the account whose email the invitation was sent to may accept or
+  decline it, compared case-insensitively. Another account holding the link
+  sees where it went only partly, whatever became of the invitation.
+- An account that is signed in when it is invited can join at once: creating
+  or resending an invitation drops the cached access answers of the accounts
+  it reaches, and the join page and Accept ask the database again before a
+  cached "no" stands.
+- "My invitations" in organization settings accepts or declines by id
+  (`/api/invitations/by-id/{id}/accept|decline`), so a lost email isn't the
+  end of it. Without the link's token, the account must have proved its email
+  address is its own (a verified auth identity, or a Google sign-in); until it
+  has, its list (`GET /api/invitations/pending`) is empty.
+
+### Turning it off
+
+- Setting `status` to `canceled`, or an `ends_at` in the past, refuses paid
+  features to everyone in the organization at once. Memberships, data and the
+  wallet are kept, and the organization stays visible: the plan decides paid
+  features, the switch below decides who sees organizations.
+- Turning an account off (**Admin → Organization Access**, or
+  `DELETE /api/admin/org-access/users/{user_id}`) hides organizations for that
+  account and switches off the team organizations it owns at that moment, for
+  everyone whose only access came through them. Organizations it only belongs
+  to, or has handed to someone else, stay on. Turning it back on switches the
+  ones it owns then back on.
+- To turn one organization off whoever owns it, for example after its buyer
+  handed it to a colleague, use the switch on its **Team plans** row
+  (`DELETE /api/admin/org-access/orgs/{org_id}`; `PUT` turns it back on and
+  `GET` reads it).
+- A transfer of ownership changes nobody's access. The organization stays on
+  for everyone in it; the old owner keeps their own grant and stays an admin;
+  the new owner gets no grant, so they run the organization but can't create
+  new ones.
+- Memberships, invitations and organization data are kept throughout; turning
+  access back on restores them.
+- Background work in a team scope gets the answer requests there get
+  (`background_start_allowed` in `backend/api/org_rollout.py`, the same gate and
+  cache). A workflow schedule's firing, and a run a webhook trigger starts,
+  start only for an owner who may use organizations, so a switch-off stops new
+  starts within the minute an answer is cached. A refused schedule waits for its
+  next tick, which asks again; a refused delivery is dropped, as one in a scope
+  its owner has left is, and logged at warning. Each refusal is counted in
+  `autogpt_background_starts_refused_total`, by what was starting and why:
+  `off`, or `flag_unanswered` when PostHog gave no answer. Nothing alerts on it
+  yet. Nothing is deleted, and work already running finishes, billed as usual:
+  its writes are checked against membership, not the rollout. Otto turns that
+  no request started, and turns started from a linked platform, don't ask yet.
+- A personal organization has a single member and takes no invitations: it bills
+  its owner only. Collaboration happens in a team organization.
+
+Every plan change and credit grant writes an `AuditLog` row (`entityType`
+`OrganizationSubscription` or `OrgCreditGrant`, actor = the admin).
+
+## Left out of the rollout
+
+Shared memory and shared chats (adding people to a chat) stay off with
+organizations on, whether the flag or an admin's grant turned them on. Their
+routes (`api/features/orgs/memory_routes.py` and
+`api/features/chat/participants.py`) aren't mounted, and `SHARED_MEMORY` in
+`backend/copilot/graphiti/rollout.py` keeps the memory tools personal. Their
+code stays. `api/request_path/closed_doors_test.py` keeps both closed. To open
+one, mount its routes and delete its lines in that test, and for shared memory
+turn `SHARED_MEMORY` on and bring back its public page,
+`docs/platform/organizations/shared-memory.md`, from git history.
+
+## Disabled behavior
+
+Organization and team settings, switchers, badges, pickers, invitations, sharing,
+received shared workflows, and cross-team Library browsing are hidden.
+Organization and team management, grants, transfers, and shared-memory management
+APIs are gated as well. Invitation acceptance checks the recipient.
+
+The browser resolves the caller's own personal organization through
+`GET /api/orgs/default` and selects its default team before mounting resource
+screens. Remembered shared selections cannot be used as a fallback. Lookup
+failures show a retry state.
+
+Explicit organization/team headers, write-team overrides, and new shared
+execution subscriptions cannot bypass the gate. API keys and OAuth tokens are
+held to the personal organization whether or not the gate is open (see
+[API keys and OAuth apps](#api-keys-and-oauth-apps)). Normal resource
+authorization still runs first. Requested shared writes are rejected, not
+silently redirected to personal storage: a run given an organization or team its
+user isn't an active member of is refused (`add_graph_execution`), never moved
+to the user's own.
+
+Personal and expert memory remain available. Shared memory is excluded from
+recall, storage, ingestion, tool arguments, and model instructions. Cleanup
+handlers such as leaving, declining, and revoking remain authorized and usable
+even though their collaboration UI is hidden. Personal bootstrap, migrations,
+persisted execution scope, and authorization checks remain active. Requests in
+the caller's own personal organization without a team act in its default team,
+where its existing resources are; turning organizations off is not access
+revocation.
+
+## One slot for personal work
+
+A personal organization keeps all of its rows in its default team. The web app
+used to save some at the organization's org-home (`teamId` NULL), which reads
+restricted to the default team then missed. Migration
+`20261104140000_one_personal_team_slot` moves those rows to the default team,
+and the trigger `a0_normalize_personal_team`, on every table with both tenant
+columns, does the same to every later write that names no team. Code applies
+the same rule where a scope is compared exactly: the request context (a
+personal organization with no `X-Team-Id` acts in its default team), credential
+scoping, the graph, library and store-submission lookups
+(`backend/data/personal_scope.py`), and scheduled Otto turns saved at a
+personal org-home before the move, which would otherwise find their chat
+elsewhere and delete their schedule. Team organizations keep org-home as a
+scope of its own. A test that builds a personal `RequestContext` by hand
+should give it the default team too, as `rest_api.py`'s `_test_request_context`
+does.
+
+The migration leaves a row where it was, and reports it in a `NOTICE`, when its
+owner is not an active member of the default team, or when moving it would
+collide with a row already there. Prod has no such collisions: those keys were
+unique per user until the branch's own migrations.
+
+`backend/data/personal_slot_guard_test.py` fails when a table gains both
+tenant columns without the trigger; add it there, or list the table in
+`NOT_NORMALIZED` with the reason.
+
+## API keys and OAuth apps
+
+An API key or OAuth token acts in the organization it was issued in, in the
+team it is pinned to or at the organization's home
+(`resolve_credential_scope` in `backend/api/org_rollout.py`). One that names no
+organization (made before organizations existed), or names the personal
+organization but no team, acts in the personal organization's default team,
+where personal rows live.
+
+Every request re-checks the owner's membership there, so a credential stops
+working the moment its owner stops being an active member:
+
+- v1, v2 and the MCP server check that the owner is still an active member of
+  the credential's organization, and of the team it is pinned to
+  (`resolve_credential_scope_of` in `backend/api/external/v2/tenancy.py`); an
+  organization deleted since refuses it too.
+- On v2, a credential not pinned to a team may pick one of its organization's
+  teams per request with `X-Team-Id`, and the owner's active membership of
+  that team is checked the same way; a pinned credential refuses the header.
+- Removing a member from an organization revokes the keys they made there
+  (`finalize_org_member_removal`); their keys for other organizations stay.
+
+## Release checks
+
+- Preserve the database and artifact backups and verify the restore procedure.
+- Test migrations against a representative isolated copy before enabling users.
+- Before `20261104140000_one_personal_team_slot`, count read-only the rows in a
+  personal organization with `teamId` NULL in each of its tables. It moves them
+  in one transaction, and creating its triggers holds writes to all sixteen
+  tables until it commits; past about a million executions, move
+  `AgentGraphExecution` in a batched startup step instead.
+- `20260827180000_assert_tenant_integrity` was edited after it shipped to
+  branch databases. `prisma migrate deploy` doesn't compare checksums, but
+  `prisma migrate dev` asks to reset; update that migration's checksum in
+  `_prisma_migrations` instead.
+- Deploy API, frontend, executor, scheduler, and other tenant-aware workers
+  together; do not run old unscoped workers against tenant-scoped writes.
+- With organizations off, verify personal work and cleanup still function and
+  shared controls, direct API requests, and shared-memory tools are unavailable.
+- Turn organizations off with a shared context selected; ensure cached shared
+  content disappears and personal default context is restored, including after
+  reload.
+- Test owner, member, and outsider authorization, membership revocation,
+  credentials, private experts, and persisted executions with organizations on.
+- Keep test and image evidence associated with its exact commit. Source tests do
+  not establish deployment readiness, and older failures remain historical
+  evidence.
+
+Turning organizations off does not undo memberships or tenant-scoped data. Use
+normal revocation to remove access. Rolling back application and data requires a
+separately reviewed, coordinated restore; do not deploy an old unscoped version
+over new tenant-scoped writes.

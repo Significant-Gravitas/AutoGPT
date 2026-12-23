@@ -44,9 +44,18 @@ from backend.api.features.experts.routine_jobs import (
     delete_routine_schedules,
     spread_cron,
 )
+from backend.api.features.experts.routine_scope import (
+    personal_owner_where,
+    personal_routine_scope,
+    saved_personal_org,
+    validate_personal_session,
+)
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.scheduled_chats.forget import forget_routine
+from backend.data.expert_access import owned_rows_where
+from backend.data.keyed_writes import created_once
+from backend.data.scoped_writes import checked_writes, refuse_without_access
 from backend.data.user import get_user_by_id
 from backend.util.clients import get_scheduler_client
 from backend.util.cron import validate_cron
@@ -64,8 +73,15 @@ logger = logging.getLogger(__name__)
 _DELETE_ATTEMPTS = 3
 
 
-def to_model(row: prisma.models.ExpertRoutine) -> ExpertRoutine:
+async def to_model(row: prisma.models.ExpertRoutine) -> ExpertRoutine:
+    org_id = await saved_personal_org(row)
+    team_id = None
+    if org_id is not None and row.userId is not None:
+        _, team_id = await personal_routine_scope(row.userId, org_id)
     return ExpertRoutine(
+        user_id=row.userId,
+        organization_id=org_id,
+        team_id=team_id,
         id=row.id,
         expert_id=row.expertId,
         key=row.key,
@@ -118,18 +134,32 @@ def _credential_pins(raw: object) -> CredentialPins:
     return pins
 
 
-async def get_routine(routine_id: str) -> ExpertRoutine | None:
-    """Load one routine by id, for the fire path.
+async def get_routine(
+    routine_id: str,
+    *,
+    user_id: str | None = None,
+    expert_id: str | None = None,
+    organization_id: str | None = None,
+) -> ExpertRoutine | None:
+    """Load one routine by id: trusted worker provenance, or an explicitly
+    scoped owner's record.
 
-    Unscoped by owner on purpose: the caller is the scheduler dispatching a job
-    it already persisted, and the job's own ``user_id`` is what every ownership
-    check downstream runs against. Every user-facing path goes through
-    ``_owned_routine`` instead.
+    Unscoped (no ``user_id``) on purpose for the fire path: the caller is the
+    scheduler dispatching a job it already persisted, and the job's own
+    ``user_id`` is what every ownership check downstream runs against. A
+    caller acting for a user passes the owner and organization, which goes
+    through ``_owned_routine``.
     """
-    row = await prisma.models.ExpertRoutine.prisma().find_unique(
-        where={"id": routine_id}
-    )
-    return to_model(row) if row is not None else None
+    if user_id is not None:
+        try:
+            row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+        except RoutineNotFoundError:
+            return None
+    else:
+        row = await prisma.models.ExpertRoutine.prisma().find_unique(
+            where={"id": routine_id}
+        )
+    return await to_model(row) if row is not None else None
 
 
 async def install_routines(
@@ -170,15 +200,15 @@ async def install_routines(
 
 
 async def list_routines(
-    user_id: str, expert_id: str | None = None
+    user_id: str, expert_id: str | None = None, *, organization_id: str | None = None
 ) -> list[ExpertRoutine]:
     """One owner's routines: an expert's, or the account's own when *expert_id*
     is None."""
     rows = await prisma.models.ExpertRoutine.prisma().find_many(
-        where=_owner_where(user_id, expert_id),
+        where=await _owner_where(user_id, expert_id, organization_id),
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
-    return [to_model(row) for row in rows]
+    return [await to_model(row) for row in rows]
 
 
 async def enable_routine(
@@ -193,6 +223,7 @@ async def enable_routine(
     pinned_session_id: str | None = None,
     grants_credentials: bool | None = None,
     credential_pins: CredentialPins | None = None,
+    organization_id: str | None = None,
     permissions: CopilotPermissions | None = None,
 ) -> ExpertRoutine:
     """Switch a routine on, resolving the proposal into what actually runs.
@@ -214,7 +245,7 @@ async def enable_routine(
     partial failure leaves nothing behind: a routine that fires at 08:30 but
     not at 13:00 is a quieter lie than one that does not fire at all.
     """
-    row = await _owned_routine(user_id, expert_id, routine_id)
+    row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
     resolved_prompt = prompt or row.prompt
     customized = prompt is not None or crons is not None or run_at is not None
     # ``customizedAt``, not just this call: the asks are answered once, and the
@@ -280,6 +311,10 @@ async def enable_routine(
         # without this the row would say PINNED and behave like FRESH. The tool
         # always supplies one; this closes the RPC path, which does not.
         raise ValueError("A PINNED routine needs the chat it should fire into.")
+    saved_org = await saved_personal_org(row)
+    if saved_org is not None:
+        await personal_routine_scope(user_id, saved_org, "create")
+        await validate_personal_session(user_id, saved_org, pinned)
     # A THREAD routine that stays one keeps the thread its first fire minted,
     # through a new cadence or prompt: its jobs name no chat, since each fire
     # reads the row's, so the row is what has to keep it.
@@ -289,6 +324,12 @@ async def enable_routine(
         and row.sessionMode == prisma.enums.ExpertRoutineSession.THREAD
         else None
     )
+    # Its jobs are made before its check, under none of the scope's locks. A
+    # plain check first, with no lock: of the scope the call names, then of
+    # the routine's own (an expert's routine has none), so a caller whose
+    # access is already gone makes no job. One lost after this is caught by
+    # the check around the row's write, and the jobs are dropped.
+    await refuse_without_access(user_id, saved_org, None, "create")
     schedule_ids = await create_routine_schedules(
         user_id=user_id,
         expert_id=expert_id,
@@ -326,9 +367,12 @@ async def enable_routine(
     if customized:
         data["customizedAt"] = now
     try:
-        updated = await prisma.models.ExpertRoutine.prisma().update(
-            where={"id": row.id}, data=data
-        )
+        # Checked where it writes (`checked_writes`): a refusal here, the
+        # caller's access gone since, drops the jobs below like any failure.
+        async with checked_writes(user_id, saved_org, None, "create"):
+            updated = await prisma.models.ExpertRoutine.prisma().update(
+                where={"id": row.id}, data=data
+            )
     except Exception:
         # The jobs exist and nothing records them, so they would fire forever
         # with no row able to name or remove them. Undo them and leave the
@@ -343,7 +387,7 @@ async def enable_routine(
     # names the new ones: a failure here leaves an extra run to explain, while
     # clearing first would leave a routine that says it is running and is not.
     await delete_routine_schedules(user_id, row)
-    return to_model(updated)
+    return await to_model(updated)
 
 
 def _pins_json(pins: CredentialPins) -> prisma.Json:
@@ -376,8 +420,71 @@ async def create_routine(
     session_id: str | None = None,
     grants_credentials: bool = True,
     credential_pins: CredentialPins | None = None,
+    organization_id: str | None = None,
+    routine_id: str | None = None,
 ) -> ExpertRoutine:
-    """Record standing work worked out with the owner in conversation.
+    """Record standing work worked out with the owner in conversation
+    (`_create_routine`).
+
+    *routine_id*, minted by the caller once per routine, is the new routine's
+    id: a resend of this call, made when its answer was lost, finds the
+    routine its first send made and answers with it (`created_once`). That is
+    looked up once the owner and the user's access are checked, as for a first
+    send, and before a time that has passed since, or the cron count, could
+    refuse it."""
+    await _owned_owner(user_id, expert_id)
+    saved_org = None
+    if expert_id is None:
+        saved_org, _ = await personal_routine_scope(user_id, organization_id, "create")
+
+    async def made() -> ExpertRoutine | None:
+        owner: prisma.types.ExpertRoutineWhereInput = (
+            {"userId": user_id, "expertId": None}
+            if expert_id is None
+            else {"expertId": expert_id, "Expert": {"is": owned_rows_where(user_id)}}
+        )
+        row = await prisma.models.ExpertRoutine.prisma().find_first(
+            where={"id": routine_id, "title": title.strip(), **owner}
+        )
+        return await to_model(row) if row else None
+
+    async def make() -> ExpertRoutine:
+        return await _create_routine(
+            user_id,
+            expert_id,
+            title=title,
+            prompt=prompt,
+            crons=crons,
+            run_at=run_at,
+            session_mode=session_mode,
+            session_id=session_id,
+            grants_credentials=grants_credentials,
+            credential_pins=credential_pins,
+            saved_org=saved_org,
+            routine_id=routine_id,
+        )
+
+    return await created_once(routine_id, made, make)
+
+
+async def _create_routine(
+    user_id: str,
+    expert_id: str | None,
+    *,
+    title: str,
+    prompt: str,
+    crons: list[str] | None,
+    run_at: datetime | None,
+    session_mode: str | None,
+    session_id: str | None,
+    grants_credentials: bool,
+    credential_pins: CredentialPins | None,
+    saved_org: str | None,
+    routine_id: str | None,
+) -> ExpertRoutine:
+    """Record standing work worked out with the owner in conversation, for
+    *expert_id*, which the user owns, or, with none, in the user's
+    organization *saved_org* (`create_routine` checks both).
 
     ``key`` stays null: this came from a conversation rather than a roster, so
     nothing syncs it and no roster edit can ever reach it. It is created OFF for
@@ -392,7 +499,6 @@ async def create_routine(
     chat. *grants_credentials* still defaults true rather than being assumed,
     so an owner who wants a routine that only reads and drafts can say so.
     """
-    await _owned_owner(user_id, expert_id)
     if not title.strip() or not prompt.strip():
         raise ValueError("A routine needs a title and a prompt.")
     if bool(crons) == (run_at is not None):
@@ -419,34 +525,62 @@ async def create_routine(
     }
     if credential_pins:
         data["credentialPins"] = _pins_json(credential_pins)
+    if routine_id is not None:
+        data["id"] = routine_id
     if expert_id is None:
         data["userId"] = user_id
+        data["organizationId"] = saved_org
+        if saved_org is not None:
+            await validate_personal_session(user_id, saved_org, data["sessionId"])
     else:
         data["expertId"] = expert_id
     created = await prisma.models.ExpertRoutine.prisma().create(data=data)
-    return to_model(created)
+    return await to_model(created)
 
 
 async def disable_routine(
-    user_id: str, expert_id: str | None, routine_id: str
+    user_id: str,
+    expert_id: str | None,
+    routine_id: str,
+    *,
+    organization_id: str | None = None,
 ) -> ExpertRoutine:
     """Switch a routine off, deleting its jobs but keeping the row.
 
     The resolved prompt and cadence survive, so switching it back on later
     restores what the owner set up rather than reverting to the proposal.
+
+    The row is written first, checked where it writes (`checked_writes`), and
+    its jobs deleted after, under none of the scope's locks: a refusal leaves
+    the routine on, jobs and all. Deleting them is best effort; a job that
+    outlives it finds the routine off when it fires, and is removed then.
     """
-    row = await _owned_routine(user_id, expert_id, routine_id)
-    await delete_routine_schedules(user_id, row)
-    updated = await prisma.models.ExpertRoutine.prisma().update(
-        where={"id": row.id},
-        data={
-            "scheduleIds": [],
-            "enabledAt": None,
-            "pausedByExpertArchive": False,
-        },
-    )
+    row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+    saved_org = await saved_personal_org(row)
+    if saved_org is not None:
+        await personal_routine_scope(user_id, saved_org, "create")
+    async with checked_writes(user_id, saved_org, None, "create"):
+        updated = await prisma.models.ExpertRoutine.prisma().update(
+            where={"id": row.id},
+            data={
+                "scheduleIds": [],
+                "enabledAt": None,
+                "pausedByExpertArchive": False,
+            },
+        )
     if updated is None:
         raise RoutineNotFoundError(routine_id)
+    # `delete_routine_schedules` logs a job it can't delete and goes on; this
+    # catches what fails before that, such as the scheduler being unreachable.
+    try:
+        await delete_routine_schedules(user_id, row)
+    except Exception:
+        logger.warning(
+            "Could not delete the jobs of switched-off routine %s; each is "
+            "removed when it fires",
+            row.id,
+            exc_info=True,
+        )
     # Switched off is no longer paused for failing: its jobs are gone. The
     # routine is off whatever this does, so a failure is logged, not raised;
     # a streak left behind ends on its first run once switched back on.
@@ -458,17 +592,23 @@ async def disable_routine(
             row.id,
             exc_info=True,
         )
-    return to_model(updated)
+    return await to_model(updated)
 
 
 async def get_owned_routine(
     user_id: str, expert_id: str | None, routine_id: str
 ) -> ExpertRoutine:
     """One of the owner's routines; ``RoutineNotFoundError`` for anyone else's."""
-    return to_model(await _owned_routine(user_id, expert_id, routine_id))
+    return await to_model(await _owned_routine(user_id, expert_id, routine_id))
 
 
-async def delete_routine(user_id: str, expert_id: str | None, routine_id: str) -> None:
+async def delete_routine(
+    user_id: str,
+    expert_id: str | None,
+    routine_id: str,
+    *,
+    organization_id: str | None = None,
+) -> None:
     """Remove a routine for good: its jobs first, then the row.
 
     Unlike switching it off, no row is left for the fire-time lookup to
@@ -478,7 +618,10 @@ async def delete_routine(user_id: str, expert_id: str | None, routine_id: str) -
     removed; otherwise the next pass removes the new ones.
     """
     for _ in range(_DELETE_ATTEMPTS):
-        row = await _owned_routine(user_id, expert_id, routine_id)
+        row = await _owned_routine(user_id, expert_id, routine_id, organization_id)
+        saved_org = await saved_personal_org(row)
+        if saved_org is not None:
+            await personal_routine_scope(user_id, saved_org, "delete")
         scheduler = get_scheduler_client()
         for schedule_id in row.scheduleIds:
             try:
@@ -515,8 +658,8 @@ async def _drop_schedules(user_id: str, schedule_ids: list[str]) -> None:
             )
 
 
-def _owner_where(
-    user_id: str, expert_id: str | None
+async def _owner_where(
+    user_id: str, expert_id: str | None, organization_id: str | None = None
 ) -> prisma.types.ExpertRoutineWhereInput:
     """The one place that says what "yours" means for a routine.
 
@@ -526,12 +669,12 @@ def _owner_where(
     would also match every routine belonging to every expert the user owns.
     """
     if expert_id is None:
-        return {"userId": user_id, "expertId": None}
+        return await personal_owner_where(user_id, organization_id)
     return {
         "expertId": expert_id,
         "Expert": {
             "is": {
-                "ownerUserId": user_id,
+                **owned_rows_where(user_id),
                 "isTemplate": False,
                 "isArchived": False,
             }
@@ -550,7 +693,7 @@ async def _owned_owner(user_id: str, expert_id: str | None) -> None:
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
+            **owned_rows_where(user_id),
             "isTemplate": False,
             "isArchived": False,
         }
@@ -560,13 +703,19 @@ async def _owned_owner(user_id: str, expert_id: str | None) -> None:
 
 
 async def _owned_routine(
-    user_id: str, expert_id: str | None, routine_id: str
+    user_id: str,
+    expert_id: str | None,
+    routine_id: str,
+    organization_id: str | None = None,
 ) -> prisma.models.ExpertRoutine:
     row = await prisma.models.ExpertRoutine.prisma().find_first(
         # Scoped rather than trusting the caller's ids: this is the only
         # ownership check between a routine id and somebody else's standing
         # work.
-        where={"id": routine_id, **_owner_where(user_id, expert_id)}
+        where={
+            "id": routine_id,
+            **await _owner_where(user_id, expert_id, organization_id),
+        }
     )
     if row is None:
         raise RoutineNotFoundError(routine_id)

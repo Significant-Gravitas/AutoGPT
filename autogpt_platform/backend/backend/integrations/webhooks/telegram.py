@@ -46,6 +46,9 @@ class TelegramWebhooksManager(BaseWebhooksManager):
 
     PROVIDER_NAME = ProviderName.TELEGRAM
     WebhookType = TelegramWebhookType
+    # A bot has one webhook, updated in place when a trigger's events change
+    # (`_get_suitable_auto_webhook_locked`).
+    CHANGES_LIVE_WEBHOOK_IN_PLACE = True
 
     TELEGRAM_API_BASE = "https://api.telegram.org"
 

@@ -1,14 +1,16 @@
 "use client";
 
-import { useGetV2ListLibraryAgentsInfinite } from "@/app/api/__generated__/endpoints/library/library";
+import { getGetV2ListFavoriteLibraryAgentsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
-  getGetV2ListFavoriteLibraryAgentsQueryKey,
   getGetV2ListLibraryAgentsQueryKey,
+  useGetV2ListLibraryAgentsInfinite,
 } from "@/app/api/__generated__/endpoints/library/library";
 import {
+  getV2ListLibraryFolders,
   useGetV2ListLibraryFolders,
   useGetV2GetFolder,
-  usePostV2BulkMoveAgents,
+  postV2BulkMoveAgents,
+  getGetV2GetFolderQueryKey,
   getGetV2ListLibraryFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/folders/folders";
 import type { getV2ListLibraryFoldersResponseSuccess } from "@/app/api/__generated__/endpoints/folders/folders";
@@ -23,12 +25,22 @@ import {
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useFavoriteAgents } from "../../hooks/useFavoriteAgents";
 import { getQueryClient } from "@/lib/react-query/queryClient";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentStatusFilter } from "../../types";
-import { useGetV1ListAllExecutions } from "@/app/api/__generated__/endpoints/graphs/graphs";
+import {
+  getGetV1ListAllExecutionsQueryKey,
+  useGetV1ListAllExecutions,
+} from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import { isAgentScheduled } from "../../hooks/executionHelpers";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { getTenantEntityKey } from "@/services/org-team/identity";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
 import { useRecheckWhileSchedulesUnknown } from "@/services/schedules/useRecheckWhileSchedulesUnknown";
 
@@ -46,7 +58,7 @@ interface Props {
 export function useLibraryAgentList({
   searchTerm,
   librarySort,
-  selectedFolderId,
+  selectedFolderId: requestedFolderId,
   onFolderSelect,
   activeTab,
   statusFilter = "all",
@@ -59,6 +71,17 @@ export function useLibraryAgentList({
   const [consecutiveEmptyPages, setConsecutiveEmptyPages] = useState(0);
   const prevFilteredLengthRef = useRef(0);
   const prevAgentsLengthRef = useRef(0);
+  const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
+  const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
+  const teams = useOrgTeamStore((s) => s.teams);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const areTeamsLoaded = useOrgTeamStore((s) => s.isLoaded);
+  const isLeaving = useOrgTeamStore((s) => s.leavingPath !== null);
+  const showOrgSettings = useGetFlag(Flag.SHOW_ORG_SETTINGS);
+  const [storedFolderScope, setSelectedFolderScope] = useState<{
+    organizationId: string | null;
+    teamId: string | null;
+  } | null>(null);
 
   const [editingFolder, setEditingFolder] = useState<LibraryFolder | null>(
     null,
@@ -66,6 +89,41 @@ export function useLibraryAgentList({
   const [deletingFolder, setDeletingFolder] = useState<LibraryFolder | null>(
     null,
   );
+
+  const isFolderScopeUnavailable = Boolean(
+    storedFolderScope &&
+      (storedFolderScope.organizationId !== activeOrgID ||
+        (!showOrgSettings && storedFolderScope.teamId !== activeTeamID)),
+  );
+  const selectedFolderScope = isFolderScopeUnavailable
+    ? null
+    : storedFolderScope;
+  const selectedFolderId = isFolderScopeUnavailable ? null : requestedFolderId;
+
+  useEffect(() => {
+    if (isFolderScopeUnavailable && !isLeaving) {
+      setSelectedFolderScope(null);
+      setEditingFolder(null);
+      setDeletingFolder(null);
+      onFolderSelect(null);
+    }
+  }, [isFolderScopeUnavailable, isLeaving, onFolderSelect]);
+
+  const agentParams = {
+    page: 1,
+    page_size: 20,
+    search_term: searchTerm || undefined,
+    sort_by: librarySort,
+    folder_id: selectedFolderId ?? undefined,
+    include_root_only: selectedFolderId === null ? true : undefined,
+    is_hidden: false,
+  };
+  const queryOrganizationId = selectedFolderScope
+    ? selectedFolderScope.organizationId
+    : activeOrgID;
+  const queryTeamId = selectedFolderScope
+    ? selectedFolderScope.teamId
+    : activeTeamID;
 
   const recheckWhileSchedulesUnknown = useRecheckWhileSchedulesUnknown();
   const {
@@ -75,30 +133,28 @@ export function useLibraryAgentList({
     isFetching,
     isFetchingNextPage,
     isLoading: allAgentsLoading,
-  } = useGetV2ListLibraryAgentsInfinite(
-    {
-      page: 1,
-      page_size: 20,
-      search_term: searchTerm || undefined,
-      sort_by: librarySort,
-      folder_id: selectedFolderId ?? undefined,
-      include_root_only: selectedFolderId === null ? true : undefined,
-      is_hidden: false,
-    },
-    {
-      query: {
-        getNextPageParam: getPaginationNextPageNumber,
-        // Without the scheduler the agents load with their schedules
-        // unknown; recheck after its Retry-After until they are known.
-        refetchInterval: (query) =>
-          recheckWhileSchedulesUnknown(
-            hasUnknownSchedules(
-              query.state.data ? unpaginate(query.state.data, "agents") : [],
-            ),
+  } = useGetV2ListLibraryAgentsInfinite(agentParams, {
+    query: {
+      enabled: isTenantReady,
+      getNextPageParam: getPaginationNextPageNumber,
+      refetchInterval: (query) =>
+        recheckWhileSchedulesUnknown(
+          hasUnknownSchedules(
+            query.state.data ? unpaginate(query.state.data, "agents") : [],
           ),
-      },
+        ),
+      queryKey: getTeamScopedQueryKey(
+        getGetV2ListLibraryAgentsQueryKey(agentParams),
+        queryOrganizationId,
+        queryTeamId,
+      ),
     },
-  );
+    request: getTenantRequestInit(
+      queryOrganizationId,
+      queryTeamId,
+      isTenantReady,
+    ),
+  });
 
   useEffect(() => {
     if (prevSortRef.current !== null && prevSortRef.current !== librarySort) {
@@ -114,7 +170,11 @@ export function useLibraryAgentList({
     : [];
   const allAgentsCount = getPaginatedTotalCount(agentsQueryData);
 
-  const favoriteAgentsData = useFavoriteAgents({ searchTerm });
+  const favoriteAgentsData = useFavoriteAgents({
+    searchTerm,
+    organizationId: activeOrgID,
+    teamId: activeTeamID,
+  });
 
   const {
     agentLoading,
@@ -126,7 +186,14 @@ export function useLibraryAgentList({
   } = isFavoritesTab
     ? favoriteAgentsData
     : {
-        agentLoading: allAgentsLoading,
+        // The list waits for the workspace, and a query that waits reports
+        // it isn't loading: the empty Library would show before it was asked.
+        // With no workflows outside a folder, the folders decide whether it is
+        // empty, and they wait for the teams.
+        agentLoading:
+          allAgentsLoading ||
+          !isTenantReady ||
+          (!areTeamsLoaded && allAgentsList.length === 0),
         agentCount: allAgentsCount,
         allAgents: allAgentsList,
         hasNextPage: hasNextPage,
@@ -134,92 +201,201 @@ export function useLibraryAgentList({
         fetchNextPage: fetchNextPage,
       };
 
-  const { data: rawFoldersData } = useGetV2ListLibraryFolders(
-    { parent_id: selectedFolderId ?? undefined },
-    {
-      query: { select: okData },
-    },
+  const folderParams = { parent_id: selectedFolderId ?? undefined };
+  const organizationTeamIds = useMemo(
+    () =>
+      teams
+        .filter((team) => team.orgId === activeOrgID)
+        .map((team) => team.id)
+        .sort(),
+    [activeOrgID, teams],
   );
+  const shouldAggregateOrganizationRootFolders =
+    showOrgSettings &&
+    selectedFolderId === null &&
+    selectedFolderScope === null &&
+    activeOrgID !== null &&
+    activeTeamID === null &&
+    isTenantReady;
+  const { data: exactFoldersData } = useGetV2ListLibraryFolders(folderParams, {
+    query: {
+      enabled: isTenantReady && !shouldAggregateOrganizationRootFolders,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2ListLibraryFoldersQueryKey(folderParams),
+        queryOrganizationId,
+        queryTeamId,
+      ),
+      select: okData,
+    },
+    request: getTenantRequestInit(
+      queryOrganizationId,
+      queryTeamId,
+      isTenantReady,
+    ),
+  });
+  const { data: organizationRootFoldersData } = useQuery({
+    queryKey: [
+      ...getGetV2ListLibraryFoldersQueryKey(folderParams),
+      {
+        aggregateOrganizationId: activeOrgID,
+        teamIds: organizationTeamIds,
+      },
+    ],
+    // One request per team, so this one waits for the teams.
+    enabled: shouldAggregateOrganizationRootFolders && areTeamsLoaded,
+    queryFn: async () => {
+      const responses = await Promise.all(
+        [null, ...organizationTeamIds].map((teamId) =>
+          getV2ListLibraryFolders(
+            folderParams,
+            getTenantRequestInit(activeOrgID, teamId, true),
+          ),
+        ),
+      );
+      const foldersById = new Map<string, LibraryFolder>();
+
+      for (const response of responses) {
+        const folderList = okData(response);
+        for (const folder of folderList?.folders ?? []) {
+          foldersById.set(folder.id, folder);
+        }
+      }
+
+      const folders = Array.from(foldersById.values());
+      return {
+        folders,
+        pagination: {
+          total_items: folders.length,
+          total_pages: 1,
+          current_page: 1,
+          page_size: folders.length,
+        },
+      };
+    },
+  });
+  const rawFoldersData = shouldAggregateOrganizationRootFolders
+    ? organizationRootFoldersData
+    : exactFoldersData;
 
   const foldersData = searchTerm ? undefined : rawFoldersData;
 
-  const { mutate: moveAgentToFolder } = usePostV2BulkMoveAgents({
-    mutation: {
-      onMutate: async ({ data }) => {
-        await queryClient.cancelQueries({
+  const { mutate: moveAgentToFolder } = useMutation({
+    mutationFn: ({
+      data,
+      organizationId,
+      teamId,
+    }: {
+      data: { agent_ids: string[]; folder_id: string | null };
+      organizationId: string | null;
+      teamId: string | null;
+    }) =>
+      postV2BulkMoveAgents(data, getTenantRequestInit(organizationId, teamId)),
+    onMutate: async ({ data }) => {
+      await queryClient.cancelQueries({
+        queryKey: getGetV2ListLibraryFoldersQueryKey(),
+      });
+      await queryClient.cancelQueries({
+        queryKey: getGetV2ListLibraryAgentsQueryKey(),
+      });
+
+      const previousFolders =
+        queryClient.getQueriesData<getV2ListLibraryFoldersResponseSuccess>({
           queryKey: getGetV2ListLibraryFoldersQueryKey(),
         });
-        await queryClient.cancelQueries({
-          queryKey: getGetV2ListLibraryAgentsQueryKey(),
-        });
 
-        const previousFolders =
-          queryClient.getQueriesData<getV2ListLibraryFoldersResponseSuccess>({
-            queryKey: getGetV2ListLibraryFoldersQueryKey(),
-          });
+      if (data.folder_id) {
+        queryClient.setQueriesData<getV2ListLibraryFoldersResponseSuccess>(
+          { queryKey: getGetV2ListLibraryFoldersQueryKey() },
+          (old) => {
+            if (!old?.data?.folders) return old;
+            return {
+              ...old,
+              data: {
+                ...old.data,
+                folders: old.data.folders.map((f) =>
+                  f.id === data.folder_id
+                    ? {
+                        ...f,
+                        agent_count:
+                          (f.agent_count ?? 0) + data.agent_ids.length,
+                      }
+                    : f,
+                ),
+              },
+            };
+          },
+        );
+      }
 
-        if (data.folder_id) {
-          queryClient.setQueriesData<getV2ListLibraryFoldersResponseSuccess>(
-            { queryKey: getGetV2ListLibraryFoldersQueryKey() },
-            (old) => {
-              if (!old?.data?.folders) return old;
-              return {
-                ...old,
-                data: {
-                  ...old.data,
-                  folders: old.data.folders.map((f) =>
-                    f.id === data.folder_id
-                      ? {
-                          ...f,
-                          agent_count:
-                            (f.agent_count ?? 0) + data.agent_ids.length,
-                        }
-                      : f,
-                  ),
-                },
-              };
-            },
-          );
+      return { previousFolders };
+    },
+    onError: (_error, _variables, context) => {
+      if (context?.previousFolders) {
+        for (const [queryKey, data] of context.previousFolders) {
+          queryClient.setQueryData(queryKey, data);
         }
-
-        return { previousFolders };
-      },
-      onError: (_error, _variables, context) => {
-        if (context?.previousFolders) {
-          for (const [queryKey, data] of context.previousFolders) {
-            queryClient.setQueryData(queryKey, data);
-          }
-        }
-        toast({
-          title: "Error",
-          description: "Failed to move workflow. Please try again.",
-          variant: "destructive",
-        });
-      },
-      onSettled: () => {
-        queryClient.invalidateQueries({
-          queryKey: getGetV2ListLibraryFoldersQueryKey(),
-        });
-        queryClient.invalidateQueries({
-          queryKey: getGetV2ListLibraryAgentsQueryKey(),
-        });
-      },
+      }
+      toast({
+        title: "Error",
+        description: "Failed to move workflow. Please try again.",
+        variant: "destructive",
+      });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({
+        queryKey: getGetV2ListLibraryFoldersQueryKey(),
+      });
+      queryClient.invalidateQueries({
+        queryKey: getGetV2ListLibraryAgentsQueryKey(),
+      });
     },
   });
 
   function handleAgentDrop(agentId: string, folderId: string) {
+    const agent = agents.find((candidate) => candidate.id === agentId);
+    const folder = rawFoldersData?.folders.find(
+      (candidate) => candidate.id === folderId,
+    );
+    if (!agent || !folder) return;
+    if (
+      (agent.organization_id ?? null) !== (folder.organization_id ?? null) ||
+      (agent.team_id ?? null) !== (folder.team_id ?? null)
+    ) {
+      toast({
+        title: "Choose a folder in the same team",
+        description:
+          "Workflows can only be moved to a folder in the same organization and team.",
+        variant: "destructive",
+      });
+      return;
+    }
     moveAgentToFolder({
       data: {
         agent_ids: [agentId],
         folder_id: folderId,
       },
+      organizationId: agent.organization_id ?? null,
+      teamId: agent.team_id ?? null,
     });
   }
 
   const { data: currentFolderData } = useGetV2GetFolder(
     selectedFolderId ?? "",
     {
-      query: { select: okData, enabled: !!selectedFolderId },
+      query: {
+        select: okData,
+        enabled: !!selectedFolderId && isTenantReady,
+        queryKey: getTeamScopedQueryKey(
+          getGetV2GetFolderQueryKey(selectedFolderId ?? ""),
+          queryOrganizationId,
+          queryTeamId,
+        ),
+      },
+      request: getTenantRequestInit(
+        queryOrganizationId,
+        queryTeamId,
+        isTenantReady,
+      ),
     },
   );
   const currentFolder = selectedFolderId ? currentFolderData : null;
@@ -227,7 +403,16 @@ export function useLibraryAgentList({
   const showFolders = !isFavoritesTab;
 
   const { data: executions } = useGetV1ListAllExecutions({
-    query: { select: okData },
+    query: {
+      enabled: isTenantReady,
+      queryKey: getTeamScopedQueryKey(
+        getGetV1ListAllExecutionsQueryKey(),
+        activeOrgID,
+        activeTeamID,
+      ),
+      select: okData,
+    },
+    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
   });
 
   const { activeGraphIds, errorGraphIds, completedGraphIds } = useMemo(() => {
@@ -236,12 +421,17 @@ export function useLibraryAgentList({
     const completed = new Set<string>();
     const cutoff = Date.now() - 72 * 60 * 60 * 1000;
     for (const exec of executions ?? []) {
+      const executionKey = getTenantEntityKey(
+        exec.graph_id,
+        exec.organization_id,
+        exec.team_id,
+      );
       if (
         exec.status === AgentExecutionStatus.RUNNING ||
         exec.status === AgentExecutionStatus.QUEUED ||
         exec.status === AgentExecutionStatus.REVIEW
       ) {
-        active.add(exec.graph_id);
+        active.add(executionKey);
       }
       const endedTs = exec.ended_at
         ? exec.ended_at instanceof Date
@@ -253,10 +443,10 @@ export function useLibraryAgentList({
           exec.status === AgentExecutionStatus.TERMINATED) &&
         endedTs > cutoff
       ) {
-        errors.add(exec.graph_id);
+        errors.add(executionKey);
       }
       if (exec.status === AgentExecutionStatus.COMPLETED && endedTs > cutoff) {
-        completed.add(exec.graph_id);
+        completed.add(executionKey);
       }
     }
     return {
@@ -310,8 +500,10 @@ export function useLibraryAgentList({
     statusFilter !== "all" && consecutiveEmptyPages >= FILTER_EXHAUST_THRESHOLD;
 
   // When a filter is active, show the filtered count instead of the API total.
-  const displayedCount =
+  // Null until the list has answered: 0 would say the library is empty.
+  const loadedCount =
     statusFilter === "all" ? allAgentsCount : filteredAgents.length;
+  const displayedCount = agentsQueryData ? loadedCount : null;
 
   function retrySchedules() {
     void queryClient.invalidateQueries({
@@ -326,6 +518,18 @@ export function useLibraryAgentList({
     if (selectedFolderId === deletingFolder?.id) {
       onFolderSelect(null);
     }
+  }
+
+  function handleFolderSelect(folder: LibraryFolder | null) {
+    setSelectedFolderScope(
+      folder
+        ? {
+            organizationId: folder.organization_id ?? null,
+            teamId: folder.team_id ?? null,
+          }
+        : null,
+    );
+    onFolderSelect(folder?.id ?? null);
   }
 
   return {
@@ -352,6 +556,7 @@ export function useLibraryAgentList({
     deletingFolder,
     setDeletingFolder,
     handleAgentDrop,
+    handleFolderSelect,
     handleFolderDeleted,
   };
 }
@@ -359,6 +564,8 @@ export function useLibraryAgentList({
 function filterAgentsByStatus<
   T extends {
     graph_id: string;
+    organization_id?: string | null;
+    team_id?: string | null;
     has_external_trigger: boolean;
     is_scheduled?: boolean;
     schedule_info_unavailable?: boolean;
@@ -373,14 +580,18 @@ function filterAgentsByStatus<
 ): T[] {
   if (statusFilter === "all") return agents;
   return agents.filter((agent) => {
-    const isRunning = activeGraphIds.has(agent.graph_id);
-    const hasError = errorGraphIds.has(agent.graph_id);
+    const agentKey = getTenantEntityKey(
+      agent.graph_id,
+      agent.organization_id,
+      agent.team_id,
+    );
+    const isRunning = activeGraphIds.has(agentKey);
+    const hasError = errorGraphIds.has(agentKey);
     const isScheduled = isAgentScheduled(agent);
 
     if (statusFilter === "running") return isRunning;
     if (statusFilter === "attention") return hasError && !isRunning;
-    if (statusFilter === "completed")
-      return completedGraphIds.has(agent.graph_id);
+    if (statusFilter === "completed") return completedGraphIds.has(agentKey);
     if (statusFilter === "listening")
       return !isRunning && !hasError && agent.has_external_trigger;
     if (statusFilter === "scheduled")

@@ -5,7 +5,9 @@ import pytest
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.models import ResponseType, ScheduleCreatedResponse
 from backend.copilot.tools.run_agent import RunAgentTool
+from backend.data.scoped_writes import ScopedWriteRefused
 from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.util.tenancy_urls import library_agent_path
 from backend.util.timezone_utils import convert_utc_time_to_user_timezone
 
 _PATH = "backend.copilot.tools.run_agent"
@@ -104,6 +106,41 @@ async def test_scheduling_a_workflow_already_scheduled_adds_no_second_one():
 
 
 @pytest.mark.asyncio
+async def test_a_refused_library_attach_schedules_nothing():
+    """The library attach is a write checked where it writes
+    (`create_library_agent`). Refused, the scheduler is never asked, so no
+    job is made."""
+    session = ChatSession.new("owner", dry_run=False)
+    session.organization_id = "org"
+    session.team_id = "team"
+    scheduler = MagicMock(
+        get_execution_schedules=AsyncMock(return_value=[]),
+        add_execution_schedule=AsyncMock(),
+    )
+    with (
+        patch(
+            f"{_PATH}.get_or_create_library_agent",
+            AsyncMock(side_effect=ScopedWriteRefused("no longer a member")),
+        ),
+        patch(f"{_PATH}.emit_tool_display_name"),
+        patch(f"{_PATH}.get_scheduler_client", return_value=scheduler),
+    ):
+        with pytest.raises(ScopedWriteRefused):
+            await RunAgentTool()._schedule_agent(
+                "owner",
+                session,
+                MagicMock(id="graph", version=5),
+                {},
+                {},
+                "QA",
+                "0 9 * * *",
+                "UTC",
+            )
+
+    scheduler.add_execution_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_new_schedule_answers_with_the_schedule_not_a_run():
     """Sent as a run, a client polled the schedule's id as one and got 'not
     found'; the reply now names the schedule and when it runs next."""
@@ -126,7 +163,13 @@ async def test_a_new_schedule_answers_with_the_schedule_not_a_run():
         get_execution_schedules=AsyncMock(return_value=[]),
         add_execution_schedule=AsyncMock(return_value=created),
     )
-    library_agent = MagicMock(graph_id="graph", id="lib", graph_version=5)
+    library_agent = MagicMock(
+        graph_id="graph",
+        id="lib",
+        graph_version=5,
+        organization_id="org",
+        team_id="team",
+    )
     library_agent.name = "Digest"
     with (
         patch(
@@ -164,5 +207,5 @@ async def test_a_new_schedule_answers_with_the_schedule_not_a_run():
         "graph_id": "graph",
         "graph_name": "Digest",
         "library_agent_id": "lib",
-        "library_agent_link": "/library/agents/lib",
+        "library_agent_link": library_agent_path("lib", "org", "team"),
     }

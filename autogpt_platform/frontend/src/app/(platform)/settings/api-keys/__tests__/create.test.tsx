@@ -14,6 +14,7 @@ import {
   getPostV1CreateNewApiKeyMockHandler422,
   getPostV1CreateNewApiKeyResponseMock200,
 } from "@/app/api/__generated__/endpoints/api-keys/api-keys.msw";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
 import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
 
@@ -42,6 +43,14 @@ function openCreateDialog() {
 describe("SettingsApiKeysPage - create flow", () => {
   beforeEach(() => {
     toastSpy.mockClear();
+    window.localStorage.clear();
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      activeTeamID: null,
+      orgs: [],
+      teams: [],
+      isLoaded: true,
+    });
   });
 
   test("opens the create dialog with a form when Create Key is clicked", async () => {
@@ -57,6 +66,24 @@ describe("SettingsApiKeysPage - create flow", () => {
     expect(within(dialog).getByLabelText(/^name$/i)).toBeDefined();
     expect(within(dialog).getByLabelText(/description/i)).toBeDefined();
     expect(within(dialog).getByText(/permissions/i)).toBeDefined();
+  });
+
+  test("tells the user a key never adds access their own account lacks", async () => {
+    server.use(getGetV1ListUserApiKeysMockHandler([]));
+
+    render(<SettingsApiKeysPage />);
+    await screen.findByText(/no api key found/i);
+
+    openCreateDialog();
+    const dialog = await screen.findByRole("dialog");
+
+    expect(
+      within(dialog).getByRole("group", {
+        name: "Permissions",
+        description:
+          "A key can only do what your own account is allowed to do in this organization. Ticking a permission never adds access you don’t already have.",
+      }),
+    ).toBeDefined();
   });
 
   test("lists every permission once, under the API version that checks it, except the OAuth-only one", async () => {

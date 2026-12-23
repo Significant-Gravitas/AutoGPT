@@ -52,9 +52,16 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   };
 });
 
+// The open chat's saved scope, which its follow-ups are queued in.
+const SESSION_SCOPE = vi.hoisted(() => ({
+  organizationId: "org-1",
+  teamId: null,
+}));
+
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: "session-1",
+    sessionTenantScope: SESSION_SCOPE,
     setSessionId: vi.fn(),
     sessionLlmAuthProvider: "platform",
     sessionExpertId: null,
@@ -132,11 +139,14 @@ vi.mock("../useExpertKickoff", () => ({
 }));
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useCopilotUIStore } from "../store";
 import { useCopilotPage } from "../useCopilotPage";
 
 beforeEach(() => {
   streamState.status = "ready";
+  // The import prompt waits for a loaded organization to send in.
+  useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
   sendNewMessage.mockResolvedValue(undefined);
   queueFollowUpMessage.mockResolvedValue(undefined);
   useCopilotUIStore.getState().setInitialPrompt(null);
@@ -190,6 +200,7 @@ describe("useCopilotPage — stable onSend", () => {
     expect(queueFollowUpMessage).toHaveBeenCalledWith(
       "session-1",
       "and also this",
+      SESSION_SCOPE,
     );
     expect(queueMessage).toHaveBeenCalledWith("and also this");
     expect(sendNewMessage).not.toHaveBeenCalled();

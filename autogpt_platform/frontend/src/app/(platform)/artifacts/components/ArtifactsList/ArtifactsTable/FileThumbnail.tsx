@@ -2,13 +2,9 @@
 
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { getWorkspacePreviewHref } from "@/services/org-team/workspace";
 import { useState } from "react";
-import {
-  getFilePreviewUrl,
-  getFileTypeIcon,
-  getPreviewKind,
-  hasImageThumbnail,
-} from "../helpers";
+import { getFileTypeIcon, getPreviewKind, hasImageThumbnail } from "../helpers";
 
 interface Props {
   file: WorkspaceFileItem;
@@ -29,7 +25,7 @@ export function FileThumbnail({ file }: Props) {
       {showImage ? (
         // eslint-disable-next-line @next/next/no-img-element -- the preview endpoint already sizes the thumbnail
         <img
-          src={getFilePreviewUrl(file.id, { width: THUMBNAIL_WIDTH })}
+          src={getWorkspacePreviewHref(file, THUMBNAIL_WIDTH)}
           alt=""
           loading="lazy"
           onError={() => setHasError(true)}

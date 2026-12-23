@@ -2,10 +2,13 @@
 session's own fields into their transaction, and where the fields keep an
 update of their own."""
 
+from unittest.mock import patch
+
 import pytest
 from pytest_mock import MockerFixture
 
 from backend.copilot import db as chat_db_module
+from backend.copilot import model as chat_model
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -16,6 +19,8 @@ from backend.copilot.model import (
     invalidate_session_cache,
     upsert_chat_session,
 )
+from backend.data.scoped_writes import ScopedWriteRefused
+from backend.util.exceptions import DatabaseError
 
 
 def _make_session_with_messages(*msgs: ChatMessage) -> ChatSession:
@@ -24,9 +29,8 @@ def _make_session_with_messages(*msgs: ChatMessage) -> ChatSession:
     return s
 
 
-def _recording_chat_db(mocker: MockerFixture, *, local: bool) -> list[tuple[str, dict]]:
-    """Patch the chat database with one that records each write, in order;
-    ``local`` is whether it is this process's own Prisma client."""
+def _recording_chat_db(mocker: MockerFixture) -> list[tuple[str, dict]]:
+    """Patch the chat database with one that records each write, in order."""
     writes: list[tuple[str, dict]] = []
 
     async def _update_session(**kwargs) -> None:
@@ -40,7 +44,6 @@ def _recording_chat_db(mocker: MockerFixture, *, local: bool) -> list[tuple[str,
     mock_db.update_chat_session = mocker.AsyncMock(side_effect=_update_session)
     mock_db.add_chat_messages_batch = mocker.AsyncMock(side_effect=_add_rows)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_db)
-    mocker.patch("backend.copilot.model.chat_db_is_local", return_value=local)
     return writes
 
 
@@ -57,7 +60,7 @@ async def test_a_save_with_new_messages_writes_the_session_fields_with_them(
 ) -> None:
     """One write per message save: the session's fields ride in the rows'
     transaction rather than in an update of their own ahead of it."""
-    writes = _recording_chat_db(mocker, local=True)
+    writes = _recording_chat_db(mocker)
     session = _session_with_a_new_reply()
     session.credentials = {"github": {"id": "cred-1"}}
     session.successful_agent_runs = {"graph-1": 2}
@@ -81,29 +84,32 @@ async def test_a_save_with_new_messages_writes_the_session_fields_with_them(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_over_the_database_managers_rpc_the_fields_keep_their_own_write(
+async def test_a_refused_save_writes_none_of_the_session_fields(
     mocker: MockerFixture,
 ) -> None:
-    """During a rolling deploy a database manager from before ``session_fields``
-    drops them without an error, so over its RPC they keep their own update."""
-    writes = _recording_chat_db(mocker, local=False)
+    """The fields ride with the rows, so a save refused once the user's access
+    is gone writes neither: nothing is updated ahead of rows that never land."""
+    writes = _recording_chat_db(mocker)
+    refusing = chat_model.chat_db()
+    refusing.add_chat_messages_batch.side_effect = ScopedWriteRefused(
+        "workspace_access_revoked"
+    )
     session = _session_with_a_new_reply()
     session.successful_agent_runs = {"graph-1": 2}
 
-    await _save_session_to_db(
-        session, existing_message_count=1, skip_existence_check=True
-    )
+    with pytest.raises(ScopedWriteRefused):
+        await _save_session_to_db(
+            session, existing_message_count=1, skip_existence_check=True
+        )
 
-    assert [kind for kind, _ in writes] == ["session", "rows"]
-    assert writes[0][1]["successful_agent_runs"] == {"graph-1": 2}
-    assert writes[1][1]["session_fields"] is None
+    assert writes == []
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_save_with_nothing_new_still_writes_the_session_fields(
     mocker: MockerFixture,
 ) -> None:
-    writes = _recording_chat_db(mocker, local=True)
+    writes = _recording_chat_db(mocker)
     session = _make_session_with_messages(
         ChatMessage(role="user", content="hi", sequence=0)
     )
@@ -124,7 +130,7 @@ async def test_a_scope_change_writes_the_session_before_its_new_rows(
 ) -> None:
     """A tenancy save keeps its own update, ahead of the rows, as before: the
     fields the rows carry don't include the scope."""
-    writes = _recording_chat_db(mocker, local=True)
+    writes = _recording_chat_db(mocker)
     session = _session_with_a_new_reply()
     session.organization_id = "personal-org"
 
@@ -177,3 +183,41 @@ async def test_the_session_fields_reach_the_db_with_and_without_new_rows(
     assert len(loaded.messages) == 2
     assert loaded.successful_agent_schedules == {"graph-2": 1}
     assert loaded.successful_agent_runs == {"graph-1": 1}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_save_refused_for_access_leaves_no_cached_copy_of_its_rows(
+    setup_test_user, test_user_id
+):
+    """The user's access to the chat's workspace ends mid-turn, and the
+    database manager refuses the turn's last save. Its rows never landed, so
+    no cached copy shows them: the next read is the database's, and a later
+    turn saving from it never writes the refused reply."""
+    s = ChatSession.new(user_id=test_user_id, dry_run=False)
+    s.messages = [ChatMessage(role="user", content="hi")]
+    s = await upsert_chat_session(s)
+
+    s.messages.append(ChatMessage(role="assistant", content="refused reply"))
+    with (
+        patch.object(
+            chat_db_module,
+            "add_chat_messages_batch",
+            side_effect=ScopedWriteRefused("workspace_access_revoked"),
+        ),
+        pytest.raises(DatabaseError),
+    ):
+        await upsert_chat_session(s)
+
+    later = await get_chat_session(s.session_id, s.user_id)
+    assert later is not None
+    read_back = [m.content for m in later.messages]
+    later.messages.append(ChatMessage(role="assistant", content="next reply"))
+    await upsert_chat_session(later)
+    await invalidate_session_cache(s.session_id)
+    stored = await get_chat_session(s.session_id, s.user_id)
+    assert stored is not None
+
+    assert {
+        "read back": read_back,
+        "stored": [m.content for m in stored.messages],
+    } == {"read back": ["hi"], "stored": ["hi", "next reply"]}

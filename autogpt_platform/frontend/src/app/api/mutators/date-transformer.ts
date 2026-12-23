@@ -24,6 +24,9 @@ const USER_PAYLOAD_KEYS = new Set([
   "agentInput",
 ]);
 
+// Text a person typed, which may happen to look like a time.
+const TEXT_KEYS = new Set(["name", "description"]);
+
 /**
  * Validates if a string is a valid ISO date and can be parsed
  */
@@ -56,7 +59,11 @@ export function transformDates<T>(obj: T): T {
     if (USER_PAYLOAD_KEYS.has(key)) {
       // User data, not server timestamps: leave untouched
       (transformed as any)[key] = value;
-    } else if (typeof value === "string" && isValidISODate(value)) {
+    } else if (
+      typeof value === "string" &&
+      !TEXT_KEYS.has(key) &&
+      isValidISODate(value)
+    ) {
       // Convert ISO date string to Date object
       (transformed as any)[key] = new Date(value);
     } else if (typeof value === "object") {

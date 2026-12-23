@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { cn } from "@/lib/utils";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { CHIP_CLASS } from "../helpers";
 import { ExpertAvatar } from "../../ChatMessagesContainer/components/ExpertAvatar/ExpertAvatar";
 
 export interface RecipientOption {
@@ -29,9 +30,6 @@ interface Props {
   isLoading?: boolean;
 }
 
-const CHIP_CLASSNAME =
-  "ml-2 inline-flex h-9 items-center gap-1.5 rounded-2xl border border-border-base bg-surface pl-1.5 pr-2 text-body font-medium text-foreground-body shadow-sm";
-
 export function RecipientChip({
   recipient,
   options,
@@ -40,11 +38,7 @@ export function RecipientChip({
 }: Props) {
   if (isLoading) {
     return (
-      <div
-        role="status"
-        aria-label="Loading recipient"
-        className={CHIP_CLASSNAME}
-      >
+      <div role="status" aria-label="Loading recipient" className={CHIP_CLASS}>
         <Skeleton className="h-6 w-6 rounded-full" />
         <Skeleton className="h-3 w-16" />
       </div>
@@ -57,10 +51,7 @@ export function RecipientChip({
         <button
           type="button"
           aria-label={`Sending to ${recipient.name} — change recipient`}
-          className={cn(
-            CHIP_CLASSNAME,
-            "group transition-colors hover:bg-canvas",
-          )}
+          className={cn(CHIP_CLASS, "group transition-colors hover:bg-canvas")}
         >
           <RecipientAvatar option={recipient} />
           {recipient.name}

@@ -44,13 +44,13 @@ async def stop_work(subject: Subject, *, dry_run: bool) -> StepReport:
     schedules = await get_scheduler_client().get_execution_schedules(
         user_id=subject.user_id, include_paused=True
     )
-    runs = await execution_db.get_graph_executions(
+    runs = await execution_db.get_graph_executions_count(
         user_id=subject.user_id, statuses=_UNFINISHED
     )
     return StepReport(
         name="stop_work",
         status=StepStatus.WOULD_DO,
-        counts={"schedules": len(schedules), "unfinished_runs": len(runs)},
+        counts={"schedules": len(schedules), "unfinished_runs": runs},
         note="the apply reruns stop_user_work (schedules, triggers, chat "
         "links, AutoPilot turns and runs) and removes the memory crons",
     )
@@ -60,10 +60,12 @@ async def remove_memory_crons(subject: Subject) -> int:
     """Remove the memory crons of the account and of each expert it owns; how
     many went. A scheduler that can't be reached fails the step, so the
     erasure stops while the expert IDs that name the crons are still known."""
-    scopes = [MemoryScope.for_user(subject.user_id)] + [
+    personal = [MemoryScope.for_user(subject.user_id)] + [
         MemoryScope.for_expert(subject.user_id, expert_id)
         for expert_id in subject.expert_ids
     ]
+    # Its scopes in organizations too, each with crons of its own.
+    scopes = {s.scope_key: s for s in [*personal, *subject.memory_scopes]}.values()
     scheduler = get_scheduler_client()
     removed = [await scheduler.remove_scope_memory_jobs(scope=s) for s in scopes]
     return sum(len(ids) for ids in removed)

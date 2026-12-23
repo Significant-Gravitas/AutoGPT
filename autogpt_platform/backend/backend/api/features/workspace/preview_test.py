@@ -5,7 +5,7 @@ import math
 import time
 import zipfile
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import fastapi.testclient
@@ -34,11 +34,22 @@ PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presen
 
 @pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
+    from autogpt_libs.auth.dependencies import get_request_context
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def live_workspace_access(mocker):
+    """The caller may still act in their workspace."""
+    mocker.patch(
+        "backend.api.features.workspace.routes.credit_db",
+        return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
+    )
 
 
 def _make_workspace() -> Workspace:
@@ -134,9 +145,11 @@ def _mock_lookups(mocker, file: WorkspaceFile) -> None:
         "backend.api.features.workspace.routes.get_workspace",
         AsyncMock(return_value=_make_workspace()),
     )
+    manager = mocker.MagicMock()
+    manager.get_file_info = AsyncMock(return_value=file)
     mocker.patch(
-        "backend.api.features.workspace.routes.get_workspace_file",
-        AsyncMock(return_value=file),
+        "backend.api.features.workspace.routes.WorkspaceManager",
+        return_value=manager,
     )
 
 
@@ -321,9 +334,11 @@ def test_preview_404_when_file_missing(mocker):
         "backend.api.features.workspace.routes.get_workspace",
         AsyncMock(return_value=_make_workspace()),
     )
+    manager = mocker.MagicMock()
+    manager.get_file_info = AsyncMock(return_value=None)
     mocker.patch(
-        "backend.api.features.workspace.routes.get_workspace_file",
-        AsyncMock(return_value=None),
+        "backend.api.features.workspace.routes.WorkspaceManager",
+        return_value=manager,
     )
 
     response = client.get("/files/missing/preview")
