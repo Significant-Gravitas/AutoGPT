@@ -9,11 +9,14 @@ organizations does so only while they are still the account's alone: in
 one transaction, it first takes the locks a membership change there takes,
 in the order it takes them (`lock_org_member_tenancy_change`), and checks
 that nobody but the account is active there (`hold_sole_orgs`). Work that
-can't run in a transaction (stopping a member's runs, deleting their memory
-and stored files, cancelling subscriptions) checks under the same locks
-right before it (`check_sole_orgs`). Someone active again stops the step
-before its next change, and the next run finds that the organization no
-longer goes with the account.
+can't run in a transaction (stopping a member's work and runs, deleting
+their memory and stored files, cancelling subscriptions) checks under the
+same locks right before it (`check_sole_orgs`). Someone active again stops
+the step before its next change, and the next run finds that the
+organization no longer goes with the account. That check's locks go as it
+returns, though, before the work it guards: a membership turned active in
+that moment doesn't stop the work, which can't be undone, only the step
+after it.
 """
 
 from prisma import Prisma
