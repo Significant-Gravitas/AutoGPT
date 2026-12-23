@@ -1290,6 +1290,9 @@ async def upsert_chat_session(
     operations (e.g., background title update and main stream handler)
     attempt to upsert the same session simultaneously.
 
+    A new chat is created, but one deleted since its messages were loaded, as
+    can happen while a stopped reply still cleans up, stays deleted.
+
     Raises:
         DatabaseError: If the database write fails. Ordinary upserts still update
             the cache as a best-effort optimization. Tenancy-changing upserts
@@ -1313,6 +1316,10 @@ async def upsert_chat_session(
                 skip_existence_check=existing_message_count > 0,
                 persist_tenancy=persist_tenancy,
             )
+        except _ChatDeletedError:
+            logger.info(f"Not saving session {session.session_id}: it was deleted")
+            await invalidate_session_cache(session.session_id)
+            return session
         except Exception as e:
             logger.error(
                 f"Failed to save session {session.session_id} to database: {e}"
@@ -1421,6 +1428,10 @@ class ChatSessionSaveFields(BaseModel):
     total_completion_tokens: int
 
 
+class _ChatDeletedError(Exception):
+    """The chat was saved before and is gone: a save must not bring it back."""
+
+
 async def _save_session_to_db(
     session: ChatSession,
     existing_message_count: int,
@@ -1443,6 +1454,9 @@ async def _save_session_to_db(
         existing = await db.get_chat_session_metadata(session.session_id)
 
         if not existing:
+            # Only a save gives a message its sequence.
+            if any(msg.sequence is not None for msg in session.messages):
+                raise _ChatDeletedError(session.session_id)
             # Create new session
             persisted = await db.create_chat_session(
                 session_id=session.session_id,

@@ -246,7 +246,7 @@ async def test_update_session_llm_route_fails_before_writing_without_lock(
 @pytest.mark.asyncio(loop_scope="session")
 async def test_chatsession_serialization_deserialization():
     s = ChatSession.new(user_id="abc123", dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s.usage = [Usage(prompt_tokens=100, completion_tokens=200, total_tokens=300)]
     serialized = s.model_dump_json()
     s2 = ChatSession.model_validate_json(serialized)
@@ -257,7 +257,7 @@ async def test_chatsession_serialization_deserialization():
 async def test_chatsession_redis_storage(setup_test_user, test_user_id):
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
 
     s = await upsert_chat_session(s)
 
@@ -277,7 +277,7 @@ async def test_upsert_preserves_pinned_set_concurrently(setup_test_user, test_us
     from .model import update_session_pinned
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
 
     # Pin out-of-band (writes both DB and cache), as the PATCH route does.
@@ -301,7 +301,7 @@ async def test_upsert_keeps_an_approval_mode_changed_mid_turn(
     from .model import update_session_autopilot_mode
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     s.metadata.autopilot_mode = "unsupervised"
 
@@ -326,7 +326,7 @@ async def test_a_mode_whose_cache_write_failed_is_not_undone_by_a_stale_turn(
     from .model import update_session_autopilot_mode
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     s.metadata.autopilot_mode = "unsupervised"
 
@@ -355,7 +355,7 @@ async def test_an_unreadable_stored_mode_leaves_the_cache_empty(
     from .model import _get_session_from_cache
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     await invalidate_session_cache(s.session_id)
 
@@ -375,7 +375,7 @@ async def test_chatsession_redis_storage_user_id_mismatch(
 ):
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
 
     s2 = await get_chat_session(s.session_id, "different_user_id")
@@ -449,6 +449,26 @@ async def test_a_chats_messages_sent_one_at_a_time_are_all_saved(
     assert [(m.role, m.content, m.sequence) for m in saved.messages] == [
         (role, content, sequence) for sequence, (role, content) in enumerate(sent)
     ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_chat_deleted_while_its_reply_stops_stays_deleted(
+    setup_test_user, test_user_id
+):
+    """The delete can go ahead once a slow Stop is reported as done, before the
+    reply's final save."""
+    session = await create_chat_session(test_user_id, dry_run=False)
+    chat_id = session.session_id
+    await append_and_save_message(chat_id, ChatMessage(role="user", content="first"))
+    reply = await get_chat_session(chat_id)
+    assert reply is not None
+    assert await delete_chat_session(chat_id, test_user_id)
+
+    reply.messages.append(ChatMessage(role="assistant", content="partial"))
+    await upsert_chat_session(reply)
+
+    assert await get_chat_session(chat_id) is None
+    assert await _get_session_from_db(chat_id) is None
 
 
 @pytest.mark.asyncio(loop_scope="session")
