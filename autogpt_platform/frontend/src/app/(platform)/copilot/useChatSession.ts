@@ -39,6 +39,7 @@ import {
   retryLostCreateResponse,
 } from "./helpers";
 import { isPaywallError } from "@/components/contextual/PaywallToast/helpers";
+import { missingFoldersText } from "./components/Projects/helpers";
 import { getSessionSentFrom } from "./sentFrom";
 import {
   getAvailableLLMTransports,
@@ -533,7 +534,12 @@ export function useChatSession({
       if (isLocalTargetConflict(error) && executionTarget?.kind === "local") {
         const missing = projectFoldersMissing(error);
         const message = missing
-          ? "None of this project's folders could be found on the computer. Edit the project or pick a folder instead."
+          ? [
+              "None of this project's folders could be found on the computer. Edit the project or pick a folder instead.",
+              missingFoldersText(missing.folders),
+            ]
+              .filter(Boolean)
+              .join(" ")
           : "The selected computer or folder changed. Reconnect it and choose the folder again.";
         // A project whose folders are all gone stays chosen, so it can be
         // fixed; any other conflict means the connection itself changed.
@@ -555,7 +561,10 @@ export function useChatSession({
         setExecutionTargetPickerOpen(true);
         toast({
           variant: "destructive",
-          title: "Local PC connection changed",
+          // The connection is fine when a project's folders are gone.
+          title: missing
+            ? "Project folders not found"
+            : "Local PC connection changed",
           description: message,
         });
         throw new ReportedSendError(message);
@@ -825,14 +834,24 @@ function isLocalTargetConflict(error: unknown) {
   );
 }
 
-function projectFoldersMissing(error: unknown) {
-  if (!(error instanceof ApiError)) return false;
+// The paths the computer could not open, when the conflict is a project whose
+// folders are all gone; null for any other conflict.
+function projectFoldersMissing(error: unknown): { folders: string[] } | null {
+  if (!(error instanceof ApiError)) return null;
   const detail = (error.response as { detail?: unknown } | undefined)?.detail;
-  return (
-    typeof detail === "object" &&
-    detail !== null &&
-    (detail as { code?: unknown }).code === "PROJECT_FOLDERS_MISSING"
-  );
+  if (
+    typeof detail !== "object" ||
+    detail === null ||
+    (detail as { code?: unknown }).code !== "PROJECT_FOLDERS_MISSING"
+  ) {
+    return null;
+  }
+  const folders = (detail as { missing_folders?: unknown }).missing_folders;
+  return {
+    folders: Array.isArray(folders)
+      ? folders.filter((path): path is string => typeof path === "string")
+      : [],
+  };
 }
 
 function isDefinitiveSessionFailure(error: unknown) {

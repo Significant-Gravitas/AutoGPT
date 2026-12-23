@@ -2274,6 +2274,9 @@ async def add_local_folder(
         # Detach before the grant is stored. A turn that starts after the
         # write restores this folder, and a later detach would stop that child.
         await _best_effort_detach_local_session(presence, extra_session_id)
+        # Detached: a failure below must not detach this id again, because by
+        # then it may belong to another add's folder that a turn just restored.
+        attached_session_ids.clear()
         stored = await update_session_local_folders(session_id, user_id, add)
         if stored is None:
             raise HTTPException(status_code=404, detail="Session not found")
@@ -2363,6 +2366,9 @@ async def remove_local_folder(
             return current
         if not same_folder(held):
             raise _FolderChangeRefused("Folder not found")
+        if not held.removing:
+            # The id was freed and given to a new folder with the same root.
+            return current
         return [f for f in current if f.folder_id != folder_id]
 
     if not any(same_folder(f) for f in session.metadata.local_folders):
@@ -2380,7 +2386,12 @@ async def remove_local_folder(
     extra_session_id = folder_session_id(session_id, folder_id)
     cleanup = asyncio.create_task(
         _finish_removing_folder(
-            session_id, user_id, target.machine_id, extra_session_id, drop
+            session_id,
+            user_id,
+            target.machine_id,
+            extra_session_id,
+            drop,
+            folder_id=folder_id,
         )
     )
     try:
@@ -2400,6 +2411,11 @@ async def remove_local_folder(
     )
 
 
+# Folders this server is detaching right now, as (chat id, folder id). Recovery
+# leaves these to the request that started them.
+_REMOVING_NOW: set[tuple[str, str]] = set()
+
+
 async def _recover_removing_folders(
     session: ChatSessionInfo, user_id: str, ctx: auth.RequestContext
 ) -> ChatSessionInfo:
@@ -2416,11 +2432,26 @@ async def _recover_removing_folders(
         return session
     for folder in pending:
         folder_id = folder.folder_id
+        if (session.session_id, folder_id) in _REMOVING_NOW:
+            # Another request on this server is finishing this one.
+            continue
 
         def drop(
-            current: list[LocalFolderGrant], folder_id: str = folder_id
+            current: list[LocalFolderGrant],
+            folder_id: str = folder_id,
+            root: str = folder.allowed_root,
         ) -> list[LocalFolderGrant]:
-            return [item for item in current if item.folder_id != folder_id]
+            # Only the grant that was left removing: the id may already belong
+            # to a new folder.
+            return [
+                item
+                for item in current
+                if not (
+                    item.folder_id == folder_id
+                    and item.removing
+                    and item.allowed_root == root
+                )
+            ]
 
         await _finish_removing_folder(
             session.session_id,
@@ -2428,6 +2459,7 @@ async def _recover_removing_folders(
             target.machine_id,
             folder_session_id(session.session_id, folder_id),
             drop,
+            folder_id=folder_id,
         )
     return await _validate_and_get_writable_session(session.session_id, user_id, ctx)
 
@@ -2438,9 +2470,28 @@ async def _finish_removing_folder(
     machine_id: str,
     extra_session_id: str,
     drop: Callable[[list[LocalFolderGrant]], list[LocalFolderGrant]],
+    *,
+    folder_id: str,
 ) -> list[LocalFolderGrant]:
     """Detach the folder and drop its grant. The id stays reserved until this
     finishes, so a cancelled request cannot leave a hidden grant behind."""
+    key = (session_id, folder_id)
+    _REMOVING_NOW.add(key)
+    try:
+        return await _detach_and_drop_folder(
+            session_id, user_id, machine_id, extra_session_id, drop
+        )
+    finally:
+        _REMOVING_NOW.discard(key)
+
+
+async def _detach_and_drop_folder(
+    session_id: str,
+    user_id: str,
+    machine_id: str,
+    extra_session_id: str,
+    drop: Callable[[list[LocalFolderGrant]], list[LocalFolderGrant]],
+) -> list[LocalFolderGrant]:
     try:
         presence = await get_machine_presence(
             user_id,

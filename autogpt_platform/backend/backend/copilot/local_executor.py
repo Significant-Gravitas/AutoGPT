@@ -34,13 +34,13 @@ def build_local_pc_env_context(
                 f"additional_folder: {_escape_context_value(root)}"
                 for root in extra_roots
             ),
-            *_project_lines(project),
+            *project_context_lines(project),
             "shell_scope: real user-level machine; not limited to working_dir",
         )
     )
 
 
-def _project_lines(project: LocalProjectSnapshot | None) -> list[str]:
+def project_context_lines(project: LocalProjectSnapshot | None) -> list[str]:
     """Prompt lines for the project the conversation started from."""
     if project is None:
         return []

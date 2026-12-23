@@ -7027,8 +7027,16 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             session, is_user_message, query_message
         )
         # Folder changes since the first message — same query-only contract.
+        # The notice is never stored, so a follow-up that does not resume the
+        # CLI session (history rebuilt from the database) gets it again even
+        # when the checkpoint already names the current folders.
         query_message = await _maybe_prepend_folder_update(
-            session, is_user_message, e2b_sandbox, query_message, user_id
+            session,
+            is_user_message,
+            e2b_sandbox,
+            query_message,
+            user_id,
+            force=has_history and not use_resume,
         )
 
         # SECRT-2378: warm context goes into the query only, marked, on every

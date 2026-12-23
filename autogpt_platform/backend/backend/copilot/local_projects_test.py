@@ -450,3 +450,27 @@ def test_an_ambiguous_loose_windows_match_is_not_guessed():
     )
 
     assert picked == []
+
+
+def test_is_inside_compares_leading_parts_quickly():
+    assert local_projects.is_inside("/work", "/work/api")
+    assert not local_projects.is_inside("/work", "/work")
+    assert not local_projects.is_inside("/work", "/workshop/api")
+    assert local_projects.is_inside("C:\\Work", "c:\\work\\api")
+    assert not local_projects.is_inside("C:\\Work", "/work/api")
+    # A path at the length limit is one cheap comparison, not 16,000 ancestors.
+    assert local_projects.is_inside("/a", "/a" + "/a" * 16_000)
+
+
+def test_a_path_past_the_length_limit_is_refused():
+    with pytest.raises(ValidationError):
+        _input(folders=[{"path": "/" + "a" * 600}], environments=[])
+
+
+def test_a_project_that_would_flood_the_prompt_is_refused():
+    notes = [
+        {"label": f"env {n}", "note": "x" * 500, "kind": "note"} for n in range(20)
+    ]
+    with pytest.raises(ValidationError, match="too much text"):
+        _input(environments=notes)
+    assert _input(environments=notes[:2]).environments

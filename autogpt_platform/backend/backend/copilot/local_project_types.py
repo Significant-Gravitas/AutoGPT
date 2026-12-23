@@ -21,6 +21,14 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 MAX_PROJECT_FOLDERS = 4
 MAX_PROJECT_ENVIRONMENTS = 20
 MAX_PROJECT_VARIABLES = 10
+# Longest folder path a project keeps, in characters. Real folders are far
+# shorter; the limit keeps a path comparison and the prompt block cheap.
+MAX_PROJECT_PATH_CHARS = 512
+# Most characters the project adds to the chat's ``<env_context>``, counted as
+# rendered with every folder listed as unavailable (the longest it can be).
+# The block is not shortenable, so it has to fit the after-compaction budget
+# (9,500) together with the rest of the context.
+MAX_PROJECT_CONTEXT_CHARS = 5_000
 
 _SECRET_NAME = re.compile(
     r"(token|secret|passw(or)?d|passwd|api[_-]?key|private[_-]?key|credential|"
@@ -35,7 +43,7 @@ EnvironmentKind = Literal["python_venv", "package_manager", "note"]
 class ProjectFolder(BaseModel):
     """A folder of a project, by the path the computer reported for it."""
 
-    path: str = Field(min_length=1, max_length=32_767)
+    path: str = Field(min_length=1, max_length=MAX_PROJECT_PATH_CHARS)
 
 
 class ProjectEnvironment(BaseModel):
@@ -44,9 +52,9 @@ class ProjectEnvironment(BaseModel):
     label: str = Field(min_length=1, max_length=80)
     kind: EnvironmentKind = "note"
     # The project folder this applies to; empty means the whole project.
-    folder: str | None = Field(default=None, max_length=32_767)
+    folder: str | None = Field(default=None, max_length=MAX_PROJECT_PATH_CHARS)
     # Where it lives: a virtual environment's folder, say.
-    path: str | None = Field(default=None, max_length=32_767)
+    path: str | None = Field(default=None, max_length=MAX_PROJECT_PATH_CHARS)
     # The program to use, such as ``pnpm``, and any flags it needs.
     command: str | None = Field(default=None, max_length=300)
     flags: str | None = Field(default=None, max_length=300)
@@ -111,8 +119,10 @@ class LocalProjectSnapshot(BaseModel):
 __all__ = [
     "EnvironmentKind",
     "LocalProjectSnapshot",
+    "MAX_PROJECT_CONTEXT_CHARS",
     "MAX_PROJECT_ENVIRONMENTS",
     "MAX_PROJECT_FOLDERS",
+    "MAX_PROJECT_PATH_CHARS",
     "ProjectEnvironment",
     "ProjectFolder",
 ]

@@ -21,7 +21,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from backend.data import db
 from backend.util.json import SafeJson
 
+from .local_executor import project_context_lines
 from .local_project_types import (
+    MAX_PROJECT_CONTEXT_CHARS,
     MAX_PROJECT_ENVIRONMENTS,
     MAX_PROJECT_FOLDERS,
     LocalProjectSnapshot,
@@ -72,6 +74,23 @@ class LocalProjectInput(BaseModel):
                 raise ValueError(
                     f"{environment.label}: its folder is not one of the project's"
                 )
+        # What the chat's prompt would carry, with every folder unavailable.
+        size = sum(
+            len(line) + 1
+            for line in project_context_lines(
+                LocalProjectSnapshot(
+                    project_id="-",
+                    name=self.name,
+                    environments=self.environments,
+                    missing_folders=paths,
+                )
+            )
+        )
+        if size > MAX_PROJECT_CONTEXT_CHARS:
+            raise ValueError(
+                "This project has too much text in its environments. Shorten "
+                "the notes, commands or paths."
+            )
         return self
 
 
@@ -210,7 +229,14 @@ def same_path(a: str, b: str) -> bool:
 def is_inside(parent: str, child: str) -> bool:
     """Whether *child* is somewhere below *parent* (not the same folder)."""
     outer, inner = _as_path(parent), _as_path(child)
-    return type(outer) is type(inner) and outer in inner.parents
+    if type(outer) is not type(inner):
+        return False
+    # Compare the leading parts. ``outer in inner.parents`` builds every
+    # ancestor of the child, which is quadratic in the path's depth.
+    depth = len(outer.parts)
+    # The prefix is rebuilt as a path, so a Windows path still compares
+    # without regard to case.
+    return len(inner.parts) > depth and type(inner)(*inner.parts[:depth]) == outer
 
 
 def _exactly_same(a: str, b: str) -> bool:

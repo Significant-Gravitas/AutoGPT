@@ -9,6 +9,7 @@ import {
 } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { LocalProject } from "@/app/api/__generated__/models/localProject";
 import type { LocalProjectInput } from "@/app/api/__generated__/models/localProjectInput";
+import { toastIfPlanRequired } from "@/components/contextual/PaywallToast/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
@@ -81,6 +82,12 @@ export function useLocalProjects(enabled = true) {
         return response.data;
       })
       .catch((error: unknown) => {
+        // Saving is behind the plan check; "try again" can't succeed there.
+        if (
+          toastIfPlanRequired(error, "Saving a project needs an active plan")
+        ) {
+          return null;
+        }
         reportError(
           "Could not save the project",
           error,
@@ -107,6 +114,12 @@ export function useLocalProjects(enabled = true) {
         return response.data;
       })
       .catch((error: unknown) => {
+        // Saving is behind the plan check; "try again" can't succeed there.
+        if (
+          toastIfPlanRequired(error, "Saving a project needs an active plan")
+        ) {
+          return null;
+        }
         reportError(
           "Could not save the project",
           error,
