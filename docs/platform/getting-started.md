@@ -572,7 +572,8 @@ backup is the only way back. With Docker Compose, from `autogpt_platform/`:
 ```bash
 docker compose stop
 docker compose up -d --wait db
-docker compose exec -T db pg_dump -U postgres -d postgres -Fc > autogpt-before-upgrade.dump
+docker compose exec -T db pg_dump -U postgres -d postgres -Fc -f /tmp/autogpt-before-upgrade.dump
+docker compose cp db:/tmp/autogpt-before-upgrade.dump ./autogpt-before-upgrade.dump
 ```
 
 The version that adds the database migration
@@ -618,8 +619,9 @@ Compose, stop the stack and restore it into a new, empty database:
 
 ```bash
 docker compose up -d --wait db
+docker compose cp ./autogpt-before-upgrade.dump db:/tmp/autogpt-before-upgrade.dump
 docker compose exec -T db psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c 'DROP DATABASE postgres WITH (FORCE)' -c 'CREATE DATABASE postgres TEMPLATE template0'
-docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error < autogpt-before-upgrade.dump
+docker compose exec -T db pg_restore -U postgres -d postgres --exit-on-error /tmp/autogpt-before-upgrade.dump
 ```
 
 If it stopped at one of `20261222120203` to `20261222120210` instead, each of
