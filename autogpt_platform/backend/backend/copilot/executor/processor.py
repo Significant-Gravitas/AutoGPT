@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
+from contextvars import Context
 from typing import TYPE_CHECKING, Callable, cast
 
 from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
@@ -198,6 +199,9 @@ async def _guard_stream_with_live_access(
             except StopAsyncIteration:
                 break
             yield event
+    except asyncio.CancelledError:
+        await _cancel_at_its_next_wait(stream, provider_context)
+        raise
     finally:
         await guard.stop_heartbeat()
         with (
@@ -205,6 +209,32 @@ async def _guard_stream_with_live_access(
             acting_for(user_id, organization_id, team_id, "execute"),
         ):
             await stream.aclose()
+
+
+async def _cancel_at_its_next_wait(
+    stream: AsyncGenerator[StreamBaseResponse, None], context: Context
+) -> None:
+    """Pass a Stop on to an engine that is paused on the event it just gave.
+
+    Its cleanup for a Stop (the "stopped" marker, results for open tool calls)
+    hangs on the ``CancelledError`` a wait raises, and it hands events over with
+    its rows half written. Closed there it would get a ``GeneratorExit``, so it
+    first runs on to its next wait, or to its end. Its events have no reader
+    left. One a step was already cancelled in has ended, and isn't run again.
+    """
+
+    async def next_event() -> StreamBaseResponse | None:
+        return await anext(stream, None)
+
+    while True:
+        step = asyncio.create_task(next_event(), context=context)
+        try:
+            await asyncio.sleep(0)  # Runs the step up to its first wait.
+        finally:
+            step.cancel()
+        [result] = await asyncio.gather(step, return_exceptions=True)
+        if not isinstance(result, StreamBaseResponse):
+            return
 
 
 # Module-level symbol preserved for backward-compat with callers that import

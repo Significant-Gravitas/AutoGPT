@@ -1618,8 +1618,6 @@ class _RetryState:
     # not reset the per-turn cap to zero — otherwise multiple retries
     # could each fire their own re-prompt round.
     thinking_only_reprompted: bool = False
-    # The model finished its answer; what the turn still sends is bookkeeping.
-    answer_complete: bool = False
     # OpenRouter generations this turn is billed for, collected launch by
     # launch.  Populated from ``AssistantMessage.message_id`` when routed via
     # OpenRouter (``gen-...`` prefix).  Consumed by the finally block to
@@ -1648,7 +1646,6 @@ def _fresh_adapter(state: _RetryState, message_id: str, session_id: str) -> None
     """Replace the adapter for a new attempt, keeping the turn's governor."""
     state.adapter = SDKResponseAdapter(message_id=message_id, session_id=session_id)
     state.adapter.governor = state.governor
-    state.answer_complete = False
 
 
 @dataclass
@@ -2170,21 +2167,6 @@ def _flush_orphan_tool_uses_to_session(
                 )
             )
     return safety
-
-
-def _forget_unrecorded_tool_calls(
-    session: ChatSession | None, state: "_RetryState | None"
-) -> None:
-    """Drop the calls the stream closed on as it announced them, before their
-    row was written: answering one would save a result without its call, which
-    makes the next turn's model request invalid."""
-    if session is None or state is None:
-        return
-    recorded = {
-        call.get("id") for row in session.messages for call in row.tool_calls or []
-    }
-    for call_id in set(state.adapter.current_tool_calls) - recorded:
-        del state.adapter.current_tool_calls[call_id]
 
 
 def _resolve_tool_result_name(
@@ -4261,7 +4243,6 @@ def _dispatch_response(
     elif isinstance(response, StreamFinish):
         _drop_unused_placeholder(acc, ctx.session)
         acc.stream_completed = True
-        state.answer_complete = True
 
     return response
 
@@ -4595,7 +4576,6 @@ async def _run_stream_attempt(
             # if it were the answer to the re-prompt.
             state.adapter._last_thinking_content = ""
             acc.stream_completed = False
-            state.answer_complete = False
             # The previous round's tool_result is no longer "fresh" for the
             # post-tool placeholder pre-create branch — clearing prevents the
             # re-prompt round from spuriously appending an empty assistant
@@ -7312,18 +7292,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         logger.warning("%s GeneratorExit — releasing stream lock", log_prefix)
         await lock.release()
         await persist_unfolded_rows(session, unsaved_held, log_prefix=log_prefix)
-        # A Stop that lands between two of the turn's events closes the stream
-        # rather than cancelling it, and is saved the same way: the reloaded
-        # chat's "Task stopped" card comes from this marker. A turn closed on
-        # its own error already has one, and one whose answer was complete
-        # wasn't cut short.
-        if (
-            not ended_with_stream_error
-            and not (state is not None and state.answer_complete)
-            and not _has_trailing_marker(session)
-        ):
-            _forget_unrecorded_tool_calls(session, state)
-            interrupted.finalize(session, state, "Operation cancelled", retryable=False)
         raise
     except BaseException as e:
         if warm_ctx_task is not None:
