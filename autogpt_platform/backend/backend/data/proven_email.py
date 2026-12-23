@@ -18,16 +18,22 @@ from prisma import Prisma
 
 from backend.data.db import query_raw_with_schema
 
-# Each account that proved its address, with the address in lowercase. For a
-# query of a caller's own, which narrows it to an account or an address.
-PROVEN_EMAILS = """
-    SELECT account."id" AS user_id, lower(account."email") AS email
-    FROM {schema_prefix}"User" account
-    JOIN {schema_prefix}"UserAuthIdentity" sign_in ON sign_in."id" = account."id"
-    WHERE lower(sign_in."email") = lower(account."email")
-      AND account."emailVerified"
-      AND sign_in."emailVerified"
-"""
+
+def select_proven_emails(only: str) -> str:
+    """A query for the accounts that proved their address, as ``user_id`` and
+    ``email``, the address in lowercase. *only* is the condition on ``account``
+    (the ``User`` row) that says which ones. It takes no other text: a value
+    goes in as a parameter."""
+    return f"""
+        SELECT account."id" AS user_id, lower(account."email") AS email
+        FROM {{schema_prefix}}"User" account
+        JOIN {{schema_prefix}}"UserAuthIdentity" sign_in
+            ON sign_in."id" = account."id"
+        WHERE lower(sign_in."email") = lower(account."email")
+          AND account."emailVerified"
+          AND sign_in."emailVerified"
+          AND ({only})
+    """
 
 
 async def has_proven_email(
@@ -35,7 +41,9 @@ async def has_proven_email(
 ) -> bool:
     """Whether *user_id* has proved that *email* is its own."""
     rows = await query_raw_with_schema(
-        PROVEN_EMAILS + ' AND account."id" = $1 AND lower(account."email") = lower($2)',
+        select_proven_emails(
+            'account."id" = $1 AND lower(account."email") = lower($2)'
+        ),
         user_id,
         email,
         client=client,
@@ -63,6 +71,6 @@ async def accounts_with_proven_email(user_ids: list[str]) -> set[str]:
     if not user_ids:
         return set()
     rows = await query_raw_with_schema(
-        PROVEN_EMAILS + ' AND account."id" = ANY($1::text[])', user_ids
+        select_proven_emails('account."id" = ANY($1::text[])'), user_ids
     )
     return {row["user_id"] for row in rows}

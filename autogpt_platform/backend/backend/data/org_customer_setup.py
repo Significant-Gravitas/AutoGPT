@@ -49,7 +49,7 @@ from backend.data.org_plan_admin import (
     write_org_plan,
 )
 from backend.data.organization_access import enable_for_owner
-from backend.data.proven_email import PROVEN_EMAILS
+from backend.data.proven_email import select_proven_emails
 from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
@@ -275,19 +275,22 @@ async def audit(
     await AuditLog.prisma(tx).create(data=data)
 
 
-# One claimed already comes first, whatever the account's address is now and
-# whether it is still proved.
-_SETUP_OF_USER = (
-    """
-    SELECT s."id", s."claimedByUserId"
-    FROM {schema_prefix}"OrgCustomerSetup" s
-    WHERE s."claimedByUserId" = $1
-       OR (s."claimedByUserId" IS NULL AND s."email" IN (
-            SELECT proven.email FROM ("""
-    + PROVEN_EMAILS
-    + """ AND account."id" = $1) proven
-       ))
-    ORDER BY s."claimedByUserId" NULLS LAST
+# Which setups are account $1's: one it claimed, whatever its address is now and
+# whether it is still proved, or one nobody claimed that was saved under the
+# address it proved. A sign-in takes these, and the account's erasure deletes
+# them (``account_erasure/database.py``).
+IS_SETUP_OF_ACCOUNT = f"""(
+    "claimedByUserId" = $1
+    OR ("claimedByUserId" IS NULL AND "email" IN (
+        SELECT proven.email
+        FROM ({select_proven_emails('account."id" = $1')}) proven
+    ))
+)"""
+
+# One claimed already comes first.
+_SETUP_OF_USER = f"""
+    SELECT "id" FROM {{schema_prefix}}"OrgCustomerSetup"
+    WHERE {IS_SETUP_OF_ACCOUNT}
+    ORDER BY "claimedByUserId" NULLS LAST
     LIMIT 1
 """
-)

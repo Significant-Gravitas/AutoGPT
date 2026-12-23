@@ -26,8 +26,8 @@ from backend.data.account_erasure.ledger import count_unscrubbed, scrub_ledger
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.account_erasure.skills_cache import delete_skills_cache
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.org_customer_setup import IS_SETUP_OF_ACCOUNT
 from backend.data.organization_access import lock_account_orgs
-from backend.data.proven_email import PROVEN_EMAILS
 from backend.data.user import _invalidate_user_caches
 
 # Executions hold most of an active account's rows (node executions and their
@@ -201,12 +201,7 @@ def _customer_setup_deletion(subject: Subject) -> Deletion:
     return Deletion(
         label="org_customer_setups",
         table="OrgCustomerSetup",
-        condition=(
-            '"claimedByUserId" = $1 OR ("claimedByUserId" IS NULL '
-            'AND "email" IN (SELECT proven.email FROM ('
-            + PROVEN_EMAILS
-            + ' AND account."id" = $1) proven))'
-        ),
+        condition=IS_SETUP_OF_ACCOUNT,
         args=[subject.user_id],
     )
 

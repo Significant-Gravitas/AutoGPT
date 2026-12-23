@@ -134,32 +134,46 @@ async def settle(
         organization_id=request.organization_id,
         organization_name=request.organization_name,
     )
-    stays = instead_of is not None and asked == Destination.of(instead_of)
-    if stays and asked != Destination():
+    is_unchanged = instead_of is not None and asked == Destination.of(instead_of)
+    if is_unchanged and asked != Destination():
         return asked
     orgs = await owned_team_orgs(user_id) if user_id is not None else []
     name = asked.organization_name
-    named = [org for org in orgs if name is not None and same_name(org.name, name)]
-    meant = [org for org in named if org.takes_a_setup]
-    if len(meant) == 1:
-        # They gave the name of one that is there already.
-        asked = Destination(organization_id=meant[0].id)
-    place = place_of(orgs, asked)
+    of_that_name = [
+        org for org in orgs if name is not None and same_name(org.name, name)
+    ]
+    place = place_of(orgs, _by_id_if_theirs(asked, of_that_name))
     if place.org is not None:
         return Destination(organization_id=place.org.id)
     if place.kind == "organization_unavailable":
         raise PrivateConflictError(_NOT_AVAILABLE)
-    verified = user_id in await accounts_with_proven_email([user_id] if user_id else [])
-    account = "This account" if verified else _UNVERIFIED_ACCOUNT
+    is_verified = user_id is not None and user_id in await accounts_with_proven_email(
+        [user_id]
+    )
+    account = "This account" if is_verified else _UNVERIFIED_ACCOUNT
     if place.kind == "name_taken":
-        raise PrivateConflictError(_already_theirs(account, named))
-    fitting = [org for org in orgs if org.takes_a_setup]
-    if fitting and not (place.kind == "on_a_new_one" and request.create_another):
-        options = [OrganizationOption(id=org.id, name=org.name) for org in fitting]
-        return SetupChoice(without_plan=options, named=name, email_verified=verified)
-    if place.kind == "on_the_one_they_create" and orgs and not stays:
+        raise PrivateConflictError(_already_theirs(account, of_that_name))
+    # A new one, or one they create: is it plain that none of these is meant?
+    without_plan = [org for org in orgs if org.takes_a_setup]
+    is_chosen = place.kind == "on_a_new_one" and request.create_another
+    if without_plan and not is_chosen:
+        return SetupChoice(
+            without_plan=[
+                OrganizationOption(id=o.id, name=o.name) for o in without_plan
+            ],
+            named=name,
+            email_verified=is_verified,
+        )
+    if place.kind == "on_the_one_they_create" and orgs and not is_unchanged:
         raise PrivateConflictError(_only_others(account, orgs))
     return asked
+
+
+def _by_id_if_theirs(asked: Destination, of_that_name: list[OwnedOrg]) -> Destination:
+    """The name of the one organization they have that takes a setup means that
+    one, not a new one."""
+    free = [org for org in of_that_name if org.takes_a_setup]
+    return Destination(organization_id=free[0].id) if len(free) == 1 else asked
 
 
 async def owned_team_orgs(user_id: str, client: Prisma | None = None) -> list[OwnedOrg]:

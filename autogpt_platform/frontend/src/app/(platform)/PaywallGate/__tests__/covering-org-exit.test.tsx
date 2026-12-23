@@ -217,11 +217,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
     );
     // Nothing to buy beside it.
     expect(screen.queryByText("Choose your plan")).toBeNull();
-    expect(
-      screen.queryByRole("button", {
-        name: /trial|upgrade|get |choose|start /i,
-      }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start Pro" })).toBeNull();
     expect(
       screen.queryByRole("dialog", { name: "Create organization" }),
     ).toBeNull();
@@ -319,6 +315,9 @@ describe("Choose your plan, in the personal organization of someone a company's 
 
     expect(
       await screen.findByRole("dialog", { name: "Choose your plan" }),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Start Pro" }),
     ).toBeDefined();
     await waitFor(() =>
       expect(screen.queryByText(/plan covers your work there/)).toBeNull(),

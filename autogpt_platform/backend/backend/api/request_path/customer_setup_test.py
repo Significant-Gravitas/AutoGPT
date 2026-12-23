@@ -394,25 +394,39 @@ async def _one_then_other(
 
 async def _until(tx: Any, reached: Callable[[], bool]) -> str | None:
     """Wait for the other side of a race to reach its point, or to be held back
-    on the way there by a lock *tx* holds; the kind of lock, if so. A race that
-    gets to neither fails its test."""
+    on the way there by a lock *tx* holds; which lock, if so (:func:`_lock`). A
+    race that gets to neither fails its test."""
     (holder,) = await tx.query_raw("SELECT pg_backend_pid() AS pid")
     async with asyncio.timeout(WAIT_S):
         while not reached():
             waiting = await prisma.query_raw(
-                "SELECT locktype FROM pg_locks WHERE NOT granted "
+                "SELECT locktype, "
+                "((classid::bigint << 32) | objid::bigint)::text AS key "
+                "FROM pg_locks WHERE NOT granted "
                 "AND $1::int = ANY(pg_blocking_pids(pid))",
                 holder["pid"],
             )
             if waiting:
-                return waiting[0]["locktype"]
+                kind, key = waiting[0]["locktype"], waiting[0]["key"]
+                return f"advisory {key}" if kind == "advisory" else kind
             await asyncio.sleep(0.05)
     return None
 
 
-# How Postgres names the account's lock (``lock_account_orgs``) and that of an
-# organization's plan (``lock_org_plan``).
-ADVISORY_LOCK = "advisory"
+async def _lock(name: str) -> str:
+    """How :func:`_until` calls the advisory lock of this name."""
+    (row,) = await prisma.query_raw("SELECT hashtextextended($1, 0)::text AS key", name)
+    return f"advisory {row['key']}"
+
+
+async def _account_lock(user_id: str) -> str:
+    """``lock_account_orgs``."""
+    return await _lock(f"org-memberships:{user_id}")
+
+
+async def _plan_lock(org_id: str) -> str:
+    """``lock_org_plan``."""
+    return await _lock(f"org-plan:{org_id}")
 
 
 def _race_for_the_setup(monkeypatch: pytest.MonkeyPatch, sign_ins: int) -> list[str]:
@@ -486,7 +500,7 @@ async def test_two_tabs_creating_organizations_apply_it_once(
         shop.create_org(buyer, "First"), shop.create_org(buyer, "Second")
     )
 
-    assert held_by == [ADVISORY_LOCK]
+    assert held_by == [await _account_lock(buyer)]
     assert [tab.status_code for tab in tabs] == [200, 200]
     plans = [_plan(org) for org in await shop.orgs(buyer)]
     assert sorted(plans, key=str) == sorted([WHOLE, BARE], key=str)
@@ -503,7 +517,7 @@ async def test_two_sign_ins_at_once_make_one_named_organization(
 
     await _together(shop.sign_in(buyer), shop.sign_in(buyer))
 
-    assert held_by == [ADVISORY_LOCK]
+    assert held_by == [await _account_lock(buyer)]
     assert [_plan(org) for org in await shop.orgs(buyer)] == [WHOLE]
 
 
@@ -523,7 +537,7 @@ async def test_creating_one_while_signing_in_applies_it_once(
         shop.create_org(buyer, "Their own"), shop.sign_in(buyer)
     )
 
-    assert held_by == [ADVISORY_LOCK]
+    assert held_by == [await _account_lock(buyer)]
     assert created.status_code == 200, created.text
     plans = {org["name"]: _plan(org) for org in await shop.orgs(buyer)}
     if name is None:
@@ -579,7 +593,7 @@ async def test_a_plan_being_set_by_hand_is_not_overwritten(
     assert [_plan(org) for org in await shop.orgs(buyer)] == [("PRO", 9, 0, True)]
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["state"] == "organization_unavailable"
-    assert held_by == [ADVISORY_LOCK]
+    assert held_by == [await _plan_lock(org_id)]
 
 
 async def test_a_plan_set_by_hand_waits_for_the_setup_being_applied(
@@ -607,7 +621,7 @@ async def test_a_plan_set_by_hand_waits_for_the_setup_being_applied(
 
     assert [_plan(org) for org in await shop.orgs(buyer)] == [("PRO", 9, 5000, True)]
     assert await shop.waiting(buyer) is None
-    assert held_by == [ADVISORY_LOCK]
+    assert held_by == [await _plan_lock(org_id)]
 
 
 async def test_a_failure_leaves_the_setup_whole_and_never_fails_the_sign_in(
@@ -1259,7 +1273,7 @@ async def test_no_setup_outlives_the_erasure_it_was_saved_during(
         await prisma.accountdeletionrequest.delete_many(where={"userId": buyer})
         forget_refusal(buyer)
 
-    assert held_by == [ADVISORY_LOCK]
+    assert held_by == [await _account_lock(buyer)]
     assert await prisma.authuser.find_unique(where={"id": buyer}) is None
     assert await shop.waiting(buyer) is None
 
@@ -1289,6 +1303,76 @@ async def test_a_closed_account_gets_no_access_back(shop: Shop) -> None:
     # They kept the account: an admin still has to save it again.
     waiting = await shop.waiting(buyer)
     assert waiting and waiting["state"] == "access_revoked"
+
+
+async def test_a_buyer_whose_organization_is_gone_carries_on(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their claimed setup was moved to an organization they then deleted. They
+    are asked for nothing that can't work, and staff see that it needs them."""
+    buyer = shop.buyer()
+    setup = (await shop.saved(buyer))["pending"]
+    await shop.sign_in(buyer)
+    await shop.switch_access(buyer, on=False)
+    await shop.switch_access(buyer, on=True)
+    acme = (await shop.create_org(buyer, "Acme")).json()["id"]
+    with monkeypatch.context() as broken:
+        broken.setattr(
+            customer_setup_admin, "apply_customer_setup", AsyncMock(side_effect=OSError)
+        )
+        moved = await shop.change(setup, organization_id=acme)
+    assert moved.json()["pending"]["state"] == "next_sign_in"
+    assert (await shop.send(buyer, "DELETE", f"/api/orgs/{acme}", acme)).is_success
+
+    await shop.sign_in(buyer)
+    default = (await shop.send(buyer, "GET", "/api/orgs/default")).json()
+    created = await shop.create_org(buyer, "Beta")
+
+    # The ordinary paywall and plans, and the ordinary way to create one.
+    assert default["team_plan_waiting"] is False
+    assert created.status_code == 200
+    assert [_plan(org) for org in await shop.orgs(buyer)] == [BARE]
+    waiting = await shop.waiting(buyer)
+    assert waiting and waiting["state"] == "organization_unavailable"
+    fixed = await shop.change(setup, organization_id=created.json()["id"])
+    assert fixed.json()["organization"]["name"] == "Beta"
+
+
+async def test_converting_one_that_has_a_plan_leaves_the_plan(shop: Shop) -> None:
+    buyer = shop.buyer()
+    await shop.saved(buyer)
+    await shop.sign_in(buyer)
+    personal = await prisma.organization.find_first_or_raise(
+        where={"bootstrapUserId": buyer, "isPersonal": True}
+    )
+    await prisma.organizationsubscription.upsert(
+        where={"organizationId": personal.id},
+        data={
+            "create": {"organizationId": personal.id, "planTier": "PRO", "seats": 9},
+            "update": {"planTier": "PRO", "seats": 9},
+        },
+    )
+
+    await org_db.convert_personal_org(personal.id, buyer)
+
+    (org,) = await shop.orgs(buyer)
+    assert _plan(org)[:3] == ("PRO", 9, 0)
+    assert await shop.waiting(buyer) is not None
+
+
+async def test_the_only_organization_of_an_unverified_account_is_flagged(
+    shop: Shop,
+) -> None:
+    buyer = await _team_owner(shop, "Acme")
+    await shop.sign_in(buyer, proven=False)
+
+    pending = (await shop.saved(buyer))["pending"]
+
+    assert (pending["state"], pending["organization_name"]) == (
+        "email_not_verified",
+        "Acme",
+    )
+    assert pending["organization_id"] is not None
 
 
 async def test_access_given_back_counts_at_once(shop: Shop) -> None:

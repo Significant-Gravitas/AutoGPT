@@ -347,6 +347,34 @@ describe("Set up a customer", () => {
     });
   });
 
+  it("warns of an unverified account when it has only one organization, as when it has several", async () => {
+    const warning =
+      /hasn't verified the email yet, so make sure the organization is the customer's/;
+    const pending = {
+      ...SETUP,
+      state: "email_not_verified",
+      organization_id: "org-acme",
+      organization_name: "Acme",
+    };
+    waiting(() => [pending]);
+    server.use(http.post(SETUPS, () => HttpResponse.json({ pending })));
+    renderPage();
+
+    const row = await screen.findByTestId("customer-setup");
+    expect(within(row).getByText(warning)).toBeDefined();
+    await fillIn();
+    fireEvent.click(submitButton());
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: `Saved the setup for ${EMAIL} (Acme)`,
+          description: expect.stringMatching(warning),
+        }),
+      ),
+    );
+  });
+
   it("says when someone signed up without showing the email is theirs", async () => {
     waiting(() => [{ ...SETUP, state: "email_not_verified" }]);
     renderPage();
@@ -428,7 +456,7 @@ describe("Set up a customer", () => {
 
       expect(
         await screen.findByText(
-          "They already created Acme, which has no plan. This account hasn't verified the email yet, so make sure it is theirs. Is this for that one, or for a new organization called Acme Inc? Nothing is saved yet.",
+          "They already created Acme, which has no plan. This account hasn't verified the email yet, so make sure the organization is the customer's. Is this for that one, or for a new organization called Acme Inc? Nothing is saved yet.",
         ),
       ).toBeDefined();
       expect(mockToast).not.toHaveBeenCalled();

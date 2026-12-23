@@ -138,6 +138,11 @@ export function toNew(name: string) {
   };
 }
 
+// Beside the name of any organization of an account that hasn't shown the
+// email is its own.
+const UNVERIFIED_OWNER =
+  "This account hasn't verified the email yet, so make sure the organization is the customer's.";
+
 interface StateView {
   label: string;
   variant: "info" | "warning";
@@ -157,7 +162,9 @@ export function describeState(setup: PendingCustomerSetup): StateView {
       return {
         label: "Email not verified",
         variant: "warning",
-        detail: `They signed up but haven't shown this email is theirs. Once they verify it, ${gets}.`,
+        detail: setup.organization_id
+          ? `${UNVERIFIED_OWNER} Once they verify it, ${gets}.`
+          : `They signed up but haven't shown this email is theirs. Once they verify it, ${gets}.`,
       };
     case PendingCustomerSetupState.next_sign_in:
       return {
@@ -301,9 +308,7 @@ export function describeChoice({
   const names = without_plan.map((organization) => organization.name);
   const others = names.slice(1);
   const theirs = `${names.join(", ")}, which ${others.length ? "have" : "has"} no plan`;
-  const unverified = email_verified
-    ? ""
-    : " This account hasn't verified the email yet, so make sure it is theirs.";
+  const unverified = email_verified ? "" : ` ${UNVERIFIED_OWNER}`;
   const question = named
     ? `Is this for ${others.length ? "one of them" : "that one"}, or for a new organization called ${named}?`
     : "Which one is this for? For a new one, enter its name above.";
