@@ -197,6 +197,11 @@ def test_other_commands_name_nothing(command):
         "env -C /tmp bash x.sh",
         "php -fx.php",
         "cd app && bash -c 'node --weird x.js'",
+        # A shell's `-o` takes the next word, whatever letters come with it.
+        "bash -oe pipefail x.sh",
+        "bash -cuo pipefail 'bash x.sh'",
+        # With `-c` and `-s`, some shells run what feeds stdin as well.
+        "sh -cs 'date' < x.sh",
         # A path the shell reads differently from the literal word.
         "bash $DIR/x.sh",
         "cd - && bash x.sh",

@@ -335,7 +335,8 @@ def _cluster_kind(word: str, options: _Options) -> OptionKind:
     head = word[:2]
     if head in options.inline:
         return "inline"
-    if head in options.valued:
+    # A shell's `-o` takes the next word, whatever letters come with it.
+    if head in options.valued and not options.code:
         return "attached"
     if head in options.script:
         raise _Unclear(word)
@@ -345,7 +346,10 @@ def _cluster_kind(word: str, options: _Options) -> OptionKind:
         if short in options.inline:
             return "inline"
         if short in options.stdin or short in options.code:
-            kind = "code" if short in options.code or kind == "code" else "stdin"
+            # With `-c` and `-s`, some shells run what feeds stdin as well.
+            if kind != "flag":
+                raise _Unclear(word)
+            kind = "code" if short in options.code else "stdin"
         elif short in options.valued or short in options.script:
             # One kind cannot carry both `-s` or `-c` and a value.
             if index != len(word) - 1 or kind in ("stdin", "code"):
