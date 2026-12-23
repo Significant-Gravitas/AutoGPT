@@ -265,28 +265,44 @@ By default the application for different services run on the following ports:
 
 ### Upgrading from a release before v0.12.7
 
-Upgrade an install older than `autogpt-platform-beta-v0.12.7` in steps, each
-step through the upgrade sections below that apply to it: first to
-`autogpt-platform-beta-v0.12.12`, then to the release you want, so that
-[the data check](#upgrading-check-your-data-before-the-tenancy-keys) can read
-its data before that second upgrade. `git describe --tags` names the release
-you run.
+Upgrade an install older than `autogpt-platform-beta-v0.12.7` in two steps,
+first to `autogpt-platform-beta-v0.12.12`, then to the release you want, so
+that [the data check](#upgrading-check-your-data-before-the-tenancy-keys) can
+read its data before the second. `git describe --tags` names the release you
+run.
 
-An install from before `autogpt-platform-beta-v0.6.67` has no organizations
-yet. Before any newer version or any of its migrations, start
-`autogpt-platform-beta-v0.12.4` once (`git checkout
-autogpt-platform-beta-v0.12.4`, then `docker compose up -d --build`, and stop
-it once it's up): its startup gives every account the personal organization
-that later releases need. Without one, an upgrade to
-`autogpt-platform-beta-v0.12.6` or later stops at
+1. Empty RabbitMQ's queues with steps 1 to 3 of
+   [Upgrading: service passwords are generated per install](#upgrading-service-passwords-are-generated-per-install).
+   RabbitMQ keeps queued work only in its container, and an install from
+   before `autogpt-platform-beta-v0.12.3` gets a new one on this upgrade.
+2. Check out that release. A release's tag has no branch, so `git pull`
+   would fail on it:
+
+   ```bash
+   git fetch --tags
+   git checkout autogpt-platform-beta-v0.12.12
+   ```
+
+   Then upgrade as the sections below that apply to your install say, all
+   but the data check, leaving out their `git pull`. If none of them applies,
+   `docker compose up -d --build` is the whole upgrade.
+3. Once that version runs, go back to your branch and upgrade again the same
+   way, the data check included:
+
+   ```bash
+   git checkout master
+   git pull
+   ```
+
+An install from before `autogpt-platform-beta-v0.6.67` still runs on the
+Supabase stack, and it must start `autogpt-platform-beta-v0.12.4` once, before
+any newer version or its migrations, so that every account gets the personal
+organization later releases need. That is more than these steps cover, so ask
+for help on [Discord](https://discord.gg/autogpt) or in a
+[GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues) before
+you upgrade it. Ask too if an upgrade already stopped at
 `20261211120100_org_tenancy_required` with "Rows without an organization
-remain", whatever migrations ran before it. If yours already stopped there,
-mark that migration rolled back with the newer version still checked out,
-then start `autogpt-platform-beta-v0.12.4` once and upgrade again:
-
-```bash
-docker compose run --rm migrate prisma migrate resolve --rolled-back 20261211120100_org_tenancy_required
-```
+remain", and keep the stack stopped meanwhile.
 
 ### Upgrading: secrets are generated per install
 
@@ -680,7 +696,7 @@ in steps, as
 [Upgrading from a release before v0.12.7](#upgrading-from-a-release-before-v0127)
 says, then come back to this version and run the check. Without
 `20260404000000_add_org_team_tables` too, it is from before
-`autogpt-platform-beta-v0.6.67`, and that section's first step is for it.
+`autogpt-platform-beta-v0.6.67`: ask for help first, as that section says.
 
 Each line it prints is a section, a description and a count. Every line whose
 description starts with `must be 0:` has to be 0 before you upgrade. If one
