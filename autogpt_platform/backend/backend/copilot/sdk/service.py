@@ -5836,7 +5836,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 (base_system_prompt, understanding),
                 _restore,
             ) = await asyncio.gather(
-                _build_system_prompt(user_id if not has_history else None),
+                # What the person told Otto about themselves isn't for a team's
+                # expert.
+                _build_system_prompt(
+                    None if has_history or session.metadata.team_expert else user_id
+                ),
                 # Restore CLI session — single GCS round-trip covers both
                 # --resume and builder state.  message_count watermark lives
                 # in the companion .meta.json alongside the session file.

@@ -102,7 +102,11 @@ async def test_an_answered_card_answers_its_steps_row_and_is_consumed(
     card = _card(status)
     with patch(
         f"{_WORKFLOW}.get_chat_session_metadata",
-        AsyncMock(return_value=SimpleNamespace(expert_id=None)),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                expert_id=None, metadata=SimpleNamespace(team_expert=False)
+            )
+        ),
     ):
         finished = await workflow.finish_step_cards("user-1", [card])
     assert finished.answered == [_STEP] and finished.failed == []

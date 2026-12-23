@@ -48,7 +48,7 @@ from backend.util.exceptions import (
 )
 from backend.util.feature_flag import Flag, is_feature_enabled
 
-from .autopilot_mode import DEFAULT_MODE, AutopilotMode, strictest_mode
+from .autopilot_mode import AutopilotMode, kept_to_the_teams
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
@@ -215,6 +215,9 @@ class ChatSessionMetadata(BaseModel):
     origin: ChatSessionOrigin | None = None
     # The chat's approval mode; None means the default (``copilot/gate``).
     autopilot_mode: AutopilotMode | None = None
+    # The looser one it had until those who manage its expert, a team's, set a
+    # stricter one.
+    autopilot_mode_before: AutopilotMode | None = None
 
     # The chat's expert is one a team owns. Set by the server where the chat is
     # made, and never changed, as an expert's owner never is. It says what the
@@ -1382,6 +1385,7 @@ async def upsert_chat_session(
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
+                    "autopilot_mode_before": cached_meta.autopilot_mode_before,
                     "onboarding_interview_stage": (
                         cached_meta.onboarding_interview_stage
                     ),
@@ -1946,12 +1950,10 @@ async def _resolve_new_session_autopilot_mode(
     if team_expert and expert_id is not None:
         if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
             return None
-        # The managers' mode, or a stricter one that was asked for.
-        allowed = await team_expert_chats_db().team_expert_autopilot_mode(
+        teams = await team_expert_chats_db().team_expert_autopilot_mode(
             user_id, expert_id
         )
-        asked: list[AutopilotMode] = [m for m in (inherited, requested) if m]
-        return strictest_mode(allowed or DEFAULT_MODE, *asked) if asked else allowed
+        return kept_to_the_teams(teams, inherited, requested)
     if inherited is not None:
         return inherited
     if requested is None and (expert_id is None or origin != "interactive"):
@@ -2595,9 +2597,14 @@ async def update_session_llm_route(
 
 
 async def update_session_autopilot_mode(
-    session_id: str, user_id: str, mode: AutopilotMode
+    session_id: str,
+    user_id: str,
+    mode: AutopilotMode,
+    *,
+    instead_of: AutopilotMode | None = None,
 ) -> bool:
-    """Set the chat's approval mode from the next tool call on.
+    """Set the chat's approval mode from the next tool call on. *instead_of* is
+    the one it had, where the person didn't ask for the change.
 
     Written through the cache under the session lock, as the route change is,
     so a stale cached copy cannot put the chat back on its old mode.
@@ -2609,7 +2616,7 @@ async def update_session_autopilot_mode(
             )
 
         updated = await chat_db().update_chat_session_autopilot_mode(
-            session_id, user_id, mode
+            session_id, user_id, mode, instead_of
         )
         if not updated:
             return False
@@ -2618,6 +2625,7 @@ async def update_session_autopilot_mode(
             cached = await _get_session_from_cache(session_id)
             if cached:
                 cached.metadata.autopilot_mode = mode
+                cached.metadata.autopilot_mode_before = instead_of
                 await cache_chat_session(cached)
         except Exception as e:
             logger.warning(

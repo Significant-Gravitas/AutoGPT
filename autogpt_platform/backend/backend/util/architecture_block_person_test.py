@@ -1,5 +1,8 @@
+import ast
+
 from backend.blocks import load_every_block
-from backend.blocks._person import knows_the_person
+from backend.blocks._person import _imported, _is_platform, knows_the_person
+from backend.util.architecture_test import BACKEND_ROOT, _parsed
 
 # ---------------------------------------------------------------------------
 # Rule: a block that can tell whose run it is says what it does with that
@@ -41,4 +44,27 @@ def test_a_block_with_nothing_to_say_says_nothing():
     assert not needless, (
         "These blocks can't tell whose run it is, so their `person_use` says "
         "nothing. Take it away:\n  " + "\n  ".join(needless)
+    )
+
+
+def test_the_sdk_gives_a_block_no_other_way_to_the_platform():
+    """The scan above doesn't look through `backend.sdk`, which most blocks
+    import, so what that takes from the platform is listed here."""
+    sdk = BACKEND_ROOT / "sdk/__init__.py"
+    taken = {
+        name
+        for node in ast.walk(_parsed(sdk))
+        for module, name in _imported(node, sdk)
+        if _is_platform(module, name)
+    }
+    # Prices, and a webhook's own settings by its id.
+    assert taken == {
+        "BlockCost",
+        "BlockCostType",
+        "UsageTransactionMetadata",
+        "block_usage_cost",
+        "update_webhook",
+    }, (
+        "A block could reach something of the person's through `backend.sdk` "
+        "unseen. Import it from its own module instead (`backend/blocks/_person.py`)."
     )

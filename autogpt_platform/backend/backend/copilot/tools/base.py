@@ -669,11 +669,6 @@ class BaseTool:
                 "expert_unavailable",
                 _EXPERT_GONE,
             )
-        if session.expert_id is None and session.metadata.team_expert:
-            # Its expert is gone, and the chat isn't the person's own instead.
-            return self._refused(
-                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
-            )
         with acting_as(actor):
             return await self._execute_checked(user_id, session, tool_call_id, **kwargs)
 
@@ -752,6 +747,11 @@ class BaseTool:
                 success=False,
             )
 
+        if session.expert_id is None and session.metadata.team_expert:
+            # Its expert is gone, and the chat isn't the person's own instead.
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
+            )
         # Hiding a tool from the schema is presentation; this is the boundary.
         # A spawned turn's envelope can only ever be narrower than its spawner's.
         if (

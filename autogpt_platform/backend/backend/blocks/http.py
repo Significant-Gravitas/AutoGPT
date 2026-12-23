@@ -15,6 +15,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     CredentialsField,
@@ -249,6 +250,8 @@ def _parse_response_body(response: Response, method: HttpMethod):
 
 
 class SendAuthenticatedWebRequestBlock(SendWebRequestBlock):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(SendWebRequestBlock.Input):
         credentials: HttpCredentials = CredentialsField(
             description="HTTP host-scoped credentials for automatic header injection",

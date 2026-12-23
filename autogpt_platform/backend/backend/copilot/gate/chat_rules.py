@@ -61,14 +61,22 @@ class RuleHit(BaseModel):
 
 
 async def set_ask(
-    session_id: str, rule_key: str, user_id: str, expert_id: str | None
+    session_id: str,
+    rule_key: str,
+    user_id: str,
+    expert_id: str | None,
+    *,
+    this_chat_only: bool = False,
 ) -> None:
     """Only the user's answer on a card replaces an ask, so re-proposing the
     call with a space added to its arguments cannot buy a fresh verdict.
 
     A rejection also revokes every wider rule that would have run the call.
+    None would in a chat with an expert a team owns (``this_chat_only``).
     """
     await set_rule(session_id, rule_key, "ask")
+    if this_chat_only:
+        return
     for scope in _WIDER:
         key = _scoped_key(scope, user_id, expert_id, rule_key)
         try:
@@ -118,6 +126,9 @@ async def set_answer_rules(
 
     ``subject_keys`` come from the held calls the gate stored, so a click can
     only ever rule on a subject the server put on a card.
+
+    Only for this chat where it is with an expert a team owns (`rule_on` says
+    what that is worth): a wider one would hold in the person's own chats.
     """
     scopes = scopes or {}
     chat: ChatSessionInfo | None = None
@@ -130,20 +141,28 @@ async def set_answer_rules(
             continue
         await set_rule(session_id, key, rule)
         scope = scopes.get(review_id, "chat")
-        if scope == "team":
-            await set_scoped_rule("team", user_id, None, key, rule)
-        elif scope == "expert":
-            chat = chat or await get_chat_session_metadata(session_id, user_id)
-            # An unknown chat must not rule for Otto's chats instead.
-            if chat is not None:
-                await set_scoped_rule("expert", user_id, chat.expert_id, key, rule)
+        if scope == "chat":
+            continue
+        chat = chat or await get_chat_session_metadata(session_id, user_id)
+        # An unknown chat must not rule for others: whose it is, nobody can say.
+        if chat is None or chat.metadata.team_expert:
+            continue
+        expert_id = chat.expert_id if scope == "expert" else None
+        await set_scoped_rule(scope, user_id, expert_id, key, rule)
 
 
 async def rule_for(
-    session_id: str, rule_key: str, user_id: str, expert_id: str | None
+    session_id: str,
+    rule_key: str,
+    user_id: str,
+    expert_id: str | None,
+    *,
+    this_chat_only: bool = False,
 ) -> RuleHit | None:
     """The narrowest rule on record: this chat's, then the Expert's, then the
-    team's. ``unreadable`` asks like ``ask`` but must not claim the user said no."""
+    team's. ``unreadable`` asks like ``ask`` but must not claim the user said no.
+    ``this_chat_only`` for a chat with an expert a team owns: the wider ones are
+    the person's word on their own Experts."""
     try:
         redis = await get_redis_async()
         # The keys sit in different cluster slots, so a plain MGET is refused.
@@ -157,6 +176,8 @@ async def rule_for(
         if chat is not None:
             # Rows written before rules had decisions hold "1", which meant ask.
             return RuleHit(rule=_RULES.get(_text(chat), "ask"))
+        if this_chat_only:
+            return None
         for scope, raw in zip(_WIDER, wider):
             if raw is not None:
                 rule, _, since = _text(raw).partition(" ")

@@ -45,6 +45,14 @@ class Verdict(str, Enum):
     ASK = "ask"
 
 
+_VERDICTS_BY_STRICTNESS = (Verdict.ASK, Verdict.JUDGE, Verdict.RUN)
+
+
+def is_stricter(verdict: Verdict, than: Verdict) -> bool:
+    order = _VERDICTS_BY_STRICTNESS.index
+    return order(verdict) < order(than)
+
+
 _READ = frozenset(
     {
         "ask_question",

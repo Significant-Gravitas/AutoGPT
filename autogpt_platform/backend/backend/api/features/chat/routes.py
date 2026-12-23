@@ -60,7 +60,7 @@ from backend.copilot.active_turns import (
     inflight_turn_limit_message,
 )
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
-from backend.copilot.autopilot_mode import DEFAULT_MODE, strictest_mode
+from backend.copilot.autopilot_mode import kept_to_the_teams
 from backend.copilot.background_delivery import (
     cancel_background_subtasks,
     cancel_orphaned_background_subtasks,
@@ -1560,13 +1560,12 @@ async def _refuse_a_looser_mode(
 ) -> None:
     """A team's expert acts through the team's accounts, so whoever manages its
     experts says how much it may do without asking."""
-    if mode is None:
+    if mode is None or not await is_feature_enabled(
+        Flag.COPILOT_AUTO_MODE, user_id, default=False
+    ):
         return
-    allowed = (
-        await team_expert_chats.team_expert_autopilot_mode(user_id, expert_id)
-        or DEFAULT_MODE
-    )
-    if strictest_mode(mode, allowed) != mode:
+    teams = await team_expert_chats.team_expert_autopilot_mode(user_id, expert_id)
+    if kept_to_the_teams(teams, mode) != mode:
         raise HTTPException(status_code=409, detail=TEAM_EXPERT_MODE_IS_THE_LOOSEST)
 
 
@@ -2867,6 +2866,9 @@ async def _apply_autopilot_mode(
     if mode is None or mode == session.metadata.autopilot_mode:
         return
     if session.metadata.team_expert and session.expert_id is not None:
+        if mode == session.metadata.autopilot_mode_before:
+            # An open page still names the mode the managers have since tightened.
+            return
         await _refuse_a_looser_mode(user_id, session.expert_id, mode)
     if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
         return
