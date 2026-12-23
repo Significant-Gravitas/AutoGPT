@@ -11,7 +11,7 @@ import type { ChatTransport, FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
 import { getAutopilotModeChoice } from "./autopilotModeStore";
-import { sendMessagesInOrder } from "./chatRequestOrder";
+import { holdBehindStops } from "./chatRequestOrder";
 import { createSmoothingTransform } from "./copilotStreamSmoothing";
 import { getKickoffExpertIdFromMetadata } from "./expertKickoff";
 import { getCopilotAuthHeaders, type CopilotTenantScope } from "./helpers";
@@ -81,7 +81,7 @@ export function createCopilotTransport({
     // Tee the raw SSE into the stream converter's shadow, and in dev into the
     // token devtool, which reads the `: usage {...}` comments the SDK drops.
     fetch: keepRefusalStatus(
-      sendMessagesInOrder(
+      holdBehindStops(
         sessionId,
         withRefusedScopeHandling(
           createShadowFetch(

@@ -1,76 +1,74 @@
-// A chat's Stops and messages reach the server in the order the person made
-// them. A Stop goes through the app's proxy and a message straight to the
-// backend, so a message sent right after a Stop could overtake it: the server
-// queued it on the reply being stopped, and the Stop then discarded it.
+// A message sent right after a Stop leaves the page once the Stop is answered.
+// The Stop goes through the app's proxy and the message straight to the
+// backend, where it could arrive first: the server then queued it on the reply
+// being stopped, and the Stop discarded it. A Stop itself never waits, and the
+// composer offers none while a message is held (it shows "Sending").
 
 /** The server answers a Stop within its 5 s wait for the executor, plus the
  *  round trip: 6.4 s was the slowest seen. A Stop past this is lost or hangs. */
 const STOP_ANSWERED_WITHIN_MS = 8_000;
 
-type Requests = Map<string, Set<Promise<unknown>>>;
+// By session id: the Stops still waited for, and whether the server took the
+// message held for them.
+const stops = new Map<string, Set<Promise<unknown>>>();
+const held = new Map<string, Promise<boolean>>();
 
-// By session id, until each settles.
-const stops: Requests = new Map();
-const heldMessages: Requests = new Map();
-
-/** Sends a Stop at once, or after a message still held behind an earlier one. */
-export function sendStopInOrder<T>(
-  sessionId: string,
-  request: () => Promise<T>,
-) {
-  const answer = heldMessages.has(sessionId)
-    ? afterHeldMessages(sessionId).then(request)
-    : request();
-  return track(stops, sessionId, answer);
+/** Sends a Stop at once and holds the next message until its answer. */
+export function sendStop<T>(sessionId: string, request: () => Promise<T>) {
+  const answer = request();
+  const pending = stops.get(sessionId) ?? new Set();
+  stops.set(sessionId, pending.add(answer));
+  function settle() {
+    pending.delete(answer);
+  }
+  answer.then(settle, settle);
+  return answer;
 }
 
-/** Resolves once the server has taken, or refused, each message held here. */
-export async function afterHeldMessages(sessionId: string) {
-  await Promise.allSettled(heldMessages.get(sessionId) ?? []);
-}
-
-/**
- * `inner`, holding a message (a POST) sent while a Stop is unanswered until
- * the answer. The caller sees a request in progress, as it does while the
- * server waits for the stopped reply to end.
- */
-export function sendMessagesInOrder(
+/** `inner`, holding a message (a POST) sent while a Stop is unanswered. The
+ *  caller sees a request in progress. */
+export function holdBehindStops(
   sessionId: string,
   inner: typeof fetch,
 ): typeof fetch {
   return (input, init) => {
-    const earlierStops = [...(stops.get(sessionId) ?? [])];
-    if (init?.method !== "POST" || earlierStops.length === 0)
-      return inner(input, init);
-    const { signal, ...unstoppable } = init;
-
-    async function send() {
-      await answeredOrGivenUp(earlierStops);
-      if (!signal?.aborted) return inner(input, init);
-      // Stopped again while it was held. It still goes out, ahead of that
-      // Stop, so the chat keeps the message; its reply has no reader here.
-      const response = await inner(input, unstoppable);
-      await response.body?.cancel();
-      return response;
-    }
-
-    const sent = track(heldMessages, sessionId, send());
-    return new Promise((resolve, reject) => {
-      signal?.addEventListener("abort", () => reject(signal.reason), {
-        once: true,
-      });
-      sent.then(resolve, reject);
+    const unanswered = stops.get(sessionId);
+    if (init?.method !== "POST" || !unanswered?.size) return inner(input, init);
+    const response = answeredOrGivenUp(unanswered).then(() =>
+      inner(input, init),
+    );
+    const isTaken = response.then(
+      (answer) => answer.ok,
+      () => false,
+    );
+    held.set(sessionId, isTaken);
+    void isTaken.then(() => {
+      if (held.get(sessionId) === isTaken) held.delete(sessionId);
     });
+    return response;
   };
 }
 
-/** A hidden page may never run again, so it holds nothing back. */
-function answeredOrGivenUp(earlierStops: Promise<unknown>[]) {
+/** For a follow-up typed behind a held message: whether that message has a
+ *  turn to join, once the server has answered it. */
+export async function heldMessageIsTaken(sessionId: string) {
+  return (await held.get(sessionId)) ?? true;
+}
+
+/** Each Stop given up on is forgotten: it held one message, not every later
+ *  one. A hidden page may never run again, so it holds nothing back. */
+function answeredOrGivenUp(unanswered: Set<Promise<unknown>>) {
+  const waitedFor = [...unanswered];
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(release, STOP_ANSWERED_WITHIN_MS);
+    const timer = setTimeout(giveUp, STOP_ANSWERED_WITHIN_MS);
     document.addEventListener("visibilitychange", releaseIfHidden);
-    void Promise.allSettled(earlierStops).then(release);
+    void Promise.allSettled(waitedFor).then(release);
     releaseIfHidden();
+
+    function giveUp() {
+      waitedFor.forEach((stop) => unanswered.delete(stop));
+      release();
+    }
 
     function releaseIfHidden() {
       if (document.visibilityState === "hidden") release();
@@ -82,15 +80,4 @@ function answeredOrGivenUp(earlierStops: Promise<unknown>[]) {
       resolve();
     }
   });
-}
-
-function track<T>(requests: Requests, sessionId: string, request: Promise<T>) {
-  const pending = requests.get(sessionId) ?? new Set();
-  requests.set(sessionId, pending.add(request));
-  function settle() {
-    pending.delete(request);
-    if (pending.size === 0) requests.delete(sessionId);
-  }
-  request.then(settle, settle);
-  return request;
 }

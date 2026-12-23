@@ -10,7 +10,7 @@ import * as Sentry from "@sentry/nextjs";
 import type { FileUIPart, UIMessage } from "ai";
 import { v4 as uuidv4 } from "uuid";
 
-import { sendMessagesInOrder } from "../chatRequestOrder";
+import { holdBehindStops } from "../chatRequestOrder";
 import { streamRequestBody } from "../copilotStreamTransport";
 import {
   CopilotAuthError,
@@ -1947,7 +1947,7 @@ function defaultDeps(sessionId: string): RuntimeDeps {
     baseUrl: () => environment.getAGPTServerBaseUrl(),
     headers: getCopilotAuthHeaders,
     // The token devtool reads the `: usage` comments off the same response.
-    fetch: sendMessagesInOrder(
+    fetch: holdBehindStops(
       sessionId,
       withRefusedScopeHandling(
         isTokenDevtoolEnabled()

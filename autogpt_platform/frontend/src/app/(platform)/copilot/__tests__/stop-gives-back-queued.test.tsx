@@ -97,6 +97,7 @@ beforeEach(() => {
 afterEach(() => {
   // A failed assertion would otherwise leave a held request pending.
   for (const release of heldGates.splice(0)) release();
+  vi.useRealTimers();
   resetChatRuntimes();
   server.resetHandlers();
 });
@@ -155,6 +156,7 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
   it.each(["answered", "failed"])(
     "a message sent right after Stop shows at once and leaves once the Stop is %s",
     async (outcome) => {
+      holdTheClock();
       const { buffer } = await ottoAnswers();
       const cancel = hold();
       buffer.cancelGate = cancel.until;
@@ -176,6 +178,7 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
   );
 
   it("a second message waits behind the one still held", async () => {
+    holdTheClock();
     const { buffer } = await ottoAnswers();
     const cancel = hold();
     buffer.cancelGate = cancel.until;
@@ -192,6 +195,26 @@ describe.each(STREAM_PATHS)("on the %s path", (path) => {
       timeout: 5000,
     });
     expect(sent).toEqual(["Just Monday, after 1 Stop"]);
+  }, 20_000);
+
+  // So a Stop never has a held message to deal with.
+  it("offers no Stop while a message is held", async () => {
+    holdTheClock();
+    const { buffer } = await ottoAnswers();
+    const cancel = hold();
+    buffer.cancelGate = cancel.until;
+    answerEachMessage(buffer);
+
+    await clickStop();
+    await typeAndSend("Just Monday");
+
+    await screen.findByRole("button", { name: "Sending" });
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+
+    cancel.release();
+    await screen.findByText("Answer to Just Monday", undefined, {
+      timeout: 5000,
+    });
   }, 20_000);
 
   it("Stop puts every follow-up queued before it back, under one notice", async () => {
@@ -401,6 +424,12 @@ async function ottoAnswers() {
   await typeAndSend(FIRST);
   await screen.findByText(LIVE_PARTIAL, undefined, { timeout: 5000 });
   return { buffer, host };
+}
+
+/** The page gives up on a Stop after 8 seconds. Only a running test advances
+ *  this clock, so a paused runner can't use them up. */
+function holdTheClock() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
 }
 
 /** Lists each new message with how many Stops had been answered before it. */

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  afterHeldMessages,
-  sendMessagesInOrder,
-  sendStopInOrder,
+  heldMessageIsTaken,
+  holdBehindStops,
+  sendStop,
 } from "../chatRequestOrder";
 
 const CHAT = "chat";
@@ -10,11 +10,13 @@ const CHAT = "chat";
 // What reached the server, in order.
 let received: string[] = [];
 let pageIsHidden = false;
+let replyStatus = 200;
 
 beforeEach(() => {
   vi.useFakeTimers();
   received = [];
   pageIsHidden = false;
+  replyStatus = 200;
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() =>
     pageIsHidden ? "hidden" : "visible",
   );
@@ -71,7 +73,7 @@ describe("a chat's requests", () => {
     stop.answer();
   });
 
-  it("wait for every Stop sent before the message, and none after it", async () => {
+  it("wait for every Stop sent before the message", async () => {
     const first = pressStop();
     const second = pressStop();
     void sendMessage("correction");
@@ -84,38 +86,47 @@ describe("a chat's requests", () => {
     expect(received).toEqual(["stop", "stop", "correction"]);
   });
 
-  it("send a held message before the Stop pressed after it", async () => {
+  it("send a second Stop at once", async () => {
     const first = pressStop();
-    const reader = new AbortController();
-    const reading = sendMessage("correction", reader.signal);
-    reader.abort();
+    void sendMessage("correction");
     const second = pressStop();
-    await expect(reading).rejects.toMatchObject({ name: "AbortError" });
-    expect(received).toEqual(["stop"]);
+    expect(received).toEqual(["stop", "stop"]);
 
     first.answer();
-    await flush();
-
-    expect(received).toEqual(["stop", "correction", "stop"]);
     second.answer();
   });
 
-  it("hold a follow-up until the held message is taken", async () => {
+  it.each([
+    [200, true],
+    [429, false],
+  ])(
+    "tell a follow-up whether a %i took its message",
+    async (status, taken) => {
+      const stop = pressStop();
+      replyStatus = status;
+      void sendMessage("correction");
+      const followUp = heldMessageIsTaken(CHAT);
+      stop.answer();
+
+      expect(await followUp).toBe(taken);
+      expect(await heldMessageIsTaken(CHAT)).toBe(true);
+    },
+  );
+
+  it("wait for a Stop that hangs only once", async () => {
     const stop = pressStop();
     void sendMessage("correction");
-    const followUp = afterHeldMessages(CHAT).then(() =>
-      received.push("follow-up"),
-    );
-    stop.answer();
-    await followUp;
+    await vi.advanceTimersByTimeAsync(8_000);
+    await sendMessage("later");
 
-    expect(received).toEqual(["stop", "correction", "follow-up"]);
+    expect(received).toEqual(["stop", "correction", "later"]);
+    stop.answer();
   });
 
   it("leave other chats, reads and later messages alone", async () => {
     const stop = pressStop();
-    await sendMessage("elsewhere", undefined, "another chat");
-    await sendMessagesInOrder(CHAT, server)("/stream", { method: "GET" });
+    await sendMessage("elsewhere", "another chat");
+    await holdBehindStops(CHAT, server)("/stream", { method: "GET" });
     expect(received).toEqual(["stop", "elsewhere", "GET"]);
 
     stop.answer();
@@ -126,23 +137,23 @@ describe("a chat's requests", () => {
 });
 
 async function server(_input: RequestInfo | URL, init?: RequestInit) {
-  init?.signal?.throwIfAborted();
-  received.push(typeof init?.body === "string" ? init.body : "GET");
-  return new Response("reply");
+  received.push(
+    typeof init?.body === "string" ? JSON.parse(init.body).message : "GET",
+  );
+  return new Response("reply", { status: replyStatus });
 }
 
-function sendMessage(body: string, signal?: AbortSignal, chat = CHAT) {
-  return sendMessagesInOrder(chat, server)("/stream", {
+function sendMessage(message: string, chat = CHAT) {
+  return holdBehindStops(chat, server)("/stream", {
     method: "POST",
-    body,
-    signal,
+    body: JSON.stringify({ message, file_ids: null }),
   });
 }
 
 function pressStop() {
   let answer = () => {};
   let fail = () => {};
-  const answered = sendStopInOrder(CHAT, () => {
+  const answered = sendStop(CHAT, () => {
     received.push("stop");
     return new Promise<void>((resolve, reject) => {
       answer = resolve;
@@ -150,8 +161,7 @@ function pressStop() {
     });
   });
   answered.catch(() => undefined);
-  // Read when called: a Stop behind a held message is sent later.
-  return { answer: () => answer(), fail: () => fail() };
+  return { answer, fail };
 }
 
 async function flush() {
