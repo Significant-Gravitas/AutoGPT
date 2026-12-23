@@ -3,7 +3,7 @@ import { isLocalStoreMediaUrl } from "./store-media";
 // The routes that answer with a file kept here: a workspace file, one in a
 // shared run or chat, and the chat's own image tokens, which it never loads.
 const OWN_FILE_PATH =
-  /^(?:(?:\/api\/proxy)?\/api\/(?:workspace\/files\/[\w-]+\/(?:download|preview)|public\/shared\/(?:chats\/)?[\w-]+\/files\/[\w-]+\/download)|\/chat-token\/.+)$/;
+  /^(?:(?:\/api\/proxy)?\/api\/(?:workspace\/files\/[\w-]+\/(?:download|preview)|public\/shared\/(?:chats\/)?[\w-]+\/files\/[\w-]+\/download)|\/chat-token\/(?:credential-mention|workspace-link)\/.+)$/;
 
 /** How a picture, video or sound named by a message or an output may show:
  *  drawn, as a link to click, or as its name only. */
@@ -28,7 +28,7 @@ export function treatMedia(
   return allowOutside && parsed.protocol === "https:" ? "draw" : "link";
 }
 
-/** Whether the address is this site's or its API's. */
+/** Whether the address is this site's or its API's, each on its own port. */
 export function isOwnSite(url: URL): boolean {
   return [
     siteOrigin(),
@@ -58,7 +58,9 @@ function siteOrigin(): string | undefined {
   return typeof window === "undefined" ? undefined : window.location.origin;
 }
 
-// `www.` leads to the same site (middleware.ts).
+// `www.` leads to the same site (middleware.ts). `port` is empty for the
+// scheme's own, so http and https are one host.
 function hostOf(url: URL): string {
-  return url.hostname.replace(/\.$/, "").replace(/^www\./, "");
+  const name = url.hostname.replace(/\.$/, "").replace(/^www\./, "");
+  return `${name}:${url.port}`;
 }

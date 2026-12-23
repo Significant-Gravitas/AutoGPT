@@ -44,6 +44,7 @@ describe("LeaveByPageLoad", () => {
 
   it.each([
     { href: "/share/other" },
+    { href: "/Share/other" },
     { href: "https://pictures.example/a" },
     { href: "/signup", target: "_blank" },
     { href: "/file", download: true },
