@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from prisma.models import AgentGraph, AuditLog, Profile, StoreListing, TransferRequest
+from prisma.errors import UniqueViolationError
+from prisma.models import AgentGraph, AuditLog, StoreListing, TransferRequest
 
 from backend.api.features.transfers import db as transfers_db
 from backend.util.exceptions import ConflictError
@@ -25,6 +26,28 @@ async def _approved_transfer(world: dict, target_org: str) -> str:
     )
     await transfers_db.approve_transfer(tr.id, world["source_user"], world["org_a"])
     await transfers_db.approve_transfer(tr.id, world["target_user"], target_org)
+    return tr.id
+
+
+async def _stale_transfer(world: dict, target_org: str) -> str:
+    """An approved request for the resource, written straight to the table.
+
+    A resource has at most one open transfer (create_transfer refuses a second
+    and the `TransferRequest_one_open_per_resource` index backs it), so this
+    can only be added once no other transfer of the resource is open.
+    """
+    tr = await TransferRequest.prisma().create(
+        data={
+            "resourceType": world["resource_type"],
+            "resourceId": world["resource_id"],
+            "sourceOrganizationId": world["org_a"],
+            "targetOrganizationId": target_org,
+            "initiatedByUserId": world["source_user"],
+            "status": "SOURCE_APPROVED",
+            "sourceApprovedByUserId": world["source_user"],
+            "targetApprovedByUserId": world["target_user"],
+        }
+    )
     return tr.id
 
 
@@ -54,19 +77,21 @@ async def test_execute_moves_resource_and_writes_audit_rows(transfer_world):
 
     assert result.status == "COMPLETED"
     assert await _resource_orgs(world) == {world["org_b"]}
-    if world["resource_type"] == "AgentGraph":
-        versions = await AgentGraph.prisma().find_many(where={"id": world["graph_id"]})
-        assert len(versions) == 2
-        assert all(
-            v.teamId is None and v.userId == world["source_user"] for v in versions
-        )
-    else:
+    # Every version lands at the target org's home, owned by the target approver;
+    # a listing takes its workflow with it.
+    versions = await AgentGraph.prisma().find_many(where={"id": world["graph_id"]})
+    assert len(versions) == 2
+    assert all(
+        v.organizationId == world["org_b"]
+        and v.teamId is None
+        and v.userId == world["target_user"]
+        for v in versions
+    )
+    if world["resource_type"] == "StoreListing":
         listing = await StoreListing.prisma().find_unique_or_raise(
             where={"id": world["resource_id"]}
         )
-        assert listing.owningUserId == world["source_user"]
-        versions = await AgentGraph.prisma().find_many(where={"id": world["graph_id"]})
-        assert all(v.organizationId == world["org_a"] for v in versions)
+        assert listing.owningUserId == world["target_user"]
     audit = await AuditLog.prisma().find_many(where={"entityId": t1})
     assert len(audit) == 2
     assert {row.organizationId for row in audit} == {world["org_a"], world["org_b"]}
@@ -85,7 +110,6 @@ async def test_execute_moves_resource_and_writes_audit_rows(transfer_world):
 async def test_audit_failure_rolls_back_the_move(transfer_world):
     world = transfer_world
     t1 = await _approved_transfer(world, world["org_b"])
-    t2 = await _approved_transfer(world, world["org_c"])
     audit_actions = type(transfers_db.prisma.auditlog)
     create_audit = audit_actions.create
     inserted = []
@@ -106,7 +130,6 @@ async def test_audit_failure_rolls_back_the_move(transfer_world):
     assert len(inserted) == 1
     assert await _resource_orgs(world) == {world["org_a"]}
     assert await _status(t1) == "SOURCE_APPROVED"
-    assert await _status(t2) == "SOURCE_APPROVED"
     assert await AuditLog.prisma().count(where={"entityId": t1}) == 0
 
 
@@ -114,20 +137,12 @@ async def test_audit_failure_rolls_back_the_move(transfer_world):
 async def test_stale_transfer_cannot_move_resource_away_from_new_owner(transfer_world):
     world = transfer_world
     t1 = await _approved_transfer(world, world["org_b"])
-    t2 = await _approved_transfer(world, world["org_c"])
 
     await transfers_db.execute_transfer(t1, world["source_user"], world["org_a"])
 
-    # Executing T1 closes the competing T2...
-    assert await _status(t2) == "REJECTED"
-    with pytest.raises(ValueError):
-        await transfers_db.execute_transfer(t2, world["source_user"], world["org_a"])
-    assert await _resource_orgs(world) == {world["org_b"]}
-
-    # ...and even if T2 were still open, execute re-checks ownership.
-    await TransferRequest.prisma().update(
-        where={"id": t2}, data={"status": "SOURCE_APPROVED"}
-    )
+    # A request still naming the old owner can't move the resource away from
+    # the new one: execute re-checks ownership and closes it.
+    t2 = await _stale_transfer(world, world["org_c"])
     with pytest.raises(ValueError, match="no longer belongs"):
         await transfers_db.execute_transfer(t2, world["source_user"], world["org_a"])
     assert await _resource_orgs(world) == {world["org_b"]}
@@ -194,25 +209,26 @@ async def test_reject_racing_execute_cannot_undo_a_completed_transfer(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_concurrent_competing_transfers_move_resource_once(transfer_world):
+async def test_a_resource_never_has_two_open_transfers(transfer_world):
+    """Two approved requests for one resource can't race to move it: a second
+    open request is refused, by create_transfer and by the database."""
     world = transfer_world
     t1 = await _approved_transfer(world, world["org_b"])
-    t2 = await _approved_transfer(world, world["org_c"])
 
-    results = await asyncio.gather(
-        transfers_db.execute_transfer(t1, world["source_user"], world["org_a"]),
-        transfers_db.execute_transfer(t2, world["source_user"], world["org_a"]),
-        return_exceptions=True,
-    )
+    with pytest.raises(ValueError, match="already has an open transfer"):
+        await transfers_db.create_transfer(
+            source_org_id=world["org_a"],
+            target_org_id=world["org_c"],
+            resource_type=world["resource_type"],
+            resource_id=world["resource_id"],
+            user_id=world["source_user"],
+        )
+    with pytest.raises(UniqueViolationError):
+        await _stale_transfer(world, world["org_c"])
 
-    completed = [r for r in results if not isinstance(r, BaseException)]
-    assert len(completed) == 1, results
-    # The loser gets a clean ValueError (400), not a DB/deadlock error.
-    assert all(isinstance(r, ValueError) for r in results if r not in completed)
-    winner_org = completed[0].target_organization_id
-    assert await _resource_orgs(world) == {winner_org}
-    statuses = sorted([await _status(t1), await _status(t2)])
-    assert statuses == ["COMPLETED", "REJECTED"]
+    await transfers_db.execute_transfer(t1, world["source_user"], world["org_a"])
+    assert await _resource_orgs(world) == {world["org_b"]}
+    assert await _status(t1) == "COMPLETED"
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -275,15 +291,6 @@ async def test_a_listing_moves_only_to_an_org_without_its_slug(transfer_world):
             "organizationId": world["org_b"],
         }
     )
-    await Profile.prisma().create(
-        data={
-            "userId": world["target_user"],
-            "name": "Transfer target",
-            "username": f"transfer-{uuid4()}",
-            "description": "",
-            "links": [],
-        }
-    )
     try:
         await StoreListing.prisma().create(
             data={
@@ -306,4 +313,3 @@ async def test_a_listing_moves_only_to_an_org_without_its_slug(transfer_world):
     finally:
         await StoreListing.prisma().delete_many(where={"agentGraphId": other_graph_id})
         await AgentGraph.prisma().delete_many(where={"id": other_graph_id})
-        await Profile.prisma().delete_many(where={"userId": world["target_user"]})

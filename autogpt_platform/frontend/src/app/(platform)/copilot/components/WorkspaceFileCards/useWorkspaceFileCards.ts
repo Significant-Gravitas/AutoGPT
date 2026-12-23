@@ -1,11 +1,12 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
+  deleteWorkspaceFile,
   getListWorkspaceFilesQueryKey,
-  useDeleteWorkspaceFile,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useCopilotUIStore } from "../../store";
 import { downloadArtifact } from "../ArtifactPanel/downloadArtifact";
@@ -29,20 +30,22 @@ export function useWorkspaceFileCards(sessionId: string | null) {
   const [pendingDelete, setPendingDelete] = useState<SessionFile | null>(null);
   const [isZipping, setIsZipping] = useState(false);
 
-  const { mutateAsync: deleteFile, isPending: isDeleting } =
-    useDeleteWorkspaceFile({
-      mutation: {
-        onSuccess: () => {
-          // Prefix key: refreshes every files list (card, tabs, artifacts).
-          queryClient.invalidateQueries({
-            queryKey: getListWorkspaceFilesQueryKey(),
-          });
-          toast({ title: "File deleted", variant: "success" });
-        },
-        onError: () =>
-          toast({ title: "Failed to delete file", variant: "destructive" }),
-      },
-    });
+  const { mutateAsync: deleteFile, isPending: isDeleting } = useMutation({
+    // Where the file is kept: an expert's documents come from every team.
+    mutationFn: ({ item }: SessionFile) =>
+      deleteWorkspaceFile(
+        item.id,
+        getTenantRequestInit(item.organization_id, item.team_id),
+      ),
+    onSuccess: () => {
+      queryClient.invalidateQueries({
+        queryKey: getListWorkspaceFilesQueryKey(),
+      });
+      toast({ title: "File deleted", variant: "success" });
+    },
+    onError: () =>
+      toast({ title: "Failed to delete file", variant: "destructive" }),
+  });
 
   const files = [...generated, ...uploaded];
 
@@ -59,7 +62,7 @@ export function useWorkspaceFileCards(sessionId: string | null) {
   async function handleConfirmDelete() {
     if (!pendingDelete) return;
     try {
-      await deleteFile({ fileId: pendingDelete.item.id });
+      await deleteFile(pendingDelete);
     } catch {
       // onError already toasted; swallow so the dialog closes either way.
     }
@@ -71,7 +74,12 @@ export function useWorkspaceFileCards(sessionId: string | null) {
     setIsZipping(true);
     try {
       const failed = await downloadFilesAsZip(
-        files.map((f) => ({ id: f.item.id, name: f.item.name })),
+        files.map((f) => ({
+          id: f.item.id,
+          name: f.item.name,
+          organizationId: f.item.organization_id ?? null,
+          teamId: f.item.team_id ?? null,
+        })),
       );
       if (failed.length > 0) {
         toast({

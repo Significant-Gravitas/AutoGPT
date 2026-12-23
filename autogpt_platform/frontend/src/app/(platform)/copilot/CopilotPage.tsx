@@ -3,6 +3,7 @@
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { cn } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { parseAsString, useQueryState } from "nuqs";
 import { useState } from "react";
@@ -12,6 +13,10 @@ import { CopilotModals } from "./components/CopilotModals/CopilotModals";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
 import { ScaleLoader } from "./components/ScaleLoader/ScaleLoader";
+import {
+  FLOATING_CONTROLS_BAND_CLASS,
+  FLOATING_CONTROLS_BAND_ID,
+} from "./helpers/floatingControlsBand";
 import { useIsMobile } from "./useIsMobile";
 
 const ArtifactPanel = dynamic(
@@ -100,8 +105,9 @@ function MainArea({
         >
           {/* max-lg:pt-16 clears the floating inset-header controls (sidebar
               toggle + workspace-files trigger) that overlay the top-left
-              corner. */}
-          <div className="flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
+              corner. The chat's plan banner, in the chat host, takes that
+              place when this holds nothing (peer). */}
+          <div className="peer flex flex-col gap-3 px-4 pt-4 empty:hidden max-lg:pt-16">
             <LowCreditBanner />
             <NotificationBanner />
           </div>
@@ -111,6 +117,19 @@ function MainArea({
             onDroppedFilesConsumed={() => setDroppedFiles([])}
             floatingControls="newLayout"
           />
+          {/* A phone's menu button floats over a new chat's page, which
+              scrolls: what scrolls up goes under this band, not under the
+              button. An open chat's thread header has its own. */}
+          {!sessionId && (
+            <div
+              aria-hidden
+              id={FLOATING_CONTROLS_BAND_ID}
+              className={cn(
+                "absolute inset-x-0 top-0 z-raised bg-canvas",
+                FLOATING_CONTROLS_BAND_CLASS,
+              )}
+            />
+          )}
           {/* Owns the session-entry reset that forgets the previous chat's
               artifact. */}
           <ContextPanelAutoOpen

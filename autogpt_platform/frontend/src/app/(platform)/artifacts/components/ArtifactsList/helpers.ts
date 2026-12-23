@@ -10,6 +10,8 @@ import {
   Video01Icon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
+import { fetchArtifactResource } from "@/app/(platform)/copilot/components/ArtifactPanel/artifactRequest";
+import { getBuilderHref, getCopilotHref } from "@/services/org-team/builder";
 import {
   getGetWorkspaceStorageUsageQueryKey,
   getListWorkspaceFoldersQueryKey,
@@ -24,17 +26,24 @@ export type FileOrigin =
 
 const SESSION_PATH_RE = /^\/sessions\/([^/]+)\//;
 
-export function deriveFileOrigin(filePath: string | undefined): FileOrigin {
+export function deriveFileOrigin(
+  filePath: string | undefined,
+  organizationId: string | null = null,
+  teamId: string | null = null,
+): FileOrigin {
   const match = (filePath ?? "").match(SESSION_PATH_RE);
   if (match) {
     const sessionId = match[1];
-    return { kind: "session", sessionId, href: getChatHref(sessionId) };
+    return {
+      kind: "session",
+      sessionId,
+      href: getCopilotHref(sessionId, organizationId, teamId),
+    };
   }
-  return { kind: "builder", href: "/build" };
-}
-
-function getChatHref(sessionId: string): string {
-  return `/copilot?sessionId=${encodeURIComponent(sessionId)}`;
+  return {
+    kind: "builder",
+    href: getBuilderHref({ organizationId, teamId }),
+  };
 }
 
 export interface FileSourceInfo {
@@ -55,7 +64,13 @@ const UNAVAILABLE_CHAT_LABEL = "Chat unavailable";
 export function getFileSource(
   file: Pick<
     WorkspaceFileItem,
-    "path" | "origin" | "expert_id" | "session_id" | "session_title"
+    | "path"
+    | "origin"
+    | "expert_id"
+    | "session_id"
+    | "session_title"
+    | "organization_id"
+    | "team_id"
   >,
 ): FileSourceInfo {
   if (file.session_id) {
@@ -63,7 +78,11 @@ export function getFileSource(
       label: file.expert_id ? null : "Otto",
       chat: {
         title: file.session_title?.trim() || UNTITLED_CHAT_LABEL,
-        href: getChatHref(file.session_id),
+        href: getCopilotHref(
+          file.session_id,
+          file.organization_id ?? null,
+          file.team_id ?? null,
+        ),
       },
     };
   }
@@ -91,8 +110,18 @@ export function getFileDownloadUrl(fileId: string): string {
 export async function downloadFileBlob(
   fileId: string,
   fileName: string,
+  organizationId: string | null,
+  teamId: string | null,
 ): Promise<void> {
-  const res = await fetch(getFileDownloadUrl(fileId));
+  const res = await fetchArtifactResource({
+    id: fileId,
+    title: fileName,
+    mimeType: null,
+    sourceUrl: getFileDownloadUrl(fileId),
+    origin: "agent",
+    organizationId,
+    teamId,
+  });
   if (!res.ok) throw new Error(`Download failed: ${res.status}`);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -104,6 +133,22 @@ export async function downloadFileBlob(
   a.remove();
   // Defer revocation so browsers (Firefox/Edge) have time to start the download.
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+export function fetchWorkspaceFileResource(
+  file: WorkspaceFileItem,
+  sourceUrl: string,
+): Promise<Response> {
+  return fetchArtifactResource({
+    id: file.id,
+    title: file.name,
+    mimeType: file.mime_type ?? null,
+    sourceUrl,
+    origin: file.origin === "uploaded" ? "user-upload" : "agent",
+    sizeBytes: file.size_bytes,
+    organizationId: file.organization_id ?? null,
+    teamId: file.team_id ?? null,
+  });
 }
 
 export function getFilePreviewUrl(

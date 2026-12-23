@@ -1,4 +1,5 @@
 import json
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -50,6 +51,19 @@ async def test_create_graph_execution_reads_the_run_back_once(mocker):
         "backend.data.tenancy.personal_org_tenancy",
         AsyncMock(return_value=("org-personal", "team-default")),
     )
+    # The run starts in the personal org, where the user may run their own
+    # workflow: its access and the workflow's checks pass there.
+    mocker.patch(
+        "backend.data.execution._scope_of_workflow_run",
+        AsyncMock(return_value=("org-personal", "team-default")),
+    )
+    mocker.patch(
+        "backend.data.execution.live_resource_access_barrier", _lets_it_through
+    )
+    mocker.patch(
+        "backend.data.execution.agent_graph_attachment_barrier", _lets_it_through
+    )
+    mocker.patch("backend.data.graph.validate_graph_execution_permissions", AsyncMock())
 
     run = await create_graph_execution(
         graph_id="graph-1",
@@ -66,3 +80,8 @@ async def test_create_graph_execution_reads_the_run_back_once(mocker):
         assert node_execution.user_id == "owner"
         assert node_execution.graph_id == "graph-1"
         assert node_execution.graph_version == 4
+
+
+@asynccontextmanager
+async def _lets_it_through(*_args, **_kwargs):
+    yield True

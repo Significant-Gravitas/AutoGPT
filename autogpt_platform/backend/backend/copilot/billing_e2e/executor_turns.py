@@ -39,6 +39,7 @@ from backend.data import entitlement_limits
 from .baseline_turns import BaselineTurns
 from .provider import FakeProvider
 from .sdk_turns import SdkTurns
+from .workspace_access import granted_access
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,10 @@ class Executor:
             budget_gate, "upsert_chat_session", AsyncMock(return_value=session)
         )
         monkeypatch.setattr(processor, "ChatConfig", MagicMock(return_value=config))
+        # The check of the session's workspace the turn is dispatched after.
+        monkeypatch.setattr(
+            processor, "credit_db", lambda: MagicMock(**granted_access())
+        )
         monkeypatch.setattr(
             processor, "resolve_use_sdk", MagicMock(return_value=use_sdk)
         )

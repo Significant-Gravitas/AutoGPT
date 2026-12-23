@@ -16,6 +16,7 @@ import fastapi.testclient
 import pytest
 from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from autogpt_libs.auth.models import RequestContext
 from prisma import Json
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.models import OnboardingBrainDump
@@ -87,6 +88,8 @@ PLAN_URL = "/onboarding/brain-dump/plan"
 PLAN_HIRE_URL = "/onboarding/brain-dump/plan/hire"
 PLAN_SETTLE_URL = "/onboarding/brain-dump/plan/settle"
 SUGGESTED_TASKS_URL = "/onboarding/brain-dump/suggested-tasks"
+# The organization `mock_jwt_user`'s requests work in.
+TEST_ORG = "test-org"
 
 RECORDING_ID = "rec-1"
 # One part per 3-second timeslice (`TIMESLICE_MS`), stopping at 30 minutes
@@ -1131,7 +1134,9 @@ def plan_world(
     """A Founder with a three-template roster and nobody hired yet."""
     hired: dict[str, Expert] = {}
 
-    async def hire(user_id, template_id, name, surface=None, via=None):
+    async def hire(
+        user_id, template_id, name, surface=None, via=None, *, organization_id=None
+    ):
         # Like the real hire, a template already hired comes back as is.
         joined = template_id not in hired
         if joined:
@@ -1309,12 +1314,50 @@ def test_hiring_the_plan_hires_its_team_once(
         "failed": [],
     }
     for call in plan_world["hire_expert"].await_args_list:
-        assert call.kwargs == {"surface": "onboarding", "via": "plan"}
+        assert call.kwargs == {
+            "surface": "onboarding",
+            "via": "plan",
+            "organization_id": TEST_ORG,
+        }
 
     second = client.post(PLAN_HIRE_URL)
 
     assert second.json() == first.json()
     assert plan_world["hire_expert"].await_count == 3
+
+
+def test_the_plan_hire_joins_the_organization_the_request_works_in(
+    dumps: DumpStore, plan_world: dict[str, AsyncMock], test_user_id: str
+):
+    """A company's invitee onboarding in the company's organization gets
+    their team there, where the company's plan pays and Home lists them, not
+    in their personal organization. Who is already on the team is read there
+    too, as are the owners the plan names."""
+    finalize(input_mode="skipped")
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=test_user_id,
+        org_id="company-org",
+        team_id=None,
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+    response = client.post(PLAN_HIRE_URL)
+
+    assert response.status_code == 200
+    assert [e["name"] for e in response.json()["hired"]] == ["Max", "Maria", "Mina"]
+    assert [
+        call.kwargs.get("organization_id")
+        for call in plan_world["hire_expert"].await_args_list
+    ] == ["company-org"] * 3
+    assert {
+        call.kwargs.get("organization_id")
+        for call in plan_world["list_experts"].await_args_list
+    } == {"company-org"}
 
 
 def test_a_plan_that_could_not_be_settled_hires_nobody(
@@ -1814,9 +1857,9 @@ def test_a_plan_the_step_gave_up_on_is_what_the_trial_hires_and_home_lists(
 
     async def slow_greeting(transcript: str, **kwargs: Any):
         # The step's wait runs out while the greeting is being written.
-        seen["shown"] = (await plan_service.settle_plan(dumps.row.userId)).model_dump(
-            mode="json"
-        )
+        seen["shown"] = (
+            await plan_service.settle_plan(dumps.row.userId, organization_id=TEST_ORG)
+        ).model_dump(mode="json")
         return (
             HEARD_GREETING,
             [SuggestedPrompt(title=f"Task {i}", prompt="Do it.") for i in range(5)],
@@ -1873,9 +1916,9 @@ def test_a_plan_settled_after_the_greeting_wrote_its_tasks_keeps_them(
 
     async def team_after_the_greeting(*args: Any, **kwargs: Any):
         await _greeting_stored(dumps)
-        seen["shown"] = (await plan_service.settle_plan(test_user_id)).model_dump(
-            mode="json"
-        )
+        seen["shown"] = (
+            await plan_service.settle_plan(test_user_id, organization_id=TEST_ORG)
+        ).model_dump(mode="json")
         return _llm_team(ROSTER[2])
 
     plan_world["generate_expert_recommendations"].side_effect = team_after_the_greeting

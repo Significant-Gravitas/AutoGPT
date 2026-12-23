@@ -71,6 +71,7 @@ C = TypeVar("C", bound=AppServiceClient)
 _ASKED_AGAIN = {
     "DatabaseConnectionError",
     "DatabasePoolBusyError",
+    "ScopeLocksBusyError",
     "RedisError",
     "WebhookSetupUnavailableError",
     "ExpertHireUnavailableError",

@@ -214,6 +214,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "google/gemini-3.5-flash-lite": "minimal",
     "google/gemini-helium": "minimal",
     "meta/muse-ember": "minimal",
+    "meta/muse-ember-1.1": "minimal",
     "meta/muse-spark-1.3": "minimal",
     "meta/muse-spark-1.3-contributor": "minimal",
     "meta/muse-wonder": "minimal",
@@ -259,6 +260,17 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
 _ANTHROPIC_NO_UPFRONT_THINKING: dict[str, dict[str, str]] = {
     "claude-sonnet-5-5": {"type": "between_tools"},
 }
+# Claude models whose thinking can't be turned off: Anthropic answers 400 to
+# ``between_tools`` and OpenRouter to ``enabled: false``. A 16-token call to
+# one spent its whole cap thinking and answered nothing (live, 2026-12-21), so
+# a small call asks for low effort and gets ``SMALL_CALL_REASONING_FLOOR``.
+_ANTHROPIC_ALWAYS_THINKS: frozenset[str] = frozenset(
+    {
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+    }
+)
 
 # Anthropic deprecated ``temperature`` on its newest model generation —
 # the API rejects it outright with "`temperature` is deprecated for
@@ -313,13 +325,15 @@ def _is_temperature_deprecation_error(exc: anthropic.BadRequestError) -> bool:
 # Opus 5 still honour one. Hence exact native slugs rather than family
 # prefixes (``claude-opus-5`` is a prefix of ``claude-opus-5-5``), compared
 # after the vendor prefix and any ``-YYYYMMDD`` snapshot suffix are stripped.
-# Anthropic documents the restriction for Opus/Sonnet 5.5, the Fable 5.1 /
+# Anthropic documents the restriction for Opus/Sonnet 5.5 and 5.6, the Fable 5.1 /
 # Mythos 5.1 line and Fable 5.2; add a model here when it documents the same
 # for another.
 _ANTHROPIC_FORCED_TOOL_CHOICE_UNSUPPORTED: frozenset[str] = frozenset(
     {
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
         "claude-fable-5-1",
         "claude-fable-5-2",
         "claude-mythos-5-1",
@@ -327,14 +341,18 @@ _ANTHROPIC_FORCED_TOOL_CHOICE_UNSUPPORTED: frozenset[str] = frozenset(
 )
 
 
+def _native_anthropic_slug(model: str) -> str:
+    """``anthropic/claude-opus-5.5``, ``claude-opus-5-5`` or a dated snapshot
+    of either → ``claude-opus-5-5``."""
+    native = strip_anthropic_vendor_prefix(model).split(":", 1)[0].replace(".", "-")
+    return MODEL_DATE_SUFFIX_RE.sub("", native)
+
+
 def anthropic_accepts_forced_tool_choice(model: str) -> bool:
     """False for a model that answers a forced ``tool_choice`` with a 400,
-    in any spelling: ``anthropic/claude-opus-5.5``, ``claude-opus-5-5`` or a
-    dated snapshot of either."""
-    native = strip_anthropic_vendor_prefix(model).replace(".", "-")
+    in any spelling."""
     return (
-        MODEL_DATE_SUFFIX_RE.sub("", native)
-        not in _ANTHROPIC_FORCED_TOOL_CHOICE_UNSUPPORTED
+        _native_anthropic_slug(model) not in _ANTHROPIC_FORCED_TOOL_CHOICE_UNSUPPORTED
     )
 
 
@@ -548,6 +566,7 @@ async def _dispatch_sync(
             tools=tools,
             tool_choice=tool_choice,
             timeout_seconds=timeout_seconds,
+            max_tokens_ceiling=max_tokens_ceiling,
         )
     if provider == "groq":
         return await _call_groq(
@@ -756,6 +775,7 @@ async def _call_anthropic_messages(
     tools: list[dict] | None,
     tool_choice: dict | None,
     timeout_seconds: float,
+    max_tokens_ceiling: int | None = None,
 ) -> ProviderResponse:
     an_tools = convert_openai_tool_fmt_to_anthropic(tools)
     # Cache tool definitions alongside the system prompt — placing
@@ -797,6 +817,11 @@ async def _call_anthropic_messages(
         create_kwargs["tool_choice"] = tool_choice
     if (thinking := small_call_anthropic_thinking(model, max_tokens)) is not None:
         create_kwargs["thinking"] = thinking
+    elif _is_small_always_thinking_call(model, max_tokens):
+        create_kwargs["max_tokens"] = max(
+            max_tokens, _reasoning_floor(max_tokens_ceiling)
+        )
+        create_kwargs["output_config"] = {"effort": "low"}
     if sysprompt.strip():
         # Anthropic rejects empty text blocks (HTTP 400) — only attach
         # the system field for non-whitespace prompts.
@@ -1499,7 +1524,8 @@ def small_call_reasoning(
     """OpenRouter ``extra_body`` reasoning and ``max_tokens`` for a small call.
 
     A call capped at ``NO_REASONING_MAX_TOKENS`` or less turns reasoning off on
-    Claude 5. On a model in ``_OPENROUTER_LEAST_REASONING_EFFORT`` it asks for
+    Claude 5, or asks for low effort where Claude always thinks. On a model in
+    ``_OPENROUTER_LEAST_REASONING_EFFORT`` it asks for
     that model's least reasoning (an effort, reasoning off, or the model's
     default), and a model that still reasons at it is also capped at no less
     than ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` (the room left in the
@@ -1508,6 +1534,10 @@ def small_call_reasoning(
     """
     if max_tokens > NO_REASONING_MAX_TOKENS:
         return {}, max_tokens
+    if _is_small_always_thinking_call(model, max_tokens):
+        return {"reasoning": {"effort": "low"}}, max(
+            max_tokens, _reasoning_floor(ceiling)
+        )
     if strip_anthropic_vendor_prefix(model).startswith(CLAUDE_5_FAMILY_PREFIXES):
         return {"reasoning": {"enabled": False}}, max_tokens
     # A routing variant (``:nitro``, ``:free``) reasons like the model itself.
@@ -1521,6 +1551,15 @@ def small_call_reasoning(
     if effort == _REASONING_DEFAULT:
         return {}, max_tokens
     return {"reasoning": {"effort": effort}}, max_tokens
+
+
+def _is_small_always_thinking_call(model: str, max_tokens: int) -> bool:
+    """Whether a call this small would go to a Claude model that thinks first
+    whatever it is sent."""
+    return (
+        max_tokens <= NO_REASONING_MAX_TOKENS
+        and _native_anthropic_slug(model) in _ANTHROPIC_ALWAYS_THINKS
+    )
 
 
 def _reasoning_floor(ceiling: int | None) -> int:

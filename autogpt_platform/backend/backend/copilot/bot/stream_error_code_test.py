@@ -68,6 +68,14 @@ async def _engine_failing_with(code: str):
     yield StreamError(errorText="You've hit your usage limit.", code=code)
 
 
+def _workspace_access() -> MagicMock:
+    """The database manager's access checks, granted: the turn starts after one
+    and streams under them, and its user has no organization to refuse either."""
+    store = MagicMock()
+    store.has_live_resource_access = AsyncMock(return_value=True)
+    return store
+
+
 async def _run_turn(session_id: str, turn_id: str, code: str) -> None:
     entry = CoPilotExecutionEntry(
         session_id=session_id,
@@ -90,6 +98,11 @@ async def _run_turn(session_id: str, turn_id: str, code: str) -> None:
             "backend.copilot.model.get_chat_session",
             new=AsyncMock(return_value=ChatSession.new("user-1", dry_run=False)),
         ),
+        patch(
+            "backend.copilot.executor.processor.credit_db",
+            return_value=_workspace_access(),
+        ),
+        patch("backend.data.db_accessors.credit_db", return_value=_workspace_access()),
     ):
         await CoPilotProcessor()._execute_async(
             entry,
@@ -105,9 +118,15 @@ async def test_the_bot_names_the_failure_the_engine_reported(turn):
 
     with patch("backend.copilot.bot.bot_backend.get_platform_linking_manager_client"):
         bot = BotBackend()
+    # The bot streams only while the platform link still belongs to the
+    # turn's user.
+    bot._client = MagicMock()
+    bot._client.is_platform_link_owner = AsyncMock(return_value=True)
     handle = ChatTurnHandle(session_id=session_id, turn_id=turn_id, user_id="user-1")
     with pytest.raises(BotStreamError) as raised:
-        async for _ in bot.stream_turn(handle):
+        async for _ in bot.stream_turn(
+            handle, platform="discord", platform_user_id="discord-user-1"
+        ):
             pass
 
     assert raised.value.code == "usage_limit"

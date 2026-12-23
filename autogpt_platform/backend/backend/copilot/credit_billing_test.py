@@ -30,6 +30,7 @@ from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.copilot.sdk.governor import TurnGovernor
 from backend.copilot.sdk.usage_meter import UsageMeter, cli_price_ratio
 from backend.copilot.turn_pause import TurnPause
+from backend.data.acting_for import acting_for, acting_for_headers
 from backend.data.credit import UsageTransactionMetadata
 from backend.util.exceptions import InsufficientBalanceError
 
@@ -68,13 +69,21 @@ class _Wallet:
     def __init__(self, balance: int) -> None:
         self.balance = balance
         self.debits: list[int] = []
+        # Each debit's key, and the scope it was sent with.
+        self.sent: list[tuple[str | None, dict[str, str]]] = []
 
     async def get_credits(self, user_id: str) -> int:
         return self.balance
 
     async def spend_credits(
-        self, *, user_id: str, cost: int, metadata: UsageTransactionMetadata
+        self,
+        *,
+        user_id: str,
+        cost: int,
+        metadata: UsageTransactionMetadata,
+        transaction_key: str | None = None,
     ) -> int:
+        self.sent.append((transaction_key, acting_for_headers()))
         # A debit is a round trip: other charges run while it is in flight.
         await asyncio.sleep(0)
         if cost > self.balance:
@@ -589,6 +598,27 @@ async def test_the_turn_pays_what_one_charge_at_its_end_would_have(
     # turn's one charge took when nothing was charged before its end.
     assert sum(wallet.debits) == turn.charged_credits
     assert turn.charged_credits == min(-(-sum(costs) // 10_000), balance)
+
+
+@pytest.mark.asyncio
+async def test_each_debit_is_a_close_out_with_a_key_of_its_own(credits, wallet):
+    """A turn's debits pay for what its model already used. Each is sent
+    without the scope the turn acts under (`closing_out`), so a removal can't
+    refuse it and leave the usage unbilled, and with a key minted for it, so
+    a resend of one whose answer was lost debits it once."""
+    turn = await _turn()
+
+    with acting_for("user-1", "org-1", "team-1", "execute"):
+        async with credit_billing(turn):
+            for cost in (25_000, 25_000, 5_000):
+                await record_credit_billed_cost("user-1", cost)
+
+    keys = [key for key, _ in wallet.sent]
+    assert {
+        "debited": wallet.debits,
+        "keys minted": sum(1 for key in set(keys) if key),
+        "scopes sent": [scope for _, scope in wallet.sent],
+    } == {"debited": [2, 3, 1], "keys minted": 3, "scopes sent": [{}, {}, {}]}
 
 
 @pytest.mark.asyncio

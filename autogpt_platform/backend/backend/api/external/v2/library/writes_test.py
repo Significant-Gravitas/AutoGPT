@@ -32,17 +32,31 @@ _AUTH = TenantContext(
 
 
 def _folder(organization_id: str | None) -> Mock:
-    return Mock(organization_id=organization_id)
+    return Mock(organization_id=organization_id, team_id=None)
 
 
 @pytest.fixture
 def folders(mocker: pytest_mock.MockFixture) -> dict[str, AsyncMock]:
-    """Folder f-a is org A's, f-b org B's; the writes are recorded."""
+    """Folder f-a is org A's, f-b org B's, both at their organization's home;
+    the writes are recorded."""
     by_id = {"f-a": _folder("org-a"), "f-b": _folder("org-b")}
+    mocker.patch(
+        "backend.api.features.library.db.get_folder_scope",
+        new_callable=AsyncMock,
+        side_effect=lambda folder_id, user_id: (
+            by_id[folder_id].organization_id,
+            by_id[folder_id].team_id,
+        ),
+    )
     mocker.patch(
         "backend.api.features.library.db.get_folder",
         new_callable=AsyncMock,
-        side_effect=lambda folder_id, user_id: by_id[folder_id],
+        side_effect=lambda folder_id, user_id, *_scope: by_id[folder_id],
+    )
+    mocker.patch(
+        "backend.api.external.v2.library.helpers.get_user_team_ids",
+        new_callable=AsyncMock,
+        return_value=["team-a"],
     )
     mocker.patch("backend.api.external.v2.library.folders.LibraryFolder.from_internal")
     mocker.patch("backend.api.external.v2.library.agents.LibraryAgent.from_internal")
@@ -116,12 +130,21 @@ async def test_a_fork_lands_in_the_credentials_tenant(
     assert (kwargs["organization_id"], kwargs["team_id"]) == ("org-a", "team-a")
 
 
-@pytest.mark.parametrize("graph_version, organization_id", [(2, "org-a"), (None, None)])
+@pytest.mark.parametrize(
+    "graph_version, organization_ids", [(2, frozenset({"org-a"})), (None, None)]
+)
 async def test_only_this_organizations_entries_give_way_to_a_chosen_version(
     folders: dict[str, AsyncMock],
+    mocker: pytest_mock.MockFixture,
     graph_version: int | None,
-    organization_id: str | None,
+    organization_ids: frozenset[str | None] | None,
 ) -> None:
+    mocker.patch(
+        "backend.api.external.v2.library.agents.writable_organization_ids",
+        new_callable=AsyncMock,
+        return_value=frozenset({"org-a"}),
+    )
+
     await update_library_agent(
         LibraryAgentUpdateRequest(graph_version=graph_version),
         agent_id="agent-1",
@@ -129,4 +152,4 @@ async def test_only_this_organizations_entries_give_way_to_a_chosen_version(
     )
 
     kwargs = folders["update_library_agent"].await_args.kwargs
-    assert kwargs["organization_id"] == organization_id
+    assert kwargs["organization_ids"] == organization_ids

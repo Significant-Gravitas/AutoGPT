@@ -19,12 +19,16 @@ def _make_library_agent(
     executions: list | None = None,
     name: str | None = None,
     description: str | None = None,
+    organization_id: str = "org-1",
+    team_id: str | None = None,
     graph_owner_id: str = "u1",
     nodes: list | None = None,
 ) -> prisma.models.LibraryAgent:
     return prisma.models.LibraryAgent(
         id="la1",
+        scopeKey="__scope__",
         userId="u1",
+        ownerType="USER",
         agentGraphId=graph_id,
         settings="{}",  # type: ignore
         agentGraphVersion=1,
@@ -38,6 +42,8 @@ def _make_library_agent(
         updatedAt=datetime.datetime.now(),
         isFavorite=False,
         useGraphIsActiveVersion=True,
+        organizationId=organization_id,
+        teamId=team_id,
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
         AgentGraph=prisma.models.AgentGraph(
             id=graph_id,
@@ -45,6 +51,7 @@ def _make_library_agent(
             name="Agent",
             description="Desc",
             userId=graph_owner_id,
+            ownerType="USER",
             isActive=True,
             createdAt=datetime.datetime.now(),
             visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -52,7 +59,6 @@ def _make_library_agent(
             Nodes=nodes,
             organizationId="org-1",
         ),
-        organizationId="org-1",
     )
 
 
@@ -271,6 +277,37 @@ def test_from_db_execution_count_override_covers_success_rate():
     assert result.execution_count == 1
     assert result.success_rate is not None
     assert result.success_rate == 100.0
+
+
+def test_library_agent_from_db_surfaces_team_tenancy():
+    """team_id/organization_id are surfaced from the row for list badges."""
+    agent = _make_library_agent(organization_id="org-1", team_id="team-7")
+
+    result = library_model.LibraryAgent.from_db(agent)
+
+    assert result.organization_id == "org-1"
+    assert result.team_id == "team-7"
+
+
+def test_library_folder_from_db_surfaces_team_tenancy():
+    """LibraryFolder.from_db carries the row's team tenancy for badges."""
+    now = datetime.datetime.now()
+    folder = prisma.models.LibraryFolder(
+        id="f1",
+        userId="u1",
+        name="My Folder",
+        createdAt=now,
+        updatedAt=now,
+        isDeleted=False,
+        organizationId="org-1",
+        teamId="team-7",
+        visibility=prisma.enums.ResourceVisibility.PRIVATE,
+    )
+
+    result = library_model.LibraryFolder.from_db(folder)
+
+    assert result.organization_id == "org-1"
+    assert result.team_id == "team-7"
 
 
 def test_from_db_success_rate_uses_the_included_runs_not_the_full_count():

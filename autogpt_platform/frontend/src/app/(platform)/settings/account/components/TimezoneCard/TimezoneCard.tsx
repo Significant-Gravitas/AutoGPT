@@ -44,7 +44,7 @@ export function TimezoneCard({ value, onChange, index = 0 }: Props) {
     >
       <div className="flex h-fit flex-col justify-center gap-3 rounded-large border border-border-base bg-surface px-4 py-3 shadow-message-table">
         <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Text variant="body" weight="medium" as="span">
               Time zone
             </Text>
@@ -73,7 +73,7 @@ export function TimezoneCard({ value, onChange, index = 0 }: Props) {
             options={options}
             placeholder="Select your timezone"
             size="small"
-            wrapperClassName="!mb-0 w-fit"
+            wrapperClassName="!mb-0 w-fit min-w-0"
           />
         </div>
       </div>

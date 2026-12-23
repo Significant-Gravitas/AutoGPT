@@ -3,8 +3,7 @@
 A chat that passes no paywall, on the person's own AI connection or an
 onboarding interview, is still refused once its organization's plan has
 ended. Every chat module admits a turn only through ``admit_chat_turn``,
-and the tests below hold them to it. A chat module may make the paywall a
-dependency of a whole route, but never calls it itself.
+and the tests below hold them to it.
 """
 
 import ast
@@ -23,18 +22,16 @@ _GATES = frozenset(
 
 
 @pytest.mark.parametrize(
-    "route, interview, expert, paywall_org, plan_asked",
+    "route, interview, paywall_asked, plan_asked",
     [
-        ("platform", False, False, "chat-org", False),
-        ("platform", False, True, None, True),
-        ("platform", True, False, "unasked", True),
-        ("codex", False, False, "unasked", True),
-        ("microsoft_365_copilot", False, False, "unasked", True),
-        ("codex", True, False, "unasked", True),
+        ("platform", False, True, False),
+        ("platform", True, False, True),
+        ("codex", False, False, True),
+        ("microsoft_365_copilot", False, False, True),
+        ("codex", True, False, True),
     ],
     ids=[
         "platform-the-orgs-paywall-refuses-an-ended-plan-itself",
-        "platform-expert-own-plan-pays-the-experts-org-decides",
         "platform-interview-needs-no-plan",
         "chatgpt-needs-no-plan",
         "microsoft-365-copilot-needs-no-plan",
@@ -45,8 +42,7 @@ async def test_each_chat_passes_the_paywall_or_the_plan_ended_gate(
     mocker: pytest_mock.MockerFixture,
     route: str,
     interview: bool,
-    expert: bool,
-    paywall_org: str | None,
+    paywall_asked: bool,
     plan_asked: bool,
 ):
     paywall = mocker.patch.object(admission, "enforce_entitlement", AsyncMock())
@@ -58,16 +54,22 @@ async def test_each_chat_passes_the_paywall_or_the_plan_ended_gate(
         route=route,
         action="send messages",
         interview=interview,
-        expert=expert,
+        on_screen="open-org",
     )
 
-    if paywall_org == "unasked":
-        paywall.assert_not_awaited()
+    if paywall_asked:
+        paywall.assert_awaited_once_with(
+            "user-1", "chat-org", name_the_owner=True, on_screen="open-org"
+        )
     else:
-        paywall.assert_awaited_once_with("user-1", paywall_org, name_the_owner=True)
+        paywall.assert_not_awaited()
     if plan_asked:
         plan_ended.assert_awaited_once_with(
-            "user-1", "chat-org", action="send messages", name_the_owner=True
+            "user-1",
+            "chat-org",
+            action="send messages",
+            name_the_owner=True,
+            on_screen="open-org",
         )
     else:
         plan_ended.assert_not_awaited()

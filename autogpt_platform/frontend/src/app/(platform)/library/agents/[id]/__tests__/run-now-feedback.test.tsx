@@ -87,7 +87,11 @@ const surfaces = [
     show() {
       render(
         <>
-          <ScheduleActionsDropdown agent={agent} schedule={schedule} />
+          <ScheduleActionsDropdown
+            canDelete={true}
+            agent={agent}
+            schedule={schedule}
+          />
           <Toaster />
         </>,
       );

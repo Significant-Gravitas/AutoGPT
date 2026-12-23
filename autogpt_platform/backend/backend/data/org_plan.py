@@ -1,21 +1,24 @@
 """A team organization's plan, as the entitlement check reads it.
 
 Sales invoices a customer outside the product, then an AutoGPT admin sets the
-organization's plan. The plan is the organization's
+organization's plan (``org_plan_admin.py``). The plan is the organization's
 ``OrganizationSubscription`` row: ``planTier``, ``status``, and the typed
 ``seats``, ``endsAt`` and ``note`` columns. It counts only while ``status`` is
 ``active`` and ``endsAt``, plus the installation's grace days
 (``ORG_PLAN_GRACE_DAYS``, 0 by default), has not passed. Past that the plan
 has ended and the organization is read-only until an admin extends or
-replaces it. ``seats`` caps the organization's active members plus its
-pending invitations.
+replaces it (``org_plan_status.py``). ``seats`` caps the organization's
+active members plus its pending invitations (``org_seats.py``).
 
 Every process reads the same snapshot: the shared cache first, then the
-database or the DatabaseManager. An admin's write drops the snapshot at once;
-otherwise a change reaches every process within ``PLAN_CACHE_SECONDS``.
+database or the DatabaseManager. An admin's write starts the snapshot over at
+once (:func:`forget_org_plan`); otherwise a change reaches every process within
+``PLAN_CACHE_SECONDS``.
 """
 
+import asyncio
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -26,7 +29,9 @@ from pydantic import BaseModel
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db import prisma
 from backend.data.db_accessors import org_plan_db
-from backend.util.cache import cached
+from backend.data.redis_helpers import as_str
+from backend.util.cache import cached, coalesce_uncached_read
+from backend.util.cache_redis import REDIS_OP_TIMEOUT_S, get_async_redis, get_redis
 from backend.util.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -35,6 +40,8 @@ logger = logging.getLogger(__name__)
 settings = Settings()
 
 PLAN_CACHE_SECONDS = 60
+# A generation outlives any snapshot cached under it.
+_GENERATION_SECONDS = 24 * 60 * 60
 ACTIVE_STATUS = "active"
 PlanStatus = Literal["active", "canceled"]
 # Where an ended plan's refusal sends a reader (``query_renewal_role``).
@@ -98,6 +105,9 @@ class OrgPlanSnapshot(BaseModel):
     is_personal: bool = False
     # Neither archived nor deleted.
     is_live: bool = False
+    # Deleted, which takes it away from its members; an archived one stays
+    # open to read.
+    is_deleted: bool = False
     plan: OrgPlan | None = None
 
     def counting_plan(self, now: datetime | None = None) -> OrgPlan | None:
@@ -113,9 +123,9 @@ class OrgPlanSnapshot(BaseModel):
     def ended_plan(self, now: datetime | None = None) -> OrgPlan | None:
         """The plan that makes this organization read-only: a live team
         organization's plan, past its end date and grace days
-        (:meth:`OrgPlan.has_ended`). The one plan-ended predicate: every
-        gate (``entitlement``) asks it, only with payments on, so no two
-        can disagree."""
+        (:meth:`OrgPlan.has_ended`). The one plan-ended predicate: the
+        banner (``org_plan_status``) and every gate (``entitlement``) ask
+        it, each only with payments on, so they can't disagree."""
         plan = self.team_plan()
         return plan if plan is not None and plan.has_ended(now) else None
 
@@ -126,18 +136,66 @@ class OrgPlanSnapshot(BaseModel):
         return max(1, plan.seats) if plan is not None else 1
 
 
-@cached(maxsize=4096, ttl_seconds=PLAN_CACHE_SECONDS, shared_cache=True)
 async def get_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
-    """The organization's kind and plan, shared across processes."""
-    return await org_plan_db().query_org_plan_snapshot(org_id)
+    """The organization's kind and plan, shared across processes.
+
+    Cached under the organization's generation, which :func:`forget_org_plan`
+    replaces after a change. A read that began before the change stores what it
+    read under the old generation, where no later read looks, so it can't
+    outlast the change. Without a readable generation the plan is read from the
+    database: once for the callers that find it unreadable together, as a cached
+    function's misses are read without theirs.
+    """
+    try:
+        generation = await _plan_generation(org_id)
+    except Exception as exc:
+        logger.warning(f"Could not read the plan generation of org {org_id}: {exc!r}")
+        return await coalesce_uncached_read(
+            get_org_plan_snapshot,
+            org_id,
+            lambda: org_plan_db().query_org_plan_snapshot(org_id),
+        )
+    return await _snapshot_of_generation(org_id, generation)
 
 
 def forget_org_plan(org_id: str) -> None:
-    """Drop the shared snapshot after the plan or the organization changed."""
+    """Start the shared snapshot over after the plan or the organization
+    changed: a new generation, under which no read made before it writes."""
     try:
-        get_org_plan_snapshot.cache_delete(org_id)
+        get_redis().set(
+            _generation_key(org_id), uuid.uuid4().hex, ex=_GENERATION_SECONDS
+        )
     except Exception:
-        logger.warning(f"Could not drop the cached plan of org {org_id}", exc_info=True)
+        logger.warning(
+            f"Could not start a new plan generation for org {org_id}", exc_info=True
+        )
+
+
+@cached(maxsize=4096, ttl_seconds=PLAN_CACHE_SECONDS, shared_cache=True)
+async def _snapshot_of_generation(org_id: str, generation: str) -> OrgPlanSnapshot:
+    """The snapshot as read during *generation* of the organization's plan."""
+    return await org_plan_db().query_org_plan_snapshot(org_id)
+
+
+async def _plan_generation(org_id: str) -> str:
+    """The organization's current generation, made when it has none: the read
+    that finds none first sets it, and every read takes the one stored."""
+    async with asyncio.timeout(REDIS_OP_TIMEOUT_S):
+        redis = await get_async_redis()
+        key = _generation_key(org_id)
+        stored = as_str(await redis.get(key))
+        if stored is None:
+            await redis.set(key, uuid.uuid4().hex, nx=True, ex=_GENERATION_SECONDS)
+            stored = as_str(await redis.get(key))
+    if stored is None:
+        raise LookupError(f"The plan generation of org {org_id} is gone")
+    return stored
+
+
+def _generation_key(org_id: str) -> str:
+    # Bump the version whenever OrgPlanSnapshot's fields change, so no read
+    # finds a snapshot of the old shape.
+    return f"org-plan-generation:v2:{org_id}"
 
 
 async def query_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
@@ -157,6 +215,7 @@ async def read_org_plan_snapshot(client: Prisma, org_id: str) -> OrgPlanSnapshot
         exists=True,
         is_personal=org.isPersonal,
         is_live=org.archivedAt is None and org.deletedAt is None,
+        is_deleted=org.deletedAt is not None,
         plan=plan_from_row(org.Subscription),
     )
 
@@ -184,6 +243,16 @@ async def query_renewal_role(org_id: str, user_id: str) -> RenewalRole:
     return "member"
 
 
+async def query_owner_name(org_id: str) -> str | None:
+    """Whom the banner asks *org_id*'s members to talk to about renewing its
+    plan: its active owner's name, or their email when they have none. Read
+    live."""
+    owner = await _active_owner(org_id)
+    if owner is None:
+        return None
+    return owner.name or owner.email
+
+
 async def query_owner_display_name(org_id: str) -> str | None:
     """The display name of *org_id*'s active owner, which a refusal shows an
     active member, or None when they have none: a refusal never shows an
@@ -192,6 +261,15 @@ async def query_owner_display_name(org_id: str) -> str | None:
     if owner is None:
         return None
     return (owner.name or "").strip() or None
+
+
+async def query_org_name(org_id: str) -> str | None:
+    """*org_id*'s name, which a refusal for work there shows someone with
+    another organization open, or None when it has none. Read live."""
+    org = await Organization.prisma().find_unique(where={"id": org_id})
+    if org is None:
+        return None
+    return org.name.strip() or None
 
 
 async def _active_owner(org_id: str) -> User | None:
