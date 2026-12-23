@@ -7,14 +7,16 @@ changes it. It sits in no folder, folders being a person's. Every other entry
 is a person's own.
 """
 
-import asyncio
+from collections.abc import Iterable, Mapping
 
 import prisma
+from autogpt_libs.auth.models import RequestContext
 from prisma.enums import OwnerType
-from prisma.models import AgentGraph, LibraryAgent
+from prisma.models import AgentGraph, LibraryAgent, TeamMember
 from prisma.types import LibraryAgentInclude, LibraryAgentWhereInput
 
 from backend.data import ownership
+from backend.data.tenancy import roles_already_read
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.json import SafeJson
 
@@ -45,28 +47,36 @@ async def may_use_entry(
     return True
 
 
-async def deletable_entry_ids(entries: list[LibraryAgent], user_id: str) -> set[str]:
-    """Which of *entries* *user_id* may delete, by the rules deleting one asks,
-    read once per team or organization home: the entry is theirs, or shared
-    where their role deletes it (`may_use_entry`), and in a team, whoever owns
-    the entry, they are the team's admin (`live_resource_access_barrier`)."""
-    places = list(
-        {
-            (entry.organizationId, entry.teamId)
-            for entry in entries
-            if ownership.is_shared(entry.ownerType)
-            or (entry.userId == user_id and entry.teamId is not None)
-        }
-    )
-    refusals = await asyncio.gather(
-        *(
-            ownership.shared_role_refusal(
-                user_id, organization_id, team_id, ownership.SharedAction.DELETE
-            )
-            for organization_id, team_id in places
-        )
-    )
-    allowed = {place for place, refusal in zip(places, refusals) if refusal is None}
+async def deletable_entry_ids(
+    entries: list[LibraryAgent],
+    user_id: str,
+    memberships: Iterable[TeamMember] = (),
+) -> set[str]:
+    """Which of *entries* *user_id* may delete, by the rules deleting one asks:
+    the entry is theirs, or shared where their role deletes it
+    (`may_use_entry`), and in a team, whoever owns the entry, they are the
+    team's admin (`live_resource_access_barrier`).
+
+    The roles come from what the request has read already: its own scope's, and
+    the caller's live team *memberships* when the page read them. Only places
+    neither covers are read, together, in one query."""
+    places: set[ownership.Place] = {
+        (entry.organizationId, entry.teamId)
+        for entry in entries
+        if ownership.is_shared(entry.ownerType)
+        or (entry.userId == user_id and entry.teamId is not None)
+    }
+    team_roles = {membership.teamId: membership for membership in memberships}
+    allowed: set[ownership.Place] = set()
+    unread: set[ownership.Place] = set()
+    for place in places:
+        context = _roles_in(user_id, place, team_roles)
+        if context is None:
+            unread.add(place)
+        elif ownership.may_delete(context):
+            allowed.add(place)
+    if unread:
+        allowed |= await ownership.deletable_places(user_id, unread)
     return {
         entry.id
         for entry in entries
@@ -76,6 +86,27 @@ async def deletable_entry_ids(entries: list[LibraryAgent], user_id: str) -> set[
             or (entry.teamId is None and not ownership.is_shared(entry.ownerType))
         )
     }
+
+
+def _roles_in(
+    user_id: str, place: ownership.Place, team_roles: Mapping[str, TeamMember]
+) -> RequestContext | None:
+    """*user_id*'s live roles in *place*, if they have been read already."""
+    organization_id, team_id = place
+    if organization_id is None:
+        return None
+    context = roles_already_read(user_id, organization_id, team_id)
+    if context is not None or team_id not in team_roles:
+        return context
+    home = roles_already_read(user_id, organization_id, None)
+    if home is None:
+        return None
+    membership = team_roles[team_id]
+    return home.in_team(
+        team_id,
+        is_admin=membership.isAdmin,
+        is_billing_manager=membership.isBillingManager,
+    )
 
 
 def entry_owner_where(entry: LibraryAgent) -> LibraryAgentWhereInput:

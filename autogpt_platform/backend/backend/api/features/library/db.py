@@ -287,6 +287,7 @@ async def list_library_agents(
         "isDeleted": False,
         "isArchived": False,
     }
+    memberships: list[prisma.models.TeamMember] = []
     if organization_id is None:
         where_clause["userId"] = user_id
     elif exact_scope:
@@ -294,12 +295,12 @@ async def list_library_agents(
         where_clause["organizationId"] = organization_id
         where_clause["teamId"] = team_id_restriction
     else:
-        team_ids = await get_user_team_ids(user_id, organization_id)
+        memberships = await get_user_team_memberships(user_id, organization_id)
         where_clause["AND"] = [
             visibility_filter(
                 user_id,
                 organization_id,
-                team_ids,
+                [membership.teamId for membership in memberships],
                 team_id_restriction=team_id_restriction,
             )
         ]
@@ -398,7 +399,7 @@ async def list_library_agents(
         execution_counts, store_version_ids, deletable = await asyncio.gather(
             _fetch_execution_counts(user_id, agents),
             _fetch_matching_store_version_ids(agents),
-            shared_entries.deletable_entry_ids(agents, user_id),
+            shared_entries.deletable_entry_ids(agents, user_id, memberships),
         )
         return agents, execution_counts, store_version_ids, deletable
 

@@ -106,6 +106,8 @@ interface OrgTeamState {
   // Records the caller's own personal organization, and opens it if a lost
   // organization left the app waiting for it.
   setPersonalOrgID(orgID: string): void;
+  // The server couldn't name it: nothing waits for it until a retry.
+  stopAwaitingPersonalOrg(): void;
   clearContext(): void;
 }
 
@@ -280,6 +282,10 @@ export const useOrgTeamStore = create<OrgTeamState>((set, get) => ({
     }
     storage.set(Key.ACTIVE_ORG, orgID);
     set((state) => ({ ...openScope(state, orgID), personalOrgID: orgID }));
+  },
+
+  stopAwaitingPersonalOrg() {
+    set({ awaitingPersonalOrg: false });
   },
 
   // Signing out isn't a switch: switchCount stays, so the subtrees keyed on it

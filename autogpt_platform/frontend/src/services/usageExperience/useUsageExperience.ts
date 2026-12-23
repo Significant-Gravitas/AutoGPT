@@ -56,7 +56,7 @@ export function useUsageExperience() {
     isLoading:
       usage.isLoading ||
       (experience.tier === "TRIAL" && trial.isLoading) ||
-      (asksPayment && !payment.isResolved),
+      (asksPayment && payment.isPending),
     isError:
       usage.isError ||
       (!usage.isLoading && !usage.data) ||

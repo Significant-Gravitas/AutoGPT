@@ -253,7 +253,9 @@ export function useOrgTeamProvider() {
   // (a device that never needed to ask): its answer opens it. A lookup that
   // failed, the start-up's included, is asked once more rather than leaving
   // the app waiting until a reload; not one that refused the account itself
-  // (closed or banned), which has no workspace to ask for.
+  // (closed or banned), which has no workspace to ask for. When that fails
+  // too nothing is waited for any more, so the screens that need an
+  // organization can say so and offer a retry.
   useEffect(() => {
     if (!awaitingPersonalOrg || !isLoggedIn || !userID) return;
     const answer = lookUpPersonalWorkspace(lookupKey);
@@ -262,7 +264,12 @@ export function useOrgTeamProvider() {
       if (workspace.ok || workspace.refused) return;
       if (personalLookup.current !== lookup) return;
       personalLookup.current = null;
-      void lookUpPersonalWorkspace(lookupKey);
+      const secondAnswer = lookUpPersonalWorkspace(lookupKey);
+      const secondLookup = personalLookup.current;
+      void secondAnswer.then((second) => {
+        if (second.ok || personalLookup.current !== secondLookup) return;
+        useOrgTeamStore.getState().stopAwaitingPersonalOrg();
+      });
     });
   }, [awaitingPersonalOrg, isLoggedIn, userID, lookupKey]);
 
