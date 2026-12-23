@@ -221,8 +221,8 @@ def offer_id_for(transport: ChatTransportResponse) -> str:
 
 ADVANCED_TIER_LOCK_REASON = "A Max plan or higher is required for Advanced."
 TEAM_ADVANCED_TIER_LOCK_REASON = (
-    "Your team's plan doesn't include Advanced. Ask your organization's owner "
-    "about adding it."
+    "This organization's plan doesn't include Advanced. Ask its owner about "
+    "adding it."
 )
 NO_ORG_ACCESS_LOCK_REASON = "You can no longer work in this organization."
 OWN_CONNECTION_ADVANCED_TIER_LOCK_REASON = (

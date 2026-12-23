@@ -5,9 +5,13 @@ import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { act, render, screen } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { memo } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatUsageOrganizationContext } from "../../../../ChatUsageOrganizationContext";
-import { ChatConnectionProvider } from "../../../../ChatConnectionContext";
+import {
+  ChatConnectionProvider,
+  useOpenChatConnection,
+} from "../../../../ChatConnectionContext";
 import { useCopilotUIStore } from "../../../../store";
 import { ConnectionPicker } from "../ConnectionPicker/ConnectionPicker";
 import {
@@ -18,7 +22,7 @@ import {
 
 const PERSONAL_LOCK = "A Max plan or higher is required for Advanced.";
 const TEAM_LOCK =
-  "Your team's plan doesn't include Advanced. Ask your organization's owner about adding it.";
+  "This organization's plan doesn't include Advanced. Ask its owner about adding it.";
 
 function offerLocked(reason: string | null): AIConnectionOffer {
   const offer = deploymentOffer();
@@ -41,6 +45,7 @@ function open(organization: typeof ACME) {
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   useCopilotUIStore.setState({
     copilotLlmAuth: null,
     copilotLlmModel: "standard",
@@ -184,4 +189,25 @@ it("goes by the organization the chat runs in, as for an expert hired in another
 
   expect(await screen.findByText(TEAM_LOCK)).toBeDefined();
   expect(screen.queryByRole("link", { name: "Upgrade to Max" })).toBeNull();
+});
+
+it("doesn't re-render the composer when the page around it does", () => {
+  const Reader = memo(function Reader() {
+    renders();
+    return <p>{useOpenChatConnection().credentialId}</p>;
+  });
+  const renders = vi.fn();
+  function Page() {
+    return (
+      <ChatConnectionProvider authProvider="codex" credentialId="cred-1">
+        <Reader />
+      </ChatConnectionProvider>
+    );
+  }
+
+  const { rerender } = render(<Page />);
+  rerender(<Page />);
+
+  expect(screen.getByText("cred-1")).toBeDefined();
+  expect(renders).toHaveBeenCalledTimes(1);
 });

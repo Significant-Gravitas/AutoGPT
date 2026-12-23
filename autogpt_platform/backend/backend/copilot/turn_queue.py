@@ -109,9 +109,9 @@ StartDecision = Literal["start", "wait", "team_lacks_advanced", "no_access"]
 _TRIES_PER_CHAT = 3
 WAKE_LATER = "Your answer is kept and reaches the assistant with your next message."
 TEAM_LACKS_ADVANCED = (
-    "Your team's plan no longer includes Advanced, so Otto didn't start on this "
-    "message. Switch to Balanced and send it again, or ask your organization's "
-    "owner about adding Advanced."
+    "This organization's plan no longer includes Advanced, so Otto didn't start "
+    "on this message. Switch to Balanced and send it again, or ask its owner "
+    "about adding Advanced."
 )
 NO_LONGER_IN_THE_ORG = (
     "You can no longer work in this organization, so Otto didn't start on this "

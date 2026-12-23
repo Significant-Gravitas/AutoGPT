@@ -207,10 +207,12 @@ function useCopilotPageSession() {
     return await createSession(...args).finally(() => setStartingChat(null));
   }
 
-  // Where the page reads and creates. It is the chat's own organization, except
-  // for a new chat with an expert hired in another one, which will run there.
-  const pageOrganizationId = sessionId
-    ? chatOrganizationId
+  // Where the page reads and creates: the loaded chat's own organization as
+  // the server gave it, null for an old chat with none. It differs from the
+  // organization the chat runs in only for such a chat, and for a new chat with
+  // an expert hired in another one.
+  const pageOrganizationId = sessionTenantScope
+    ? sessionTenantScope.organizationId
     : createOrganizationId;
   const {
     tier: chatTier,

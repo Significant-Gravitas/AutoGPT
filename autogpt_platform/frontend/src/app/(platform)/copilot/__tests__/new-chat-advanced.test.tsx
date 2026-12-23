@@ -50,7 +50,7 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
 }));
 
 const TEAM_LOCK =
-  "Your team's plan doesn't include Advanced. Ask your organization's owner about adding it.";
+  "This organization's plan doesn't include Advanced. Ask its owner about adding it.";
 const PERSONAL_LOCK = "A Max plan or higher is required for Advanced.";
 
 function offer(lock: string | null) {

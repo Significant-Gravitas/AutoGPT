@@ -1718,6 +1718,27 @@ async def test_one_users_turns_that_cant_start_dont_hold_up_the_others(
 
 
 @pytest.mark.asyncio
+async def test_a_plan_change_starts_no_more_of_a_users_turns_than_may_run() -> None:
+    """Whatever each try reports, so one user's queue never keeps the look at
+    the others' from ending."""
+    db = MagicMock()
+    db.list_chat_session_users_by_status = AsyncMock(return_value=["user-a", "user-b"])
+    dispatch = AsyncMock(return_value=True)
+
+    with (
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "dispatch_next_for_user", new=dispatch),
+        patch.object(turn_queue, "get_running_turn_limit", return_value=2),
+    ):
+        async with asyncio.timeout(30):
+            assert await turn_queue.resume_queued_turns("team-org") == 4
+
+    assert [c.args[0] for c in dispatch.await_args_list] == ["user-a"] * 2 + [
+        "user-b"
+    ] * 2
+
+
+@pytest.mark.asyncio
 async def test_promotion_rechecks_the_advanced_tier_before_spending() -> None:
     """A queued Advanced turn is a decision to spend, taken later.
 
