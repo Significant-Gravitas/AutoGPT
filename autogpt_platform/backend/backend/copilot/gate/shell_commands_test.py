@@ -38,6 +38,7 @@ _KNOWN = [
     # full path is the same one every time.
     ("for d in 1 2; do pwd >&2; (cd a; pwd >&2); done; pwd >&2", ["", "a", ""]),
     ("for d in 1 2; do cd ~/a; pwd >&2; done; cd ~; pwd >&2", ["a", ""]),
+    ("while false; do cd a; done; cd ~/b; pwd >&2", ["b"]),
     # A branch's `cd` holds in that branch, and one that ends where it began
     # leaves the folder known.
     ("if cd a; then cd b; pwd >&2; fi", ["a/b"]),
@@ -104,6 +105,7 @@ def test_bash_runs_them_there(command, folders, tmp_path):
         # One by a function called on the way, straight or through another.
         "go() { cd a; }; go; pwd",
         "go() { if x; then cd a; fi; }; run() { go; }; cd b; run && pwd",
+        "run() { mid; }; mid() { { go; }; }; go() { cd a; }; run; pwd",
         # And a function's body, which runs wherever it is called.
         "run() { pwd; }; cd a; run",
         "function run { pwd; }; run",

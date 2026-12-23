@@ -48,7 +48,7 @@ from backend.copilot.gate.reads import screen_read
 from backend.copilot.gate.review import review_payload
 from backend.copilot.gate.subject import workflow_subject
 from backend.copilot.model import AutopilotMode, ChatSession, ChatSessionMetadata
-from backend.copilot.tools.bash_exec import BashExecTool
+from backend.copilot.tools.bash_exec import MAX_SCRIPTS_READ, BashExecTool
 from backend.copilot.tools.models import (
     BashExecResponse,
     BlockOutputResponse,
@@ -997,6 +997,25 @@ async def test_the_supervisor_reads_every_test_file_node_is_given(gate):
         "/home/user/a.test.mjs": "test a\n",
         "/home/user/b.test.mjs": "test b\n",
     }
+
+
+async def test_a_command_with_more_scripts_than_are_read_is_held(gate):
+    """Reading none past the cap must not pass them as absent."""
+    names = [f"t{n}.test.mjs" for n in range(MAX_SCRIPTS_READ + 1)]
+    sandbox = FakeSandbox({f"/home/user/{name}": b"test\n" for name in names})
+    classify = AsyncMock(return_value=Judgement(allowed=True, reason="tests"))
+    with (
+        patch(f"{_BASH}.get_current_sandbox", return_value=sandbox),
+        patch(f"{_GATE}.supervise", classify),
+    ):
+        result = await BashExecTool().execute(
+            "user-1", _session(), "call-1", command=f"node --test {' '.join(names)}"
+        )
+    assert _is_held(result)
+    classify.assert_not_awaited()
+    assert gate.open_review.await_args.args[5] == (
+        f"Could not read /home/user/{names[-1]}, so this could not be checked."
+    )
 
 
 async def test_a_script_too_long_to_read_whole_is_held_unjudged(gate):

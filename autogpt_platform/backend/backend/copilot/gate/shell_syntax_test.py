@@ -63,6 +63,7 @@ def test_what_feeds_the_stdin_of_a_command(text, stdin):
         # A `case` closes its patterns with a `)` nothing opened.
         "a $(case x in y) b ;; (z) c ;; esac)\nlast",
         "x=(a ')' # )\n  c)\nlast",
+        "for x do last; done",
         # A test's brackets and operators are its own.
         "[[ $a =~ ^(b|$c)$ || $d < e && ! ( f ) ]] && last",
     ],

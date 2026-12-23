@@ -47,6 +47,8 @@ _W = f"{_HOME}/workspace"
             "/usr/bin/env bash x.sh; /usr/bin/time -v ./y.sh",
             [f"{_HOME}/x.sh", f"{_HOME}/y.sh"],
         ),
+        # `--` ends the options of either.
+        ("env -- bash -- x.sh", [f"{_HOME}/x.sh"]),
         # Parentheses in a heredoc body, quotes or ${VAR} are not groups.
         (
             f"cat > {_W}/d.py <<'PY'\nprint(len([r for r in rows]))\nPY\npython {_W}/d.py",
@@ -116,6 +118,7 @@ def test_a_direct_run_names_the_file(command, paths):
         "case $1 in\n  # one\n  a | b) echo ;;\n  (*) ./x.sh ;;\nesac",
         'out="$(./x.sh)"',
         "out=`./x.sh`",
+        'echo "`bash \\"x.sh\\"`"',
         "diff <(./x.sh) expected",
         "echo ${out:-$(./x.sh)}",
         "cat <<EOF\n$(./x.sh)\nEOF",

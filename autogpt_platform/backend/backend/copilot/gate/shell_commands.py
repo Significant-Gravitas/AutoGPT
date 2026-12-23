@@ -26,6 +26,7 @@ _HOME = re.compile(r"^(\$HOME|\$\{HOME\}|~)(?=/|$)")
 # A pattern, a brace expansion, a descriptor, or what the shell fills in.
 _NOT_LITERAL = re.compile(r"[$`*?\[{<>]|^/(dev/(stdin|fd/)|proc/)")
 _OPENERS = frozenset({"subshell", "group", "loop", "branches", "function"})
+_CDS = frozenset({"cd", "pushd", "popd"})
 # What a command can come after and still run in the shell itself.
 _IN_THIS_SHELL = re.compile(r"time|-p|builtin|command|[A-Za-z_]\w*\+?=.*", re.DOTALL)
 
@@ -81,29 +82,42 @@ class _Movers(BaseModel):
     """What moves the shell it runs in to another folder."""
 
     # Commands: a function with such a body moves whoever calls it.
-    names: set[str] = {"cd", "pushd", "popd"}
+    names: set[str]
     # Blocks, by the step that opens each.
-    blocks: set[int] = set()
+    blocks: set[int]
 
     @classmethod
     def among(cls, steps: list[Step]) -> "_Movers":
-        found = cls()
-        opened: list[int] = []
-        for index, step in enumerate(steps):
-            moves = False
-            if step.command is not None:
-                moves = _own(step.command.words)[0] in found.names
-            elif step.mark in _OPENERS:
-                opened.append(index)
-            elif step.mark == "end":
-                block = opened.pop()
-                moves = block in found.blocks and steps[block].mark != "subshell"
-                if moves and steps[block].mark == "function":
-                    found.names.add(steps[block].name)
-                    moves = False
-            if moves and opened:
-                found.blocks.add(opened[-1])
-        return found
+        calls = _calls(steps)
+        callers: dict[str, set[str]] = {}
+        for block, called in calls.items():
+            if steps[block].mark == "function":
+                for name in called:
+                    callers.setdefault(name, set()).add(steps[block].name)
+        names, new = set(_CDS), list(_CDS)
+        while new:
+            through = callers.get(new.pop(), set()) - names
+            names |= through
+            new += through
+        moving = {block for block, called in calls.items() if called & names}
+        return cls(names=names, blocks=moving)
+
+
+def _calls(steps: list[Step]) -> dict[int, set[str]]:
+    """What each block runs in its own shell, blocks inside it included."""
+    calls: dict[int, set[str]] = {}
+    opened: list[int] = []
+    for index, step in enumerate(steps):
+        if step.mark in _OPENERS:
+            opened.append(index)
+            calls[index] = set()
+        elif step.command is not None and opened:
+            calls[opened[-1]].add(_own(step.command.words)[0])
+        elif step.mark == "end":
+            block = opened.pop()
+            if opened and steps[block].mark not in ("subshell", "function"):
+                calls[opened[-1]] |= calls[block]
+    return calls
 
 
 def _own(words: list[str]) -> list[str]:

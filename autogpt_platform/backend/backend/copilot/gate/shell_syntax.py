@@ -220,6 +220,9 @@ class _Reader:
             if word in _KEYWORDS and not level.header:
                 self._keyword(level, word)
                 return False
+        if level.header and word == "do" and len(level.words) == 1:
+            self._end_command(level)  # `for x do`, which goes over the arguments.
+            return False
         level.start = start if level.start is None else level.start
         level.words.append(word)
         level.end = self.at
@@ -357,7 +360,7 @@ class _Reader:
                     )
                 self.at += 2
             elif char == "`" or text.startswith(("$(", "${"), self.at):
-                parts.append(self._filled_in())
+                parts.append(self._filled_in(in_quotes=closer == '"'))
             elif match := _PLAIN_IN_QUOTES.match(text, self.at):
                 parts.append(match[0])
                 self.at = match.end()
@@ -365,12 +368,12 @@ class _Reader:
             raise _Unfinished
         return "".join(parts)
 
-    def _filled_in(self) -> str:
+    def _filled_in(self, in_quotes: bool = False) -> str:
         """A ``$x``, ``${x}``, ``$((…))``, ``$(…)``, ``<(…)`` or backticks, as written,
         once the commands in it are read."""
         start = self.at
         if self.text[start] == "`":
-            self._backticks()
+            self._backticks(in_quotes)
         elif self.text.startswith("${", start):
             self._parameter()
         elif self.text.startswith(("$(", "<(", ">("), start):
@@ -388,12 +391,13 @@ class _Reader:
         inside._quoted("")
         self.steps += inside.steps
 
-    def _backticks(self) -> None:
+    def _backticks(self, in_quotes: bool) -> None:
         match = _BACKTICKS.match(self.text, self.at)
         if match is None:
             raise _Unfinished
         self.at = match.end()
-        inside = _Reader(re.sub(r"\\([$`\\])", r"\1", match[1]))
+        escaped = r'\\([$`\\"])' if in_quotes else r"\\([$`\\])"
+        inside = _Reader(re.sub(escaped, r"\1", match[1]))
         inside.read()
         self._mark("subshell")
         self.steps += inside.steps

@@ -84,6 +84,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 MIN_BASH_TIMEOUT_SECONDS = 1
 MAX_BASH_TIMEOUT_SECONDS = 25 * 60
+# Each script a command runs is a read of its own. Past this many the rest count as
+# unread: together they are more than the supervisor can judge anyway.
+MAX_SCRIPTS_READ = 50
 E2B_COMMAND_STOP_TIMEOUT_SECONDS = 10
 
 
@@ -226,9 +229,10 @@ class BashExecTool(BaseTool):
             or is_local_pc_executor(sandbox)
         ):
             return None
-        targets = run_targets(command)
+        # Off the event loop: a command of hundreds of kilobytes takes seconds.
+        targets = await asyncio.to_thread(run_targets, command)
         reads = await asyncio.gather(
-            *(read_capped(sandbox, path) for path in targets.paths),
+            *(read_capped(sandbox, path) for path in targets.paths[:MAX_SCRIPTS_READ]),
             return_exceptions=True,
         )
         # `bash -l` runs these before the command itself.
@@ -238,6 +242,7 @@ class BashExecTool(BaseTool):
                 texts[path] = None
             elif raw is not None:  # Absent: made by this command, or it fails.
                 texts[path] = judged_text(raw)
+        texts |= dict.fromkeys(targets.paths[MAX_SCRIPTS_READ:])
         return RunFiles(texts=texts, unclear=targets.unclear)
 
     @property
