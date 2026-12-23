@@ -129,31 +129,77 @@ const NO_SUBSCRIPTION = {
   current_period_end: null,
 };
 
-it("says Checkout charges the full year when no subscription is behind the plan", async () => {
-  openOn(new Date(2026, 11, 23, 12), NO_SUBSCRIPTION);
+// The server reports no subscription both when there is none and when Stripe
+// can't be read, so the dialogs have to be true either way.
+const PAYS_TODAY =
+  "You pay today, less credit for any paid time you have left. If Checkout opens, it shows the exact amount first.";
+const ONLY_IF_CERTAIN = /prorated|No charge today|\$0\.00/;
 
-  const dialog = await press("Yearly");
+async function pressButton(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name }));
+  return within(await screen.findByRole("dialog"));
+}
 
-  expect(dialog.getByText("Charged at Checkout:")).toBeDefined();
-  expect(dialog.getByText("$3,264.00 for the full year.")).toBeDefined();
-  expect(dialog.queryByText(/prorated/)).toBeNull();
-});
+it.each([
+  ["the price known", {}, "$3,264.00/year on Dec 23, 2027."],
+  ["no yearly price", { tier_costs_yearly: {} }, "Renews on Dec 23, 2027."],
+  [
+    "a yearly price that couldn't be read",
+    { tier_costs_yearly: { PRO: 0, MAX: 0 } },
+    "Renews on Dec 23, 2027.",
+  ],
+] satisfies [string, Partial<SubscriptionStatusResponse>, string][])(
+  "a switch to yearly without a known subscription says you pay today, with %s",
+  async (_price, prices, renews) => {
+    openOn(new Date(2026, 11, 23, 12), { ...NO_SUBSCRIPTION, ...prices });
 
-it("says a downgrade opens Checkout when no subscription is behind the plan", async () => {
-  openOn(new Date(2026, 11, 23, 12), NO_SUBSCRIPTION);
+    const dialog = await press("Yearly");
 
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Downgrade to Pro" }),
-  );
-  const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(PAYS_TODAY)).toBeDefined();
+    expect(dialog.getByText(renews)).toBeDefined();
+    expect(dialog.queryByText(ONLY_IF_CERTAIN)).toBeNull();
+  },
+);
 
-  expect(
-    dialog.getByText(
-      "This opens Checkout for Pro at $50.00 per month. You keep Max until you've paid.",
-    ),
-  ).toBeDefined();
-  expect(dialog.queryByText(/No charge today/)).toBeNull();
-});
+it.each([
+  ["", { PRO: 5000, MAX: 32000 }, " at $50.00 per month"],
+  [" and leaves out a price it doesn't have", { MAX: 32000 }, ""],
+  [" and leaves out a price that couldn't be read", { PRO: 0, MAX: 0 }, ""],
+])(
+  "a downgrade without a known subscription covers both ways it can go%s",
+  async (_and, tier_costs, price) => {
+    openOn(new Date(2026, 11, 23, 12), { ...NO_SUBSCRIPTION, tier_costs });
+
+    const dialog = await pressButton("Downgrade to Pro");
+
+    expect(
+      dialog.getByText(
+        `If you have no subscription yet, this opens Checkout for Pro${price}. Otherwise you keep Max until the end of the period you've paid for, then switch to Pro.`,
+      ),
+    ).toBeDefined();
+    expect(dialog.queryByText(ONLY_IF_CERTAIN)).toBeNull();
+  },
+);
+
+it.each([
+  ["", { PRO: 5000, MAX: 32000 }, true],
+  [" and leaves out a price that couldn't be read", { PRO: 0, MAX: 0 }, false],
+])(
+  "an upgrade without a known subscription says you pay today%s",
+  async (_and, tier_costs, hasPrice) => {
+    openOn(new Date(2026, 11, 23, 12), {
+      ...NO_SUBSCRIPTION,
+      tier: "PRO",
+      tier_costs,
+    });
+
+    const dialog = await pressButton("Upgrade to Max");
+
+    expect(dialog.getByText(new RegExp(`^${PAYS_TODAY}`))).toBeDefined();
+    expect(dialog.queryAllByText(/\$320\.00/).length > 0).toBe(hasPrice);
+    expect(dialog.queryByText(ONLY_IF_CERTAIN)).toBeNull();
+  },
+);
 
 it("gives the renewal date when only the yearly price is known", async () => {
   openOn(new Date(2026, 11, 23, 12), { tier_costs: {} });

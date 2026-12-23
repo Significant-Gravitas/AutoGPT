@@ -59,6 +59,11 @@ const TIER_ORDER = [
   "BUSINESS",
 ] as const satisfies readonly SubscriptionTierRequestTier[];
 
+// True whether Checkout opens or a subscription is changed: the server reports
+// none both for a plan an admin granted and when Stripe can't be read.
+const PAYS_TODAY =
+  "You pay today, less credit for any paid time you have left. If Checkout opens, it shows the exact amount first.";
+
 function getNextTier(current: string): SubscriptionTierRequestTier | null {
   const idx = TIER_ORDER.indexOf(current as (typeof TIER_ORDER)[number]);
   if (idx === -1) return TIER_ORDER[0];
@@ -170,16 +175,15 @@ export function useYourPlanCard() {
   const tierCostsYearly = subscription.data?.tier_costs_yearly ?? {};
   const tierCosts = subscription.data?.tier_costs ?? {};
   const currentTierKey = effectiveTier ?? "NO_TIER";
-  const currentYearlyCents = tierCostsYearly[currentTierKey];
-  const currentMonthlyCents = tierCosts[currentTierKey];
+  // The server sends 0 for a price it couldn't read: no paid plan is free.
+  const currentYearlyCents = tierCostsYearly[currentTierKey] || undefined;
+  const currentMonthlyCents = tierCosts[currentTierKey] || undefined;
   // Stripe credits the unused portion of the user's current monthly invoice
   // when switching to yearly with proration_behavior="always_invoice"; the
   // backend computes the same value (monthly_cost * remaining / total) and
   // exposes it on the status payload so we can show the actual charge today.
   const prorationCreditCents = subscription.data?.proration_credit_cents ?? 0;
-  // A plan an admin granted: there is nothing at Stripe to change, so any
-  // change opens Checkout, which charges in full.
-  const opensCheckout =
+  const mayOpenCheckout =
     subscription.data?.has_active_stripe_subscription === false;
   const currentPeriodEndMs = subscription.data?.current_period_end
     ? subscription.data.current_period_end * 1000
@@ -464,13 +468,12 @@ export function useYourPlanCard() {
       const hasPrices =
         currentMonthlyCents !== undefined &&
         currentYearlyCents !== undefined &&
-        currentMonthlyCents > 0 &&
         currentYearlyCents <= currentMonthlyCents * 12;
       if (!hasPrices) {
         return [
           {
-            text: opensCheckout
-              ? "Checkout charges the full year."
+            text: mayOpenCheckout
+              ? PAYS_TODAY
               : "You'll be charged the prorated difference today.",
           },
           {
@@ -497,11 +500,8 @@ export function useYourPlanCard() {
         0,
         currentYearlyCents! - prorationCreditCents,
       );
-      const charged = opensCheckout
-        ? {
-            label: "Charged at Checkout:",
-            text: `${yearly} for the full year.`,
-          }
+      const charged = mayOpenCheckout
+        ? { text: PAYS_TODAY }
         : prorationCreditCents > 0
           ? {
               label: "Charged today:",
@@ -562,15 +562,16 @@ export function useYourPlanCard() {
       serverCycle === "yearly"
         ? tierCostsYearly[pendingTierUpgrade]
         : tierCosts[pendingTierUpgrade];
-    const newPrice =
-      typeof targetCents === "number" ? formatCents(targetCents) : "";
+    const newPrice = targetCents ? formatCents(targetCents) : "";
     const cycleNoun = serverCycle === "yearly" ? "yearly" : "monthly";
     const cycleUnit = serverCycle === "yearly" ? "year" : "month";
     const renewLine = newPrice
       ? `After this period, your plan renews at ${newPrice} per ${cycleUnit}.`
       : "";
     return [
-      `You'll be charged the prorated difference immediately for the rest of your ${cycleNoun} period.`,
+      mayOpenCheckout
+        ? PAYS_TODAY
+        : `You'll be charged the prorated difference immediately for the rest of your ${cycleNoun} period.`,
       renewLine,
       "Your current usage carries over into the higher allowance.",
     ]
@@ -594,15 +595,14 @@ export function useYourPlanCard() {
     if (!pendingTierDowngrade || !plan) return "";
     const targetLabel =
       PLAN_LABEL[pendingTierDowngrade] ?? pendingTierDowngrade;
-    if (opensCheckout) {
+    if (mayOpenCheckout) {
       const cents = (serverCycle === "yearly" ? tierCostsYearly : tierCosts)[
         pendingTierDowngrade
       ];
-      const price =
-        cents === undefined
-          ? ""
-          : ` at ${formatCents(cents)} per ${serverCycle === "yearly" ? "year" : "month"}`;
-      return `This opens Checkout for ${targetLabel}${price}. You keep ${plan.label} until you've paid.`;
+      const price = cents
+        ? ` at ${formatCents(cents)} per ${serverCycle === "yearly" ? "year" : "month"}`
+        : "";
+      return `If you have no subscription yet, this opens Checkout for ${targetLabel}${price}. Otherwise you keep ${plan.label} until the end of the period you've paid for, then switch to ${targetLabel}.`;
     }
     const cycleNoun = serverCycle === "yearly" ? "yearly" : "monthly";
     const periodEnd = plan.currentPeriodEnd
@@ -635,11 +635,12 @@ export function useYourPlanCard() {
     isLoading: subscription.isLoading,
     isError: subscription.isError,
     retry: () => void subscription.refetch(),
-    offerPriceCents: nextTierKey
-      ? serverCycle === "yearly"
-        ? tierCostsYearly[nextTierKey]
-        : tierCosts[nextTierKey]
-      : undefined,
+    offerPriceCents:
+      (nextTierKey &&
+        (serverCycle === "yearly" ? tierCostsYearly : tierCosts)[
+          nextTierKey
+        ]) ||
+      undefined,
     isUpdatingTier,
     // Any checkout on the page leaving for Stripe, not just this one.
     isRedirecting: checkoutRedirect.isRedirecting,
