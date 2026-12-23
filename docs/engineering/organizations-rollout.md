@@ -89,7 +89,9 @@ the per-user checks in `backend/copilot/rate_limit.py` directly.
 - **To sell Advanced apart from the tier,** set `{"advanced_model_tier": true}` (or
   `false` to withhold it) in the organization's `OrganizationSubscription.entitlements`:
   it beats the tier while the plan counts, plan changes keep it, and there is no
-  admin control for it yet.
+  admin control for it yet. Written straight into the database, it can take up to a
+  minute to apply, as servers cache the plan: clear that cache (`forget_org_plan`),
+  or wait a minute and check, before calling the change live.
 - With `ENABLE_PLATFORM_PAYMENT` off (self-hosted), nobody is refused and seats
   aren't counted.
 
