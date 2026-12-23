@@ -33,6 +33,8 @@ function renewLoadSignal() {
 interface SavedCanvas {
   nodes: CustomNode[];
   edges: CustomEdge[];
+  // What a save made of it, until that version is loaded.
+  savedAs?: { id: string; version: number };
 }
 
 interface GraphStore {

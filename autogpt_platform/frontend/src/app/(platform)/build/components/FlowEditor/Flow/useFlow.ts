@@ -82,6 +82,20 @@ export const useFlow = () => {
   );
   const setLoadedGraph = useGraphStore((state) => state.setLoadedGraph);
   const isCanvasSettling = useRef(false);
+  // Blocks fill in their defaults as they appear, which are no edits: the
+  // canvas counts as loaded once they have, or at the user's first input.
+  const settleCanvas = useCallback(() => {
+    if (isCanvasSettling.current) rememberSavedCanvas();
+    isCanvasSettling.current = false;
+  }, []);
+  useEffect(() => {
+    window.addEventListener("pointerdown", settleCanvas, true);
+    window.addEventListener("keydown", settleCanvas, true);
+    return () => {
+      window.removeEventListener("pointerdown", settleCanvas, true);
+      window.removeEventListener("keydown", settleCanvas, true);
+    };
+  }, [settleCanvas]);
   const requestLoad = useGraphStore((state) => state.requestLoad);
   const resolveLatestVersion = useGraphStore(
     (state) => state.resolveLatestVersion,
@@ -295,8 +309,11 @@ export const useFlow = () => {
       useNodeStore.getState().setNodes([]);
       useNodeStore.getState().clearResolutionState();
       useEdgeStore.getState().setEdges([]);
-      rememberSavedCanvas();
       useHistoryStore.getState().initializeHistory();
+    }
+    const isEmpty = useNodeStore.getState().nodes.length === 0;
+    if (!graph.nodes?.length && isEmpty && !showsSavedGraph(graph)) {
+      rememberSavedCanvas();
     }
     setLoadedGraph(graph);
   }, [graph, customNodes, flowVersion, setLoadedGraph]);
@@ -350,10 +367,7 @@ export const useFlow = () => {
     if (customNodes.length > 0 && graph?.links) {
       const timer = setTimeout(() => {
         useHistoryStore.getState().initializeHistory();
-        // Filling the canvas also makes its blocks fill in their defaults,
-        // which are no edits of the user's.
-        if (isCanvasSettling.current) rememberSavedCanvas();
-        isCanvasSettling.current = false;
+        settleCanvas();
         // Mark initial load as complete after history is initialized
         setIsInitialLoadComplete(true);
       }, 100);

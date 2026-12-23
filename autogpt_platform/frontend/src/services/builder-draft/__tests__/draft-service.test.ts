@@ -5,6 +5,7 @@ import {
   clearTempFlowId,
   draftService,
   getOrCreateTempFlowId,
+  getTempFlowId,
   type DraftData,
 } from "../draft-service";
 
@@ -54,6 +55,51 @@ describe("getOrCreateTempFlowId where crypto.randomUUID is missing", () => {
     vi.spyOn(environment, "isServerSide").mockReturnValue(true);
 
     expect(getOrCreateTempFlowId()).toMatch(TEMP_ID);
+  });
+});
+
+describe("the unsaved workflow of each organization", () => {
+  afterEach(() => window.sessionStorage.clear());
+
+  it("is its own", () => {
+    const first = getOrCreateTempFlowId("org-1");
+
+    expect(getTempFlowId("org-2")).toBeNull();
+    expect(getOrCreateTempFlowId("org-2")).not.toBe(first);
+    expect(getTempFlowId("org-1")).toBe(first);
+  });
+
+  it("takes over the one from before organizations had their own, once", () => {
+    const shared = getOrCreateTempFlowId();
+
+    expect(getTempFlowId("org-1")).toBe(shared);
+    expect(getTempFlowId("org-2")).toBeNull();
+    expect(getTempFlowId()).toBeNull();
+  });
+});
+
+describe("withdrawing a draft", () => {
+  const DATA: DraftData = {
+    nodes: [],
+    edges: [],
+    graphSchemas: { input: null, credentials: null, output: null },
+    nodeCounter: 1,
+  };
+
+  afterEach(() => vi.useRealTimers());
+
+  it("deletes the one written, not a later one from another tab", async () => {
+    vi.useFakeTimers();
+    drafts.clear();
+    const mine = await draftService.saveDraft("flow", DATA, "user-1");
+    vi.advanceTimersByTime(1);
+    const theirs = await draftService.saveDraft("flow", DATA, "user-1");
+
+    await draftService.withdrawDraft(mine);
+    expect(drafts.get("flow")).toEqual(theirs);
+
+    await draftService.withdrawDraft(theirs);
+    expect(drafts.has("flow")).toBe(false);
   });
 });
 

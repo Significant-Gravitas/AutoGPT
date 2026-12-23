@@ -64,30 +64,37 @@ export const useSaveGraph = ({
   // Saves waiting while the canvas is still loading the workflow they'd save.
   const [canvasWaits, setCanvasWaits] = useState(0);
 
-  // What a save sent, and the load it was made on. Once saved it is no draft
-  // any more, unless the builder has moved on.
-  const sent = useRef<{ signal: AbortSignal; keep: () => void } | null>(null);
+  // For each save, by what it was called with, how to mark the canvas it sent
+  // as saved. One save can start while another is on its way.
+  const sentCanvases = useRef(
+    new WeakMap<object, (saved: GraphModel) => void>(),
+  );
 
-  function rememberSent() {
+  function rememberSent<Request extends object>(request: Request) {
     const { loadSignal, setSavedCanvas } = useGraphStore.getState();
     const canvas = {
       nodes: useNodeStore.getState().nodes,
       edges: useEdgeStore.getState().edges,
     };
-    sent.current = { signal: loadSignal, keep: () => setSavedCanvas(canvas) };
+    sentCanvases.current.set(request, ({ id, version }) => {
+      // Unless the builder has moved on to something else.
+      if (loadSignal.aborted || !id) return;
+      setSavedCanvas({ ...canvas, savedAs: { id, version: version ?? 1 } });
+    });
+    return request;
   }
 
-  function keepSent() {
-    if (sent.current && !sent.current.signal.aborted) sent.current.keep();
+  function markSaved(request: object, saved: GraphModel) {
+    sentCanvases.current.get(request)?.(saved);
   }
 
   const { mutateAsync: createNewGraph, isPending: isCreating } =
     usePostV1CreateNewGraph({
       request: getTenantRequestInit(tenantScope.organizationId, teamId),
       mutation: {
-        onSuccess: async (response) => {
+        onSuccess: async (response, request) => {
           const data = response.data as GraphModel;
-          keepSent();
+          markSaved(request, data);
           setQueryStates({
             flowID: data.id,
             flowVersion: data.version,
@@ -114,9 +121,10 @@ export const useSaveGraph = ({
   const { mutateAsync: updateGraph, isPending: isUpdating } =
     usePutV1UpdateGraphVersion({
       mutation: {
-        onSuccess: async (response, { graphId }) => {
+        onSuccess: async (response, request) => {
+          const { graphId } = request;
           const data = (response.data as UpdateGraphResponse).graph;
-          keepSent();
+          markSaved(request, data);
           setQueryStates({
             flowID: data.id,
             flowVersion: data.version,
@@ -157,7 +165,6 @@ export const useSaveGraph = ({
           setCanvasWaits((count) => count - 1);
         }
       }
-      rememberSent();
       const graphNodes = useNodeStore.getState().getBackendNodes();
       const graphLinks = useEdgeStore.getState().getBackendLinks();
 
@@ -184,7 +191,9 @@ export const useSaveGraph = ({
           return graph;
         }
 
-        const response = await updateGraph({ graphId: graph.id, data: data });
+        const response = await updateGraph(
+          rememberSent({ graphId: graph.id, data }),
+        );
         const result = response.data as UpdateGraphResponse;
         const graphData = result.graph;
         setGraphSchemas(
@@ -202,9 +211,11 @@ export const useSaveGraph = ({
           links: graphLinks,
         };
 
-        const response = await createNewGraph({
-          data: { graph: data, source: "builder" },
-        });
+        const response = await createNewGraph(
+          rememberSent({
+            data: { graph: data, source: "builder" as const },
+          }),
+        );
         const graphData = response.data as GraphModel;
         setGraphSchemas(
           graphData.input_schema,

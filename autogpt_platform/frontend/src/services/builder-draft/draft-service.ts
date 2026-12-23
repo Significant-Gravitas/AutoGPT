@@ -22,6 +22,20 @@ function tempFlowKey(organizationId: string | null) {
     : BUILDER_TEMP_FLOW_ID_KEY;
 }
 
+// One started before an organization was known, or before each had its own:
+// the organization open now takes it over, once.
+function readTempFlowId(organizationId: string | null) {
+  const key = tempFlowKey(organizationId);
+  const own = sessionStorage.getItem(key);
+  if (own || !organizationId) return own;
+  const shared = sessionStorage.getItem(BUILDER_TEMP_FLOW_ID_KEY);
+  if (shared) {
+    sessionStorage.setItem(key, shared);
+    sessionStorage.removeItem(BUILDER_TEMP_FLOW_ID_KEY);
+  }
+  return shared;
+}
+
 export function getOrCreateTempFlowId(
   organizationId: string | null = null,
 ): string {
@@ -29,11 +43,10 @@ export function getOrCreateTempFlowId(
     return `temp_${uuidv4({})}`;
   }
 
-  const key = tempFlowKey(organizationId);
-  let tempId = sessionStorage.getItem(key);
+  let tempId = readTempFlowId(organizationId);
   if (!tempId) {
     tempId = `temp_${uuidv4({})}`;
-    sessionStorage.setItem(key, tempId);
+    sessionStorage.setItem(tempFlowKey(organizationId), tempId);
   }
   return tempId;
 }
@@ -50,7 +63,7 @@ export function getTempFlowId(
   if (environment.isServerSide()) {
     return null;
   }
-  return sessionStorage.getItem(tempFlowKey(organizationId));
+  return readTempFlowId(organizationId);
 }
 
 export interface DraftData {
@@ -70,7 +83,7 @@ export const draftService = {
     flowId: string,
     data: DraftData,
     ownerId: string,
-  ): Promise<void> {
+  ): Promise<BuilderDraft> {
     const draft: BuilderDraft = {
       id: flowId,
       ownerId,
@@ -83,6 +96,7 @@ export const draftService = {
     };
 
     await db.drafts.put(draft);
+    return draft;
   },
 
   // Another account's draft, or one saved before drafts recorded their
@@ -111,6 +125,12 @@ export const draftService = {
 
   async deleteDraft(flowId: string): Promise<void> {
     await db.drafts.delete(flowId);
+  },
+
+  /** Deletes the draft unless something else has been saved under it since. */
+  async withdrawDraft({ id, savedAt }: BuilderDraft): Promise<void> {
+    const stored = await db.drafts.get(id);
+    if (stored?.savedAt === savedAt) await this.deleteDraft(id);
   },
 
   async hasDraft(flowId: string): Promise<boolean> {
