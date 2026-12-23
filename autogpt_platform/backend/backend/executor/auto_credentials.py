@@ -30,6 +30,20 @@ class MissingAutoCredentialsError(ValueError):
     """
 
 
+def picked_credential_ids(
+    input_model: type[BlockSchema], input_data: dict[str, Any]
+) -> dict[str, str]:
+    """The credential each picker kwarg runs with, as ``acquire_auto_credentials``
+    leases it. A file chained in or not picked yet names none."""
+    picked: dict[str, str] = {}
+    for kwarg_name, info in input_model.get_auto_credentials_fields().items():
+        file = input_data.get(info["field_name"])
+        cred_id = file.get("_credentials_id") if isinstance(file, dict) else None
+        if isinstance(cred_id, str) and cred_id.strip():
+            picked[kwarg_name] = cred_id
+    return picked
+
+
 async def acquire_auto_credentials(
     input_model: type[BlockSchema],
     input_data: dict[str, Any],

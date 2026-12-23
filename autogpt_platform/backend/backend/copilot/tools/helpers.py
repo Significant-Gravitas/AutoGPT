@@ -5,9 +5,10 @@ import json
 import logging
 import uuid
 from collections import defaultdict
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 from pydantic_core import PydanticUndefined
@@ -53,6 +54,7 @@ from backend.data.model import (
 from backend.executor.auto_credentials import (
     MissingAutoCredentialsError,
     acquire_auto_credentials,
+    picked_credential_ids,
 )
 from backend.executor.billing import (
     _block_has_paid_cost_entry,
@@ -118,6 +120,8 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # The least a block priced on its usage is debited before it runs, where the
 # executor has no estimate of its cost (see ``_pre_run_charge``).
@@ -464,6 +468,17 @@ async def execute_block(
         creds_manager = IntegrationCredentialsManager().scoped(organization_id)
         credential_leases: dict[str, CredentialLease] = {}
         credential_field_name = "credentials"
+        # A file from the picker names the login the block runs with, so that
+        # one stands in for the matched one here and in a reconnect card.
+        picked = picked_credential_ids(block.input_schema, input_data)
+        matched_credentials = {
+            name: (
+                meta.model_copy(update={"id": picked[name], "title": None})
+                if name in picked and picked[name] != meta.id
+                else meta
+            )
+            for name, meta in matched_credentials.items()
+        }
         try:
             for field_name, cred_meta in matched_credentials.items():
                 credential_field_name = field_name
@@ -471,8 +486,14 @@ async def execute_block(
                 # credential below, so the input it is priced on must name
                 # that same credential, not whatever the model passed.
                 input_data[field_name] = cred_meta.model_dump()
+                if field_name in picked:
+                    # acquire_auto_credentials leases it below; a lease here
+                    # too would make that one wait for this run's own lock.
+                    continue
                 if cred_meta.provider == ProviderName.CODEX:
-                    lease = await creds_manager.acquire_lease(user_id, cred_meta.id)
+                    lease = await _within_lock_wait(
+                        creds_manager.acquire_lease(user_id, cred_meta.id)
+                    )
                     credential_leases[field_name] = lease
                     credentials = lease.credentials
                     if not (
@@ -485,7 +506,9 @@ async def execute_block(
                     continue
 
                 try:
-                    lease = await creds_manager.acquire_lease(user_id, cred_meta.id)
+                    lease = await _within_lock_wait(
+                        creds_manager.acquire_lease(user_id, cred_meta.id)
+                    )
                     credential_leases[field_name] = lease
                     credentials = lease.credentials
                 except HTTPClientError as e:
@@ -506,6 +529,8 @@ async def execute_block(
                         status_code=credential_rejection_status(e),
                         exc=e,
                     )
+                except CredentialBusyError:
+                    raise
                 except Exception:
                     # Not the provider's doing (store, config, handler setup),
                     # so not the user's to fix, and its text can name internal
@@ -562,12 +587,26 @@ async def execute_block(
         # LLM re-invokes this tool once input_data carries `_credentials_id`.
         auto_leases: list[CredentialLease] = []
         try:
-            auto_extra_kwargs, auto_leases = await acquire_auto_credentials(
-                input_model=block.input_schema,
+            auto_extra_kwargs, auto_leases = await _within_lock_wait(
+                acquire_auto_credentials(
+                    input_model=block.input_schema,
+                    input_data=input_data,
+                    creds_manager=creds_manager,
+                    user_id=user_id,
+                    expert_id=expert_id,
+                )
+            )
+        except HTTPClientError as e:
+            # The picked login's refresh was refused: the same card as above.
+            await _release_credential_leases(credential_leases)
+            return _credential_rejected_response(
+                block=block,
+                block_id=block_id,
                 input_data=input_data,
-                creds_manager=creds_manager,
-                user_id=user_id,
-                expert_id=expert_id,
+                matched_credentials=matched_credentials,
+                session_id=session_id,
+                status_code=credential_rejection_status(e),
+                exc=e,
             )
         except MissingAutoCredentialsError as e:
             await _release_credential_leases(credential_leases)
@@ -785,6 +824,20 @@ async def execute_block(
             error=str(e),
             session_id=session_id,
         ).from_outside(str(e))
+    except CredentialBusyError as e:
+        logger.error(
+            "Credential lock wait limit reached",
+            extra={
+                "json_fields": {
+                    "user_id": user_id,
+                    "block_id": block_id,
+                    "cap_seconds": MAX_TOOL_WAIT_SECONDS,
+                }
+            },
+        )
+        return ErrorResponse(
+            message=str(e), error=str(e), session_id=session_id
+        ).from_outside()
     except Exception as e:
         logger.error("Unexpected error executing block: %s", e, exc_info=True)
         return ErrorResponse(
@@ -792,6 +845,20 @@ async def execute_block(
             error=str(e),
             session_id=session_id,
         ).from_outside(str(e))
+
+
+class CredentialBusyError(Exception):
+    """Another run kept a credential locked for as long as a tool may wait."""
+
+
+async def _within_lock_wait(acquiring: Awaitable[T]) -> T:
+    try:
+        return await asyncio.wait_for(acquiring, timeout=MAX_TOOL_WAIT_SECONDS)
+    except TimeoutError as e:
+        raise CredentialBusyError(
+            "The connected account this block needs is still in use by another "
+            "run. Try again once that run has finished."
+        ) from e
 
 
 def _encode_outputs(outputs: dict[str, list[Any]]) -> dict[str, list[Any]]:
