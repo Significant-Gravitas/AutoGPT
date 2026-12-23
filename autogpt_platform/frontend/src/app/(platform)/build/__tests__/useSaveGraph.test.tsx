@@ -79,6 +79,7 @@ function mockGraphStoreState() {
     loadedForVersion: 1,
     loadSignal: mockLoadController.signal,
     loadFailed: false,
+    setSavedCanvas: vi.fn(),
   };
 }
 
@@ -98,7 +99,7 @@ vi.mock(
 );
 
 vi.mock("@/services/builder-draft/draft-service", () => ({
-  draftService: { deleteDraft: vi.fn().mockResolvedValue(undefined) },
+  draftService: { deleteSavedDraft: vi.fn().mockResolvedValue(true) },
   getTempFlowId: () => null,
   clearTempFlowId: vi.fn(),
 }));
@@ -164,7 +165,10 @@ describe("useSaveGraph", () => {
     });
 
     expect(
-      vi.mocked(draftService.deleteDraft).mock.calls.flat().sort(),
+      vi
+        .mocked(draftService.deleteSavedDraft)
+        .mock.calls.map(([id]) => id)
+        .sort(),
     ).toEqual(["graph-1", "graph-2"]);
   });
 
