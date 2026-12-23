@@ -21,6 +21,7 @@ from backend.copilot.baseline.service import (
 )
 from backend.copilot.model import ChatMessage
 from backend.copilot.service import config
+from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
 from backend.copilot.transcript import (
     STOP_REASON_END_TURN,
     STOP_REASON_TOOL_USE,
@@ -904,9 +905,12 @@ class TestAppendGapToBuilder:
             "type": "function",
             "function": {"name": "my_tool", "arguments": '{"key":"val"}'},
         }
-        msgs = [ChatMessage(role="assistant", content=None, tool_calls=[tool_call])]
+        msgs = [
+            ChatMessage(role="assistant", content=None, tool_calls=[tool_call]),
+            ChatMessage(role="tool", tool_call_id="tc-1", content="done"),
+        ]
         _append_gap_to_builder(msgs, builder)
-        assert builder.entry_count == 1
+        assert builder.entry_count == 2
         jsonl = builder.to_jsonl()
         assert "tool_use" in jsonl
         assert "my_tool" in jsonl
@@ -922,7 +926,6 @@ class TestAppendGapToBuilder:
         }
         msgs = [ChatMessage(role="assistant", content=None, tool_calls=[tool_call])]
         _append_gap_to_builder(msgs, builder)
-        assert builder.entry_count == 1
         jsonl = builder.to_jsonl()
         assert '"input":{}' in jsonl
 
@@ -965,6 +968,56 @@ class TestAppendGapToBuilder:
             ChatMessage(role="assistant", content=None, tool_calls=[{"id": "tc-x"}])
         ]
         _append_gap_to_builder(msgs, builder)
-        assert builder.entry_count == 1
         jsonl = builder.to_jsonl()
         assert "unknown" in jsonl
+
+    @pytest.mark.parametrize(
+        "transcript_results, gap_results, expected",
+        [
+            pytest.param([], [], ["a", "b"], id="no result anywhere"),
+            pytest.param([], ["b"], ["b", "a"], id="one in the gap"),
+            pytest.param([], ["a", "b"], ["a", "b"], id="both in the gap"),
+            pytest.param(["a"], ["a", "b"], ["a", "b"], id="one in both"),
+            pytest.param(["a", "b"], ["a"], ["a", "b"], id="none open"),
+        ],
+    )
+    def test_calls_the_transcript_ends_on_get_one_result_each(
+        self, transcript_results, gap_results, expected
+    ):
+        """Their real results when the gap has them, before its first message."""
+        builder = TranscriptBuilder()
+        builder.append_user("use tools")
+        for call in ("a", "b"):
+            builder.append_assistant(
+                [{"type": "tool_use", "id": call, "name": "t", "input": {}}]
+            )
+        for call in transcript_results:
+            builder.append_tool_result(call, f"{call} ran")
+        gap = [
+            *(
+                ChatMessage(role="tool", tool_call_id=call, content=f"{call} ran")
+                for call in gap_results
+            ),
+            ChatMessage(role="user", content="next"),
+        ]
+
+        _append_gap_to_builder(gap, builder)
+
+        sent = [entry["message"]["content"] for entry in builder.entries_as_dicts()]
+        results = [block for [block] in sent[3:-1]]
+        assert [block["tool_use_id"] for block in results] == expected
+        real = {*transcript_results, *gap_results}
+        assert [block["content"] for block in results] == [
+            f"{call} ran" if call in real else INTERRUPTED_TOOL_RESULT
+            for call in expected
+        ]
+        assert sent[-1] == "next"
+
+    def test_a_call_further_back_in_the_transcript_is_left_alone(self):
+        builder = TranscriptBuilder()
+        builder.append_assistant(
+            [{"type": "tool_use", "id": "a", "name": "t", "input": {}}]
+        )
+        builder.append_user("two")
+        _append_gap_to_builder([ChatMessage(role="user", content="three")], builder)
+        assert builder.entry_count == 3

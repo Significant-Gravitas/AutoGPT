@@ -68,11 +68,9 @@ def _a_turn_without_its_services(mocker, monkeypatch, tmp_path) -> None:
     mocker.patch.object(stream_registry, "mark_session_completed", AsyncMock())
     # Not through mocker: _ChatStore sets it again with monkeypatch, and two
     # tools undone out of order would leave this one in place for later tests.
-    monkeypatch.setattr(
-        model,
-        "get_chat_session",
-        AsyncMock(return_value=ChatSession.new("user-1", dry_run=False)),
-    )
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = [ChatMessage(role="user", content="hello")]
+    monkeypatch.setattr(model, "get_chat_session", AsyncMock(return_value=chat))
     mocker.patch(
         "backend.copilot.background_execution.background_task_db",
         return_value=MagicMock(cancel_background_tasks=AsyncMock(return_value=[])),
@@ -167,13 +165,17 @@ async def test_a_reply_whose_user_lost_access_is_not_marked(monkeypatch):
     completed.assert_awaited_once()
 
 
-async def test_a_reply_the_next_turn_followed_is_left_alone(monkeypatch):
-    """Clean-up can outlast the worker's grace, and the next turn then start."""
+@pytest.mark.parametrize("registered", ["the next turn", "no turn"])
+async def test_a_reply_the_next_turn_followed_is_left_alone(registered, monkeypatch):
+    """Clean-up can outlast the worker's grace, and the next turn then start. With
+    no turn registered, nothing says the last rows are still the stopped one's."""
     chat = ChatSession.new("user-1", dry_run=False)
     reply = stopped_reply.StoppedReply(chat, "turn-1")
     chat.messages = _rows(_user("hello"), _user("never mind"), _calling("next"))
     store = _ChatStore(chat, monkeypatch, turn_id="turn-2")
     store.may_save.set()
+    if registered == "no turn":
+        monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
 
     await reply.save_marker()
 
@@ -197,6 +199,41 @@ async def test_a_reply_already_reported_as_ended_is_marked_until_the_next_send(
     await reply.save_marker()
 
     assert _is_stopped_marker(store.rows[-1]) is marked
+
+
+@pytest.mark.parametrize("registry", ["emptied by the rollback", "not reached"])
+async def test_a_reply_is_not_marked_below_a_message_whose_send_failed(
+    registry, monkeypatch
+):
+    """The message is saved before its turn is registered and queued. When that
+    fails the chat is idle again, and the message is its last row."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"), _calling("call-1"))
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    after = chat.model_copy(deep=True)
+    after.messages = _rows(*chat.messages, _user("never mind"))
+    store = _ChatStore(after, monkeypatch, turn_status="failed", chat_status="idle")
+    store.may_save.set()
+    if registry == "emptied by the rollback":
+        monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
+
+    await reply.save_marker()
+
+    assert store.rows == after.messages
+
+
+async def test_a_reply_stopped_after_it_read_a_follow_up_is_marked(monkeypatch):
+    """The turn saves the follow-ups it reads as rows of its own session."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"))
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    chat.messages = _rows(_user("hello"), _user("and Friday"))
+    store = _ChatStore(chat, monkeypatch)
+    store.may_save.set()
+
+    await reply.save_marker()
+
+    assert _is_stopped_marker(store.rows[-1])
 
 
 async def test_the_marker_is_saved_as_the_person_the_reply_acts_for(monkeypatch):
@@ -294,7 +331,11 @@ async def _rows_of_a_turn_stopped_at(
         await save(chat)
 
     monkeypatch.setattr(stopped_reply, "extend_saved_session", extend_saved)
-    monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
+    entry = _make_entry()
+    registered = MagicMock(turn_id=entry.turn_id, status="running")
+    monkeypatch.setattr(
+        stopped_reply, "get_session", AsyncMock(return_value=registered)
+    )
     with (
         _patched_turn(_MODEL, _a_reply_of(messages, waits)) as (_, run_turn),
         patch.object(sdk_service, "upsert_chat_session", save),
@@ -303,7 +344,7 @@ async def _rows_of_a_turn_stopped_at(
         cancel = threading.Event()
         turn = asyncio.create_task(
             processor.CoPilotProcessor()._execute_async(
-                _make_entry(), cancel, MagicMock(), _make_log()
+                entry, cancel, MagicMock(), _make_log()
             )
         )
         try:

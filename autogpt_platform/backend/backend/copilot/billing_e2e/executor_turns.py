@@ -69,7 +69,11 @@ class Executor:
             await extend(session)
 
         monkeypatch.setattr(stopped_reply, "extend_saved_session", extend_saved)
-        monkeypatch.setattr(stopped_reply, "get_session", AsyncMock(return_value=None))
+        # The registry's entry for the turn running now.
+        self._registered = MagicMock(turn_id="", status="running")
+        monkeypatch.setattr(
+            stopped_reply, "get_session", AsyncMock(return_value=self._registered)
+        )
         monkeypatch.setattr(processor, "ChatConfig", MagicMock(return_value=config))
         # The check of the session's workspace the turn is dispatched after.
         monkeypatch.setattr(
@@ -91,16 +95,25 @@ class Executor:
             AsyncMock(side_effect=self._completed),
         )
 
-    async def run(self, session: ChatSession, prompt: str) -> None:
-        entry = CoPilotExecutionEntry(
+    def register(self, session: ChatSession, prompt: str) -> CoPilotExecutionEntry:
+        """A turn for *prompt*, as its send registers and queues it."""
+        self._registered.turn_id = str(uuid.uuid4())
+        return CoPilotExecutionEntry(
             session_id=session.session_id,
-            turn_id=str(uuid.uuid4()),
+            turn_id=self._registered.turn_id,
             user_id=session.user_id,
             message=prompt,
             envelope=root_envelope(str(uuid.uuid4()), session_id=session.session_id),
         )
+
+    async def run(self, session: ChatSession, prompt: str) -> None:
+        await self.execute(self.register(session, prompt), threading.Event())
+
+    async def execute(
+        self, entry: CoPilotExecutionEntry, cancel: threading.Event
+    ) -> None:
         await self._processor._execute_async(
-            entry, threading.Event(), MagicMock(), CoPilotLogMetadata(logger=logger)
+            entry, cancel, MagicMock(), CoPilotLogMetadata(logger=logger)
         )
 
     async def _completed(

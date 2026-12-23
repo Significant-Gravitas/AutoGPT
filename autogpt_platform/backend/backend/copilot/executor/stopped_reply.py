@@ -67,16 +67,29 @@ class StoppedReply:
             return
         # Past the worker's grace for a Stop the chat's next turn can start
         # before this one is cleaned up, and the last rows are then its own.
+        # A send that fails to start takes its own turn out of the registry again,
+        # which leaves the chat without any.
         turn = await get_session(saved.session_id)
-        if turn is not None and turn.turn_id != self._turn_id:
+        if turn is None or turn.turn_id != self._turn_id:
             return
         # A send takes the chat before it saves its message, and registers its
         # turn only after that. The stopped turn's own hold on the chat reads the
         # same until it is released, a moment after its status changes: nothing is
         # added then either. A turn without a user never took the chat, which is
         # idle.
-        if turn is not None and turn.status != "running":
+        if turn.status != "running":
             status = await chat_db().get_chat_session_status(saved.session_id)
             if status != CHAT_STATUS_IDLE:
                 return
+        if self._ends_on_a_newer_message(saved):
+            return
         append_error_marker(saved, CANCELLED_MESSAGE, retryable=False)
+
+    def _ends_on_a_newer_message(self, saved: ChatSession) -> bool:
+        """Whether *saved* ends on a user message this turn never read: one whose
+        send was refused before it registered a turn left the chat idle again.
+        The turn's own session holds its message and each follow-up it read."""
+        last = saved.messages[-1] if saved.messages else None
+        if last is None or last.role != "user":
+            return False
+        return last.sequence not in {row.sequence for row in self._session.messages}

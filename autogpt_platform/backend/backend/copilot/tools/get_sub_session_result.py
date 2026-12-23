@@ -272,7 +272,12 @@ class GetSubSessionResultTool(BaseTool):
                 session_id=inner_session_id, user_id=user_id, timeout=effective_wait
             )
         elif terminal_result is not None:
-            # A turn that was stopped or failed has no answer to give back.
+            if _was_stopped(sub):
+                return apply_delegated_expert(
+                    _stopped_response(sub, inner_session_id, session.session_id, actor),
+                    delegate,
+                )
+            # A turn that failed has no answer to give back.
             outcome, result = (
                 ("failed", SessionResult())
                 if is_error_marker(sub.messages[-1])
@@ -483,6 +488,43 @@ async def _delegated_expert_info(
         avatar_url=expert.avatar_url,
         color=expert.color,
     )
+
+
+def _was_stopped(sub: ChatSession) -> bool:
+    last = sub.messages[-1]
+    return is_error_marker(last) and stream_registry.CANCELLED_MESSAGE in (
+        last.content or ""
+    )
+
+
+def _stopped_response(
+    sub: ChatSession, inner_session_id: str, parent_session_id: str, actor: str
+) -> SubSessionStatusResponse:
+    """A turn a Stop ended, with what it had written by then."""
+    asked_at = max(
+        (index for index, row in enumerate(sub.messages) if row.role == "user"),
+        default=-1,
+    )
+    written = "\n\n".join(
+        row.content
+        for row in visible_to_model(sub.messages[asked_at + 1 :])
+        if row.role == "assistant" and row.content
+    )
+    message = f"{actor} was stopped before it finished."
+    if written:
+        message += " The response is what it had written by then, not a result."
+    return SubSessionStatusResponse(
+        message=message,
+        session_id=parent_session_id,
+        status="cancelled",
+        sub_session_id=inner_session_id,
+        sub_autopilot_session_id=inner_session_id,
+        sub_autopilot_session_link=_sub_session_link(
+            inner_session_id, sub.organization_id, sub.team_id
+        ),
+        response=written or None,
+        elapsed_seconds=0.0,
+    ).from_outside(written)
 
 
 def _already_terminal_result(sub: ChatSession) -> SessionResult | None:

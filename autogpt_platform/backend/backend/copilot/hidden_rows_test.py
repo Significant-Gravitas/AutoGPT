@@ -32,6 +32,17 @@ def test_visible_to_model_keeps_order_and_drops_only_flagged_rows():
     assert [m.content for m in visible_to_model(rows)] == ["a", "c"]
 
 
+def test_a_row_with_tool_calls_is_kept_even_when_it_starts_like_a_marker():
+    """Without it, the result of its call would be left on its own."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    append_error_marker(chat, CANCELLED_MESSAGE, retryable=False)
+    [row] = chat.messages
+    row.tool_calls = [{"id": "a", "type": "function", "function": {"name": "Read"}}]
+    result = ChatMessage(role="tool", content="done", tool_call_id="a")
+
+    assert visible_to_model([row, result]) == [row, result]
+
+
 @pytest.mark.parametrize(
     "read",
     [

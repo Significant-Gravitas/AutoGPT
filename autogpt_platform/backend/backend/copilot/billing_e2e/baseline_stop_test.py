@@ -9,25 +9,21 @@ import asyncio
 import contextlib
 import json
 import threading
-import uuid
 from collections.abc import AsyncGenerator
 from typing import Any, Literal
-from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import web
 
 from backend.copilot import stream_registry
 from backend.copilot.baseline import service as baseline
-from backend.copilot.executor.utils import CoPilotExecutionEntry, CoPilotLogMetadata
 from backend.copilot.markers import is_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import StreamBaseResponse, StreamTextDelta
 from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
-from backend.copilot.tree import root_envelope
 from backend.util.testing import cancel_left_running
 
-from .executor_turns import BaselineTurnsViaExecutor, Executor, logger
+from .executor_turns import BaselineTurnsViaExecutor, Executor
 from .invoice import Route
 from .ledger import PlatformLedger
 from .provider import FakeProvider
@@ -50,7 +46,7 @@ async def test_a_stopped_reply_keeps_its_text_and_says_it_was_stopped(
 ) -> None:
     async with _HangingProvider(stopped_at) as provider:
         chat = _Chat(provider, monkeypatch)
-        await chat.send("plan my week", stop_once=provider.hangs)
+        await chat.send("plan my week", stop_at=stopped_at)
         await ledger.settle()
 
     *reply, marker = chat.session.messages[1:]
@@ -71,11 +67,11 @@ async def test_the_next_message_is_answered_without_the_marker_in_its_history(
 ) -> None:
     async with _HangingProvider(stopped_at) as provider:
         chat = _Chat(provider, monkeypatch)
-        await chat.send("plan my week", stop_once=provider.hangs)
+        await chat.send("plan my week", stop_at=stopped_at)
         await chat.send("just Monday")
         await ledger.settle()
 
-    sent = [message for message in provider.requests[1]["messages"][1:]]
+    _system, *sent = provider.requests[1]["messages"]
     assert "COPILOT" not in json.dumps(sent)
     said = [m["content"] for m in sent if m["role"] == "assistant"]
     assert said == ([] if stopped_at == "before any text" else [f"{_TEXT} "])
@@ -144,6 +140,8 @@ class _Chat:
         config = _config(baseline.config, scenario, provider)
         self.session: ChatSession = _session(scenario)
         self.shown = ""
+        self._shows_the_text = asyncio.Event()
+        self._provider = provider
         self._executor = Executor(monkeypatch, config, self.session, use_sdk=False)
         BaselineTurnsViaExecutor(
             monkeypatch,
@@ -157,34 +155,27 @@ class _Chat:
             monkeypatch.setattr(baseline, "execute_tool", provider.hanging_tool)
         monkeypatch.setattr(stream_registry, "stream_and_publish", self._published)
 
-    async def send(self, text: str, *, stop_once: asyncio.Event | None = None) -> None:
+    async def send(self, text: str, *, stop_at: StoppedAt | None = None) -> None:
         self.session.messages.append(ChatMessage(role="user", content=text))
-        entry = CoPilotExecutionEntry(
-            session_id=self.session.session_id,
-            turn_id=str(uuid.uuid4()),
-            user_id=self.session.user_id,
-            message=text,
-            envelope=root_envelope(
-                str(uuid.uuid4()), session_id=self.session.session_id
-            ),
-        )
+        entry = self._executor.register(self.session, text)
         cancel = threading.Event()
-        turn = asyncio.create_task(
-            self._executor._processor._execute_async(
-                entry, cancel, MagicMock(), CoPilotLogMetadata(logger=logger)
-            )
-        )
+        turn = asyncio.create_task(self._executor.execute(entry, cancel))
         try:
-            if stop_once is not None:
-                await asyncio.wait_for(stop_once.wait(), timeout=20)
-                # What was sent before the Stop reaches the page first.
-                await asyncio.sleep(0.2)
+            if stop_at is not None:
+                await asyncio.wait_for(self._reaches(stop_at), timeout=20)
                 cancel.set()
                 turn.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait_for(turn, timeout=20)
         finally:
             await cancel_left_running(turn)
+
+    async def _reaches(self, stop_at: StoppedAt) -> None:
+        """The provider hangs there, and the page has the text sent before it."""
+        assert isinstance(self._provider, _HangingProvider)
+        await self._provider.hangs.wait()
+        if stop_at != "before any text":
+            await self._shows_the_text.wait()
 
     async def _published(
         self, *, stream: AsyncGenerator[StreamBaseResponse, None], **_: Any
@@ -193,6 +184,8 @@ class _Chat:
             async for event in stream:
                 if isinstance(event, StreamTextDelta):
                     self.shown += event.delta
+                    if self.shown.strip() == _TEXT:
+                        self._shows_the_text.set()
                 yield event
         finally:
             await stream.aclose()
