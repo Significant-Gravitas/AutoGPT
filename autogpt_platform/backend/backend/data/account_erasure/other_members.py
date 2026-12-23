@@ -40,7 +40,10 @@ the hand-over sees it.
 Each of these changes runs only while those organizations are still the
 account's alone (`sole_orgs`): a membership turned active again stops the
 step before its next change. What it changed until then stays changed, as
-it was right to when it ran.
+it was right to when it ran. A change made outside the database (the work's
+and runs' stop, the memory, the stored files) is checked right before it,
+not held while it runs: one a membership turns active again in that moment
+still happens, and only the next check stops the step.
 """
 
 from functools import partial
@@ -208,18 +211,24 @@ async def clear_other_members(subject: Subject, *, dry_run: bool) -> StepReport:
     if not memberships:
         return StepReport(name="other_members", status=StepStatus.DONE, counts=counts)
     hold = partial(hold_sole_orgs, subject=subject)
+    # The work stop, the runs' stop, the memory and the stored files act
+    # outside the database, so no transaction holds them: each has a check of
+    # its own right before it (`delete_org_segment` checks before the files).
+    # A member active again between a check and the call after it, a moment
+    # long, still has that call made; the next check stops the step.
     for membership in memberships:
         await check_sole_orgs(subject)
         await stop_member_work_in_org(
             membership["user_id"], membership["organization_id"]
         )
+        await check_sole_orgs(subject)
         await stop_member_runs(membership["organization_id"], membership["user_id"])
     counts.update(await _delete_holders(subject))
     counts["agents_handed_over"] = await _hand_over_all(memberships, hold)
     for membership in memberships:
         user_id, organization_id = membership["user_id"], membership["organization_id"]
         kept_apps = await _keep_apps_others_use(user_id, organization_id, hold)
-        # Before their memory and stored files go, which no transaction holds.
+        # Before their memory goes.
         await check_sole_orgs(subject)
         deleted = await delete_org_segment(user_id, organization_id, hold=hold)
         for label, count in (("oauth_apps_kept", kept_apps), *deleted.items()):
