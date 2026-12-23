@@ -83,8 +83,8 @@ interface Props {
    *  zero on every fresh mount. */
   activeStreamStartedAt?: string | null;
   sessionID?: string | null;
-  /** The chat's own organization and team, null for the person's own. Left
-   *  out, they are the surrounding `CopilotTenantScopeProvider`'s. */
+  /** The chat's own organization, null for the person's own, and the team in
+   *  it. Without one, both are the surrounding `CopilotTenantScopeProvider`'s. */
   organizationId?: string | null;
   teamId?: string | null;
   /** Session-level lifecycle: ``"idle" | "queued" | "running"``.
@@ -317,10 +317,11 @@ export function ChatMessagesContainer({
   showThreadHeader = true,
   authors = null,
 }: Props) {
-  const scope = useCopilotTenantScope();
-  const organizationId =
-    ownOrganizationId === undefined ? scope.organizationId : ownOrganizationId;
-  const teamId = ownTeamId === undefined ? scope.teamId : ownTeamId;
+  const surroundingScope = useCopilotTenantScope();
+  const { organizationId, teamId } =
+    ownOrganizationId === undefined
+      ? surroundingScope
+      : { organizationId: ownOrganizationId, teamId: ownTeamId ?? null };
   const isCompact = variant === "compact";
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),

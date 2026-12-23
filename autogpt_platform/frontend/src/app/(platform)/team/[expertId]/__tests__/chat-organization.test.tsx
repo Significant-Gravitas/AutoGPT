@@ -257,7 +257,7 @@ test("the expert's chat continues with one of two cards answered", async () => {
     within(panel).getAllByRole("button", { name: "Approve" })[0],
   );
   await user.click(
-    await within(panel).findByRole("button", { name: /continue/i }),
+    await within(panel).findByRole("button", { name: "Close and continue" }),
   );
 
   await waitFor(() => expect(seen.continues).toBe(1));
