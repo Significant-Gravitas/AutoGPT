@@ -14,11 +14,12 @@ import {
 } from "@/app/api/__generated__/endpoints/oauth/oauth";
 import type { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
 import { SCOPE_DESCRIPTIONS } from "@/lib/api-key-scopes";
-import { CheckmarkBadge01Icon, Image01Icon } from "@hugeicons/core-free-icons";
+import { CheckmarkBadge01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ImpersonationState } from "@/lib/impersonation";
+import { AppLogo } from "./components/AppLogo";
 import { ClientIdentity } from "./components/ClientIdentity";
 import { ConnectThisComputer } from "./components/ConnectThisComputer";
 import { LocalAppNotice } from "./components/LocalAppNotice";
@@ -29,7 +30,7 @@ import {
   connectsThisComputer,
   staysOnThisDevice,
 } from "./helpers";
-import { useSwitchAccount } from "./useSwitchAccount";
+import { useLogOutOfApproval } from "./useLogOutOfApproval";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -86,7 +87,7 @@ export default function AuthorizePage() {
   // wrong account.
   const signedInAs = useAuthStore((store) => store.user?.email ?? null);
   const account = ImpersonationState.get() ? null : signedInAs;
-  const { isSwitching, switchAccount } = useSwitchAccount();
+  const { isLoggingOut, handleLogOut } = useLogOutOfApproval();
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [authorizeError, setAuthorizeError] = useState<string | null>(null);
 
@@ -261,30 +262,9 @@ export default function AuthorizePage() {
     <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
       <AuthCard title="Authorize Application">
         <div className="flex w-full flex-col gap-6">
-          {account && (
-            <SignedInAccount
-              email={account}
-              isSwitching={isSwitching}
-              disabled={isAuthorizing}
-              onSwitchAccount={switchAccount}
-            />
-          )}
-
           {/* App info */}
           <div className="flex flex-col items-center text-center">
-            {/* App logo */}
-            <div className="mb-4 flex size-16 items-center justify-center overflow-hidden rounded-xl border bg-surface-hover">
-              {appInfo.logo_url ? (
-                // eslint-disable-next-line @next/next/no-img-element -- an OAuth app logo can come from any host, which next/image only loads from listed ones
-                <img
-                  src={appInfo.logo_url}
-                  alt={`${appInfo.name} logo`}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <Icon icon={Image01Icon} tone="subtle" className="h-8 w-8" />
-              )}
-            </div>
+            <AppLogo app={appInfo} />
             <Text variant="h4" className="mb-2">
               {appInfo.name}
             </Text>
@@ -319,7 +299,8 @@ export default function AuthorizePage() {
                   <Icon
                     icon={CheckmarkBadge01Icon}
                     tone="success"
-                    className="mt-0.5"
+                    className="mt-0.5 shrink-0"
+                    aria-hidden="true"
                   />
                   <Text variant="body">
                     {SCOPE_DESCRIPTIONS[scopeKey as APIKeyPermission] ||
@@ -343,7 +324,7 @@ export default function AuthorizePage() {
             <Button
               variant="primary"
               onClick={handleApprove}
-              disabled={isAuthorizing || isSwitching}
+              disabled={isAuthorizing || isLoggingOut}
               textSize="body-md"
               className="w-full"
             >
@@ -352,13 +333,22 @@ export default function AuthorizePage() {
             <Button
               variant="secondary"
               onClick={handleDeny}
-              disabled={isAuthorizing || isSwitching}
+              disabled={isAuthorizing || isLoggingOut}
               textSize="body-md"
               className="w-full"
             >
               Deny
             </Button>
           </div>
+
+          {account && (
+            <SignedInAccount
+              email={account}
+              isLoggingOut={isLoggingOut}
+              disabled={isAuthorizing}
+              onLogOut={handleLogOut}
+            />
+          )}
 
           {/* Warning */}
           <Text variant="small" tone="secondary" className="text-center">

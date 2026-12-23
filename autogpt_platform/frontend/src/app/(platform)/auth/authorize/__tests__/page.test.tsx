@@ -398,7 +398,7 @@ describe("AuthorizePage, naming the account an app gets", () => {
     setImpersonationViewer(null);
   });
 
-  test("says which account is signed in, before anything about the app", async () => {
+  test("says which account is signed in, below the approval buttons", async () => {
     useAuthStore.setState({
       user: { id: "user-1", email: "person@example.com" } as never,
     });
@@ -410,11 +410,12 @@ describe("AuthorizePage, naming the account an app gets", () => {
     const signedInAs = await screen.findByText("Signed in as");
     expect(signedInAs.textContent).toBe("Signed in as person@example.com");
     expect(
-      signedInAs.compareDocumentPosition(screen.getByText("Example App")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      screen
+        .getByRole("button", { name: "Deny" })
+        .compareDocumentPosition(signedInAs) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Not you? Switch account" }),
+      screen.getByRole("button", { name: "Not you? Log out" }),
     ).toBeDefined();
   });
 
@@ -433,11 +434,11 @@ describe("AuthorizePage, naming the account an app gets", () => {
     expect(screen.queryByText("Signed in as")).toBeNull();
     expect(screen.queryByText(/admin@example\.com/)).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Not you? Switch account" }),
+      screen.queryByRole("button", { name: "Not you? Log out" }),
     ).toBeNull();
   });
 
-  test("switching account signs out, and signing in comes back to this same request", async () => {
+  test("logging out signs out, and signing in comes back to this same request", async () => {
     // Everything the app put in the address, including what the page itself
     // never reads.
     const query =
@@ -466,7 +467,7 @@ describe("AuthorizePage, naming the account an app gets", () => {
 
     render(<AuthorizePage />);
     fireEvent.click(
-      await screen.findByRole("button", { name: "Not you? Switch account" }),
+      await screen.findByRole("button", { name: "Not you? Log out" }),
     );
 
     await waitFor(() => expect(window.location.href).toMatch(/^\/login\?/));
@@ -753,6 +754,57 @@ describe("AuthorizePage", () => {
       expect(notice.textContent).toContain(warning);
       expect(notice.textContent).toContain(named);
       expect(notice.textContent).not.toContain("hasn't reviewed");
+    },
+  );
+
+  test.each([
+    { host: "claude.ai", logo: "claude.png" },
+    { host: "chatgpt.com", logo: "openai.png" },
+    { host: "auth.chatgpt.com", logo: "openai.png" },
+  ])("shows the logo of a verified client on $host", async ({ host, logo }) => {
+    openWith(`https://${host}/oauth/callback`);
+    server.use(
+      getGetOauthGetOauthAppInfoMockHandler200({
+        name: "Agents",
+        scopes: ["IDENTITY"],
+        self_registered: true,
+        client_host: host,
+        verified: true,
+        logo_url: null,
+      }),
+    );
+
+    render(<AuthorizePage />);
+
+    const image = await screen.findByRole("img", { name: "Agents logo" });
+    expect(decodeURIComponent(image.getAttribute("src") ?? "")).toContain(
+      `/integrations/${logo}`,
+    );
+  });
+
+  test.each([
+    { why: "is not verified", host: "claude.ai", verified: false },
+    { why: "only ends like one", host: "notclaude.ai", verified: true },
+    { why: "has no logo here", host: "agents.example", verified: true },
+  ])(
+    "gives no known logo to a client whose host $why",
+    async ({ host, verified }) => {
+      openWith(`https://${host}/oauth/callback`);
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Claude",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+          client_host: host,
+          verified,
+          logo_url: null,
+        }),
+      );
+
+      render(<AuthorizePage />);
+      await screen.findByRole("button", { name: "Authorize" });
+
+      expect(screen.queryByRole("img", { name: "Claude logo" })).toBeNull();
     },
   );
 

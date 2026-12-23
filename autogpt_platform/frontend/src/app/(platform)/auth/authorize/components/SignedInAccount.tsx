@@ -5,18 +5,16 @@ import { UserCircleIcon } from "@hugeicons/core-free-icons";
 
 interface Props {
   email: string;
-  isSwitching: boolean;
+  isLoggingOut: boolean;
   disabled: boolean;
-  onSwitchAccount: () => void;
+  onLogOut: () => void;
 }
 
-// A box of the page's own, apart from the app's name and description, which an
-// app that registered itself can word as it likes.
 export function SignedInAccount({
   email,
-  isSwitching,
+  isLoggingOut,
   disabled,
-  onSwitchAccount,
+  onLogOut,
 }: Props) {
   return (
     <div className="flex w-full items-start gap-3 rounded-lg border border-border-base bg-surface-muted px-4 py-3">
@@ -43,12 +41,12 @@ export function SignedInAccount({
           variant="link"
           size="inline"
           tone="secondary"
-          loading={isSwitching}
+          loading={isLoggingOut}
           disabled={disabled}
-          onClick={onSwitchAccount}
+          onClick={onLogOut}
           className="self-start"
         >
-          Not you? Switch account
+          Not you? Log out
         </Button>
       </div>
     </div>

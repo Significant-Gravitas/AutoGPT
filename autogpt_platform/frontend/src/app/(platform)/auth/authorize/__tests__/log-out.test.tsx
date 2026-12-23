@@ -75,7 +75,7 @@ afterEach(() => {
   Object.defineProperty(window, "location", realLocation);
 });
 
-describe("Switching account on an app's approval page", () => {
+describe("Logging out on an app's approval page", () => {
   test("neither approves nor refuses while the sign-out is on its way", async () => {
     let finishSignOut = () => {};
     mockLogOut.mockReturnValue(
@@ -86,7 +86,7 @@ describe("Switching account on an app's approval page", () => {
 
     render(<AuthorizePage />);
     fireEvent.click(
-      await screen.findByRole("button", { name: "Not you? Switch account" }),
+      await screen.findByRole("button", { name: "Not you? Log out" }),
     );
 
     await waitFor(() =>
@@ -112,7 +112,7 @@ describe("Switching account on an app's approval page", () => {
 
     render(<AuthorizePage />);
     fireEvent.click(
-      await screen.findByRole("button", { name: "Not you? Switch account" }),
+      await screen.findByRole("button", { name: "Not you? Log out" }),
     );
 
     await waitFor(() =>
@@ -130,7 +130,7 @@ describe("Switching account on an app's approval page", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("button", { name: "Not you? Switch account" })
+          .getByRole("button", { name: "Not you? Log out" })
           .hasAttribute("disabled"),
       ).toBe(false),
     );

@@ -1,15 +1,15 @@
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useState } from "react";
-import { switchAccountPath } from "./helpers";
+import { logInAgainPath } from "./helpers";
 
-export function useSwitchAccount() {
+export function useLogOutOfApproval() {
   const { logOut } = useAuth();
   const { toast } = useToast();
-  const [isSwitching, setIsSwitching] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
-  async function switchAccount() {
-    setIsSwitching(true);
+  async function handleLogOut() {
+    setIsLoggingOut(true);
     try {
       await logOut();
     } catch {
@@ -20,13 +20,13 @@ export function useSwitchAccount() {
         description: "Check your connection and try again.",
         variant: "destructive",
       });
-      setIsSwitching(false);
+      setIsLoggingOut(false);
       return;
     }
-    window.location.href = switchAccountPath(
+    window.location.href = logInAgainPath(
       window.location.pathname + window.location.search,
     );
   }
 
-  return { isSwitching, switchAccount };
+  return { isLoggingOut, handleLogOut };
 }
