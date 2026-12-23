@@ -104,7 +104,7 @@ def paid_for(payment: stripe.PaymentIntent, transaction: CreditTransaction) -> b
     """Whether *payment*'s metadata names *transaction*: its key, its user and
     the attempt that wrote it, which a later top-up reusing the key can't
     share."""
-    metadata = stripe_dict(payment).get("metadata") or {}
+    metadata = stripe_dict(payment.metadata)
     attempt_id = metadata.get(ATTEMPT_ID_METADATA)
     return bool(
         attempt_id

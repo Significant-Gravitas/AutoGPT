@@ -47,9 +47,11 @@ async def _expand_customer_coupon(subscription: dict, coupons: dict[str, dict]) 
                 expand=["discount.source.coupon"],
             )
         )
-        found = ((owner.get("discount") or {}).get("source") or {}).get("coupon")
+        current = owner.get("discount")
+        found = ((current or {}).get("source") or {}).get("coupon")
         if not isinstance(found, dict) or found.get("id") != coupon_id:
-            # The discount changed since the list was read; the next sync has it.
+            # The discount changed since the list was read: this is the one now.
+            customer["discount"] = current
             return
         coupons[coupon_id] = found
     source["coupon"] = coupons[coupon_id]

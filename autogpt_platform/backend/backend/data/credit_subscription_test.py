@@ -2276,7 +2276,21 @@ async def test_handle_subscription_payment_success_skips_non_subscription_invoic
 
 
 @pytest.mark.asyncio
-async def test_handle_subscription_payment_success_skips_paid_out_of_band():
+@pytest.mark.parametrize(
+    "paid_outside",
+    [
+        {"paid_out_of_band": True},
+        {
+            "payments": {
+                "data": [{"status": "paid", "payment": {"type": "payment_record"}}]
+            }
+        },
+    ],
+    ids=["acacia", "basil"],
+)
+async def test_handle_subscription_payment_success_skips_paid_out_of_band(
+    paid_outside,
+):
     """When the failure handler covered the invoice from the user's balance and
     marked it ``paid_out_of_band=True``, the success-handler webhook that
     follows must NOT grant credits — doing so would reverse the balance debit
@@ -2288,7 +2302,7 @@ async def test_handle_subscription_payment_success_skips_paid_out_of_band():
         "subscription": "sub_abc123",
         "amount_paid": 5000,
         "billing_reason": "subscription_cycle",
-        "paid_out_of_band": True,
+        **paid_outside,
     }
 
     add_tx_mock = AsyncMock()

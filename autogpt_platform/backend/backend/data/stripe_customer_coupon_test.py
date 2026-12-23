@@ -93,6 +93,29 @@ async def test_a_coupon_that_does_not_apply_is_not_read(retrieve, subscription):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "now, percent_off",
+    [(_discount({**COUPON, "id": "other"}), 100), (None, None)],
+    ids=["replaced", "removed"],
+)
+async def test_a_discount_changed_since_the_list_is_read_as_it_is_now(
+    retrieve, now, percent_off
+):
+    """Kept as the listed id, a plan that is still free would read as paid."""
+    retrieve.side_effect = None
+    retrieve.return_value = stripe.Customer.construct_from(
+        {"id": "cus_1", "discount": now}, "test-key"
+    )
+
+    [facts] = await facts_with_customer_coupons(
+        _listed(_subscription("sub_1", {"id": "cus_1", "discount": _discount("free")}))
+    )
+
+    discount = facts.customer_discount
+    assert (discount and discount.percent_off) == percent_off
+
+
+@pytest.mark.asyncio
 async def test_a_coupon_stripe_does_not_answer_for_fails_the_read(retrieve):
     """Read as no discount, a free plan would be reported as a paid one."""
     retrieve.side_effect = stripe.APIConnectionError("down")

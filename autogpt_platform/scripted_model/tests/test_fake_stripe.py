@@ -499,6 +499,13 @@ def test_the_sdk_subscribes_on_the_fake_checkout(stack: Stack) -> None:
             str(payment.payment.payment_intent)
         )
         assert (intent.status, intent.amount) == ("succeeded", 2300)
+        # Asked for twice, the payments keep what the first path expanded.
+        both = ["payments.data.payment.payment_intent", "payments"]
+        for expand in (both, both[::-1]):
+            invoice = await stripe.Invoice.retrieve_async(invoice_id, expand=expand)
+            assert invoice.payments
+            [payment] = invoice.payments.data
+            assert isinstance(payment.payment.payment_intent, stripe.PaymentIntent)
         assert isinstance(sub.customer, str)
         live = await stripe.Subscription.list_async(
             customer=sub.customer, status="active"

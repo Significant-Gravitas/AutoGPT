@@ -47,8 +47,8 @@ class PaymentFailure(BaseModel):
 
 
 async def paid_by_stripe_collection(invoice: dict) -> bool | None:
-    """Whether Stripe collected the paid invoice itself (card, bank debit)
-    rather than it being marked paid out of band.
+    """Whether the paid invoice was settled within Stripe (a card, a bank debit,
+    or a credit note that left nothing to pay) rather than marked paid out of band.
 
     None when the invoice does not say, which callers must treat as unknown.
     """
@@ -61,7 +61,7 @@ async def paid_by_stripe_collection(invoice: dict) -> bool | None:
     payments = _payments(invoice)
     if payments is None:
         return None
-    return _stripe_collected(payments)
+    return not _recorded_outside_stripe(payments)
 
 
 def paid_outside_stripe(invoice: dict) -> bool:
@@ -70,7 +70,7 @@ def paid_outside_stripe(invoice: dict) -> bool:
     if "paid_out_of_band" in invoice:
         return bool(invoice["paid_out_of_band"])
     payments = _payments(invoice)
-    return bool(payments) and not _stripe_collected(payments)
+    return payments is not None and _recorded_outside_stripe(payments)
 
 
 async def payment_in_progress(invoice: dict) -> bool:
@@ -191,12 +191,15 @@ def _payments(invoice: dict) -> list[dict] | None:
     return payments.get("data") if payments else None
 
 
-def _stripe_collected(payments: list[dict]) -> bool:
-    return any(
-        payment.get("status") == "paid"
-        and _payment_source(payment).get("type") in _COLLECTED_PAYMENT_TYPES
+def _recorded_outside_stripe(payments: list[dict]) -> bool:
+    """An invoice nobody paid, because a credit note or a discount covered it,
+    has no paid payment: that is not a payment outside Stripe."""
+    paid = [
+        _payment_source(payment).get("type")
         for payment in payments
-    )
+        if payment.get("status") == "paid"
+    ]
+    return bool(paid) and not any(kind in _COLLECTED_PAYMENT_TYPES for kind in paid)
 
 
 def _payment_source(payment: dict) -> dict:

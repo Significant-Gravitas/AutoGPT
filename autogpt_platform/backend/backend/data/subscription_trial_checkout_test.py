@@ -81,7 +81,7 @@ def test_card_required_and_cancel_if_card_disappears(trial):
 
 def test_a_trial_bills_in_classic_mode(trial):
     """Ending the trial early with proration_behavior="none" bills its first
-    period only in classic mode, which Stripe no longer picks by itself."""
+    period only in classic mode, which Stripe uses only when asked."""
     params = checkout.trial_checkout_params(trial, no_charge_copy=False)
     assert params["subscription_data"]["billing_mode"] == {"type": "classic"}
 

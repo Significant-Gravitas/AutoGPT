@@ -166,7 +166,11 @@ class StripeApi:
         if not parts or not isinstance(node, dict):
             return
         head, rest = parts[0], parts[1:]
-        if head == "payments" and node.get("object") == "invoice":
+        if (
+            head == "payments"
+            and node.get("object") == "invoice"
+            and "payments" not in node
+        ):
             node["payments"] = self._invoice_payments(node["id"])
         if head == "data" and isinstance(node.get("data"), list):
             for item in node["data"]:

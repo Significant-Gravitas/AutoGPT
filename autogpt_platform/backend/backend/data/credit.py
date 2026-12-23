@@ -4208,8 +4208,9 @@ async def handle_subscription_payment_success(invoice: dict) -> None:
     # invoice from the user's balance and marked it paid out of band — the
     # balance was debited there, granting matching credits here would reverse
     # the debit and give the user a free billing period.
-    # The wallet record decides; ``paid_out_of_band`` is gone from the
-    # Invoice since Stripe API 2025-03-31.basil.
+    # Before Stripe API 2025-03-31.basil the invoice says so itself, as our
+    # webhook endpoint's do; from basil on only its expanded payments do.
+    # Where it says nothing, the wallet record decides.
     if paid_outside_stripe(invoice) or await invoice_paid_from_wallet(
         user.id, invoice_id
     ):
