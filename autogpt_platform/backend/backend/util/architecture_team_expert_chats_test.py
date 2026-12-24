@@ -32,9 +32,12 @@ _LEAVES_THEM_OUT = {
     "copilot/tools/message_session.py",
     "platform_linking/chat.py",
 }
-# Brings what the person's other chats say into the one it is called in, so it also
-# asks whether others read that one.
-_TELLS_WHAT_CHATS_SAY = {"copilot/tools/expert_chats.py"}
+# Brings what the person's other chats say, or only their titles, into the one it is
+# called in, so it also asks whether others read that one.
+_TELLS_WHAT_CHATS_SAY = {
+    "copilot/tools/expert_chats.py",
+    "copilot/tools/find_session.py",
+}
 # Gets to none, or may read them, and why.
 _NEEDS_NO_LOOK = {
     # The person's own page, search and phone.
