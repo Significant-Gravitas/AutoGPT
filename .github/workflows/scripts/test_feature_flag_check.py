@@ -431,8 +431,8 @@ class TestCheck(TempTree):
                 "State: default off or a payload flag -> disabled, 0% rollout, no payload. "
                 "Default on -> enabled, 100%, saved in one step.",
                 "No PostHog access? Ask a maintainer on the PR. Not your flag? It was removed from PostHog; tell the team.",
-                "PostHog was read again before this check failed, at most once every 10 "
-                "minutes. Created the flag just now? Re-run this check in 10 minutes.",
+                "This check used the snapshot its own run read. Re-running only this job "
+                "reuses that snapshot; run the whole workflow for a fresh read.",
                 "See docs/engineering/feature-flags.md#adding-a-flag",
                 "PostHog flags the code doesn't declare: Prod 0, Dev 0. Not a failure; the flag audit decides what to retire.",
             ],
@@ -1322,8 +1322,10 @@ class TestWorkflows(unittest.TestCase):
         self.assertIs(publish["with"]["overwrite"], True)
         self.assertEqual(download["with"]["name"], "posthog-flag-keys")
         self.assertEqual(drift["needs"], "snapshot")
-        # PostHog was just read, so there is nothing fresher to ask for.
+        # PostHog was just read, so there is nothing fresher to ask for, and a
+        # failure says the snapshot is that run's own read.
         self.assertEqual(check["env"]["FLAG_CHECK_FINAL"], "1")
+        self.assertEqual(check["env"]["FLAG_CHECK_READ"], "own")
 
     def test_each_try_downloads_into_a_folder_of_its_own(self):
         # gh never overwrites a file, so half a download from one try would
@@ -1370,6 +1372,9 @@ class TestWorkflows(unittest.TestCase):
         self.assertIn("env -u GH_TOKEN -u GITHUB_TOKEN FLAG_CHECK_MODE=check", text)
         self.assertIn('wait_seconds="${FLAG_REFRESH_WAIT:-420}"', text)
         self.assertNotIn("gh run watch", text)
+        # Each call to GitHub inside the wait has a time limit of its own.
+        self.assertIn("timeout 30 gh run list", text)
+        self.assertIn("timeout 30 gh run view", text)
 
     def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
         for path in (CI_WORKFLOW, SNAPSHOT_WORKFLOW):
@@ -1517,7 +1522,8 @@ def find_bash() -> str | None:
 # unless `no-read` exists (PostHog doesn't trust the job). Marks change how
 # run 900 goes: `no-run`, it never shows up; `queued-900`, it never starts;
 # `cancel-900`, it ends cancelled; `replace-900`, it ends cancelled and run
-# 901 takes its place.
+# 901 takes its place. A run marked `late-<id>` reads PostHog only once it is
+# looked at, as a run still in progress does.
 FAKE_GH = r"""#!/usr/bin/env bash
 set -euo pipefail
 args=("$@")
@@ -1546,10 +1552,36 @@ add_run() {  # id: a dispatched run of the snapshot workflow on dev
     printf '{"read_at": "%s"}' "$now" > "$FAKE/snapshot-$id.json"
   fi
 }
+publish() {  # id branch: the run's read lands now, as an eligible snapshot
+  local id="$1" branch="$2" now
+  now=$(stamp)
+  jq --argjson id "$id" --arg now "$now" --arg branch "$branch" \
+    '[{databaseId: $id, headBranch: $branch, event: "workflow_dispatch", startedAt: $now}] + .' \
+    "$FAKE/runs.json" > "$FAKE/tmp" && mv "$FAKE/tmp" "$FAKE/runs.json"
+  jq --argjson id "$id" --arg now "$now" \
+    '.artifacts = [{name: "posthog-flag-keys", created_at: $now, expired: false, workflow_run: {id: $id}}] + .artifacts' \
+    "$FAKE/artifacts.json" > "$FAKE/tmp" && mv "$FAKE/tmp" "$FAKE/artifacts.json"
+  printf '{"read_at": "%s"}' "$now" > "$FAKE/snapshot-$id.json"
+}
 case "$1 $2" in
   "run list")
     if [[ " $* " == *" --event workflow_dispatch "* ]]; then
-      jq -rc "$filter" "$FAKE/dispatches.json"
+      branch=""
+      limit=1000
+      for ((i = 0; i < ${#args[@]}; i++)); do
+        case "${args[i]}" in
+          --branch) branch="${args[i + 1]}" ;;
+          --limit) limit="${args[i + 1]}" ;;
+        esac
+      done
+      listed=$(jq -c --arg branch "$branch" --argjson limit "$limit" \
+        '[.[] | select($branch == "" or .headBranch == $branch)] | .[:$limit]' \
+        "$FAKE/dispatches.json")
+      if [ -n "$filter" ]; then
+        printf '%s' "$listed" | jq -rc "$filter"
+      else
+        printf '%s\n' "$listed"
+      fi
     else
       jq -rc "$filter" "$FAKE/runs.json"
     fi
@@ -1593,6 +1625,9 @@ case "$1 $2" in
       run='{"status": "queued", "conclusion": null}'
     elif [ -f "$FAKE/cancel-$3" ]; then
       run='{"status": "completed", "conclusion": "cancelled"}'
+    elif [ -f "$FAKE/late-$3" ]; then
+      rm "$FAKE/late-$3"
+      publish "$3" master
     elif [ "$3" = 900 ] && [ -f "$FAKE/replace-900" ]; then
       rm "$FAKE/replace-900"
       add_run 901
@@ -2027,6 +2062,37 @@ class TestSnapshotCheckScript(unittest.TestCase):
 
         # Not skipped as if no read could be asked for: the read is waited for.
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("checks"), ["0:", "1:fresh"])
+
+    def test_manual_runs_on_other_branches_cannot_hide_a_recent_read(self):
+        # Twelve newer manual runs on a feature branch, then a dev read from
+        # 4 minutes ago: that read is still found and waited for.
+        self.github(*self.schedule(1))
+        others = [dispatch(820 - n, minutes_ago=1, branch="feature") for n in range(12)]
+        (self.fake / "dispatches.json").write_text(
+            json.dumps(others + [dispatch(800, minutes_ago=4)]), encoding="utf-8"
+        )
+
+        self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(self.lines("dispatched"), [])
+        self.assertEqual(self.lines("viewed"), ["800"])
+
+    def test_a_cancelled_read_falls_back_to_another_still_running(self):
+        # The newest read, on dev, ends cancelled with nothing in its place;
+        # an older one on master, asked for 3 minutes ago, is still reading.
+        self.github(*self.schedule(1), marks=["cancel-901", "late-899"])
+        (self.fake / "dispatches.json").write_text(
+            json.dumps(
+                [dispatch(901, minutes_ago=2), dispatch(899, 3, branch="master")]
+            ),
+            encoding="utf-8",
+        )
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=4))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("viewed"), ["901", "899"])
         self.assertEqual(self.lines("checks"), ["0:", "1:fresh"])
 
     def test_the_checker_never_sees_the_github_token(self):

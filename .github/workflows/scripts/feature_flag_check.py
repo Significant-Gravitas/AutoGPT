@@ -790,9 +790,8 @@ def check(
                 "or client-only flag; recreate it as a standard flag the server can evaluate.",
             )
         )
-    # Unset: PostHog was just read, as for the snapshot workflow's own check.
     # A value this doesn't know says only that a read may not have arrived.
-    read = env.get("FLAG_CHECK_READ", "fresh")
+    read = env.get("FLAG_CHECK_READ", "own")
     if read not in READ_OUTCOMES:
         read = "pending"
     if missing:
@@ -833,9 +832,14 @@ def _compare(flags: list[Declared], projects: dict) -> tuple[list, list]:
 
 
 # What the last line of a failure says, by FLAG_CHECK_READ: what became of the
-# fresh read flag_snapshot_check.sh asked for. Unset means PostHog was just
-# read, as for the snapshot workflow's own check.
+# fresh read flag_snapshot_check.sh asked for, or "own" for the snapshot
+# workflow's check of the snapshot its own run read. Unset means "own": the
+# check used the snapshot it was given and claims nothing fresher.
 READ_OUTCOMES = {
+    "own": (
+        "This check used the snapshot its own run read. Re-running only this job "
+        "reuses that snapshot; run the whole workflow for a fresh read."
+    ),
     "fresh": (
         "PostHog was read again before this check failed, at most once every 10 "
         "minutes. Created the flag just now? Re-run this check in 10 minutes."
@@ -851,7 +855,7 @@ READ_OUTCOMES = {
 }
 
 
-def _missing_message(missing: list, read: str = "fresh") -> list[str]:
+def _missing_message(missing: list, read: str = "own") -> list[str]:
     labels = {label for _, absent in missing for label in absent}
     lines = ["Feature flags the code declares but PostHog does not define:"]
     for flag, absent in missing:

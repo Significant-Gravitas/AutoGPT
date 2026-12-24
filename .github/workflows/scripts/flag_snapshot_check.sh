@@ -80,13 +80,19 @@ check_flags() {
 }
 
 # The newest run of the snapshot workflow asked for by hand or by a check
-# since $1 (seconds since 1970), as "<run id> <when it was asked for>", if
-# there is one. Only runs on dev or master read PostHog; a manual run on any
-# other branch reads nothing, so it doesn't count.
+# since $1 (seconds since 1970) and not among the run ids in $2 (a JSON
+# list), as "<run id> <when it was asked for>", if there is one. Only runs on
+# dev or master read PostHog, so each is listed on its own: manual runs on
+# other branches can't crowd them out of the list.
 asked_since() {
-  gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
-    --event workflow_dispatch --limit 10 --json databaseId,createdAt,headBranch \
-    --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.createdAt | fromdateiso8601) >= '"$1"')] | (first // empty) | "\(.databaseId) \(.createdAt | fromdateiso8601)"'
+  local branch
+  for branch in dev master; do
+    timeout 30 gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
+      --event workflow_dispatch --branch "$branch" --limit 5 --json databaseId,createdAt
+  done | jq -rs --argjson since "$1" --argjson skip "${2:-[]}" '
+    [.[][] | select((.createdAt | fromdateiso8601) >= $since and (.databaseId | IN($skip[]) | not))]
+    | sort_by(.createdAt) | reverse | (first // empty)
+    | "\(.databaseId) \(.createdAt | fromdateiso8601)"'
 }
 
 # Sleeps $1 seconds, or until the deadline if that comes first.
@@ -106,15 +112,17 @@ if [ "$first" -ne 3 ]; then
   exit "$first"
 fi
 
-# $since is when the read this check relies on was asked for: a read newer
-# than that is the fresh one.
+# $window: reads asked for since then count. $since: when the read this check
+# relies on was asked for; a read newer than that is the fresh one.
 now=$(date -u +%s)
 read -r refresh asked_at <<< "$(asked_since $((now - 600)))" || true
 if [ -n "$refresh" ]; then
+  window=$((now - 600))
   since="$asked_at"
   echo "A fresh read was asked for in the last 10 minutes (run $refresh); using that one."
-elif gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev; then
-  since=$((now - 30))
+elif timeout 60 gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev; then
+  window=$((now - 30))
+  since="$window"
   echo "Asked the snapshot workflow for a fresh read."
 else
   since=""
@@ -123,31 +131,34 @@ fi
 
 read_state="unavailable"
 if [ -n "$since" ]; then
-  # One deadline for the whole wait. A run still waiting to start can be
-  # replaced by one asked for later, so a replaced run sends this on to its
-  # replacement; one that ended without a replacement ends the wait.
+  # One deadline for the whole wait, and a time limit on each call to GitHub
+  # inside it. A run still waiting to start can be replaced by one asked for
+  # later, and reads on dev and master don't cancel each other, so a
+  # cancelled run sends this on to the newest other read in the window; when
+  # every one has been looked at, the wait ends.
   deadline=$((SECONDS + wait_seconds))
-  watched=""
+  watched="[]"
   while [ "$SECONDS" -lt "$deadline" ]; do
-    read -r refresh _ <<< "$(asked_since "$since")" || true
+    read -r refresh asked_at <<< "$(asked_since "$window" "$watched")" || true
     if [ -z "$refresh" ]; then
+      if [ "$watched" != "[]" ]; then
+        break
+      fi
       pause 10
       continue
     fi
-    if [ "$refresh" = "$watched" ]; then
-      break
-    fi
+    since="$asked_at"
     echo "Waiting for run $refresh to read PostHog."
     state=""
     while [ "$SECONDS" -lt "$deadline" ]; do
-      state=$(gh run view "$refresh" --repo "$GITHUB_REPOSITORY" \
+      state=$(timeout 30 gh run view "$refresh" --repo "$GITHUB_REPOSITORY" \
         --json status,conclusion --jq '.status + " " + (.conclusion // "")') || state=""
       if [[ "$state" == completed* ]]; then
         break
       fi
       pause 15
     done
-    watched="$refresh"
+    watched=$(jq -c --argjson id "$refresh" '. + [$id]' <<< "$watched")
     if [ "$state" != "completed cancelled" ]; then
       break
     fi
