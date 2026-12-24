@@ -2161,9 +2161,14 @@ class ExecutionProcessor:
                         rebuilt_nodes[node_entry.node_id] = db_client.get_node(
                             node_entry.node_id
                         )
+                    # With the run's own values, which the stored input can lack
+                    # and which the node runs on; laid over it for this only.
+                    node_input_mask = (graph_exec.nodes_input_masks or {}).get(
+                        node_entry.node_id
+                    )
                     _, _, node_entry.input_error = _validate_queued_input(
                         rebuilt_nodes[node_entry.node_id],
-                        dict(node_entry.inputs),
+                        {**node_entry.inputs, **(node_input_mask or {})},
                         dry_run=False,
                         resolve_input=False,
                     )
