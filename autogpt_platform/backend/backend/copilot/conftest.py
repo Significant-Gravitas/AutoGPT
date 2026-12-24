@@ -1,5 +1,7 @@
 """Fixtures shared by every copilot test."""
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
 from backend.copilot.credit_billing import CreditBilledTurn
@@ -26,6 +28,24 @@ def _no_bans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _no_ended_org_plans(mocker):
+    """No organization's plan has ended unless a test says so, for the same
+    reason: the lookup would wait on a DatabaseManager these tests don't run."""
+    mocker.patch(
+        "backend.copilot.turn_queue.org_plan_has_ended",
+        new=mocker.AsyncMock(return_value=False),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_shadow_judges(mocker):
+    """No judge runs beside the action gate's shadow unless a test says so:
+    they call real models in the background, past the test's end. Tests of
+    them patch ``shadow_arms.rates`` back themselves."""
+    mocker.patch("backend.copilot.gate.shadow_arms.rates", return_value={})
+
+
+@pytest.fixture(autouse=True)
 def _no_cli_prelaunch(mocker):
     """No turn spawns a real CLI ahead of its query unless a test says so: a
     mocked ``ClaudeSDKClient`` would take the process and never stop it.
@@ -37,6 +57,33 @@ class _NoCLIPrelaunch:
     @staticmethod
     async def start(options, log_prefix):
         return None
+
+
+@pytest.fixture
+def live_workspace_access(mocker) -> MagicMock:
+    """A turn ``CoPilotProcessor`` runs starts after a check of its user's
+    access to its chat's workspace (``credit_db``) and streams under checks
+    of that access (``_guard_stream_with_live_access``). Both are granted
+    here, the stream passed through as it comes, for suites that drive the
+    processor to test something else; without this they reach the tenancy
+    tables, or a DatabaseManager these tests don't run. Returns the store
+    that answers the check."""
+    store = MagicMock()
+    store.has_live_resource_access = AsyncMock(return_value=True)
+    mocker.patch("backend.copilot.executor.processor.credit_db", return_value=store)
+    mocker.patch(
+        "backend.copilot.executor.processor._guard_stream_with_live_access",
+        _unguarded_stream,
+    )
+    return store
+
+
+async def _unguarded_stream(stream, *_scope):
+    try:
+        async for event in stream:
+            yield event
+    finally:
+        await stream.aclose()
 
 
 class OwnHolds:

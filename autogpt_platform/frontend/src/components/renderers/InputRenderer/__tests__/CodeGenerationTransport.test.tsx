@@ -76,8 +76,8 @@ const codeGenerationSchema = {
     },
     model: {
       advanced: false,
-      default: "gpt-5.3-codex",
-      enum: ["gpt-5.3-codex", "gpt-5.1-codex"],
+      default: "gpt-6.2-sol",
+      enum: ["gpt-6.2-sol", "gpt-5.6-sol"],
       title: "Codex Model",
       type: "string",
     },
@@ -382,7 +382,7 @@ describe("Transport options gated by provider entitlement", () => {
     const model = screen.getByLabelText("Codex Model");
     expect(
       Array.from(model.querySelectorAll("option")).map((o) => o.textContent),
-    ).toEqual(["gpt-5.3-codex", "gpt-5.1-codex"]);
+    ).toEqual(["gpt-6.2-sol", "gpt-5.6-sol"]);
   });
 });
 

@@ -233,3 +233,62 @@ async def test_cache_deletion_order_scope_and_errors_are_preserved():
         ("id", "user-2"),
         ("clear", None),
     ]
+
+
+@pytest.mark.parametrize("clear_fails", [False, True], ids=["success", "scan-error"])
+@pytest.mark.asyncio
+async def test_cancellation_during_the_keyed_deletes_still_clears_after_them(
+    clear_fails: bool, caplog: pytest.LogCaptureFixture
+):
+    loop = asyncio.get_running_loop()
+    deleting = asyncio.Event()
+    release = threading.Event()
+    events: list[str] = []
+
+    def delete_id(user_id: str) -> None:
+        loop.call_soon_threadsafe(deleting.set)
+        assert release.wait(10), "test did not release the keyed deletes"
+        events.append("id")
+
+    def clear() -> None:
+        events.append("clear")
+        if clear_fails:
+            raise RuntimeError("Redis SCAN failed")
+
+    with (
+        patch.object(user_db.get_user_by_id, "cache_delete", delete_id),
+        patch.object(
+            user_db.get_user_by_email, "cache_delete", lambda _: events.append("email")
+        ),
+        patch.object(user_db.get_or_create_user, "cache_clear", clear),
+    ):
+        request = asyncio.create_task(
+            user_db._invalidate_user_caches("user-1", "a@example.com")
+        )
+        try:
+            await asyncio.wait_for(deleting.wait(), timeout=5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            # An idle serial executor would run a clear queued too early here.
+            await asyncio.wrap_future(
+                user_db._USER_CACHE_CLEAR_EXECUTOR.submit(lambda: None)
+            )
+            assert events == []
+        finally:
+            release.set()
+        async with asyncio.timeout(5):
+            while "clear" not in events:
+                await asyncio.sleep(0.01)
+        # The failure is logged on the worker before it takes its next job.
+        await asyncio.wrap_future(
+            user_db._USER_CACHE_CLEAR_EXECUTOR.submit(lambda: None)
+        )
+
+    assert events == ["id", "email", "clear"]
+    errors = [
+        record
+        for record in caplog.records
+        if record.message == "Cache invalidation failed after request cancellation"
+    ]
+    assert len(errors) == int(clear_fails)

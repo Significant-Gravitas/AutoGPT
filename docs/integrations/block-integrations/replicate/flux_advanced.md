@@ -15,11 +15,11 @@ Blocks for generating images using Flux models on Replicate with advanced settin
 ## Replicate Flux Advanced Model
 
 ### What it is
-This block runs Flux models on Replicate with advanced settings.
+This block runs Flux models on Replicate with advanced settings. `files` is the copy saved to your Files, which lasts; the `result` link stops working after an hour.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block takes a text prompt and several customization options as input. It then sends this information to the selected Flux model on the Replicate platform. The AI model processes the input and generates an image based on the provided specifications. Finally, the block returns a URL to the generated image.
+The block takes a text prompt and several customization options as input. It then sends this information to the selected Flux model on the Replicate platform. The AI model processes the input and generates an image based on the provided specifications. Finally, the block saves the image to your Files and returns it as `files`, along with Replicate's own URL as `result`, which stops working after an hour. If the image can't be saved, only `result` is returned.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -27,7 +27,7 @@ The block takes a text prompt and several customization options as input. It the
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | prompt | Text prompt for image generation | str | Yes |
-| replicate_model_name | The name of the Image Generation Model, i.e Flux Schnell | "Flux Schnell" \| "Flux Pro" \| "Flux Pro 1.1" | No |
+| replicate_model_name | The name of the Image Generation Model, i.e Flux Schnell | "Flux Schnell" \| "Flux Pro 1.1" | No |
 | seed | Random seed. Set for reproducible generation | int | No |
 | steps | Number of diffusion steps | int | No |
 | guidance | Controls the balance between adherence to the text prompt and image quality/diversity. Higher values make the output more closely match the prompt but may reduce overall image quality. | float | No |
@@ -42,14 +42,15 @@ The block takes a text prompt and several customization options as input. It the
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| result | Generated output | str |
+| result | Link to the image on Replicate. It stops working after an hour; use `files` for the copy that lasts | str |
+| files | The image, saved to your Files so it lasts. Not given if it couldn't be saved; `result` still has the link | List[str (file)] |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
 A graphic designer could use this block to quickly generate concept art for a sci-fi game. They might input a prompt like "A futuristic spaceport on a distant planet with multiple moons in the sky" and adjust the settings to get the desired style and quality. The generated image could then serve as inspiration or a starting point for further design work.
 - API Key: Your Replicate API key for authentication
 - Prompt: A text description of the image you want to generate (e.g., "A futuristic cityscape at sunset")
-- Image Generation Model: Choose from Flux Schnell, Flux Pro, or Flux Pro 1.1
+- Image Generation Model: Choose from Flux Schnell or Flux Pro 1.1
 - Seed: An optional number for reproducible image generation
 - Steps: The number of diffusion steps in the image generation process
 - Guidance: Controls how closely the image follows the text prompt

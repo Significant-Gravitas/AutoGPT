@@ -1,8 +1,9 @@
 """The account's rows, last, in one transaction.
 
 Most tables cascade from `User`. This deletes, before it, the rows that would
-block that delete or survive it: rows with a user ID and no foreign key, the
-orgs only this account belongs to, and leftover webhook rows. The auth
+block that delete or survive it: rows with a user ID and no foreign key, grants
+on its workflows, and leftover webhook rows; and after it, the orgs only this
+account belongs to, whose teams its workflows would otherwise hold. The auth
 identity goes in the same transaction as the `User` row, so the
 orphan-healing job (`heal_orphaned_auth_identities`) never sees an identity
 without its account and re-creates it.
@@ -81,15 +82,18 @@ async def delete_rows(subject: Subject, *, dry_run: bool) -> StepReport:
 
 
 def planned_deletions(subject: Subject) -> list[Deletion]:
-    """In order: everything that references the account or its sole orgs
-    without cascading, then the orgs, the auth identity and the account."""
+    """In order: everything that references the account without cascading,
+    the auth identity and the account, then its sole orgs. The orgs go last:
+    the account's workflows, library entries and experts in an org's teams
+    block deleting the teams (ON DELETE RESTRICT), and the account's delete
+    takes them."""
     return [
         *_by_user(subject.user_id, _BEFORE_ORGS),
         *_invitation_deletions(subject),
-        *_sole_org_deletions(subject.sole_org_ids),
-        *_by_user(subject.user_id, _AFTER_ORGS),
+        *_by_user(subject.user_id, _BEFORE_ACCOUNT),
         _verification_deletion(subject),
         *_by_user(subject.user_id, _LAST),
+        *_sole_org_deletions(subject.sole_org_ids),
     ]
 
 
@@ -113,7 +117,17 @@ _BEFORE_ORGS = [
         '"ownerType" = \'USER\' AND "ownerId" = $1',
     ),
 ]
-_AFTER_ORGS = [
+_BEFORE_ACCOUNT = [
+    # Grants on its workflows block their delete with ON DELETE RESTRICT.
+    # Those in its sole orgs would go with the orgs, which now go after it.
+    (
+        "graph_grants",
+        "AgentGraphGrant",
+        (
+            '"agentGraphId" IN (SELECT "id" FROM {schema_prefix}"AgentGraph" '
+            'WHERE "userId" = $1)'
+        ),
+    ),
     # These would cascade from the account too, but they reference its agent
     # graphs and library folders with ON DELETE RESTRICT; deleting them first
     # keeps the cascade from depending on trigger order.
@@ -194,6 +208,14 @@ def _verification_deletion(subject: Subject) -> Deletion:
     )
 
 
+# The workflows a team or the organization itself owns, in orgs $1. The
+# schema prefix stays a placeholder for execute_raw_with_schema.
+_SHARED_GRAPHS_OF_ORGS = (
+    'SELECT "id" FROM {schema_prefix}"AgentGraph" '
+    'WHERE "organizationId" = ANY($1::text[]) AND "userId" IS NULL'
+)
+
+
 def _sole_org_deletions(org_ids: list[str]) -> list[Deletion]:
     """Orgs only this account belongs to. Their ledger and transfer rows would
     refuse the delete; everything else of theirs (teams, members, stored
@@ -202,6 +224,51 @@ def _sole_org_deletions(org_ids: list[str]) -> list[Deletion]:
         return []
     ids: list[SqlArg] = [org_ids]
     return [
+        # What the org, or one of its teams, owns names no person, so it
+        # didn't go with the account: it goes with the org. Its entries,
+        # presets and grants first, as they refuse their workflow's delete.
+        Deletion(
+            label="org_shared_library_agents",
+            table="LibraryAgent",
+            condition=f'"agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS})',
+            args=ids,
+        ),
+        Deletion(
+            label="org_shared_preset_inputs",
+            table="AgentNodeExecutionInputOutput",
+            condition=(
+                '"agentPresetId" IN (SELECT "id" FROM {schema_prefix}"AgentPreset" '
+                f'WHERE "agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS}))'
+            ),
+            args=ids,
+        ),
+        Deletion(
+            label="org_shared_presets",
+            table="AgentPreset",
+            condition=f'"agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS})',
+            args=ids,
+        ),
+        # The org's own library entries, whatever they name: a workflow
+        # others use left with the account (`shared_agents`), and an entry
+        # left here would refuse its team's delete.
+        Deletion(
+            label="org_library_agents",
+            table="LibraryAgent",
+            condition='"organizationId" = ANY($1::text[]) AND "userId" IS NULL',
+            args=ids,
+        ),
+        Deletion(
+            label="org_shared_graph_grants",
+            table="AgentGraphGrant",
+            condition=f'"agentGraphId" IN ({_SHARED_GRAPHS_OF_ORGS})',
+            args=ids,
+        ),
+        Deletion(
+            label="org_shared_graphs",
+            table="AgentGraph",
+            condition='"organizationId" = ANY($1::text[]) AND "userId" IS NULL',
+            args=ids,
+        ),
         Deletion(
             label="org_credit_transactions",
             table="OrgCreditTransaction",

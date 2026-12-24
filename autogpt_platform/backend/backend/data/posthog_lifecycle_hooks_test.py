@@ -271,7 +271,11 @@ async def test_a_tier_write_survives_a_failing_sync():
 
 @pytest.mark.parametrize("existing", [False, True])
 async def test_signup_schedules_only_a_new_user(existing: bool):
-    db_user = MagicMock(id="user-1", email="a@example.com", name=None)
+    # A row from before `signupReported`, which keeps the old rule: the call
+    # that makes the row reports.
+    db_user = MagicMock(
+        id="user-1", email="a@example.com", name=None, signupReported=None
+    )
     app_user = MagicMock(id="user-1")
     with (
         patch.object(user_module, "prisma") as prisma,

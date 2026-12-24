@@ -212,3 +212,23 @@ async def test_an_upstream_that_answers_after_the_proxy_closed_is_hung_up_on(
     client.close.assert_called_once()
     upstream_writer.close.assert_called_once()
     assert not [task for task in proxy._tasks if task is not asyncio.current_task()]
+
+
+def test_no_local_database_fails_any_use_of_prisma():
+    from backend.data import db
+
+    with testing.no_local_database():
+        with pytest.raises(AssertionError, match="no database"):
+            db.prisma.query_raw("SELECT 1")
+
+
+def test_no_local_database_fails_loudly_when_prisma_renamed_a_method(monkeypatch):
+    """A method it stands in for that Prisma no longer has would be left to
+    work, so the tests using it would prove nothing: it refuses to start."""
+    monkeypatch.setattr(
+        testing, "_PRISMA_ENTRY_POINTS", ("query_raw", "a_method_prisma_renamed")
+    )
+
+    with pytest.raises(AssertionError, match="a_method_prisma_renamed"):
+        with testing.no_local_database():
+            pass

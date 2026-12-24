@@ -16,6 +16,15 @@ describe("transformDates", () => {
     expect(out.started_at).toBe("2024-03-10T09:30:00");
   });
 
+  it("leaves a name or description that looks like a time as text", () => {
+    const at = "2024-03-10T09:30:00Z";
+    const [team] = transformDates([
+      { name: at, description: at, created_at: at },
+    ]);
+    expect(team).toMatchObject({ name: at, description: at });
+    expect(team.created_at).toBeInstanceOf(Date);
+  });
+
   it("does not touch user graph inputs/outputs", () => {
     const payload = {
       id: "exec-1",

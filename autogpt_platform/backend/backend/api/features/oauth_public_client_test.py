@@ -8,6 +8,7 @@ import secrets
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -251,21 +252,32 @@ async def test_redeeming_a_code_or_refresh_token_counts_as_use(
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("grant", ["code", "refresh token"])
-async def test_a_failed_use_update_leaves_the_grant_redeemable(
+async def test_a_failed_use_update_still_answers_the_grant(
     client: httpx.AsyncClient, grant: str, monkeypatch: pytest.MonkeyPatch
 ):
-    """Recording use must not consume a code or rotate a refresh token it then
-    fails to answer for: the client could not retry."""
-    registered = await _client(owner=None, created_at=datetime.now(UTC))
+    """Recording use is best effort: a write that fails is logged, and the
+    code or refresh token is redeemed as it would have been. A client is never
+    left holding a spent grant it got no answer for."""
+    long_ago = datetime.now(UTC) - timedelta(days=60)
+    registered = await _client(owner=None, created_at=long_ago, last_used=long_ago)
     try:
         redeem = await GRANTS[grant](registered.id)
+        # Issuing the code counted as use; age it again so the redeem writes.
+        await PrismaOAuthApplication.prisma().update(
+            where={"id": registered.id}, data={"lastUsedAt": long_ago}
+        )
         with monkeypatch.context() as patched:
-            patched.setattr(oauth_data, "_mark_registered_client_used", _fail)
-            with pytest.raises(RuntimeError):
-                await redeem()
-        await redeem()
+            patched.setattr(oauth_data, "prisma", SimpleNamespace(execute_raw=_fail))
+            granted = await redeem()
+        stored = await PrismaOAuthApplication.prisma().find_unique(
+            where={"id": registered.id}
+        )
     finally:
         await PrismaOAuthApplication.prisma().delete(where={"id": registered.id})
+
+    assert granted
+    assert stored is not None
+    assert stored.lastUsedAt < datetime.now(UTC) - timedelta(days=59)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -556,7 +568,7 @@ async def _issue_refresh_token(app_id: str) -> Callable[[], Awaitable[object]]:
     return lambda: refresh_tokens(token.token.get_secret_value(), app_id)
 
 
-async def _fail(*_: object) -> None:
+async def _fail(*_: object, **__: object) -> None:
     raise RuntimeError("database unavailable")
 
 

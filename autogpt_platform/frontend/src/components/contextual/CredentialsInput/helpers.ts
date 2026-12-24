@@ -123,7 +123,39 @@ const CREDENTIAL_TYPE_LABELS: Record<CredentialsType, string> = {
   device_code: "Device Auth",
 };
 
-export function getCredentialTypeLabel(type: CredentialsType): string {
+export type ApiKeyWording = {
+  /** Title case, for labels, tabs and buttons. */
+  title: string;
+  /** Mid-sentence form. */
+  lower: string;
+  /** Where the user creates one, when the provider has a page for it. */
+  helpUrl?: string;
+};
+
+const DEFAULT_API_KEY_WORDING: ApiKeyWording = {
+  title: "API Key",
+  lower: "API key",
+};
+
+// Providers whose stored `api_key` credential is not called an API key by the
+// provider itself. The stored type stays `api_key`; only the words change.
+const API_KEY_WORDING: Partial<Record<string, ApiKeyWording>> = {
+  github: {
+    title: "Personal Access Token",
+    lower: "personal access token",
+    helpUrl: "https://github.com/settings/tokens",
+  },
+};
+
+export function getApiKeyWording(provider?: string): ApiKeyWording {
+  return (provider && API_KEY_WORDING[provider]) || DEFAULT_API_KEY_WORDING;
+}
+
+export function getCredentialTypeLabel(
+  type: CredentialsType,
+  provider?: string,
+): string {
+  if (type === "api_key") return getApiKeyWording(provider).title;
   return CREDENTIAL_TYPE_LABELS[type] ?? type;
 }
 
@@ -175,14 +207,16 @@ export function getActionButtonText(
   if (hasExistingCredentials) {
     if (supportsOAuth2) return "Connect another account";
     if (supportsDeviceCode) return "Connect another account";
-    if (supportsApiKey) return "Use a new API key";
+    if (supportsApiKey) {
+      return `Use a new ${getApiKeyWording(provider).lower}`;
+    }
     if (supportsUserPassword) return "Add a new username and password";
     if (supportsHostScoped) return "Update headers";
     return "Add new credentials";
   } else {
     if (supportsOAuth2) return "Add account";
     if (supportsDeviceCode) return "Add account";
-    if (supportsApiKey) return "Add API key";
+    if (supportsApiKey) return `Add ${getApiKeyWording(provider).lower}`;
     if (supportsUserPassword) return "Add username and password";
     if (supportsHostScoped) return "Add headers";
     return "Add credentials";

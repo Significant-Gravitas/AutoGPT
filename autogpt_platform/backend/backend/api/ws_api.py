@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Protocol
 
@@ -11,11 +12,7 @@ from autogpt_libs.auth.jwt_utils import parse_jwt_token_async
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from starlette.middleware.cors import CORSMiddleware
 
-from backend.api.conn_manager import (
-    ConnectionManager,
-    _is_ws_close_race,
-    accept_once,
-)
+from backend.api.conn_manager import ConnectionManager, _is_ws_close_race, accept_once
 from backend.api.model import (
     WSAuthenticateRequest,
     WSMessage,
@@ -32,7 +29,7 @@ from backend.api.session_auth import (
 from backend.api.utils.cors import build_cors_params
 from backend.api.utils.validation_errors import loggable_validation_errors
 from backend.data import redis_client
-from backend.data.db_accessors import auth_session_db, user_db
+from backend.data.db_accessors import auth_session_db, orgs_db, user_db
 from backend.data.user import is_user_account_closed, is_user_banned
 from backend.monitoring.instrumentation import (
     instrument_fastapi,
@@ -60,6 +57,9 @@ ACCOUNT_BANNED_CLOSE_CODE = 4004
 # a first message with the session token, whose name and email claims the
 # auth service doesn't bound tightly.
 WS_MAX_MESSAGE_BYTES = 16384
+# How often an open socket asks again whether its account is banned or closed;
+# both answers are cached for 30 s anyway.
+ACCOUNT_RECHECK_INTERVAL_S = 5.0
 # The per-message account check reads the cache in milliseconds. A Redis shard
 # that stops answering costs each of its two cache reads the cache's own bound,
 # ``REDIS_OP_TIMEOUT_S``, before the database answers instead. This bounds the
@@ -297,9 +297,18 @@ async def handle_subscribe(
 
     elif message.method == WSMethod.SUBSCRIBE_GRAPH_EXECS:
         sub_req = WSSubscribeGraphExecutionsRequest.model_validate(message.data)
+        organization_id, team_id = sub_req.organization_id, sub_req.team_id
+        if not {"organization_id", "team_id"} & sub_req.model_fields_set:
+            # A tab of the web app from before organizations, open while this
+            # release rolls out, names no scope at all: all its work is in the
+            # personal organization's default team. Remove with data step 4
+            # (release D).
+            organization_id, team_id = await orgs_db().get_user_default_team(user_id)
         channel_key = await connection_manager.subscribe_graph_execs(
             user_id=user_id,
             graph_id=sub_req.graph_id,
+            organization_id=organization_id,
+            team_id=team_id,
             websocket=websocket,
         )
 
@@ -388,20 +397,25 @@ async def websocket_router(
     # Each kind of failure the client may retry, once this socket has hit it.
     failed_before: set[type[Exception]] = set()
 
+    account_checked_at = float("-inf")
     try:
         while True:
             data = await websocket.receive_text()
-            # The socket outlives its token, so a ban or a closed account ends
-            # it at the next message.
-            if await _closed_for_account(websocket, user_id):
-                break
+            # Give other sockets a turn between two messages.
+            await asyncio.sleep(0)
+            # The socket outlives its token, so a ban or a closed account ends it
+            # at its first message once a recheck is due.
+            now = time.monotonic()
+            if now - account_checked_at >= ACCOUNT_RECHECK_INTERVAL_S:
+                account_checked_at = now
+                if await _closed_for_account(websocket, user_id):
+                    break
             try:
                 message = WSMessage.model_validate_json(data)
             except pydantic.ValidationError as e:
-                logger.error(
-                    "Invalid WebSocket message from user #%s: %s",
-                    user_id,
-                    loggable_validation_errors(e),
+                logger.warning(
+                    f"Invalid WebSocket message from user #{user_id}: "
+                    f"{loggable_validation_errors(e)}"
                 )
                 await websocket.send_text(
                     WSMessage(
@@ -421,7 +435,7 @@ async def websocket_router(
                 continue
 
             if message.method == WSMethod.ERROR:
-                logger.error(f"WebSocket Error message received: {message.data}")
+                logger.debug("WebSocket error message from user #%s", user_id)
 
             else:
                 logger.warning(
@@ -467,16 +481,21 @@ async def _handle_request(
             message=message,
         )
     except pydantic.ValidationError as e:
-        logger.error(
-            "Validation error while handling '%s' for user #%s: %s",
-            message.method.value,
-            user_id,
-            loggable_validation_errors(e),
+        logger.warning(
+            f"Validation error while handling '{message.method.value}' "
+            f"for user #{user_id}: {loggable_validation_errors(e)}"
         )
         await _answer_failure(
             websocket,
             message,
             "Invalid message data. Refer to the API schema",
+            retryable=False,
+        )
+    except HTTPException:
+        await _answer_failure(
+            websocket,
+            message,
+            "Subscription not available for this account",
             retryable=False,
         )
     except ValueError as e:
@@ -526,7 +545,7 @@ async def _answer_failure(
 
 
 async def _closed_now(user_id: str) -> bool:
-    """A lookup that fails keeps the socket; the next message asks again."""
+    """A lookup that fails keeps the socket; the next recheck asks again."""
     try:
         return await is_user_account_closed(user_id)
     except Exception:
@@ -537,7 +556,7 @@ async def _closed_now(user_id: str) -> bool:
 
 
 async def _banned_now(user_id: str) -> bool:
-    """A lookup that fails keeps the socket; the next message asks again."""
+    """A lookup that fails keeps the socket; the next recheck asks again."""
     try:
         return await is_user_banned(user_id)
     except Exception:

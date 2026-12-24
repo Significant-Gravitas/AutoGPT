@@ -10,7 +10,7 @@ import type { UIMessage } from "ai";
 import { http, HttpResponse } from "msw";
 import { parseAsString, useQueryState } from "nuqs";
 import { withNuqsTestingAdapter } from "nuqs/adapters/testing";
-import { useState } from "react";
+import { type MutableRefObject, useEffect, useRef, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useCopilotStreamStore } from "../copilotStreamStore";
 import {
@@ -29,6 +29,7 @@ import { useCopilotUIStore } from "../store";
 import { useChatSession } from "../useChatSession";
 import { useExpertKickoff } from "../useExpertKickoff";
 import { useSendMessage } from "../useSendMessage";
+import { useOrgTeamStore } from "@/services/org-team/store";
 
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
   const actual =
@@ -48,6 +49,44 @@ const EXPERT_ID = "3f8b0f7e-9f30-4a3b-a6a1-000000000001";
 const KICKOFF_SESSION_ID = "4f8b0f7e-9f30-4a3b-a6a1-000000000001";
 const EXISTING_SESSION_ID = "4f8b0f7e-9f30-4a3b-a6a1-000000000002";
 const ORPHAN_SESSION_ID = "4f8b0f7e-9f30-4a3b-a6a1-000000000003";
+
+type SendMessageArgs = Parameters<typeof useSendMessage>[0];
+type OnSend = ReturnType<typeof useSendMessage>["onSend"];
+
+interface SendMessageHostProps {
+  sessionId: string | null;
+  isSessionScopeReady: boolean;
+  sendMessage: SendMessageArgs["sendMessage"];
+  createSession: SendMessageArgs["createSession"];
+  isUserStoppingRef: SendMessageArgs["isUserStoppingRef"];
+  onSendRef: MutableRefObject<OnSend | null>;
+}
+
+function SendMessageHost({
+  sessionId,
+  isSessionScopeReady,
+  sendMessage,
+  createSession,
+  isUserStoppingRef,
+  onSendRef,
+}: SendMessageHostProps) {
+  const { onSend } = useSendMessage({
+    sessionId,
+    isSessionScopeReady,
+    sendMessage,
+    createSession,
+    isUserStoppingRef,
+  });
+
+  useEffect(() => {
+    onSendRef.current = onSend;
+    return () => {
+      if (onSendRef.current === onSend) onSendRef.current = null;
+    };
+  }, [onSend, onSendRef]);
+
+  return null;
+}
 
 function latestKickoffAttemptToken(messages: UIMessage[]) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -102,11 +141,13 @@ function KickoffHarness({
     sessionId,
     setSessionId,
     sessionExpertId,
+    sessionTenantScope,
     hydratedMessages,
     createSession,
     refetchSession,
   } = useChatSession({ expertId });
-  const isUserStoppingRef = { current: false };
+  const isUserStoppingRef = useRef(false);
+  const onSendRef = useRef<OnSend | null>(null);
 
   async function sendMessage(input: {
     text?: string;
@@ -124,13 +165,6 @@ function KickoffHarness({
     ]);
   }
 
-  const { onSend } = useSendMessage({
-    sessionId,
-    sendMessage: sendMessage as never,
-    createSession,
-    isUserStoppingRef,
-  });
-
   const { isKickoffStarting } = useExpertKickoff({
     userId: USER_ID,
     expertId: isRosterSettled ? expertId : null,
@@ -146,6 +180,8 @@ function KickoffHarness({
     onAdoptSession: setSessionId,
     async onKickoff(id, attemptToken) {
       const message = buildKickoffMessage(id, attemptToken);
+      const onSend = onSendRef.current;
+      if (!onSend) throw new Error("Send host is not mounted");
       await onSend(message.text, undefined, undefined, message.metadata);
     },
     onSettled() {
@@ -156,6 +192,15 @@ function KickoffHarness({
 
   return (
     <div>
+      <SendMessageHost
+        key={sessionId ?? "new"}
+        sessionId={sessionId}
+        isSessionScopeReady={sessionTenantScope !== undefined}
+        sendMessage={sendMessage as never}
+        createSession={createSession}
+        isUserStoppingRef={isUserStoppingRef}
+        onSendRef={onSendRef}
+      />
       <div data-testid="session-id">{sessionId ?? "none"}</div>
       <div data-testid="kickoff-param">{kickoff ?? "none"}</div>
       <div data-testid="settled-count">{settledCount}</div>
@@ -234,6 +279,52 @@ function persistedAssistantMessage() {
 }
 
 describe("useExpertKickoff", () => {
+  it("uses the explicit expert org for history and transports while another org is active", async () => {
+    useOrgTeamStore.setState({ activeOrgID: "reviewer", isLoaded: true });
+    const scopes: string[] = [];
+    const kickoff = vi.fn(async () => {});
+    server.use(
+      http.get("*/api/chat/sessions", ({ request }) => {
+        scopes.push(request.headers.get("X-Org-Id") ?? "missing");
+        return HttpResponse.json({ sessions: [], total: 0 });
+      }),
+      http.get("*/api/chat/transports", ({ request }) => {
+        scopes.push(request.headers.get("X-Org-Id") ?? "missing");
+        return HttpResponse.json({
+          transports: [
+            {
+              auth_provider: "platform",
+              credential_id: null,
+              label: "Self-hosted chat",
+              available: true,
+              default: true,
+            },
+          ],
+        });
+      }),
+    );
+    function ScopeHarness() {
+      useExpertKickoff({
+        organizationId: "denton",
+        userId: USER_ID,
+        expertId: EXPERT_ID,
+        kickoff: true,
+        sessionId: null,
+        sessionExpertId: null,
+        hasPersistedExpertHistory: null,
+        kickoffAttemptToken: null,
+        isClientThreadEmpty: true,
+        onAdoptSession: vi.fn(),
+        onKickoff: kickoff,
+        onSettled: vi.fn(),
+      });
+      return null;
+    }
+    render(<ScopeHarness />);
+    await waitFor(() => expect(kickoff).toHaveBeenCalledOnce());
+    expect(scopes).toEqual(["denton", "denton"]);
+  });
+
   it("creates atomically and waits for server persistence before consuming kickoff", async () => {
     let createBody: unknown = null;
     let createCount = 0;

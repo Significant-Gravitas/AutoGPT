@@ -18,7 +18,7 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
-import { GenericTool } from "../../tools/GenericTool/GenericTool";
+import { GenericTool } from "../GenericTool/GenericTool";
 import { type ArtifactRef, useCopilotUIStore } from "../../store";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
@@ -36,6 +36,7 @@ import { ExpertChatLink } from "./ExpertChatLink";
 import { HandoffProposal, HandoffReceipt } from "./ExpertHandoffParts";
 import { HandoffStatus } from "./HandoffStatus";
 import { useRefreshTeamOnApplied } from "./useRefreshTeamOnApplied";
+import { useCardExpertTitle } from "./useCardExpertTitle";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -226,6 +227,7 @@ function toExpertArtifact(
       kind: kindOf(output),
       name,
       role: str(expert, "role") ?? null,
+      jobTitle: str(expert, "job_title") ?? null,
       color: str(expert, "color") ?? null,
       tagline: str(expert, "tagline") ?? null,
       about: str(expert, "about") ?? null,
@@ -264,6 +266,7 @@ export function ExpertChangeCard({
   const openArtifact = useCopilotUIStore((s) => s.openArtifact);
   const panelAvailable = !!artifactId;
   const expert = asObject(output.expert) ?? asObject(output.preview);
+  const role = useCardExpertTitle(expert);
   if (!expert) return null;
 
   function handleShowMore() {
@@ -275,7 +278,6 @@ export function ExpertChangeCard({
   }
 
   const name = str(expert, "name") ?? "New expert";
-  const role = str(expert, "role");
   const tagline = str(expert, "tagline");
   const about = str(expert, "about");
   const boundaries = str(expert, "boundaries");

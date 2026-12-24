@@ -65,9 +65,16 @@ vi.mock("../useExpertMap", async (importOriginal) => {
   };
 });
 
+// The open chat's saved scope, which its follow-ups are queued in.
+const SESSION_SCOPE = vi.hoisted(() => ({
+  organizationId: "org-1",
+  teamId: null,
+}));
+
 vi.mock("../useChatSession", () => ({
   useChatSession: () => ({
     sessionId: sessionState.sessionId,
+    sessionTenantScope: SESSION_SCOPE,
     setSessionId: vi.fn(),
     sessionLlmAuthProvider: "platform",
     sessionExpertId: null,
@@ -265,6 +272,7 @@ describe("useCopilotPage — follow-up refused by the backend mid-stream", () =>
     expect(queueFollowUpMessage).toHaveBeenCalledWith(
       "session-1",
       "After the essay, say PINEAPPLE",
+      SESSION_SCOPE,
     );
     expect(sendNewMessage).not.toHaveBeenCalled();
     expect(settled).toBe(false);

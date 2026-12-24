@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.parse
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -81,6 +81,7 @@ from .local_state import (
     CONNECTED,
     CONNECTING,
     FIRST_LOOKS,
+    KEYCHAIN_SAID_AFTER_SECONDS,
     PAUSED,
     STOPPED,
     TICK_SECONDS,
@@ -90,6 +91,7 @@ from .local_state import (
 )
 from .protocol import (
     MAX_WEBSOCKET_MESSAGE_BYTES,
+    AckMessage,
     ActivateSessionMessage,
     ApplyRecordingReviewMessage,
     Arch,
@@ -136,6 +138,7 @@ from .protocol import (
     make_ack,
     make_error,
     make_pong,
+    make_reauth,
     negotiate_version,
     new_id,
     now_ts,
@@ -154,12 +157,28 @@ _T = TypeVar("_T")
 # Also emitted on the full → not-full capacity transition edge.
 STATUS_INTERVAL_SECONDS: float = 30.0
 
+# The platform ends a connection the moment its access token runs out, so the
+# shim sends the new token on the open connection (REAUTH) before then. It
+# starts this long before the token's end, less a random share of the spread
+# so that a fleet signed in together does not refresh together.
+REAUTH_LEAD_SECONDS: float = 300.0
+REAUTH_SPREAD_SECONDS: float = 60.0
+# How long the platform has to answer a REAUTH, and how far apart tries at a
+# renewal are, each counted from when the last began: when the new token could
+# not be had (a locked keychain, the token endpoint out of reach), no answer
+# came, or the platform could not check the token.
+REAUTH_ANSWER_SECONDS: float = 30.0
+REAUTH_RETRY_SECONDS: float = 30.0
+
 # WebSocket close codes the platform may use to signal structured failures.
 # Mirrors docs/PROTOCOL.md → Close codes. Application-range (4000-4999).
 WS_CLOSE_PROTOCOL_VERSION_MISMATCH = 4426
 WS_CLOSE_SESSION_TAKEN_OVER = 4427
 WS_CLOSE_SESSION_REVOKED = 4428
 WS_CLOSE_PLATFORM_SHUTDOWN = 4429
+# The access token ran out: expected about once an hour on a platform that
+# does not take a renewal on the open connection, and no failure.
+WS_CLOSE_ACCESS_TOKEN_EXPIRED = 4401
 
 # Close codes the shim treats as fatal: after receiving them on the WS,
 # the shim MUST NOT auto-reconnect. Operator must restart. A platform going
@@ -178,6 +197,7 @@ _CLOSE_CODE_LABELS: dict[int, str] = {
     WS_CLOSE_SESSION_TAKEN_OVER: "SESSION_TAKEN_OVER",
     WS_CLOSE_SESSION_REVOKED: "SESSION_REVOKED",
     WS_CLOSE_PLATFORM_SHUTDOWN: "PLATFORM_SHUTDOWN",
+    WS_CLOSE_ACCESS_TOKEN_EXPIRED: "ACCESS_TOKEN_EXPIRED",
 }
 # Why a fatal close ended the connection, as local_state.WHY words it for
 # the person at this computer.
@@ -667,6 +687,29 @@ def _folder_not_answering(request_id: str, exc: FolderCheckTimeout) -> ErrorMess
     )
 
 
+def _until_the_next_reauth(tried_at: float) -> float:
+    """How long to wait before the next try at a renewal: REAUTH_RETRY_SECONDS
+    from when the last try began, so what that try waited for (the token, the
+    platform's answer) counts toward it. Never longer, should the clock have
+    been set back meanwhile."""
+    return min(REAUTH_RETRY_SECONDS, max(0.0, tried_at + REAUTH_RETRY_SECONDS - time.time()))
+
+
+def _until_the_renewal(expires_at: float, *, first: bool) -> float:
+    """How long to wait before renewing the token that runs out at
+    *expires_at*: until REAUTH_LEAD_SECONDS before then, less a random share
+    of the spread, and no wait once that time has passed. That alone sets a
+    connection's first renewal. Each one after it waits at least
+    REAUTH_RETRY_SECONDS, and at least half of what is left of the token, so
+    renewals stay apart however short the token or however far ahead the
+    clock."""
+    left = expires_at - time.time()
+    wait = left - REAUTH_LEAD_SECONDS - random.uniform(0, REAUTH_SPREAD_SECONDS)
+    if not first:
+        wait = max(wait, REAUTH_RETRY_SECONDS, left / 2)
+    return max(0.0, wait)
+
+
 @dataclass
 class _ActiveChild:
     daemon: ShimDaemon
@@ -770,6 +813,14 @@ class ShimDaemon:
         # (_hello_again_once_computer_use_can_be_offered).
         self._hello_left_out: _LeftOut | None = None
         self._hello_again_task: asyncio.Task[None] | None = None
+        # Keeping the access token fresh on the open connection: the token it
+        # was made with, when the platform ends the connection for it (Unix
+        # seconds, None when it never said), the task that renews it, and the
+        # REAUTH frames this connection has had no answer to yet, by id.
+        self._connection_token: str | None = None
+        self._access_expires_at: int | None = None
+        self._token_renewal_task: asyncio.Task[None] | None = None
+        self._reauth_waiters: dict[str, asyncio.Future[AckMessage | ErrorMessage]] = {}
         # The machine's own check of the macOS grants, which its start
         # waits for only so long (_preflight_computer_use).
         self._grants_check: asyncio.Future[None] | None = None
@@ -1448,6 +1499,7 @@ class ShimDaemon:
             )
         self._report(signed_in=True)
         headers = self._auth_headers(token)
+        self._connection_token = token
         try:
             async with CredentialBoundConnect(
                 url,
@@ -1487,6 +1539,7 @@ class ShimDaemon:
                     "WebSocket authentication failed and the single token refresh failed"
                 ) from exc
             headers = self._auth_headers(token)
+            self._connection_token = token
             try:
                 async with CredentialBoundConnect(
                     url,
@@ -1543,6 +1596,10 @@ class ShimDaemon:
             self._status_task = asyncio.create_task(self._status_ticker(ws))
             if self._control_mode:
                 self._child_reaper_task = asyncio.create_task(self._child_reaper(ws))
+            if self._access_expires_at is not None:
+                self._token_renewal_task = asyncio.create_task(
+                    self._token_renewal(ws, self._access_expires_at)
+                )
             left_out = self._hello_left_out
             if left_out is not None and left_out.until is not None:
                 self._hello_again_task = asyncio.create_task(
@@ -1582,6 +1639,11 @@ class ShimDaemon:
                     await chats
                     await self._drain_dispatch_tasks(cancelled)
                 else:
+                    if code == WS_CLOSE_ACCESS_TOKEN_EXPIRED:
+                        logger.info(
+                            "The platform closed the connection because the access "
+                            "token ran out; reconnecting with a refreshed one."
+                        )
                     self._report_the_session_over()
                 raise
             except Exception as exc:
@@ -1594,10 +1656,18 @@ class ShimDaemon:
             # lands during the waits below leaves none of them running.
             own = [
                 task
-                for task in (self._status_task, self._child_reaper_task, self._hello_again_task)
+                for task in (
+                    self._status_task,
+                    self._child_reaper_task,
+                    self._hello_again_task,
+                    self._token_renewal_task,
+                )
                 if task is not None
             ]
             self._status_task = self._child_reaper_task = self._hello_again_task = None
+            self._token_renewal_task = None
+            self._access_expires_at = None
+            self._reauth_waiters.clear()
             for task in own:
                 task.cancel()
             try:
@@ -1852,10 +1922,33 @@ class ShimDaemon:
             )
         return _keychain_not_up_yet(exc)
 
+    async def _answered_by_the_keychain(self, reading: Awaitable[_T]) -> _T:
+        """Wait for a read of the keychain. Where it takes longer than a
+        keychain that answers by itself, the machine's daemon says that the
+        keychain is what it waits for, until it has answered: macOS asks on
+        the screen before a build reads the sign-in another build stored,
+        and the state said "Connecting" for as long as that took."""
+        state = self._local_state
+        if state is None:
+            return await reading
+        read = asyncio.ensure_future(reading)
+        try:
+            done, _waiting = await asyncio.wait({read}, timeout=KEYCHAIN_SAID_AFTER_SECONDS)
+            if done:
+                return read.result()
+            state.waits_for_the_keychain(True)
+            try:
+                return await read
+            finally:
+                state.waits_for_the_keychain(False)
+        except asyncio.CancelledError:
+            read.cancel()
+            raise
+
     async def _read_access_token(self) -> str | None:
         self._ensure_credential_scope()
         try:
-            token = await self.token_store.get_access_token()
+            token = await self._answered_by_the_keychain(self.token_store.get_access_token())
         except CredentialScopeError as exc:
             raise DaemonAuthenticationError(str(exc)) from None
         except (keyring.errors.NoKeyringError, keyring.errors.InitError) as exc:
@@ -2005,6 +2098,14 @@ class ShimDaemon:
             payload.max_file_size_bytes,
         )
         self._granted_capabilities = frozenset(payload.granted_capabilities)
+        # Only a platform that took up `token_refresh` answers a REAUTH; one
+        # that did not sends no expiry, and the token is renewed the old way,
+        # at the reconnect after the platform ends the connection for it.
+        self._access_expires_at = (
+            payload.access_token_expires_at
+            if "token_refresh" in self._granted_capabilities
+            else None
+        )
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent)
         if self._control_mode:
             # The same slots: work the old connection's sessions left running
@@ -2105,6 +2206,8 @@ class ShimDaemon:
         self._hello_left_out = left_out
         if self._control_mode:
             caps.append("directory_browse")
+        # This shim renews its access token on the open connection (REAUTH).
+        caps.append("token_refresh")
         # Local-model routing is not wired into the platform service yet.
         local_llm_models: list[str] = []
         caps = [cap for cap in caps if cap != "local_llm"]
@@ -2205,6 +2308,17 @@ class ShimDaemon:
             except Exception:
                 logger.debug("Failed to send PONG", exc_info=True)
             return
+        # The answer to a REAUTH goes to the renewal waiting for it, and one
+        # that comes after the renewal stopped waiting goes nowhere. Not a
+        # request, and not use either: taken for a request on the machine's
+        # connection, it is answered with an ERROR under its id, a response
+        # the platform has no request for, and that ends its side.
+        if isinstance(msg, AckMessage | ErrorMessage):
+            waiter = self._reauth_waiters.pop(msg.id, None)
+            if waiter is not None:
+                if not waiter.done():
+                    waiter.set_result(msg)
+                return
         # Keepalive doesn't count: an idle child session must still be reaped.
         self._last_request_at = now_ts()
 
@@ -2446,6 +2560,126 @@ class ShimDaemon:
                 await self._emit_status(ws, source="periodic")
         except asyncio.CancelledError:
             raise
+
+    async def _token_renewal(self, ws: Any, expires_at: int) -> None:
+        """Background task: send the new access token on this connection
+        before the platform ends it for the old one, and again for each token
+        after (_until_the_renewal). It stops when the connection does, when a
+        renewal can't be made, and when the platform says the new token runs
+        out no later than the one it replaced: the connection then ends at the
+        token's end and reconnects with a refreshed token, as it always did."""
+        first = True
+        try:
+            while self._running and self._ws is ws:
+                await asyncio.sleep(_until_the_renewal(expires_at, first=first))
+                if self._ws is not ws:
+                    return
+                renewed = await self._renew_access_token(ws, expires_at)
+                if renewed is None:
+                    return
+                self._access_expires_at = renewed
+                if renewed <= expires_at:
+                    # It bought no time, so the next renewal would be due at
+                    # once, and the one after it, until that end came anyway.
+                    logger.warning(
+                        "The renewed access token runs out no later than the one it "
+                        "replaced (%s); it is not renewed again on this connection, "
+                        "which reconnects with a refreshed token then.",
+                        time.strftime("%H:%M:%S", time.localtime(renewed)),
+                    )
+                    return
+                expires_at = renewed
+                first = False
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning(
+                "Renewing the access token on the open connection failed; "
+                "it reconnects when the token runs out.",
+                exc_info=True,
+            )
+
+    async def _renew_access_token(self, ws: Any, expires_at: int) -> int | None:
+        """One renewal: the next token (refreshed, or what another session of
+        this computer already refreshed), sent as REAUTH, and when the platform
+        says that token runs out. What can pass is tried again while the old
+        token lasts, REAUTH_RETRY_SECONDS after the last try began: a token that
+        can't be had yet, and a platform that didn't answer in time or couldn't
+        check the token (any ERROR but AUTH_FAILED). A try's own wait counts
+        toward that, so one the platform never answered is sent again as soon
+        as the wait for its answer is over. None when it can't be done."""
+        while time.time() < expires_at and self._ws is ws:
+            tried_at = time.time()
+            try:
+                token = await self._get_access_token(
+                    refresh_on_fail=True, rejected_token=self._connection_token
+                )
+            except asyncio.CancelledError:
+                raise
+            except DaemonAuthenticationError as exc:
+                # The sign-in itself is refused: a reconnect says so.
+                logger.warning("The access token could not be renewed early: %s", exc)
+                return None
+            except Exception as exc:
+                wait = _until_the_next_reauth(tried_at)
+                logger.warning(
+                    "The access token could not be renewed yet (%s); trying again in %ds",
+                    type(exc).__name__,
+                    round(wait),
+                )
+                await asyncio.sleep(wait)
+                continue
+            if not token or self._ws is not ws:
+                return None
+            try:
+                answer = await self._send_reauth(ws, token)
+            except (websockets.exceptions.ConnectionClosed, SessionRevokedSendError):
+                return None
+            if isinstance(answer, AckMessage):
+                if answer.payload.ok and answer.payload.access_token_expires_at is not None:
+                    self._connection_token = token
+                    logger.info(
+                        "Access token renewed on the open connection; good until %s",
+                        time.strftime(
+                            "%H:%M:%S", time.localtime(answer.payload.access_token_expires_at)
+                        ),
+                    )
+                    return answer.payload.access_token_expires_at
+                logger.warning("The platform did not take the renewed access token: no new expiry")
+                return None
+            if answer is not None and answer.payload.code == ErrorCode.AUTH_FAILED:
+                logger.warning(
+                    "The platform did not take the renewed access token: %s",
+                    answer.payload.message,
+                )
+                return None
+            wait = _until_the_next_reauth(tried_at)
+            logger.warning(
+                "The platform %s; trying again in %ds",
+                "did not answer the access token renewal in time"
+                if answer is None
+                else f"could not take the renewed access token yet ({answer.payload.message})",
+                round(wait),
+            )
+            await asyncio.sleep(wait)
+        return None
+
+    async def _send_reauth(self, ws: Any, token: str) -> AckMessage | ErrorMessage | None:
+        """Send *token* as REAUTH, and return the platform's answer, or None
+        when none came in REAUTH_ANSWER_SECONDS. The REAUTH stays in
+        `_reauth_waiters` until its answer comes or the connection ends, so a
+        late answer is still known for this REAUTH's, and dropped (_on_frame)."""
+        frame = make_reauth(token)
+        waiter: asyncio.Future[AckMessage | ErrorMessage] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._reauth_waiters[frame.id] = waiter
+        await self._send_frame(ws, frame)
+        try:
+            async with asyncio.timeout(REAUTH_ANSWER_SECONDS):
+                return await waiter
+        except TimeoutError:
+            return None
 
     async def _child_reaper(self, ws: Any) -> None:
         try:

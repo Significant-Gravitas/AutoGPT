@@ -24,6 +24,7 @@ import {
   wasAccountCreated,
 } from "@/services/analytics/datafast-server";
 import { takeMarketingOptOutFlag } from "@/services/analytics/marketing-opt-out-server";
+import { getRequestCookieConsentReport } from "@/services/consent/consent-server";
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 
@@ -83,7 +84,9 @@ export async function GET(request: Request) {
 
   if (session?.user) {
     try {
-      const createUserResponse = await postV1GetOrCreateUser();
+      const createUserResponse = await postV1GetOrCreateUser(
+        await getRequestCookieConsentReport(),
+      );
       // Consumed once the user exists, new or returning, so it applies to
       // this sign-in only. Not taken before provisioning succeeds: a failure
       // redirects to /error and the retry must still carry the refusal.

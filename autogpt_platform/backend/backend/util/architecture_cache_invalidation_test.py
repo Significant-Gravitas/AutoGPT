@@ -18,6 +18,8 @@ _SYNC_CACHE_CALLS = {
     "forget_store_listings",
     "forget_refusal",
     "forget_personal_org_owner",
+    "forget_org_plan",
+    "_forget_converted_org",
     "forget_user_email_verification",
     "invalidate_subscription_caches",
     "invalidate_account_caches",

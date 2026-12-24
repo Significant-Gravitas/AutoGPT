@@ -46,7 +46,7 @@ Each of these turns one off without the other:
 |---|---|---|
 | Config file | `enable_shell = false` | `enable_computer_use = false` |
 | Environment | `AUTOGPT_SHIM_ENABLE_SHELL=false` | `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` |
-| `autogpt-shim start`, and `install` for the service | `--disable-shell` | `--disable-computer-use` |
+| `autogpt-shim start`, and `connect` or `install` for the service | `--disable-shell` | `--disable-computer-use` |
 | The Windows app's menu | **Commands** | **Computer use** |
 
 Turned off, the shim does not offer the capability to the platform, and
@@ -355,6 +355,38 @@ nothing back. Only choosing the entry in the menu turns it on again.
 - **macOS.** A permission check that finds Accessibility or Screen
   Recording gone takes back the yes an earlier check gave, so computer use
   stops being offered.
+- **`autogpt-shim connect`**, which the setup card's one command runs on a
+  Mac and on Linux. It writes `--disable-shell` and
+  `--disable-computer-use` into the start-at-login entry, where it is
+  given one or the terminal turns one off, and it reads the entry that is
+  in place before it writes: a run that names neither option for a switch
+  leaves it as that entry has it. It takes the rest of that entry's
+  command as its own too, wherever the run does not say otherwise, and
+  first of all the config file the entry names (`--config`). The card's
+  command names no config file, and an entry written without the one that
+  was there would start AutoGPT with whatever that file turned off. Where
+  it can't take the entry over (the file is gone or can't be opened, or
+  the entry is for one chat) it changes nothing and says why. A run that
+  names another config file leaves the first one's lines behind, so each
+  off among them is written into the new entry as an option. A config
+  file the run names is the run's own word, as an option or a setting of
+  its terminal is, and nothing of the entry's is put over it: not the
+  entry's addresses (the run connects to the AutoGPT its file names), not
+  its folder, and not an `--enable-...` or `--enable-clipboard` it held
+  where that file has the same thing off. On a Mac all
+  of this holds for an earlier version's LaunchAgent as well, which this
+  version's entry replaces. So the card's command, pasted again to
+  update, keeps an off, where `install` run again would not. Only
+  `--enable-shell` and `--enable-computer-use` turn one on again. A
+  variable that asks for one (`AUTOGPT_SHIM_ENABLE_SHELL=true`) in the
+  terminal `connect` runs in is never written into the entry, where it
+  would outrank an off the config file holds: it changes nothing, and
+  `connect` says so where that leaves the switch off. An entry it can't
+  read (a unit or a LaunchAgent that is not as this program writes it) is
+  not taken for one that turns nothing off: `connect` changes nothing
+  until it is given the options that say. The commands it prints for a
+  person to start AutoGPT by hand carry the entry's options, since a
+  start by hand reads no entry.
 
 An off can still be lost in these ways, which this version does not close:
 
@@ -389,8 +421,14 @@ An off can still be lost in these ways, which this version does not close:
   options it was started with, so it goes on running what was just
   turned off until it restarts. What `install` prints restarts it
   (Linux), or says how to stop it and start it again (macOS, Windows).
-- A program that runs as the same account writes `tray.json` or the config
-  file, as above.
+- `autogpt-shim uninstall` removes the start-at-login entry, and with it
+  an off that only the entry held (`connect --disable-shell`). The card's
+  command run after that finds no entry, and sets the computer up with
+  both on. An off in the config file at the default place is kept across
+  it. One in a file that only the entry named (`--config`) goes with the
+  entry, unless the next command names that file again.
+- A program that runs as the same account writes `tray.json`, the config
+  file or the start-at-login entry, as above.
 - An install from before 2026-12 had both off unless asked for, and
   nothing written down said so. Updated, it has both on
   ([What a connected computer allows](#what-a-connected-computer-allows)).

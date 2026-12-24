@@ -655,6 +655,23 @@ describe("TurnPausedCard — Resume at the reset", () => {
       title: "Couldn't check your budget",
       description: "Try again in a moment.",
     },
+    // The server's own words for a plan or an organization refusal.
+    {
+      status: 402,
+      detail:
+        "Acme Robotics needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan.",
+      title: "Couldn't set the resume",
+      description:
+        "Acme Robotics needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan.",
+    },
+    {
+      status: 403,
+      detail:
+        "This is in Acme Robotics, where you're not an active member, so you can't use this feature.",
+      title: "Couldn't set the resume",
+      description:
+        "This is in Acme Robotics, where you're not an active member, so you can't use this feature.",
+    },
   ])(
     "says why it couldn't set the resume ($status $detail)",
     async ({ status, detail, title, description }) => {

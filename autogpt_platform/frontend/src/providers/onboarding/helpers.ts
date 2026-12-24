@@ -68,8 +68,20 @@ const ONBOARDING_EXEMPT_PREFIXES = [
   // A bot account-link page (/link/<token>, /link/slack/installed). Its token
   // expires in 30 minutes and the wizard never returns here.
   "/link/",
+  // An organization invitation (/org/invite/<token>). Someone who signs up
+  // from its link comes back here to accept it before anything else.
+  "/org/invite/",
   // Signing out from the wizard must not bounce the user back into it.
   "/logout",
+];
+
+// Pages held to their own address, and to what is under it: a later page
+// whose address only begins the same way is not one of them.
+const ONBOARDING_EXEMPT_PAGES = [
+  // An app's approval page, opened by the app with its OAuth request. The app
+  // waits on the answer (a program on a computer, for five minutes), and the
+  // wizard never returns here.
+  "/auth/authorize",
 ];
 
 export function getOnboardingRoute(pathname: string) {
@@ -78,9 +90,13 @@ export function getOnboardingRoute(pathname: string) {
     // A signed-in user on these is routed onward by the provider; otherwise
     // the page shows its `isLoggedIn` loader forever.
     isOnAuthRoute: pathname === "/signup" || pathname === "/login",
-    isExempt: ONBOARDING_EXEMPT_PREFIXES.some((prefix) =>
-      pathname.startsWith(prefix),
-    ),
+    isExempt:
+      ONBOARDING_EXEMPT_PREFIXES.some((prefix) =>
+        pathname.startsWith(prefix),
+      ) ||
+      ONBOARDING_EXEMPT_PAGES.some(
+        (page) => pathname === page || pathname.startsWith(`${page}/`),
+      ),
   };
 }
 

@@ -124,6 +124,12 @@ files:
   --disable-computer-use` writes the option into the autostart service's
   command, and so does `install` run in a shell that has the variable set:
   the service never sees that shell's environment.
+- `autogpt-shim connect --disable-computer-use`, on a Mac or a Linux
+  computer the setup card's command set up. It writes the option into the
+  start-at-login entry and starts the service again with it, and a later
+  `connect` without the option keeps it: only `connect
+  --enable-computer-use` turns it on again
+  ([README](../README.md#turning-commands-and-computer-use-off)).
 - On Windows, **Computer use** in the tray program's menu
   ([README](../README.md#in-the-tray-windows)). It is ticked from the
   start. Choosing it turns computer use off and starts the connection
@@ -135,8 +141,8 @@ files:
   the place of, it stays off where one of them turns it on: the entry is
   then unticked and can be chosen, which is what turns it on.
 
-`--enable-computer-use` is still accepted, by `start` and by `install`. It
-asks for what a computer has anyway, so it changes something only over a
+`--enable-computer-use` is still accepted, by `start`, `install` and
+`connect`. It asks for what a computer has anyway, so it changes something only over a
 config file or a variable that turns computer use off. Where both options
 are given, `--disable-computer-use` wins.
 

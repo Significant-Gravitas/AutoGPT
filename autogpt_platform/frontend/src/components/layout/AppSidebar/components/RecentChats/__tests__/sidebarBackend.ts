@@ -7,6 +7,7 @@ export interface SidebarChat {
   expert_id?: string | null;
   is_processing?: boolean;
   is_pinned?: boolean;
+  is_multiplayer?: boolean;
 }
 
 export interface SidebarRequest {
@@ -51,6 +52,7 @@ export function toSummary(chat: SidebarChat, index: number) {
     expert_id: chat.expert_id ?? null,
     is_processing: chat.is_processing ?? false,
     is_pinned: chat.is_pinned ?? false,
+    is_multiplayer: chat.is_multiplayer ?? false,
     created_at: at,
     updated_at: at,
   };

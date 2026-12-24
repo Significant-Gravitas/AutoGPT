@@ -70,6 +70,29 @@ beforeAll(() => {
 beforeEach(() => {
   seedFaker();
 });
+beforeEach(async () => {
+  const { environment } = await import("@/services/environment");
+  if (
+    typeof (environment as { isServerSide?: unknown }).isServerSide !==
+    "function"
+  ) {
+    return;
+  }
+  const { useOrgTeamStore } = await import("@/services/org-team/store");
+  useOrgTeamStore.setState({
+    activeOrgID: null,
+    activeTeamID: null,
+    orgs: [],
+    teams: [],
+    listedTeamIDs: null,
+    lastSentTeamUse: null,
+    isLoaded: true,
+    switchCount: 0,
+    lookupRetries: 0,
+    personalOrgID: null,
+    awaitingPersonalOrg: false,
+  });
+});
 afterEach(async () => {
   cleanup();
   await settleOpenRequests();

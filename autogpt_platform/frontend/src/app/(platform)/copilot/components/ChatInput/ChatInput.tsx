@@ -10,7 +10,11 @@ import {
   InputGroup,
   InputGroupAddon,
 } from "@/components/molecules/InputGroup/InputGroup";
-import { containsLikelySecret } from "@/lib/secret-detection";
+import {
+  containsLikelySecret,
+  findSaveableSecret,
+  type SaveableSecret,
+} from "@/lib/secret-detection";
 import { cn } from "@/lib/utils";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import {
@@ -21,6 +25,7 @@ import {
   useEffect,
   useState,
 } from "react";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import {
   type Attachment,
@@ -48,10 +53,13 @@ import { ConnectionPickerDialog } from "./components/ConnectionPicker/Connection
 import { NoAIConnectionNotice } from "./components/NoAIConnectionNotice/NoAIConnectionNotice";
 import { RecordingButton } from "./components/RecordingButton";
 import { RecordingIndicator } from "./components/RecordingIndicator";
+import { SaveSecretDialog } from "./components/SaveSecretDialog/SaveSecretDialog";
+import { replaceSecret } from "./components/SaveSecretDialog/helpers";
 import { SecretPasteNotice } from "./components/SecretPasteNotice";
 import { StopButton } from "./components/StopButton";
 import { TranscriptionErrorBar } from "./components/TranscriptionErrorBar";
 import { WorkspaceFilePicker } from "./components/WorkspaceFilePicker/WorkspaceFilePicker";
+import { serializeCredentialMention } from "../CredentialMention/helpers";
 import { useCopilotUIStore } from "../../store";
 import { isTokenDevtoolEnabled } from "../../tokenDevtool/gate";
 import { TokenDevtoolDialog } from "../TokenDevtoolBadge/TokenDevtoolDialog";
@@ -144,6 +152,9 @@ interface Props {
   /** Out of AutoPilot budget with a reset ahead: the text stays editable and
    *  submitting sets it to send at the reset. Text only. */
   atReset?: { onSchedule: (message: string) => Promise<void> };
+  /** For a host whose `onSend` takes text alone: no + menu, and neither a
+   *  paste nor `@` adds a file. */
+  textOnly?: boolean;
 }
 
 // memo-boundary: the chat page re-renders on every streamed flush, and the
@@ -180,6 +191,7 @@ export const ChatInput = memo(function ChatInput({
   assistantName = null,
   canAttachWhileStreaming = false,
   atReset,
+  textOnly = false,
 }: Props) {
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setIsDryRun = useCopilotUIStore((s) => s.setIsDryRun);
@@ -195,6 +207,7 @@ export const ChatInput = memo(function ChatInput({
   const [refusedCount, setRefusedCount] = useState(0);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [isMultiline, setIsMultiline] = useState(false);
+  const [secretToSave, setSecretToSave] = useState<SaveableSecret | null>(null);
 
   function handleToggleDryRun() {
     const next = !isDryRun;
@@ -297,7 +310,7 @@ export const ChatInput = memo(function ChatInput({
     expertId,
     // Files and folders become attachments, so the cap closes them off;
     // integrations only edit the text and stay available.
-    includeWorkspaceFiles: showWorkspaceFiles && !isAtCap,
+    includeWorkspaceFiles: showWorkspaceFiles && !isAtCap && !textOnly,
     integrations,
   });
 
@@ -343,11 +356,34 @@ export const ChatInput = memo(function ChatInput({
   }
 
   function handlePaste(e: ClipboardEvent<HTMLElement>) {
-    if (isBusy || atReset) return;
+    if (isBusy || atReset || textOnly) return;
     const files = getFilesFromClipboard(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
     handleFilesSelected(files);
+  }
+
+  const saveableSecret = findSaveableSecret(value);
+
+  // The key leaves the message for a reference to the saved connection, which
+  // shows as a badge and names the exact account to Otto. A change from
+  // outside the box, so the caret is put back after it.
+  function handleSecretSaved(credential: CredentialsMetaResponse) {
+    const secret = secretToSave;
+    setSecretToSave(null);
+    if (!secret) return;
+    const next = replaceSecret(
+      value,
+      secret.value,
+      serializeCredentialMention({
+        credentialId: credential.id,
+        provider: credential.provider,
+        name: credential.title?.trim() || secret.service,
+      }),
+    );
+    if (!next) return;
+    setValue(next.value);
+    mentions.placeCaret(next.caret);
   }
 
   const resolvedPlaceholder = isRecording
@@ -508,6 +544,8 @@ export const ChatInput = memo(function ChatInput({
         <SecretPasteNotice
           visible={containsLikelySecret(value)}
           assistantName={assistantName ?? "Otto"}
+          saveable={saveableSecret}
+          onSave={() => setSecretToSave(saveableSecret)}
           className={stacked ? undefined : "mt-1.5"}
         />
         <FileChips
@@ -525,32 +563,36 @@ export const ChatInput = memo(function ChatInput({
             voiceBar && "hidden",
           )}
         >
-          <InputGroupAddon
-            align="inline-start"
-            className={cn(
-              "relative order-none gap-1 py-1 pl-1.5",
-              stacked && "gap-1.5 p-0",
-              isCompact && "gap-0.5 py-1 pl-1",
-            )}
-          >
-            <ComposerPlusMenu
-              onFilesSelected={handleFilesSelected}
-              onUseWorkspaceFile={() => setIsPickerOpen(true)}
-              onClearGuidedPrompt={handleClearGuidedPrompt}
-              disabled={isBusy || !!atReset}
-              isAtCap={isAtCap}
-              extraItems={plusMenuItems}
-              className={
-                stacked
-                  ? cn(
-                      CARD_ICON_BUTTON_CLASS,
-                      "[&_svg]:transition-transform [&_svg]:duration-200 [&[aria-expanded=true]_svg]:rotate-45",
-                    )
-                  : iconButtonClass
-              }
-            />
-            {recipientPicker}
-          </InputGroupAddon>
+          {(!textOnly || recipientPicker) && (
+            <InputGroupAddon
+              align="inline-start"
+              className={cn(
+                "relative order-none gap-1 py-1 pl-1.5",
+                stacked && "gap-1.5 p-0",
+                isCompact && "gap-0.5 py-1 pl-1",
+              )}
+            >
+              {!textOnly && (
+                <ComposerPlusMenu
+                  onFilesSelected={handleFilesSelected}
+                  onUseWorkspaceFile={() => setIsPickerOpen(true)}
+                  onClearGuidedPrompt={handleClearGuidedPrompt}
+                  disabled={isBusy || !!atReset}
+                  isAtCap={isAtCap}
+                  extraItems={plusMenuItems}
+                  className={
+                    stacked
+                      ? cn(
+                          CARD_ICON_BUTTON_CLASS,
+                          "[&_svg]:transition-transform [&_svg]:duration-200 [&[aria-expanded=true]_svg]:rotate-45",
+                        )
+                      : iconButtonClass
+                  }
+                />
+              )}
+              {recipientPicker}
+            </InputGroupAddon>
+          )}
           {/* Must be a real flex item: `order`/`w-full` are ignored on a
               `display: contents` box, which is what PromptInputBody was. */}
           <div
@@ -692,6 +734,16 @@ export const ChatInput = memo(function ChatInput({
           onConfirm={handlePickerConfirmed}
           expertId={expertId}
           expertName={expertName}
+        />
+      )}
+      {secretToSave && (
+        <SaveSecretDialog
+          secret={secretToSave}
+          assistantName={assistantName ?? "Otto"}
+          expertId={expertId}
+          expertName={expertName}
+          onCancel={() => setSecretToSave(null)}
+          onSaved={handleSecretSaved}
         />
       )}
       <MentionConnectDialog

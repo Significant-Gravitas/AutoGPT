@@ -109,7 +109,7 @@ class _RefreshScenario:
             new_callable=PropertyMock,
             return_value=MagicMock(
                 get_near_expiry_oauth_credentials=AsyncMock(
-                    return_value=[(_USER, self.snapshot)]
+                    return_value=[(_USER, "org-a", self.snapshot)]
                 )
             ),
         )

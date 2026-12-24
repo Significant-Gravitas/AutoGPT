@@ -11,7 +11,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
@@ -53,14 +53,19 @@ from backend.copilot.service import EmptyUserMessage, normalise_user_message
 from backend.copilot.stream_registry import STOP_HOLD_FIELD, ActiveSession
 from backend.copilot.stream_registry import get_session as get_active_session_meta
 from backend.copilot.stream_registry import get_session_meta_key
-from backend.data.db_accessors import chat_db
-from backend.data.redis_client import get_redis_async
-from backend.data.redis_helpers import (
-    RedisListCapacityExceeded,
-    as_str,
-    incr_with_ttl,
+from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
+    chat_db,
+    credit_db,
+    require_exact_chat_session_scope,
 )
-from backend.data.workspace import build_files_block, resolve_attachable_workspace_files
+from backend.data.redis_client import get_redis_async
+from backend.data.redis_helpers import RedisListCapacityExceeded, as_str, incr_with_ttl
+from backend.data.workspace import (
+    build_files_block,
+    resolve_attachable_workspace_files,
+    resolve_workspace_files,
+)
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
 
@@ -268,6 +273,9 @@ class QueuePendingMessageResponse(BaseModel):
 async def queue_user_message(
     *,
     session_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
     message: str,
     context: PendingMessageContext | None = None,
     file_ids: list[str] | None = None,
@@ -292,9 +300,33 @@ async def queue_user_message(
     sanitising has run. A message with nothing left once normalised raises
     :class:`~backend.copilot.service.EmptyUserMessage` and queues nothing.
     """
+    message = normalise_user_message(message)
+    # Checked here: the message goes to Redis, and the drain writes its row
+    # acting for the user, which the database manager checks in its call
+    # where the drain writes through it, as Otto's executor does.
+    if not await credit_db().has_live_resource_access(
+        user_id, organization_id, team_id, "execute"
+    ):
+        raise LiveResourceAccessRevoked("workspace_access_revoked")
+    # Its sender may be anyone in a multiplayer chat; the chat route
+    # only queues a message onto its own sender's running turn.
+    await require_exact_chat_session_scope(
+        session_id, user_id, organization_id, team_id, participants=True
+    )
+
+    resolved_file_ids: list[str] = []
+    if file_ids:
+        resolved = await resolve_workspace_files(
+            user_id,
+            file_ids,
+            organization_id,
+            team_id,
+        )
+        resolved_file_ids = [file.id for file in resolved]
+
     pending = PendingMessage(
-        content=normalise_user_message(message),
-        file_ids=file_ids or [],
+        content=message,
+        file_ids=resolved_file_ids,
         context=context,
         metadata=metadata or None,
     )
@@ -328,12 +360,19 @@ async def resolve_attachments_for_http(
     *,
     session_id: str,
     expert_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> list["UserWorkspaceFile"]:
     """Resolve attachment IDs for an HTTP request, mapping an expert-scope
     violation to a 400 so the stream and pending routes answer alike."""
     try:
         return await resolve_attachable_workspace_files(
-            user_id, file_ids, session_id=session_id, expert_id=expert_id
+            user_id,
+            file_ids,
+            session_id=session_id,
+            expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
     except WorkspaceAccessDeniedError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -343,12 +382,15 @@ async def queue_pending_for_http(
     *,
     session_id: str,
     user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
     message: str,
     context: dict[str, str] | None,
     file_ids: list[str] | None,
     folder_ids: list[str] | None,
     expert_id: str | None,
     client_message_id: str | None = None,
+    on_queued: Callable[[], Awaitable[None]] | None = None,
 ) -> QueuePendingMessageResponse:
     """HTTP-facing wrapper around :func:`queue_user_message`.
 
@@ -371,6 +413,10 @@ async def queue_pending_for_http(
     is still being pushed waits for its outcome, and gets a 503 if that
     outlasts the wait.
 
+    ``on_queued`` runs once the message is in the queue, whatever the answer
+    then is: the rate cap's 429 keeps the message, and so does a request
+    cancelled after its push landed.
+
     Raises :class:`HTTPException` with status 429 if the rate cap is hit,
     400 if an expert session attaches a file outside its scope, or 422 if the
     message is empty once normalised; otherwise returns the
@@ -379,12 +425,21 @@ async def queue_pending_for_http(
     sanitized_file_ids: list[str] | None = None
     if file_ids:
         files = await resolve_attachments_for_http(
-            user_id, file_ids, session_id=session_id, expert_id=expert_id
+            user_id,
+            file_ids,
+            session_id=session_id,
+            expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         sanitized_file_ids = [wf.id for wf in files] or None
     if folder_ids:
         folders = await resolve_attachable_workspace_folders(
-            user_id, folder_ids, expert_id=expert_id
+            user_id,
+            folder_ids,
+            expert_id=expert_id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         message += build_files_block([], folders)
     # Refused before any claim or push, so a refused message changes nothing.
@@ -423,6 +478,9 @@ async def queue_pending_for_http(
     push = asyncio.ensure_future(
         queue_user_message(
             session_id=session_id,
+            user_id=user_id,
+            organization_id=organization_id,
+            team_id=team_id,
             message=message,
             context=queue_context,
             file_ids=sanitized_file_ids,
@@ -440,11 +498,15 @@ async def queue_pending_for_http(
             await finish_despite_cancellation(
                 asyncio.ensure_future(
                     _settle_claim_of_cancelled_push(
-                        push, session_id, client_message_id, claim_owner
+                        push, session_id, client_message_id, claim_owner, on_queued
                     )
                 )
             )
         raise
+    except LiveResourceAccessRevoked as exc:
+        if client_message_id is not None:
+            await release_client_message(session_id, client_message_id, claim_owner)
+        raise HTTPException(status_code=404, detail="Session not found") from exc
     except RedisListCapacityExceeded as exc:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
@@ -468,6 +530,8 @@ async def queue_pending_for_http(
         await accept_client_message(
             session_id, client_message_id, claim_owner, pending=True
         )
+    if on_queued is not None:
+        await on_queued()
 
     # Push landed — now charge the rate counter.  If this tick crosses the
     # limit we still keep the queued message (next drain will pick it up)
@@ -498,6 +562,7 @@ async def _settle_claim_of_cancelled_push(
     session_id: str,
     client_message_id: str,
     owner: str,
+    on_queued: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     try:
         response = await push
@@ -506,6 +571,8 @@ async def _settle_claim_of_cancelled_push(
         return
     if response.turn_in_flight:
         await accept_client_message(session_id, client_message_id, owner, pending=True)
+        if on_queued is not None:
+            await on_queued()
     else:
         await release_client_message(session_id, client_message_id, owner)
 

@@ -12,6 +12,8 @@ import { orderedSteps } from "./progress";
 import { AccessStep } from "./steps/AccessStep/AccessStep";
 import { BrainDumpStep } from "./steps/BrainDumpStep/BrainDumpStep";
 import { ConnectStep } from "./steps/ConnectStep/ConnectStep";
+import { ConnectToolsStep } from "./steps/ConnectToolsStep/ConnectToolsStep";
+import { InterviewStep } from "./steps/InterviewStep/InterviewStep";
 import { IntroStep } from "./steps/IntroStep/IntroStep";
 import { PreparingStep } from "./steps/PreparingStep";
 import { RoleStep } from "./steps/RoleStep";
@@ -41,6 +43,7 @@ export default function OnboardingPage() {
   } = useOnboardingPage();
   const prevStep = useOnboardingWizardStore((s) => s.prevStep);
   const isStepBusy = useOnboardingWizardStore((s) => s.isStepBusy);
+  const stepBack = useOnboardingWizardStore((s) => s.stepBack);
 
   if (isLoading && paidConfirmation.error)
     return (
@@ -88,7 +91,10 @@ export default function OnboardingPage() {
   // buildStepLayout rather than a hardcoded position.
   const firstContentStep = steps[orderedSteps(steps)[0]]!;
   const showBack =
-    currentStep > firstContentStep && currentStep <= totalSteps && !isStepBusy;
+    currentStep > firstContentStep &&
+    currentStep <= totalSteps &&
+    currentStep !== steps.connectTools &&
+    !isStepBusy;
   const showProgressBar = currentStep <= totalSteps;
   const showLogout = currentStep <= totalSteps;
 
@@ -125,7 +131,7 @@ export default function OnboardingPage() {
           variant="toggle"
           size="xs"
           shape="sharp"
-          onClick={prevStep}
+          onClick={() => (stepBack ?? prevStep)()}
           leadingIcon={ArrowLeft01Icon}
           className="absolute top-6 left-6"
         >
@@ -146,11 +152,15 @@ export default function OnboardingPage() {
         {currentStep === steps.autopilot && <IntroStep slide="autopilot" />}
         {currentStep === steps.role && <RoleStep />}
         {currentStep === steps.painPoints && <BrainDumpStep />}
+        {currentStep === steps.interview && <InterviewStep />}
         {isSelfHostConnectEnabled && currentStep === steps.connect && (
           <ConnectStep />
         )}
         {currentStep === steps.subscription && (
           <PlanTrialStep hasPaywall={isPaymentEnabled} />
+        )}
+        {!isPaymentEnabled && currentStep === steps.connectTools && (
+          <ConnectToolsStep />
         )}
         {currentStep === preparingStep && (
           <PreparingStep

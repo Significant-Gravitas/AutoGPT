@@ -467,6 +467,21 @@
     }
   },
   {
+    "name": "mcp_clickup",
+    "display_name": "ClickUp",
+    "description": "Search and manage ClickUp tasks, lists, folders, docs, comments, chat messages, reminders and time tracking.",
+    "mcp_server": {
+      "server_url": "https://mcp.clickup.com/mcp",
+      "documentation_url": "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+      "setup_instructions": "Sign in with your ClickUp account and choose the Workspace to connect. Your existing ClickUp permissions apply. ClickUp limits MCP calls per day by plan unless the Workspace has the Everything AI add-on.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "clickup"
+    }
+  },
+  {
     "name": "mcp_cloudflare",
     "display_name": "Cloudflare",
     "description": "Manage Workers, DNS, R2, D1, KV and other Cloudflare resources through the Cloudflare API, and search Cloudflare's developer docs.",
@@ -638,6 +653,51 @@
         "write"
       ],
       "icon_id": "customer_io"
+    }
+  },
+  {
+    "name": "mcp_datadog",
+    "display_name": "Datadog",
+    "description": "Search logs, metrics, traces and monitors, investigate incidents and errors, and manage dashboards, notebooks and cases in Datadog.",
+    "mcp_server": {
+      "documentation_url": "https://docs.datadoghq.com/mcp_server/",
+      "setup_instructions": "Choose the Datadog site your account uses (check the address of your Datadog web app), then sign in with your Datadog account. Your existing Datadog permissions apply. Or use a Datadog Personal or Service Access Token. Datadog turns on only its core set of tools by default, and Datadog for Government sites are not supported.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "server_url_options": [
+        {
+          "label": "US1",
+          "url": "https://mcp.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "US3",
+          "url": "https://mcp.us3.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "US5",
+          "url": "https://mcp.us5.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "EU1",
+          "url": "https://mcp.datadoghq.eu/v1/mcp"
+        },
+        {
+          "label": "AP1",
+          "url": "https://mcp.ap1.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "AP2",
+          "url": "https://mcp.ap2.datadoghq.com/v1/mcp"
+        },
+        {
+          "label": "UK1",
+          "url": "https://mcp.uk1.datadoghq.com/v1/mcp"
+        }
+      ],
+      "icon_id": "datadog"
     }
   },
   {
@@ -872,6 +932,21 @@
     }
   },
   {
+    "name": "mcp_launchdarkly",
+    "display_name": "LaunchDarkly",
+    "description": "Look up and manage LaunchDarkly feature flags, targeting and rollouts, run experiments, work with AI configs, and search logs, traces and errors.",
+    "mcp_server": {
+      "server_url": "https://mcp.launchdarkly.com/mcp",
+      "documentation_url": "https://launchdarkly.com/docs/home/getting-started/mcp-hosted",
+      "setup_instructions": "Sign in with your LaunchDarkly account and approve access. Otto acts as you, with your LaunchDarkly role, so it can change flags in production. Not available for LaunchDarkly EU or federal accounts.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "launchdarkly"
+    }
+  },
+  {
     "name": "mcp_linear",
     "display_name": "Linear",
     "description": "Search and update issues, projects, and documents.",
@@ -893,6 +968,21 @@
     }
   },
   {
+    "name": "mcp_mercury",
+    "display_name": "Mercury",
+    "description": "Review Mercury accounts, transactions, recipients, cards, budgets, reimbursements and Books reports, and request payments and transfers that you approve in Mercury.",
+    "mcp_server": {
+      "server_url": "https://mcp.mercury.com/mcp",
+      "documentation_url": "https://docs.mercury.com/docs/what-is-mercury-mcp",
+      "setup_instructions": "Sign in with your Mercury account and review the permissions on the consent screen. Payments and transfers still need approval in Mercury. Books tools need an active Books subscription and a role that can manage Books.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "mercury"
+    }
+  },
+  {
     "name": "mcp_miro",
     "display_name": "Miro",
     "description": "Read board content and turn plans into diagrams, documents, and board items.",
@@ -909,6 +999,34 @@
         "boards:read",
         "boards:write"
       ]
+    }
+  },
+  {
+    "name": "mcp_mixpanel",
+    "display_name": "Mixpanel",
+    "description": "Run product analytics queries, browse events and properties, and manage dashboards, cohorts, experiments and feature flags.",
+    "mcp_server": {
+      "documentation_url": "https://docs.mixpanel.com/docs/mcp",
+      "setup_instructions": "Choose the region where your Mixpanel project stores data, then sign in with your Mixpanel account. Your existing project permissions apply. An organization admin may need to turn on MCP in Settings, Org, AI Settings first.",
+      "connection_mode": "custom",
+      "auth_methods": [
+        "oauth"
+      ],
+      "server_url_options": [
+        {
+          "label": "US",
+          "url": "https://mcp.mixpanel.com/mcp"
+        },
+        {
+          "label": "EU",
+          "url": "https://mcp-eu.mixpanel.com/mcp"
+        },
+        {
+          "label": "IN",
+          "url": "https://mcp-in.mixpanel.com/mcp"
+        }
+      ],
+      "icon_id": "mixpanel"
     }
   },
   {
@@ -958,6 +1076,24 @@
         "oauth"
       ],
       "icon_id": "neon"
+    }
+  },
+  {
+    "name": "mcp_netlify",
+    "display_name": "Netlify",
+    "description": "List and create Netlify sites, check deploys and traffic, deploy a site, manage environment variables and forms, and start Netlify agent runs.",
+    "mcp_server": {
+      "server_url": "https://mcp.netlify.com/mcp",
+      "documentation_url": "https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/",
+      "setup_instructions": "Sign in with your Netlify account and approve access. Otto acts as you, with your Netlify permissions, so it can deploy sites and change environment variables.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "legacy_server_urls": [
+        "https://netlify-mcp.netlify.app/mcp"
+      ],
+      "icon_id": "netlify"
     }
   },
   {
@@ -1342,7 +1478,7 @@
   {
     "name": "mcp_zapier",
     "display_name": "Zapier",
-    "description": "Trigger and run actions across 8,000+ apps Zapier connects to, using natural language through Zapier's official MCP server.",
+    "description": "Trigger and run actions across 10,000+ apps Zapier connects to, using natural language through Zapier's official MCP server.",
     "mcp_server": {
       "server_url": "https://mcp.zapier.com/api/v1/connect",
       "documentation_url": "https://docs.zapier.com/mcp/home",

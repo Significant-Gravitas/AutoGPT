@@ -121,7 +121,8 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
       )}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
         <Text tone="subtle" variant="small" leading="4">
-          You can keep editing your draft.
+          {(!state.isError && copy.teamNote) ||
+            "You can keep editing your draft."}
         </Text>
         {state.isError ? (
           <Button
@@ -132,7 +133,9 @@ export function UsageLimitReachedCard(props: UsageNoticeContext = {}) {
           >
             {state.isRefreshing ? "Checking…" : "Try again"}
           </Button>
-        ) : state.experience.isTopTier && state.isBillingEnabled ? (
+        ) : state.experience.isTopTier &&
+          !state.experience.isTeamPlan &&
+          state.isBillingEnabled ? (
           <Button
             as="NextLink"
             href="mailto:contact@agpt.co"

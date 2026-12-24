@@ -5,9 +5,9 @@ pipeline (engine, tool routing and execution, persistence, streaming and
 resume, cost accounting) while this server plays the model, turn by turn, from
 a script. `CHAT_TEST_MODE`'s canned reply skips all of that.
 
-It is also the journeys stack's Stripe, Postmark and MCP server: see
-[Fake Stripe](#fake-stripe), [Fake Postmark](#fake-postmark) and
-[Fake MCP server](#fake-mcp-server).
+It is also the journeys stack's Stripe, Postmark, PostHog and MCP server: see
+[Fake Stripe](#fake-stripe), [Fake Postmark](#fake-postmark),
+[Fake PostHog](#fake-posthog) and [Fake MCP server](#fake-mcp-server).
 
 It only runs where `docker-compose.journeys.yml` is added: CI's journeys leg
 and local test stacks. Self-hosted and hosted deployments never start it.
@@ -21,7 +21,7 @@ side calls come here:
 | Caller | Request | Dialect |
 | --- | --- | --- |
 | SDK engine (the Claude Agent SDK's CLI, the default) | `POST /api/v1/messages` | Anthropic Messages, streamed |
-| Baseline engine (`FORCE_FLAG_COPILOT_SDK=false`) | `POST /api/v1/chat/completions` | OpenAI chat completions, streamed |
+| Baseline engine (`CHAT_USE_CLAUDE_AGENT_SDK=false`) | `POST /api/v1/chat/completions` | OpenAI chat completions, streamed |
 | Side calls (session title) | `POST /api/v1/chat/completions` | non-streamed, no tools |
 | Memory extraction | `POST /api/v1/responses` | OpenAI Responses, structured output |
 | Memory search | `POST /api/v1/embeddings` | OpenAI Embeddings |
@@ -339,6 +339,36 @@ warning in the container log.
 
 Messages live in memory for the stack's lifetime, the oldest dropped past
 5,000.
+
+## Fake PostHog
+
+`docker-compose.journeys.yml` points every backend service's PostHog client
+here (`POSTHOG_HOST=http://scripted_model:4010`, with a placeholder
+`POSTHOG_API_KEY`), so every event the backend sends stays in the stack, where
+a journey can read it. It also replaces real values a local `backend/.env`
+may hold, so a journeys stack never sends real analytics.
+
+| Platform call | What the fake does |
+| --- | --- |
+| `capture` (`POST /batch/`, gzipped or not) | keeps each event, in the order received; a batch without the project key gets PostHog's 401 |
+| A flag read (`POST /flags/?v=2`) | no flag is defined, so every read falls back to its default, as with PostHog off; a `FORCE_FLAG_<NAME>` value still wins before the read |
+
+With the key set and no `POSTHOG_SECRET_KEY`, each backend flag read is one
+such request instead of none, and `/api/feature-flags` says `configured`; the
+values are the same as with PostHog off.
+
+**The inbox** (`frontend/src/playwright/journeys/fake-posthog.ts` wraps it):
+
+- `GET /__posthog__/events?distinct_id=<id>`: the events received for the
+  person, oldest first: `event`, `distinct_id`, `properties` (`$set` and
+  `$set_once` among them, as the client sends them), `timestamp`, `uuid` and
+  `received_at`. Without `distinct_id`, every event.
+- `DELETE /__posthog__/events?distinct_id=<id>`: forgets the person's events.
+  It needs the id, so journeys running at the same time keep theirs.
+
+Events live in memory for the stack's lifetime, the oldest dropped past
+50,000. The browser's PostHog never comes here: a journey that reads it
+answers its host in the browser context (`analytics-capture.ts`).
 
 ## Fake MCP server
 
