@@ -1258,10 +1258,12 @@ async def test_the_proxy_swaps_nothing_for_a_chat_that_is_gone(
     )
 
     async def swapped(owner: SandboxOwner) -> dict[str, str]:
-        box = e2b_network.ProxyCredential(username=uuid.uuid4().hex, secret="s")
+        # One computer for each chat.
+        name = f"{owner.id}-{owner.teams_expert}"
+        box = e2b_network.ProxyCredential(username=name, secret="s")
         with credential_scope(scene.org_id):
             await e2b_network._remember(
-                box, owner.egress_owner(person), sandbox_id=f"sb-{uuid.uuid4()}"
+                box, owner.egress_owner(person), sandbox_id=f"sb-{name}"
             )
         found = await swap_credentials.resolve_swap_credential(
             person, "github", "api.github.com", box.username
@@ -1270,6 +1272,7 @@ async def test_the_proxy_swaps_nothing_for_a_chat_that_is_gone(
 
     chat = await _chat(scene, scene.expert_id)
     made_for = SandboxOwner(kind="session", id=chat, teams_expert=scene.expert_id)
+    # Asked just before too, as a command running on it does.
     assert await swapped(made_for) == {scene.github: "SECRET-TEAM"}
 
     await prisma.chatsession.delete(where={"id": chat})

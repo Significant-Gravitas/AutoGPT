@@ -393,6 +393,7 @@ class TestOpenDesktop:
             stream_key=owner.stream_key(),
             password="secret",
             team_chat=None,
+            teams_expert=None,
         )
         assert stream.url == f"preview://{_USER}/token"
         assert stream.requires_auth is True

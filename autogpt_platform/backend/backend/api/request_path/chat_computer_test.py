@@ -421,6 +421,43 @@ async def test_its_computer_is_shown_only_while_the_person_may_go_on(
     assert read.status_code == (403 if since == "left the team" else 200)
 
 
+@pytest.mark.parametrize("cleaned_up", [True, False])
+async def test_an_earlier_link_doesnt_open_with_another_teams_chat_of_the_same_id(
+    api: httpx.AsyncClient, teams: "Teams", e2b: FakeE2B, cleaned_up: bool
+) -> None:
+    """The person may go on with the new chat, not with the one the link is of."""
+    person, headers = teams.member, teams.member.headers(teams.org_id, teams.team_id)
+    another = await prisma.expert.create(
+        data={
+            "name": "Bo",
+            "role": "Analyst",
+            "identity": "You are Bo.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "organizationId": teams.org_id,
+            "teamId": teams.team_id,
+        }
+    )
+    chat_id = await _start_chat(api, person, expert_id=teams.expert_id)
+    link = (await _open_screen(api, person, chat_id))["url"]
+    redis = await get_redis_async()
+    stream = SandboxOwner.for_session(chat_id).stream_key()
+    password = await redis.get(stream)
+    assert password
+
+    await _delete_chat(api, person, chat_id, headers)
+    await _finish_kills()
+    if not cleaned_up:
+        await redis.set(stream, password)
+    await _start_chat(api, person, chat_id, expert_id=another.id)
+    shown = await api.get(
+        "/api/desktop-preview/stream",
+        params={"token": httpx.URL(link).params["token"]},
+        headers=person.headers(),
+    )
+    assert shown.status_code == 404, shown.text
+
+
 class Teams(BaseModel):
     member: Account
     org_id: str

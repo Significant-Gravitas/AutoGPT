@@ -102,7 +102,7 @@ def chats_on(
 ) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "true")
-    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     # The balance isn't what this is about, nor is a chat's public link.
     mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
     mocker.patch.object(run_agent, "_safe_link_to_chat_share", AsyncMock())
@@ -148,6 +148,8 @@ async def scene(accounts: Accounts, api: httpx.AsyncClient) -> AsyncIterator[Sce
             "name": "Ada",
             "role": "Analyst",
             "identity": "You are Ada.",
+            # Its managers let it act without asking, where a test isn't about that.
+            "autopilotMode": "unsupervised",
             "ownerType": OwnerType.TEAM,
             "visibility": ResourceVisibility.TEAM,
             "organizationId": org_id,
@@ -547,7 +549,6 @@ async def test_a_paid_step_in_the_chat_waits_for_the_managers_too(
 async def test_a_run_waits_for_the_members_yes_when_the_managers_said_to_ask(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     # The workflow here only takes an input, which nobody is asked about.
     acts = Resolved(BlockEffect.EXTERNAL, GetCurrentTimeBlock())
     monkeypatch.setattr(subject, "graph_effect", lambda _: acts)

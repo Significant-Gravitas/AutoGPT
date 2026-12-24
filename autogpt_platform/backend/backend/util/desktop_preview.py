@@ -45,6 +45,8 @@ class DesktopPreview(BaseModel):
     # The chat, where it is with an expert a team owns: whoever redeems the link
     # has to be able to go on with it still.
     team_chat: Optional[str] = None
+    # Its expert: the chat's id can be another chat's by then.
+    teams_expert: Optional[str] = None
 
 
 def create_preview_link(
@@ -54,6 +56,7 @@ def create_preview_link(
     stream_key: Optional[str] = None,
     password: Optional[str] = None,
     team_chat: Optional[str] = None,
+    teams_expert: Optional[str] = None,
 ) -> str:
     """An owner-bound link to *live_url* that discloses nothing about it.
 
@@ -71,6 +74,7 @@ def create_preview_link(
             stream_key=stream_key,
             stream_password=password or None,
             team_chat=team_chat,
+            teams_expert=teams_expert,
         ).model_dump()
     )
     return f"/api/proxy/api/desktop-preview?{urlencode({'token': token})}"
