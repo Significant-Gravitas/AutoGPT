@@ -6,6 +6,7 @@ streams can be the reply to the user.
 """
 
 import logging
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -22,9 +23,10 @@ from backend.copilot.sdk.session_waiter import SessionOutcome, SessionResult
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.turn_queue import is_refusal_note
 from backend.data.db_accessors import chat_db
+from backend.util import json
 
 from .delegated_turn import DelegatedTurn, delegated_turn
-from .models import WorkspaceFileInfoData
+from .models import ResponseType, WorkspaceFileInfoData
 from .run_sub_session import list_sub_workspace_files
 from .stopped_sub_session import was_stopped
 
@@ -32,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 class SavedAnswer(BaseModel):
-    """What a task came to when the wait for it ended."""
+    """What a task came to."""
 
     outcome: SessionOutcome
     result: SessionResult
@@ -52,32 +54,38 @@ async def saved_answer(
     except Exception:
         logger.warning("Could not read a finished task's thread", exc_info=True)
         thread = None
-    asked = thread and delegated_turn(thread, delegator_id)
     if thread is None:
         return _refused(_unread(actor))
-    if asked is not None:
-        if refusal := no_answer(asked, actor):
-            return _refused(refusal, asked)
-        thread = asked.thread_then(thread)
+    asked = delegated_turn(thread, delegator_id)
+    if asked is None:
+        return answer_in(thread, actor)
+    if refusal := no_answer(asked, actor):
+        return _refused(refusal)
+    answer = answer_in(asked.thread_then(thread), actor)
+    return answer.model_copy(update={"asked": asked})
+
+
+def answer_in(thread: ChatSession, actor: str) -> SavedAnswer:
+    """The answer in *thread*, all of which is the task's: what its last turn wrote,
+    as long as that turn's last words are there."""
     last = thread.messages[-1] if thread.messages else None
     if last is not None and is_failure_marker(last):
         stopped = thread if was_stopped(thread) else None
-        return SavedAnswer(
-            outcome="failed", result=SessionResult(), stopped=stopped, asked=asked
-        )
+        return SavedAnswer(outcome="failed", result=SessionResult(), stopped=stopped)
     if last is not None and is_refusal_note(last):
-        return _refused(last.content or "", asked)
+        return _refused(last.content or "")
     turn = _since_the_last_message(thread)
-    if not _has_ended(turn, thread):
-        return _refused(_unread(actor), asked)
+    if not _has_ended(turn):
+        return _refused(_unread(actor))
     texts = [row.content for row in turn if row.role == "assistant" and row.content]
     result = SessionResult(
         response_text="\n\n".join(texts),
         tool_calls=tool_call_entries(
-            [call for row in turn for call in row.tool_calls or []]
+            [call for row in turn for call in row.tool_calls or []],
+            {row.tool_call_id: row.content for row in turn if row.role == "tool"},
         ),
     )
-    return SavedAnswer(outcome="completed", result=result, asked=asked)
+    return SavedAnswer(outcome="completed", result=result)
 
 
 def no_answer(asked: DelegatedTurn, actor: str) -> str | None:
@@ -112,10 +120,15 @@ async def files_of_the_task(
     )
 
 
-def tool_call_entries(raw_calls: list[dict[str, Any]]) -> list[ToolCallEntry]:
+def tool_call_entries(
+    raw_calls: list[dict[str, Any]],
+    outputs: Mapping[str | None, str | None] | None = None,
+) -> list[ToolCallEntry]:
     """Persisted tool calls are OpenAI-shape dicts; translate to
     ``ToolCallEntry`` so the downstream ``response_from_outcome`` can
-    ``.model_dump()`` them uniformly with the live-drain path."""
+    ``.model_dump()`` them uniformly with the live-drain path. *outputs* are those
+    of the tool rows, by call id: a file is named by the output of its write."""
+    outputs = outputs or {}
     entries: list[ToolCallEntry] = []
     for tc in raw_calls:
         fn = tc.get("function") or {}
@@ -124,17 +137,15 @@ def tool_call_entries(raw_calls: list[dict[str, Any]]) -> list[ToolCallEntry]:
                 tool_call_id=tc.get("id", ""),
                 tool_name=fn.get("name") or tc.get("name") or "",
                 input=fn.get("arguments") or tc.get("arguments") or tc.get("input"),
-                output=tc.get("output"),
+                output=tc.get("output") or outputs.get(tc.get("id")),
                 success=tc.get("success"),
             )
         )
     return entries
 
 
-def _refused(reason: str, asked: DelegatedTurn | None = None) -> SavedAnswer:
-    return SavedAnswer(
-        outcome="refused", result=SessionResult(refusal=reason), asked=asked
-    )
+def _refused(reason: str) -> SavedAnswer:
+    return SavedAnswer(outcome="refused", result=SessionResult(refusal=reason))
 
 
 def _unread(actor: str) -> str:
@@ -154,14 +165,18 @@ def _since_the_last_message(thread: ChatSession) -> list[ChatMessage]:
     return visible_to_model(thread.messages[read_at + 1 :])
 
 
-def _has_ended(turn: list[ChatMessage], thread: ChatSession) -> bool:
-    """Whether the turn's last words were saved. A turn that asks the user a
-    question ends on that call."""
-    if thread.metadata.pending_question is not None:
-        return True
+def _has_ended(turn: list[ChatMessage]) -> bool:
+    """Whether the turn's last words are there. A question to the user can be the
+    last thing instead."""
     said = [row for row in turn if row.role != "reasoning"]
     last = next((row for row in reversed(said) if row.content or row.tool_calls), None)
-    return last is not None and last.role == "assistant" and not last.tool_calls
+    if last is None:
+        return False
+    if last.role == "tool":
+        result = json.loads(last.content or "", fallback=None)
+        asks = ResponseType.AGENT_BUILDER_CLARIFICATION_NEEDED.value
+        return isinstance(result, dict) and result.get("type") == asks
+    return last.role == "assistant" and not last.tool_calls
 
 
 async def _sent_at(session_id: str, message: ChatMessage | None) -> datetime | None:

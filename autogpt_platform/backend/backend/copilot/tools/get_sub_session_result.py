@@ -57,6 +57,7 @@ from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
 from .delegated_answer import (
+    answer_in,
     files_of_the_task,
     no_answer,
     saved_answer,
@@ -298,6 +299,11 @@ class GetSubSessionResultTool(BaseTool):
             outcome, result = await wait_for_queued_session(
                 session_id=inner_session_id, user_id=user_id, timeout=effective_wait
             )
+        elif terminal_result is not None and borrowed:
+            # The same rule as after a wait. This copy can hold an answer whose
+            # save failed; its rows are cut as saved ones are.
+            answer = answer_in(sub, actor)
+            outcome, result, stopped = answer.outcome, answer.result, answer.stopped
         elif terminal_result is not None:
             # A turn that was stopped or failed has no answer to give back.
             stopped = sub if was_stopped(sub) else None

@@ -1,16 +1,18 @@
-from datetime import UTC, datetime
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
 
+from backend.copilot import model
 from backend.copilot.markers import append_error_marker
-from backend.copilot.model import ChatMessage, ChatSession, PendingQuestion
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tree import TREE_KEY
 from backend.copilot.turn_queue import _refusal
 
 from . import delegated_answer
 from .expert_delegation import DELEGATED_TASK_KEY
+from .models import ClarificationNeededResponse
 
 _TREE = "task-tree"
 _TASK = ChatMessage(
@@ -39,14 +41,10 @@ def _thought(content: str = "hm") -> ChatMessage:
 
 
 async def _answer(
-    monkeypatch: pytest.MonkeyPatch, rows: list[ChatMessage], *, asks: bool = False
+    monkeypatch: pytest.MonkeyPatch, rows: list[ChatMessage]
 ) -> delegated_answer.SavedAnswer:
     thread = ChatSession.new("user-1", dry_run=False)
     thread.messages = rows
-    if asks:
-        thread.metadata.pending_question = PendingQuestion(
-            text="Which week?", asked_at=datetime.now(UTC)
-        )
     monkeypatch.setattr(
         delegated_answer, "get_saved_chat_session", AsyncMock(return_value=thread)
     )
@@ -124,8 +122,10 @@ async def test_an_answer_that_was_not_saved_is_not_made_up(monkeypatch, rows):
 async def test_a_turn_that_ends_on_a_question_to_the_user_has_said_its_part(
     monkeypatch,
 ):
+    question = ClarificationNeededResponse(message="Which week?").model_dump_json()
+
     got = await _answer(
-        monkeypatch, [_TASK, _said("Which week?", _CALL), _found()], asks=True
+        monkeypatch, [_TASK, _said("Which week?", _CALL), _found(question)]
     )
 
     assert (got.outcome, got.result.response_text) == ("completed", "Which week?")
@@ -163,3 +163,30 @@ async def test_a_thread_that_cannot_be_read_gives_no_answer(monkeypatch, read):
     got = await delegated_answer.saved_answer("thread", "delegator", "Bea")
 
     assert got.outcome == "refused" and "couldn't be read" in got.result.refusal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "locks, held",
+    [([True], True), ([False, False, True], True), ([False] * 9, False)],
+)
+async def test_a_save_that_outlasts_one_try_for_its_lock_is_waited_for(
+    monkeypatch, locks, held
+):
+    holds: list[bool] = []
+
+    @asynccontextmanager
+    async def lock(_session_id):
+        holds.append(locks[len(holds)])
+        yield holds[-1]
+        holds[-1] = False
+
+    async def read(_session_id):
+        assert holds[-1] is held
+        return None
+
+    monkeypatch.setattr(model, "_get_session_lock", lock)
+    monkeypatch.setattr(model, "_get_session_from_db", read)
+
+    assert await model.get_saved_chat_session("thread") is None
+    assert len(holds) == min(len(locks), model._SAVE_WAIT_TRIES)

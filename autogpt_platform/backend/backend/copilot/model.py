@@ -1238,11 +1238,19 @@ async def _get_session_from_cache(session_id: str) -> ChatSession | None:
         raise RedisError(f"Corrupted session data for {session_id}") from e
 
 
+_SAVE_WAIT_TRIES = 5
+
+
 async def get_saved_chat_session(session_id: str) -> ChatSession | None:
     """A chat as the database has it, after a save that is under way. The cache can
     hold rows whose save failed, and lacks those another pod is saving."""
-    async with _get_session_lock(session_id):
-        return await _get_session_from_db(session_id)
+    # A save can take longer than one try for the lock waits. The lock itself lasts
+    # as long as these do together.
+    for _ in range(_SAVE_WAIT_TRIES):
+        async with _get_session_lock(session_id) as locked:
+            if locked:
+                return await _get_session_from_db(session_id)
+    return await _get_session_from_db(session_id)
 
 
 async def _get_session_from_db(session_id: str) -> ChatSession | None:

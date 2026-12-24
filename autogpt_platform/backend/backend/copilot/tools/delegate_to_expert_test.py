@@ -48,6 +48,7 @@ from .models import (
     SubSessionStatusResponse,
     ToolResponseBase,
 )
+from .workspace_files import WorkspaceWriteResponse
 
 
 def _session(
@@ -439,6 +440,77 @@ class TestTheUserGoesOnInTheThread:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("went_on", [False, True])
+    @pytest.mark.parametrize("ends", [False, True])
+    async def test_asking_later_follows_the_same_rule(
+        self, ends, went_on, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """All the turn wrote, and nothing when its last words are missing."""
+        parent, thread = await _delegate(mock_sessions)
+        report, output = _written("report.md")
+        report.content = "The report"
+        done = [output, ChatMessage(role="assistant", content="Done.")]
+        thread.messages = [_task_from(parent), report, *(done if ends else [])]
+        if went_on:
+            thread.messages.append(
+                ChatMessage(role="user", content="between us", created_at=_ASKED_AT)
+            )
+
+        polled = await _poll(parent, thread, monkeypatch)
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == (
+            ("completed", "The report\n\nDone.") if ends else ("error", None)
+        )
+        assert polled.sub_autopilot_session_link
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["delegate_to_expert", "get_sub_session_result"])
+    @pytest.mark.parametrize("went_on", [False, True])
+    async def test_its_files_are_named_when_they_cannot_be_listed(
+        self, went_on, tool, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The writes in the saved rows name them, those of the task's part only."""
+        parent, thread = await _delegate(mock_sessions)
+        rows = [
+            *_written("report.md"),
+            ChatMessage(role="assistant", content="It is in the report"),
+        ]
+        if went_on:
+            rows += [
+                ChatMessage(role="user", content="between us", created_at=_ASKED_AT),
+                *_written("private.md"),
+                ChatMessage(role="assistant", content="Private"),
+            ]
+        thread.messages = [_task_from(parent)]
+
+        async def streams(**_):
+            thread.messages = [*thread.messages, *rows]
+            return "completed", SessionResult(response_text="Private")
+
+        if tool == "delegate_to_expert":
+            mock_turn.side_effect = streams
+            unlisted = AsyncMock(return_value=None)
+            for reader in (delegate_to_expert, delegated_answer):
+                monkeypatch.setattr(reader, "list_sub_workspace_files", unlisted)
+            waited = await DelegateToExpertTool()._execute(
+                user_id="alice",
+                session=parent,
+                expert_id="expert-b",
+                prompt="do it",
+                delegated_session_id=thread.session_id,
+            )
+        else:
+            waited = await _poll(
+                parent, thread, monkeypatch, wait=streams, files_are_listed=False
+            )
+
+        assert isinstance(waited, SubSessionStatusResponse), waited
+        assert (waited.status, waited.response) == ("completed", "It is in the report")
+        assert [f.name for f in waited.sub_workspace_files or []] == ["report.md"]
+        assert "private" not in waited.model_dump_json().lower()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("registered", ["the user's", "the delegated"])
     async def test_what_was_streamed_to_the_user_meanwhile_is_not_given(
         self, registered, roster, mock_turn, mock_sessions, monkeypatch
@@ -746,6 +818,28 @@ def _held(review_id: str) -> ChatMessage:
     )
 
 
+def _written(name: str) -> list[ChatMessage]:
+    """A file write as it is saved: the call, and its output in a row of its own."""
+    call = {
+        "id": name,
+        "type": "function",
+        "function": {"name": "write_workspace_file", "arguments": "{}"},
+    }
+    output = WorkspaceWriteResponse(
+        message="Written",
+        file_id=f"id-{name}",
+        name=name,
+        path=f"/sessions/thread/{name}",
+        mime_type="text/markdown",
+        size_bytes=3,
+        download_url=f"workspace://id-{name}",
+    )
+    return [
+        ChatMessage(role="assistant", content="", tool_calls=[call]),
+        ChatMessage(role="tool", content=output.model_dump_json(), tool_call_id=name),
+    ]
+
+
 async def _delegate(sessions: list) -> tuple[MagicMock, ChatSession]:
     """The delegating chat, and the thread it opened, as a real session."""
     parent = _session()
@@ -785,13 +879,15 @@ async def _poll(
     *,
     registered: MagicMock | None = None,
     wait: Callable[..., Awaitable[tuple]] | None = None,
+    files_are_listed: bool = True,
 ) -> ToolResponseBase:
     waiter = AsyncMock(side_effect=wait or AssertionError("waited"))
     monkeypatch.setattr(f"{_POLL}.wait_for_session_result", waiter)
     monkeypatch.setattr(f"{_POLL}.wait_for_queued_session", waiter)
     for reader in (_POLL, delegated_answer.__name__):
         monkeypatch.setattr(
-            f"{reader}.list_sub_workspace_files", AsyncMock(return_value=[])
+            f"{reader}.list_sub_workspace_files",
+            AsyncMock(return_value=[] if files_are_listed else None),
         )
     monkeypatch.setattr(
         f"{_POLL}.stream_registry.get_session", AsyncMock(return_value=registered)
