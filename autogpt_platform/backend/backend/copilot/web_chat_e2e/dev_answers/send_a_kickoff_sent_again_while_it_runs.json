@@ -1,0 +1,146 @@
+{
+  "answer": {
+    "headers": {
+      "cache-control": "no-cache, no-store, no-cache, must-revalidate, private",
+      "connection": "keep-alive",
+      "content-type": "text/event-stream; charset=utf-8",
+      "expires": "0",
+      "pragma": "no-cache",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "x-accel-buffering": "no",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "x-vercel-ai-ui-message-stream": "v1",
+      "x-xss-protection": "1; mode=block"
+    },
+    "status": 200,
+    "stream": [
+      {
+        "data": {
+          "messageId": "<id 1>",
+          "type": "start"
+        }
+      },
+      {
+        "data": {
+          "type": "start-step"
+        }
+      },
+      {
+        "data": {
+          "type": "finish-step"
+        }
+      },
+      {
+        "data": {
+          "type": "finish"
+        }
+      },
+      "[DONE]"
+    ]
+  },
+  "chat": {
+    "queued_follow_ups": {
+      "body": {
+        "count": 0,
+        "messages": []
+      },
+      "headers": {
+        "cache-control": "no-store, no-cache, must-revalidate, private",
+        "content-type": "application/json",
+        "expires": "0",
+        "pragma": "no-cache",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "x-xss-protection": "1; mode=block"
+      },
+      "status": 200
+    },
+    "session": {
+      "body": {
+        "active_stream": {
+          "checkpoint": null,
+          "last_message_id": "<stream id>",
+          "started_at": "<time>",
+          "turn_id": "<id 2>"
+        },
+        "background_outcome": null,
+        "background_pending": false,
+        "chat_status": "running",
+        "created_at": "<time>",
+        "expert_id": "<expert>",
+        "has_more_messages": false,
+        "id": "<kickoff chat>",
+        "is_multiplayer": false,
+        "messages": [
+          {
+            "author_user_id": "<you>",
+            "content": "Introduce yourself",
+            "created_at": "<time>",
+            "duration_ms": null,
+            "function_call": null,
+            "id": "<id 3>",
+            "llm_auth_provider": null,
+            "llm_credential_id": null,
+            "metadata": {
+              "expert_id": "<expert>",
+              "hidden": true,
+              "kind": "expert_kickoff"
+            },
+            "model": null,
+            "name": null,
+            "refusal": null,
+            "role": "user",
+            "sequence": 0,
+            "session_id": "<kickoff chat>",
+            "tool_call_id": null,
+            "tool_calls": null
+          }
+        ],
+        "metadata": {
+          "autopilot_mode": null,
+          "builder_graph_id": null,
+          "delegated_by_expert_id": null,
+          "delegated_by_session_id": null,
+          "dream_pass_id": null,
+          "dry_run": false,
+          "execution_target": {
+            "kind": "cloud"
+          },
+          "handed_off_from_expert_id": null,
+          "kind": "normal",
+          "llm_auth_provider": "platform",
+          "llm_credential_id": null,
+          "llm_provider_session_ids": {},
+          "onboarding_interview_ending": null,
+          "onboarding_interview_first_task": null,
+          "onboarding_interview_stage": null,
+          "origin": "interactive",
+          "pending_question": null,
+          "purpose": null,
+          "source_platform": null
+        },
+        "oldest_sequence": 0,
+        "organization_id": "<you's organization>",
+        "team_id": "<you's team>",
+        "total_completion_tokens": 0,
+        "total_prompt_tokens": 0,
+        "updated_at": "<time>",
+        "user_id": "<you>"
+      },
+      "headers": {
+        "cache-control": "no-store, no-cache, must-revalidate, private",
+        "content-type": "application/json",
+        "expires": "0",
+        "pragma": "no-cache",
+        "referrer-policy": "strict-origin-when-cross-origin",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "x-xss-protection": "1; mode=block"
+      },
+      "status": 200
+    }
+  },
+  "turns": []
+}

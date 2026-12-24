@@ -64,6 +64,7 @@ from backend.copilot.expert_kickoff import (
     is_expert_kickoff_turn,
     is_hidden_chat_message,
 )
+from backend.copilot.expert_reach import own_team_only
 from backend.copilot.gate import active_mode
 from backend.copilot.gate.held import resolve_answered
 from backend.copilot.graphiti.context import fetch_warm_context
@@ -1875,8 +1876,7 @@ def _append_gap_to_builder(
                         }
                     )
             if not content_blocks:
-                # Fallback: ensure every assistant gap message produces an entry
-                # so the builder's entry count matches the gap length.
+                # An assistant entry without blocks would be dropped.
                 content_blocks.append({"type": "text", "text": ""})
             builder.append_assistant(content_blocks=content_blocks)
         elif msg.role == "tool" and msg.tool_call_id:
@@ -2554,9 +2554,9 @@ async def stream_chat_completion_baseline(
                 )
             )
             # Per-session follow-up awareness — gives the baseline model the
-            # current session_id + pending follow-up summary on its first turn
-            # so "cancel that" / "what did I schedule" works without a
-            # round-trip to ``list_schedules``.  Lands in the per-turn user
+            # current session_id + a snapshot of the pending follow-ups on its
+            # first turn; ``list_schedules`` has the current list for "cancel
+            # that" / "what did I schedule".  Lands in the per-turn user
             # message (after the last cache breakpoint) so injection does NOT
             # bust the prefix cache.
             session_ctx_content = ""
@@ -2593,6 +2593,7 @@ async def stream_chat_completion_baseline(
                 expert_id=session.expert_id,
                 organization_id=session.organization_id,
                 team_id=session.team_id,
+                others_read=own_team_only(session, envelope),
             )
             if prefixed is not None:
                 # Reverse scan so we update the current turn's user message, not
@@ -2780,8 +2781,9 @@ async def stream_chat_completion_baseline(
     # ``user_message_for_transcript``, so the persisted history keeps the
     # session-start baseline the next turn diffs against. On the first
     # turn ``inject_user_context`` just wrote a fresh index into history,
-    # so the diff is empty by construction and this is a no-op.
-    if is_user_message and user_id:
+    # so the diff is empty by construction and this is a no-op. Not on an
+    # onboarding interview, which has no skill to use and no index to diff.
+    if is_user_message and user_id and not interview:
         try:
             skills_notice = await build_skills_update_notice(
                 user_id,

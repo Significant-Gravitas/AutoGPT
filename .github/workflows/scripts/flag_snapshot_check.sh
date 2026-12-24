@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Checks this checkout's feature flags against the newest PostHog flag
+# snapshot. When that snapshot lacks a flag the code declares, this asks the
+# snapshot workflow for a fresh read, waits for that run and checks once more;
+# only the second answer counts. With no usable snapshot the check warns and
+# passes at once. However many checks fail, at most one fresh read is asked for
+# every 10 minutes: a check that finds one asked for since then waits for it.
+# The pull request check, the merge queue and pushes to dev and master run
+# this. Runbook: docs/engineering/feature-flags.md, "Where it reads PostHog".
+#
+# Needs GH_TOKEN (actions: write to ask for a fresh read; with read only, the
+# newest snapshot decides), GITHUB_REPOSITORY and RUNNER_TEMP. Run it from
+# the root of the checkout.
+set -uo pipefail
+
+readonly workflow="platform-feature-flags-snapshot.yml"
+readonly checker=".github/workflows/scripts/feature_flag_check.py"
+readonly snapshot_dir="$RUNNER_TEMP/flag-snapshot"
+lookup=0
+best_read=""
+
+# The snapshot: of the five newest posthog-flag-keys uploads from runs of the
+# snapshot workflow on dev or master, by a push, the schedule or a manual run,
+# the one PostHog was read for last, by the read_at inside it. Every page of
+# the artifact list is read, so uploads under that name from other runs can't
+# push one out of sight; if the list can't be read, the five newest eligible
+# runs are compared instead. Each download goes into a folder of its own,
+# since gh never overwrites a file, and a read time that isn't a plain UTC
+# timestamp is passed over.
+download_newest() {
+  local eligible listed candidates run_id attempt read_at best=""
+  lookup=$((lookup + 1))
+  best_read=""
+  eligible=$(gh run list --repo "$GITHUB_REPOSITORY" \
+    --workflow "$workflow" --status completed --limit 200 \
+    --json databaseId,headBranch,event,startedAt \
+    --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | {key: (.databaseId | tostring), value: .startedAt}] | from_entries') \
+    || eligible="{}"
+  if listed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+    --jq '.artifacts[] | select(.expired | not) | {run: .workflow_run.id, at: .created_at}'); then
+    candidates=$(printf '%s\n' "$listed" \
+      | jq -rn --argjson started "$eligible" '[inputs | select($started[.run | tostring])] | group_by(.run) | map(max_by(.at)) | sort_by(.at) | reverse | .[:5][] | .run') \
+      || candidates=""
+  else
+    candidates=$(jq -rn --argjson started "$eligible" '$started | to_entries | sort_by(.value) | reverse | .[:5][] | .key') \
+      || candidates=""
+  fi
+  for run_id in $candidates; do
+    attempt="$RUNNER_TEMP/flag-snapshot-$lookup-from-$run_id"
+    if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+      --name posthog-flag-keys --dir "$attempt"; then
+      read_at=$(jq -r '.read_at' "$attempt/posthog-flag-keys.json" 2>/dev/null) || read_at=""
+      if [[ "$read_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+        && [[ "$read_at" > "$best_read" ]]; then
+        best="$attempt"
+        best_read="$read_at"
+      fi
+    fi
+  done
+  if [ -n "$best" ] && mkdir -p "$snapshot_dir" \
+    && mv -f "$best/posthog-flag-keys.json" "$snapshot_dir/"; then
+    echo "Using the snapshot PostHog was read for at $best_read."
+  else
+    best_read=""
+    echo "No snapshot could be downloaded."
+  fi
+}
+
+check_flags() {
+  FLAG_CHECK_MODE=check FLAG_SNAPSHOT_PATH="$snapshot_dir/posthog-flag-keys.json" \
+    python3 -I "$checker"
+}
+
+# The newest run of the snapshot workflow asked for by hand or by a check
+# since $1 (seconds since 1970), if there is one.
+asked_since() {
+  gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
+    --event workflow_dispatch --limit 5 --json databaseId,createdAt \
+    --jq "[.[] | select((.createdAt | fromdateiso8601) >= $1)] | first | .databaseId // empty"
+}
+
+download_newest
+first=0
+check_flags || first=$?
+# 3: the snapshot lacks a declared flag, so a fresh read might settle it.
+# Anything else is the answer.
+if [ "$first" -ne 3 ]; then
+  exit "$first"
+fi
+
+now=$(date -u +%s)
+since=$((now - 600))
+refresh=$(asked_since "$since") || refresh=""
+if [ -n "$refresh" ]; then
+  echo "A fresh read was asked for in the last 10 minutes (run $refresh); using that one."
+elif gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev; then
+  since=$((now - 30))
+  echo "Asked the snapshot workflow for a fresh read."
+else
+  since=""
+  echo "This run can't ask for a fresh read, so the newest snapshot decides."
+fi
+
+if [ -n "$since" ]; then
+  # Up to about 5 minutes. A run still waiting to start can be replaced by one
+  # asked for later, so a replaced run sends this back to the newest.
+  for _ in $(seq 60); do
+    refresh=$(asked_since "$since") || refresh=""
+    if [ -z "$refresh" ]; then
+      sleep 5
+      continue
+    fi
+    echo "Waiting for run $refresh to read PostHog."
+    timeout 300 gh run watch "$refresh" --repo "$GITHUB_REPOSITORY" --interval 10 \
+      > /dev/null 2>&1 || true
+    conclusion=$(gh run view "$refresh" --repo "$GITHUB_REPOSITORY" \
+      --json conclusion --jq '.conclusion') || conclusion=""
+    if [ "$conclusion" != "cancelled" ]; then
+      break
+    fi
+  done
+  download_newest
+fi
+FLAG_CHECK_FINAL=1 check_flags
