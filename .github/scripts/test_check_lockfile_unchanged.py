@@ -186,6 +186,78 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
         after = _lockfile(extra_snapshot=dropped_extra)
         self.assertIsNotNone(compare_lockfiles(before, after))
 
+    def test_rejects_sibling_variant_cycle_false_match(self) -> None:
+        # X@1(Y@1) has no path back to P@1/W@1; only sibling X@1(Z@1) reaches
+        # them via Z@1. Test both dependency root and nested peer suffix.
+        def lock(p_x_dep: str, w_x_peer: str = "x@1.0.0") -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  p@1.0.0:\n"
+                "    dependencies:\n"
+                f"      x: {p_x_dep}\n"
+                "\n"
+                f"  w@1.0.0({w_x_peer}): {{}}\n"
+                "\n"
+                "  x@1.0.0(y@1.0.0): {}\n"
+                "\n"
+                "  x@1.0.0(z@1.0.0):\n"
+                "    dependencies:\n"
+                "      z: 1.0.0\n"
+                "\n"
+                "  y@1.0.0: {}\n"
+                "\n"
+                "  z@1.0.0:\n"
+                "    dependencies:\n"
+                "      p: 1.0.0\n"
+                "      w: 1.0.0\n"
+            )
+
+        self.assertIsNotNone(compare_lockfiles(lock("1.0.0"), lock("1.0.0(y@1.0.0)")))
+        self.assertIsNotNone(compare_lockfiles(lock("1.0.0(y@1.0.0)"), lock("1.0.0")))
+        self.assertIsNotNone(
+            compare_lockfiles(
+                lock("1.0.0", "x@1.0.0"), lock("1.0.0", "x@1.0.0(y@1.0.0)")
+            )
+        )
+        self.assertIsNotNone(
+            compare_lockfiles(
+                lock("1.0.0", "x@1.0.0(y@1.0.0)"), lock("1.0.0", "x@1.0.0")
+            )
+        )
+
+    def test_rejects_shortened_dependency_root_ref_to_different_variant(self) -> None:
+        # a@1.0.0 -> b: 1.0.0(c@1.0.0) (uses leaf@1.0.0) must not match
+        # b: 1.0.0 (uses leaf@2.0.0) even though b@1.0.0(c@1.0.0) depends on a@1.0.0.
+        def lock(b_ref: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  a@1.0.0:\n"
+                "    dependencies:\n"
+                f"      b: {b_ref}\n"
+                "\n"
+                "  b@1.0.0:\n"
+                "    dependencies:\n"
+                "      leaf: 2.0.0\n"
+                "\n"
+                "  b@1.0.0(c@1.0.0):\n"
+                "    dependencies:\n"
+                "      a: 1.0.0\n"
+                "      leaf: 1.0.0\n"
+                "\n"
+                "  c@1.0.0: {}\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+            )
+
+        self.assertIsNotNone(compare_lockfiles(lock("1.0.0(c@1.0.0)"), lock("1.0.0")))
+        self.assertIsNotNone(compare_lockfiles(lock("1.0.0"), lock("1.0.0(c@1.0.0)")))
+
     def test_parse_dep_node_handles_scoped_and_nested(self) -> None:
         node = parse_dep_node("'@scope/pkg@1.2.3(a@1.0.0(b@2.0.0))(c@3.0.0)'")
         self.assertEqual(node.base, "@scope/pkg@1.2.3")

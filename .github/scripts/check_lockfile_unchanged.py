@@ -203,54 +203,64 @@ def parse_snapshots(lines: list[str]) -> list[SnapshotEntry]:
     return entries
 
 
-def _build_dependency_graph(entries: list[SnapshotEntry]) -> dict[str, set[str]]:
-    graph: dict[str, set[str]] = {}
+def _canonical_variant_key(node: DepNode) -> str:
+    if not node.peers:
+        return node.base
+    peer_keys = sorted(_canonical_variant_key(peer) for peer in node.peers)
+    return f"{node.base}({')('.join(peer_keys)})"
+
+
+def _build_dependency_graph(
+    entries: list[SnapshotEntry],
+) -> dict[str, set[tuple[str, str]]]:
+    graph: dict[str, set[tuple[str, str]]] = {}
     for entry in entries:
-        edges = graph.setdefault(entry.node.base, set())
+        edges = graph.setdefault(_canonical_variant_key(entry.node), set())
         for peer in entry.node.peers:
-            edges.add(peer.base)
+            edges.add((_canonical_variant_key(peer), peer.base))
         for section_map in entry.deps.values():
             for alias, raw_val in section_map.items():
                 try:
-                    edges.add(parse_dep_ref(alias, raw_val).base)
+                    dep_node = parse_dep_ref(alias, raw_val)
                 except ValueError:
                     continue
+                edges.add((_canonical_variant_key(dep_node), dep_node.base))
     return graph
 
 
 def _reaches_ancestor(
-    start_base: str,
+    start_variant: DepNode,
     ancestors: frozenset[str],
-    graph: dict[str, set[str]],
+    graph: dict[str, set[tuple[str, str]]],
 ) -> bool:
     if not ancestors:
         return False
     seen: set[str] = set()
-    stack = list(graph.get(start_base, ()))
+    stack = list(graph.get(_canonical_variant_key(start_variant), ()))
     while stack:
-        current = stack.pop()
-        if current in ancestors:
+        variant_key, base = stack.pop()
+        if base in ancestors:
             return True
-        if current in seen:
+        if variant_key in seen:
             continue
-        seen.add(current)
-        stack.extend(graph.get(current, ()))
+        seen.add(variant_key)
+        stack.extend(graph.get(variant_key, ()))
     return False
 
 
 def _expanded_matches_canonical_minus_cycle(
     expanded: DepNode,
     snapshot_variants: dict[str, list[DepNode]],
-    graph: dict[str, set[str]],
+    graph: dict[str, set[tuple[str, str]]],
     ancestors: frozenset[str],
 ) -> bool:
     if not ancestors:
         return False
-    if not _reaches_ancestor(expanded.base, ancestors, graph):
-        return False
     next_ancestors = ancestors | {expanded.base}
     for canon in snapshot_variants.get(expanded.base, ()):
         if not canon.peers:
+            continue
+        if not _reaches_ancestor(canon, ancestors, graph):
             continue
         omitted = [peer for peer in canon.peers if peer.base in ancestors]
         kept = [peer for peer in canon.peers if peer.base not in ancestors]
@@ -273,7 +283,7 @@ def _peer_lists_equivalent(
     peers_a: list[DepNode],
     peers_b: list[DepNode],
     snapshot_variants: dict[str, list[DepNode]],
-    graph: dict[str, set[str]],
+    graph: dict[str, set[tuple[str, str]]],
     ancestors: frozenset[str],
 ) -> bool:
     if len(peers_a) != len(peers_b):
@@ -292,7 +302,7 @@ def nodes_equivalent(
     a: DepNode,
     b: DepNode,
     snapshot_variants: dict[str, list[DepNode]],
-    graph: dict[str, set[str]],
+    graph: dict[str, set[tuple[str, str]]],
     ancestors: frozenset[str] = frozenset(),
 ) -> bool:
     if a.base != b.base:
@@ -318,7 +328,7 @@ def _entries_equivalent(
     before: SnapshotEntry,
     after: SnapshotEntry,
     snapshot_variants: dict[str, list[DepNode]],
-    graph: dict[str, set[str]],
+    graph: dict[str, set[tuple[str, str]]],
 ) -> bool:
     if not nodes_equivalent(before.node, after.node, snapshot_variants, graph):
         return False
@@ -343,9 +353,7 @@ def _entries_equivalent(
                 node_b = parse_dep_ref(alias, after_val)
             except ValueError:
                 return False
-            if not nodes_equivalent(
-                node_a, node_b, snapshot_variants, graph, frozenset({before.node.base})
-            ):
+            if not nodes_equivalent(node_a, node_b, snapshot_variants, graph):
                 return False
     return True
 
