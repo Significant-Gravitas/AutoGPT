@@ -1299,8 +1299,10 @@ class TestABoxPinnedWhileTheCommandIsPrepared:
                 AsyncMock(side_effect=[False, True]),
             ),
             patch(
-                "backend.copilot.tools.bash_exec.get_integration_env_vars",
-                new=AsyncMock(return_value={"GH_TOKEN": "ghp_the_real_value"}),
+                "backend.copilot.tools.bash_exec.leased_integration_env_vars",
+                side_effect=lambda _user_id, _lease_sink=None, *_args, **_kwargs: _lease_env(
+                    {"GH_TOKEN": "ghp_the_real_value"}
+                ),
             ),
             patch(
                 "backend.copilot.tools.bash_exec.get_github_user_git_identity",
