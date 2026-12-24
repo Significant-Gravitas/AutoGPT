@@ -34,6 +34,7 @@ from backend.api.features.oauth_client_policy import (
     redirect_host_blocked,
     redirect_problem,
     unbacked_claim,
+    verified_callback_client,
 )
 from backend.api.features.oauth_registration import (
     MAX_CLIENT_NAME_LENGTH,
@@ -155,6 +156,47 @@ def is_verified_client_host(host: str) -> bool:
     return on_domain(host, tuple(h.strip().lower() for h in verified if h.strip()))
 
 
+def is_verified_client_id(client_id: str) -> bool:
+    """Whether a metadata document's URL is a verified client's: listed
+    exactly, or on a host that is. Plain equality is enough because startup
+    refuses any entry not written as a client sends it."""
+    return client_id in settings.config.oauth_verified_client_ids or (
+        is_verified_client_host(_host_of(client_id) or "")
+    )
+
+
+class ShownIdentity(BaseModel):
+    """How the consent page names an app."""
+
+    name: str
+    host: Optional[str]
+    verified: bool
+
+
+def shown_identity(
+    app: OAuthApplicationInfo, redirect_uri: Optional[str]
+) -> ShownIdentity:
+    """A metadata-document client by its document's host. One that registered
+    itself with only a verified client's callbacks by that client's own name,
+    never the registrant's, and the host of the callback the sign-in uses: its
+    codes reach nobody else. Read from the settings each time, so a client
+    taken off the list stops being vouched for at once."""
+    if host := client_host(app):
+        return ShownIdentity(
+            name=app.name, host=host, verified=is_verified_client_id(app.client_id)
+        )
+    if is_self_registered(app) and (
+        verified_client := verified_callback_client(app.redirect_uris)
+    ):
+        callback = (
+            redirect_uri if redirect_uri in app.redirect_uris else app.redirect_uris[0]
+        )
+        return ShownIdentity(
+            name=verified_client, host=_host_of(callback), verified=True
+        )
+    return ShownIdentity(name=app.name, host=None, verified=False)
+
+
 def is_self_registered(app: OAuthApplicationInfo) -> bool:
     """Whether the app registered itself or is described by a metadata
     document, so nobody reviewed it: an app with no owner, except this
@@ -249,14 +291,14 @@ async def _fetch_usable(client_id: str) -> tuple[ClientMetadataDocument, int]:
 
 async def _count_new_client(user_id: str, client_id: str) -> None:
     """Count a client ID no row has yet, against the user and against everyone.
-    One on a verified host counts only against the user: only that host can
-    publish a document there, so the shared limit isn't needed to bound the rows
-    its clients leave, and accounts working together can't use it up to keep
-    Claude or ChatGPT out. As with registration, one that can't be counted is
+    A verified one counts only against the user: only its publisher can put a
+    document there, so the shared limit isn't needed to bound the rows its
+    clients leave, and accounts working together can't use it up to keep a
+    verified client out. As with registration, one that can't be counted is
     refused; past a limit, the limiter answers 429."""
-    on_verified_host = is_verified_client_host(_host_of(client_id) or "")
+    verified = is_verified_client_id(client_id)
     if await _per_user_limiter.check(user_id) is None or (
-        not on_verified_host and await _overall_limiter.check("all") is None
+        not verified and await _overall_limiter.check("all") is None
     ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -368,8 +410,8 @@ def _shown_name(document: ClientMetadataDocument) -> Optional[str]:
     return name if 0 < len(name) <= MAX_CLIENT_NAME_LENGTH else None
 
 
-def _host_of(client_id: str) -> Optional[str]:
-    return (urlsplit(client_id).hostname or "").lower() or None
+def _host_of(url: str) -> Optional[str]:
+    return (urlsplit(url).hostname or "").lower() or None
 
 
 def _cache_seconds(cache_control: str) -> int:

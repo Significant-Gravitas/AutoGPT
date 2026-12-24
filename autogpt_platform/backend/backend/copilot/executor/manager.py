@@ -35,7 +35,7 @@ from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import get_codex_transport
 from backend.util.decorator import error_logged
 from backend.util.logging import TruncatedLogger
-from backend.util.process import AppProcess, freeze_startup_heap
+from backend.util.process import AppProcess, freeze_startup_heap, trim_glibc_heap
 from backend.util.retry import continuous_retry
 from backend.util.settings import Settings
 
@@ -571,6 +571,9 @@ class CoPilotExecutor(AppProcess):
                 self._cleanup_completed_tasks()
                 _mark_released(session_id, entry.turn_id)
                 _dispatch_after_turn(session_id, entry.turn_id, error_msg)
+                # Last, so nothing waits on it: a long chat's history and CLI
+                # transcript take hundreds of MB to load, and glibc keeps them.
+                trim_glibc_heap()
 
         future.add_done_callback(on_run_done)
 
