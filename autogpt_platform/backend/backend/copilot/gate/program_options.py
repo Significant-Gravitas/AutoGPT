@@ -36,10 +36,11 @@ OptionKind = Literal[
     "check",
 ]
 _TAKE_A_VALUE = frozenset({"valued", "module", "file", "eval", "script"})
-_LOADS = frozenset({"module", "file", "script"})
 # Stands after a command for the words it is given that are not in it: the items that
 # `xargs` reads. No word a shell reads is this one.
 ITEMS = "$\0"
+# Stands in a command for one of those, or for a file that `find` found.
+ITEM = "{}"
 
 
 class Unclear(Exception):
@@ -227,16 +228,12 @@ def read_options(
     words: list[str], program: ProgramOptions
 ) -> tuple[list[Option], list[str]]:
     """The options that ``words`` start with, and the words after them. Raises
-    ``Unclear`` at one that is not listed, as it may take the next word."""
+    ``Unclear`` at one that is not listed, as it may take the next word. An item of
+    ``xargs`` or ``find`` is taken for no option, but it can be the value of one."""
     options: list[Option] = []
     index = 0
     while index < len(words):
         word = words[index]
-        if word == ITEMS:
-            has_code = any(option.kind == "eval" for option in options)
-            if has_code and _LOADS.isdisjoint(program.kinds.values()):
-                break  # They are for the code: none of its options runs a file.
-            raise Unclear(word)  # An item may be an option, with what that takes.
         if word in program.subcommands:
             index += 1
             continue
@@ -256,7 +253,7 @@ def read_options(
                 index += 1
             # An item would be its value, or all of the code that it is given.
             code = {"eval": option.value, "inline": following}.get(option.kind)
-            if ITEMS in (option.value, code) or code == "{}":
+            if ITEMS in (option.value, code) or code == ITEM:
                 raise Unclear(word)
             options.append(option)
         # What follows these is no option, unless it follows a shell's `-s`.

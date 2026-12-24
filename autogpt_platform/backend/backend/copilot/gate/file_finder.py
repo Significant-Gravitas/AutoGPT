@@ -17,9 +17,10 @@ with; a program run by its name alone (``deploy``); and code an interpreter or `
 reads from a pipe, a heredoc, a substitution or a redirect outside its command, or loads
 as a module, by its name (``python3 -m x``), or for a variable (``BASH_ENV``, ``PS4``).
 Nor is what an item that ``xargs`` or ``find`` puts into such code runs
-(``xargs -I{} sh -c 'ls {}'``). Code for ``sh`` is read as bash reads it, so what only
-``sh`` runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a
-word that the shell fills in comes out empty (``env -u $X A ./x.sh``), or as an option.
+(``xargs -I{} sh -c 'ls {}'``), or has a program load because it is one of its options
+(``xargs node --check``). Code for ``sh`` is read as bash reads it, so what only ``sh``
+runs (``sh -c '((./x.sh))'``) is not found either. Nor is one that runs because a word
+that the shell fills in comes out empty (``env -u $X A ./x.sh``), or as an option.
 """
 
 import asyncio
@@ -53,6 +54,7 @@ _MAX_ON_PATH = 32
 # As is a command given to a program that was given to one, past this many of them.
 _MAX_GIVEN = 8
 _SETS_PATH = re.compile(r"PATH(?:\[[^\]]*\])?\+?=(.*)", re.DOTALL)
+_NPM_SETTING = re.compile(r"npm_config_", re.IGNORECASE)
 
 
 class Follow(BaseModel):
@@ -180,7 +182,8 @@ class _Finder:
         sudo = sudo or "sudo" in map(posixpath.basename, command.words)
         started = shell.model_copy(update={"new_home": True}) if sudo else shell
         named = self._name(run, shell, started)
-        if run.package:
+        # A setting in front of npm may name another package, or what runs its scripts.
+        if run.package and not any(map(_NPM_SETTING.match, command.words)):
             self._name_package(run.package, shell, started)
         if run.reads:
             follow = Follow(kind=run.reads, shell=started)

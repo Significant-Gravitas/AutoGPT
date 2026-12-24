@@ -1,7 +1,7 @@
 """The commands a program is given to run in its place: what follows ``xargs``, and each
 ``-exec`` of ``find``."""
 
-from .program_options import ITEMS, XARGS, Option, Unclear, read_options
+from .program_options import ITEM, ITEMS, XARGS, Option, Unclear, read_options
 from .shell_syntax import SimpleCommand
 
 # With these, an item stands wherever the mark is; without, the items come last. The
@@ -25,15 +25,11 @@ def after_xargs(command: SimpleCommand) -> SimpleCommand | None:
     given, mark = command.part(-len(words)), _mark(options)
     if mark:
         # Read as what a shell fills in: a file or a program named with one is unclear.
-        given.words = [word.replace(mark, "{}") for word in given.words]
-        given.as_code = [code and code.replace(mark, "{}") for code in given.as_code]
-        given.written = [word.replace(mark, "{}") for word in given.written]
+        given.words = [word.replace(mark, ITEM) for word in given.words]
+        given.as_code = [code and code.replace(mark, ITEM) for code in given.as_code]
     else:
-        # The items come last: all that there is room for, or one at a time.
-        items, code = ("{}", "{}") if _one_at_a_time(options) else (ITEMS, None)
-        given.words.append(items)
-        given.as_code.append(code)
-        given.written.append(items)
+        given.words.append(ITEMS)
+        given.as_code.append(None)
     # It gives the command no stdin, unless it reads the items from a file.
     if not any(option.name in _ARG_FILE for option in options):
         given.stdin = []
@@ -45,7 +41,7 @@ def _mark(options: list[Option]) -> str | None:
     mark = None
     for option in options:
         if option.name in _REPLACES:
-            mark = option.value or "{}"
+            mark = option.value or ITEM
         elif option.name in _BY_LINES:
             mark = None
         elif option.name in _BY_COUNT and mark:
@@ -55,21 +51,12 @@ def _mark(options: list[Option]) -> str | None:
     return mark
 
 
-def _one_at_a_time(options: list[Option]) -> bool:
-    """Whether each command is given one item: the last limit counts, and a line can have
-    several."""
-    limits = [o for o in options if o.name in _BY_LINES | _BY_COUNT]
-    return bool(limits) and limits[-1].name in _BY_COUNT and limits[-1].value == "1"
-
-
 def find_execs(
     command: SimpleCommand,
 ) -> tuple[list[SimpleCommand], list[SimpleCommand]]:
     """The commands ``find`` runs for the files it finds: those it runs in its own
     folder, and those it runs in the folder of each file."""
     words = command.words
-    if ITEMS in words:
-        raise Unclear(words[0])  # An item may be an `-exec` of its own.
     in_its_folder: list[SimpleCommand] = []
     elsewhere: list[SimpleCommand] = []
     at = 1
@@ -88,7 +75,7 @@ def _end_of_exec(words: list[str], start: int, plus: bool) -> int:
     """Where the command that starts there ends: at a `;`, or for an `-exec` at a `+`
     that follows a `{}`."""
     for at in range(start, len(words)):
-        ends = plus and words[at] == "+" and at > start and "{}" in words[at - 1]
+        ends = plus and words[at] == "+" and at > start and ITEM in words[at - 1]
         if words[at] == ";" or ends:
             return at
     return len(words)

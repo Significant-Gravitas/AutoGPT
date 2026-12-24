@@ -12,6 +12,8 @@ from .given_commands import after_xargs, find_execs
 from .package_scripts import Package, npm_package
 from .program_options import (
     INTERPRETERS,
+    ITEM,
+    ITEMS,
     PREFIXES,
     Option,
     ProgramOptions,
@@ -48,9 +50,8 @@ _NUMBER = re.compile(r"\d[\d.]*[smhd]?")
 # What the shell fills in or makes other words of, so the word is not the name that
 # runs. A `[` alone is a test.
 FILLED_IN = re.compile(r"[$`{*?]|\[.")
-# A word, as written, that is one word whatever it is filled in with: in quotes, but for
-# the several of `"$@"`, or the one name that `find` or `xargs` puts in it.
-_ONE_WORD = re.compile(r"""("[^"@]*"|\{\}|[^\s"'\\$`*?\[{<>])+""")
+# Those of `xargs` and `find` are taken for no option.
+_ITEM = frozenset({ITEM, ITEMS})
 # A module by its path; any other name is a package's, or built in.
 _MODULE_PATH = re.compile(r"[./~$`{]|file:")
 # Settings of PHP, each a file to run with the one it is given.
@@ -68,8 +69,8 @@ class RunFiles(BaseModel):
     # Each file's text by path. None for one that could not be read, which for a script
     # is by its name: it may be in any of the places it is looked for in.
     texts: dict[str, str | None] = {}
-    # The files that those run in turn, and npm's packages. They cost no one's answer: a
-    # call that is too long with them is judged without them.
+    # The files that those run in turn, and npm's packages. They cost no one's answer, so
+    # there are none where all of the files would be too much to judge.
     further: dict[str, str] = {}
     # Runs whose file could not be told, as written.
     unclear: list[str] = []
@@ -216,8 +217,8 @@ def _strip_prefixes(words: list[str]) -> list[str]:
         options, words = read_options(words[1:], PREFIXES[prefix])
         if any(option.kind == "inline" for option in options):
             return []
-        if prefix == "timeout":
-            words = words[1:]  # the duration
+        if prefix == "timeout" and words[:1] != [ITEMS]:
+            words = words[1:]  # the duration, of which the items are more than one word
         if prefix in _SET_ANY_NAME:
             words = [*dropwhile(_SET_ANY_NAME[prefix].match, words)]
     return words
@@ -232,7 +233,10 @@ def _interpreted(
     kinds = {option.kind for option in options}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
-    if "check" in kinds and _checks_only(given, command, kinds, program):
+    # A check of syntax runs none of its file. An option can have something run after all:
+    # `bash -n +o noexec x.sh`, or in the place of the file `+n` or `--require=./y.js`.
+    is_file = not given or given[0] in _ITEM or not FILLED_IN.match(given[0])
+    if "check" in kinds and is_file and (not program.shell or kinds == {"check"}):
         return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
@@ -240,7 +244,9 @@ def _interpreted(
         # Some shells then run what feeds stdin as well.
         raise Unclear("-s")
     if "code" in kinds:
-        if any({option.name, option.value} & _READ_OTHERWISE for option in options):
+        if given[:1] == [ITEMS] or any(
+            {option.name, option.value} & _READ_OTHERWISE for option in options
+        ):
             raise Unclear("-c")
         return Run(files=files, code=command.as_code[-len(given)] if given else None)
     if not kinds.isdisjoint(("inline", "eval", "script")):
@@ -257,19 +263,6 @@ def _interpreted(
     if not program.shell or "/" in given[0]:
         return Run(files=files + script)
     return Run(files=files + script, on_path=given[0], path_first=program.path_first)
-
-
-def _checks_only(
-    given: list[str], command: SimpleCommand, kinds: set[str], program: ProgramOptions
-) -> bool:
-    """Whether a check of a file's syntax runs none of it. Another option of a shell can
-    turn that off again (``bash -n +o noexec x.sh``), and what the shell fills in may be
-    one. So the first word has to be a file for certain, or one word with nothing beside
-    it that would run then: no other word, and no code on stdin."""
-    is_file = not given or not FILLED_IN.match(given[0])
-    is_alone = len(given) == 1 and not command.stdin
-    is_one = is_alone and _ONE_WORD.fullmatch(command.written[-1]) is not None
-    return (is_file or is_one) and (not program.shell or kinds == {"check"})
 
 
 def _loaded(option: Option, program: ProgramOptions) -> list[str]:

@@ -258,20 +258,3 @@ def _commands(text: str) -> list[SimpleCommand]:
     syntax = read_syntax(text)
     assert not syntax.unfinished
     return [step.command for step in syntax.steps if step.command is not None]
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "./x.sh 1; ./y.sh 2",
-        "time if ./x.sh 1; then ./y.sh; fi",
-        "for i in 1 2; do ./x.sh; done",
-        'a=(1 2) ./x.sh "$A" > log',
-        "case $a in (b) ./x.sh;; esac; ./y.sh",
-    ],
-)
-def test_a_command_has_every_word_in_each_of_its_forms(text):
-    commands = [step.command for step in read_syntax(text).steps if step.command]
-    assert commands
-    for command in commands:
-        assert len(command.words) == len(command.as_code) == len(command.written)

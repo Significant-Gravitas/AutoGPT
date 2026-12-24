@@ -397,16 +397,19 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "ls | xargs bash -s -- < x.sh",
         "ls | xargs node - < x.js",
         "ls | xargs --version bash x.sh",
-        # Checking the syntax of whatever files there are runs none of them.
-        "ls *.sh | xargs -n1 bash -n",
-        "ls | xargs -I{} node --check {}",
-        "find . -name '*.php' -exec php -l {} \\;",
-        'for f in *.sh; do bash -n "$f" && echo ok; done',
+        # Checking the syntax of files runs none of them.
         "node --check src/*.js test/*.js",
-        'node --check "$(git ls-files a.js)"',
-        # What is done to the files is in the code, and Perl's options load none.
+        "ls | xargs node --check",
+        "ls | xargs -n1 bash -n",
+        "ls | xargs -I{} php -l {}",
+        'find "$X" -exec php -l {} \\;',
+        "find . -execdir sh -n {} +",
+        # What is done to the files is in the code, and an item is taken for no option.
+        "ls | xargs node -e 'x()'",
         "ls | xargs perl -pi -e 's/a/b/'",
         "ls | xargs -n1 perl -ne print",
+        "ls | xargs bash -s",
+        "ls | xargs find . -name",
         "find . -name '*.sh' -exec wc -l {} +",
         "find . -name x.sh -delete",
         "find . -exec \\;",
@@ -428,6 +431,9 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         'cd "$DIR" && npm ci',
         "for d in a b; do (cd $d && npm test); done",
         "find . -name package.json -execdir npm install \\;",
+        # Nor where a setting in front of it may name another, or the shell for it.
+        "npm_config_workspace=a npm test",
+        "env NPM_CONFIG_SCRIPT_SHELL=./x.sh npm run build",
         "HOME=/srv; cd; npm test",
     ],
 )
@@ -517,16 +523,13 @@ def test_other_commands_name_nothing(command):
         'cat <<EOF\n${x:-"$"(./x.sh)}\nEOF',
         'cat <<EOF\n${x:-$"\\\n"(./x.sh)}\nEOF',
         "((" + " " * 2_000 + "1 << 2 ))\nbash x.sh",
-        # An item `xargs` reads is the script, the code, an option with what that takes,
-        # an option's value or the program.
+        # An item `xargs` reads is the script, the code, an option's value or the program.
         "ls | xargs bash",
-        "ls | xargs bash -s",
-        "ls | xargs node -e 'x()'",
         "ls | xargs tsx watch",
         "ls | xargs -n1 node",
+        "ls | xargs node -i -e 'x()'",
         "ls | xargs bash -nu",
-        "ls | xargs bash -n",
-        "ls | xargs php -l",
+        "ls | xargs bash -nc",
         # So is one item, where the code or the script should be.
         "ls | xargs -n1 bash",
         "ls | xargs -n1 bash -c",
@@ -534,20 +537,19 @@ def test_other_commands_name_nothing(command):
         "ls | xargs -n1 node -e",
         "ls | xargs -n1 node -r",
         "ls | xargs -I % python3 -m %",
+        "ls | xargs -I % node -r % x.js",
         "ls | xargs -n1 bash --rcfile",
-        # Files to check may be `+n x.sh`, which turns that off and runs one: as a name
-        # that a pattern finds, or in one value that comes out as several words.
+        # A file to check may be an option: `+n` turns the check off again, and one like
+        # `--require=./x.js` has a file run that Node loads first.
         "bash -n *",
-        "bash -n $X",
-        "bash -n `f`",
-        'bash -n "$@"',
-        "node --check *",
-        "php -l $X",
-        "bash -n {+n,x.sh}",
-        # In quotes it is one word, which may be the `+n` for the script after it, or for
-        # the code that feeds it.
-        'bash -n "$X" x.sh',
+        "bash -n $X x.sh",
         'bash -n "$X" < x.sh',
+        "bash -n {+n,x.sh}",
+        'node --check "$X"',
+        "node --check `f`",
+        "php -l *.php",
+        'for f in *.sh; do bash -n "$f"; done',
+        'ls | xargs -I{} bash -n "$X" {}',
         # Where the file to check comes out as nothing, the next word may be an option.
         "bash -n $X +o noexec ./x.sh",
         "node --check `f` -r ./hook.js x.js",
@@ -573,13 +575,13 @@ def test_other_commands_name_nothing(command):
         # Told to take them by lines after that, it has no mark, and they come last.
         "ls | xargs -I % -L 1 nohup",
         "ls | xargs --replace -n 2 bash",
-        # It may be an `-exec` of its own.
-        "ls | xargs find . -name",
         "ls | xargs --weird ./x.sh",
         "ls | xargs -n1 -i{} ./x.sh",
         # The file `find` found is the script, or the program.
         "find . -name '*.sh' -exec bash {} \\;",
         "find . -exec {} \\;",
+        "find . -exec node -e {} \\;",
+        "find . -exec python3 -c {} +",
         "find . -exec ./{} +",
         "find . -exec sh -c 'bash {}' \\;",
         # In the folder of each file, which cannot be told.

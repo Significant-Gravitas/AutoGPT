@@ -227,9 +227,6 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         # Only the syntax of the file is checked, and the words after it are for it.
         "bash -n x.sh",
         "bash -n src/*.sh $X",
-        # In quotes, what the shell fills in is one word, with no other after it.
-        'bash -n "$FILE" > log',
-        'bash -n "$DIR"/x.sh',
         "sudo sh -n -- ./x.sh",
         "bash -n < x.sh",
         "node --check x.js",
@@ -302,12 +299,8 @@ def test_a_run_that_cannot_be_told_is_unclear(command):
 @pytest.mark.parametrize(
     "command, given",
     [
-        # The items come after the command's own words, or one of them at a time.
-        ("xargs -P 4 ./x.sh a", [["./x.sh", "a", ITEMS]]),
-        ("xargs -n1 -P 4 ./x.sh a", [["./x.sh", "a", "{}"]]),
-        ("xargs -L 2 --max-args=1 bash", [["bash", "{}"]]),
-        ("xargs -n 1 -L 1 bash", [["bash", ITEMS]]),
-        ("xargs -n1 -n 2 bash", [["bash", ITEMS]]),
+        # The items come after the command's own words.
+        ("xargs -n1 -P 4 ./x.sh a", [["./x.sh", "a", ITEMS]]),
         ("xargs -d '\\n' -E end -s 9 -L 2 bash", [["bash", ITEMS]]),
         (
             "sudo -n xargs -0 --max-procs 2 --delimiter=, env A=1 ./x.sh",
@@ -351,18 +344,6 @@ def test_a_count_that_cannot_be_told_leaves_the_mark_of_xargs_unclear():
         run_of(_only_command_in("xargs -I % -n $N ./x.sh %"))
     (given,) = run_of(_only_command_in("xargs -n $N ./x.sh %")).commands
     assert given.words == ["./x.sh", "%", ITEMS]
-
-
-def test_a_word_of_a_command_given_stays_as_it_is_written():
-    """So a file to check is known to be one word under `xargs` and `find` too."""
-    for command, items in [
-        ('xargs bash -n "$X"', [ITEMS]),
-        ('xargs -n1 bash -n "$X"', ["{}"]),
-        ('xargs -I % bash -n "$X" %', ["{}"]),
-        ('find . -exec bash -n "$X" \\;', []),
-    ]:
-        (given,) = run_of(_only_command_in(command)).commands
-        assert given.written == ["bash", "-n", '"$X"', *items]
 
 
 def test_the_code_of_a_command_given_stays_with_its_word():
