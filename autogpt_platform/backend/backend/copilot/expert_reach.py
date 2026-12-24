@@ -106,7 +106,8 @@ def chat_in_reach(
     return (
         chat.expert_id is not None
         and not chat.is_multiplayer
-        and elsewhere.get(chat.expert_id) == chat.team_id
+        and chat.expert_id in elsewhere
+        and elsewhere[chat.expert_id] == chat.team_id
     )
 
 

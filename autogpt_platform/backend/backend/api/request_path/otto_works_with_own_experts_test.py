@@ -586,6 +586,20 @@ async def test_an_expert_answers_from_a_long_chat(
         )
 
 
+async def test_a_chat_in_no_team_is_with_no_expert_elsewhere(company: Company) -> None:
+    noors = await create_chat_session(
+        company.person.user_id, dry_run=False, expert_id=company.noor
+    )
+    in_a_team = company.otto.model_copy(update={"team_id": str(uuid.uuid4())})
+    assert noors.team_id is not None
+    elsewhere = {company.noor: noors.team_id}
+    assert expert_reach.chat_in_reach(noors, in_a_team, elsewhere)
+
+    in_none = noors.model_copy(update={"team_id": None})
+    for reached in (elsewhere, {}):
+        assert not expert_reach.chat_in_reach(in_none, in_a_team, reached)
+
+
 async def test_who_stays_out_of_reach(company: Company, accounts: Accounts) -> None:
     person = company.person.user_id
 
