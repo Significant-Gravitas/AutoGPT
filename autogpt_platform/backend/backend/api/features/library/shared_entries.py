@@ -38,7 +38,8 @@ logger = logging.getLogger(__name__)
 
 EXPERT_HAS_IT = (
     "One of the team's experts has this workflow. Only someone who manages "
-    "the team's experts can hide it, archive it or make it a favorite."
+    "the team's experts can hide it, archive it, make it a favorite or change "
+    "its version or settings."
 )
 SHARED_ENTRY_IN_FOLDER = (
     "A workflow your team or organization owns can't go in a personal folder"
@@ -238,9 +239,10 @@ async def team_entry(
     )
 
 
-async def require_may_show_or_hide(entry: LibraryAgent, user_id: str) -> None:
+async def require_may_change(entry: LibraryAgent, user_id: str) -> None:
     """An entry that one of a team's experts has is hidden, archived or
-    favourited, for the whole team, only by who manages the team's experts.
+    favourited, for the whole team, only by who manages the team's experts. So
+    are its version and settings changed, since the expert runs it with them.
     Asked under the shared tenancy locks the caller holds until its write is
     done, so a role taken away meanwhile is seen here or waits.
 

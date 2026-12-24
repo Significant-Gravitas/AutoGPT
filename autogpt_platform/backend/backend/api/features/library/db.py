@@ -2279,8 +2279,11 @@ async def update_library_agent(
                 is_favorite not in (None, current.isFavorite)
                 or is_archived not in (None, current.isArchived)
                 or is_hidden not in (None, current.isHidden)
+                or auto_update_version not in (None, current.useGraphIsActiveVersion)
+                or graph_version not in (None, current.agentGraphVersion)
+                or _changes_settings(current, settings)
             ):
-                await shared_entries.require_may_show_or_hide(current, user_id)
+                await shared_entries.require_may_change(current, user_id)
             return await _update_library_agent_locked(
                 library_agent_id=library_agent_id,
                 user_id=user_id,
@@ -2297,6 +2300,15 @@ async def update_library_agent(
                 organization_ids=organization_ids,
                 owner_where=shared_entries.entry_owner_where(candidate),
             )
+
+
+def _changes_settings(
+    entry: prisma.models.LibraryAgent, settings: GraphSettings | None
+) -> bool:
+    if settings is None:
+        return False
+    saved = library_model.parse_settings(entry.settings).model_dump()
+    return {**saved, **settings.model_dump(exclude_unset=True)} != saved
 
 
 async def _update_library_agent_locked(
