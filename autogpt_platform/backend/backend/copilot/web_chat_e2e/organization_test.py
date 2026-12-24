@@ -29,8 +29,13 @@ PLAN = {"message": "Plan my week"}
 async def a_chat_sent_from_another_organization(w: World) -> dict[str, Any]:
     you = await w.account("you")
     team = await w.organization(you)
-    chat = await w.chat(you, "chat")
-    return await w.observe(you, chat, PLAN, reader=you, headers=team.home())
+    other = await w.organization(you, label="other")
+    # The organization's own chat, in none of its teams, so only its
+    # organization tells the two apart.
+    chat = await w.chat(you, "chat", headers=team.home())
+    return await w.observe(
+        you, chat, PLAN, reader=you, headers=other.home(), reader_headers=team.home()
+    )
 
 
 async def a_chat_sent_from_another_team(w: World) -> dict[str, Any]:

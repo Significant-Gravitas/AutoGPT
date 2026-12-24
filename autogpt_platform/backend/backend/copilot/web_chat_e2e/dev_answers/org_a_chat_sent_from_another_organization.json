@@ -71,8 +71,8 @@
           "source_platform": null
         },
         "oldest_sequence": null,
-        "organization_id": "<you's organization>",
-        "team_id": "<you's team>",
+        "organization_id": "<team organization>",
+        "team_id": null,
         "total_completion_tokens": 0,
         "total_prompt_tokens": 0,
         "updated_at": "<time>",
