@@ -169,6 +169,7 @@ async def test_a_refused_invoice_says_which_order_was_left_behind(square):
     message = str(raised.value)
     assert "Cash App is not supported here" in message
     assert "made an order for the invoice, ORDER-1" in message
+    assert "No invoice was made" in message
     assert CHECK_BEFORE_RETRY not in message
 
 
@@ -181,6 +182,7 @@ async def test_an_unconfirmed_invoice_says_to_check_and_names_the_order(square, 
 
     assert CHECK_BEFORE_RETRY in str(raised.value)
     assert "ORDER-1" in str(raised.value)
+    assert "may have made the draft" in str(raised.value)
 
 
 async def test_a_square_outage_stays_a_server_error(square):

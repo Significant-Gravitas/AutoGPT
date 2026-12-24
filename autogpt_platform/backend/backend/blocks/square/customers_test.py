@@ -122,6 +122,28 @@ async def test_people_sharing_a_phone_are_told_apart_by_email(square):
     assert (await add_sam())["customer_id"] == "CUST-SAM"
 
 
+async def test_every_page_of_matches_is_read_before_one_is_taken(square):
+    square.on(SEARCH, {"customers": [SAM], "cursor": "page-2"}, {"customers": [KIM]})
+
+    with pytest.raises(Exception, match="2 customers with this email or phone"):
+        await add_sam(email="")
+
+    assert [call["json"].get("cursor") for call in square.sent(SEARCH)] == [
+        None,
+        "page-2",
+    ]
+    assert square.sent(CREATE) == []
+
+
+async def test_matches_without_end_add_no_one(square):
+    square.on(SEARCH, {"customers": [], "cursor": "more"})
+
+    with pytest.raises(Exception, match="too many customers like this one"):
+        await add_sam()
+
+    assert square.sent(CREATE) == []
+
+
 async def test_an_unclear_match_changes_nothing_and_asks(square):
     square.on(SEARCH, {"customers": [KIM, SAM]})
 

@@ -28,6 +28,7 @@ from ._customers import (
     contact_key,
     differences,
     digits,
+    every_match,
     search_customers,
 )
 from ._dates import utc_now
@@ -216,11 +217,11 @@ class SquareCreateCustomerBlock(Block):
         by_phone: dict[str, SquareCustomer] = {}
         # One search each, since Square joins filters with AND.
         if email:
-            found = await search_customers(api, contact_filters(email, ""))
-            by_email = {c.id: c for c in found.records if c.has_email(email)}
+            found = await every_match(api, contact_filters(email, ""))
+            by_email = {c.id: c for c in found if c.has_email(email)}
         if phone:
-            found = await search_customers(api, contact_filters("", phone))
-            by_phone = {c.id: c for c in found.records if c.has_phone(phone)}
+            found = await every_match(api, contact_filters("", phone))
+            by_phone = {c.id: c for c in found if c.has_phone(phone)}
         # People in one household or office can share a phone or email, so the
         # customer with both is the one meant.
         both = [customer for id, customer in by_email.items() if id in by_phone]

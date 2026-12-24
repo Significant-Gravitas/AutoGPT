@@ -8,8 +8,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.sdk import OAuth2Credentials
 
-from ._api import SquareAPI
-from ._paging import MAX_PAGE_SIZE, Page
+from ._api import SquareAPI, SquareError
+from ._paging import MAX_PAGE_SIZE, MAX_SCAN_PAGES, Page
 
 _FULL_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 # National numbers have 9 digits in some of Square's countries and 10 in others.
@@ -64,6 +64,26 @@ async def search_customers(
         query["cursor"] = cursor
     reply = await api.search(_CustomersReply, "/v2/customers/search", query)
     return Page(records=reply.customers, cursor=reply.cursor or "")
+
+
+async def every_match(
+    api: SquareAPI, filters: dict[str, object]
+) -> list[SquareCustomer]:
+    """All the customers a search finds, since one left unread could be the one
+    meant, or the second that makes the match unclear."""
+    found: list[SquareCustomer] = []
+    cursor = ""
+    for _ in range(MAX_SCAN_PAGES):
+        page = await search_customers(api, filters, cursor)
+        found += page.records
+        cursor = page.cursor
+        if not cursor:
+            return found
+    raise SquareError(
+        "Square has too many customers like this one to tell whether they are "
+        "already there. Find them with Find Square Customers and use their ID.",
+        409,
+    )
 
 
 def contact_filters(email: str, phone: str) -> dict[str, object]:
