@@ -133,7 +133,7 @@ async def renew_batch_lease(bp: BatchPass, next_step: PassErrorStage) -> bool:
     token = await lock_token_of(bp.pass_id)
     if token is None:
         return True
-    scope = MemoryScope.build(bp.user_id, bp.expert_id)
+    scope = bp.memory_scope
     renewed = await _renewed(
         extend_dream_lock(scope, token, BATCH_LOCK_TTL_SECONDS), bp.pass_id
     )
@@ -162,7 +162,7 @@ async def admit_batch_apply(bp: BatchPass, lock_token: str | None) -> ApplyLease
     another's; with no token to release it by, the row keeps its mark and
     the reaper settles it. Returns the lease apply renews once more before it
     writes, or ``None`` once the pass has ended."""
-    scope = MemoryScope.build(bp.user_id, bp.expert_id)
+    scope = bp.memory_scope
     renewed: bool | None = None
     if lock_token is not None:
         extend = extend_dream_lock(scope, lock_token, BATCH_LOCK_TTL_SECONDS)

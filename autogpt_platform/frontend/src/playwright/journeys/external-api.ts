@@ -296,18 +296,43 @@ export function deleteButton(page: Page, name: string) {
   return page.getByRole("button", { name: `Delete ${name}`, exact: true });
 }
 
+// One try at opening a key's details, or at reading its permissions, waits
+// this long at each step, all of them within DETAILS_WITHIN_MS.
+const DETAILS_TRY_MS = 2_000;
+const DETAILS_WITHIN_MS = 15_000;
+
 /** The key's details as Settings shows them: its permissions, and whether it
  * has been used. */
 export async function keyDetailsInSettings(page: Page, key: APIKey) {
   await openAPIKeys(page);
-  await page
-    .getByRole("button", { name: `View details for ${key.name}`, exact: true })
-    .click();
+  const viewDetails = page.getByRole("button", {
+    name: `View details for ${key.name}`,
+    exact: true,
+  });
   const details = page.getByRole("dialog", { name: key.name, exact: true });
+  // A click that lands while the key list renders again is lost, so the
+  // button is clicked until the dialog shows. A click only ever opens it,
+  // and none is made once it shows.
+  await expect(async () => {
+    if (!(await details.isVisible()))
+      await viewDetails.click({ timeout: DETAILS_TRY_MS });
+    await expect(details).toBeVisible({ timeout: DETAILS_TRY_MS });
+  }).toPass({ timeout: DETAILS_WITHIN_MS });
   await expect(details.getByText("Last used", { exact: true })).toBeVisible();
-  const scopes = (await details.getByRole("listitem").allInnerTexts()).map(
-    (scope) => scope.trim(),
-  );
+  // Reading the permissions doesn't wait for them, and while the dialog
+  // opens they can read as none. Read until they show, or until the dialog
+  // says the key has none.
+  const noScopes = details.getByText("No scopes", { exact: true });
+  let scopes: string[] = [];
+  await expect(async () => {
+    scopes = (await details.getByRole("listitem").allInnerTexts()).map(
+      (scope) => scope.trim(),
+    );
+    expect(
+      scopes.length > 0 || (await noScopes.isVisible()),
+      "the dialog should list the key's permissions, or say it has none",
+    ).toBe(true);
+  }).toPass({ timeout: DETAILS_WITHIN_MS });
   const used =
     (await details.getByText("Never used", { exact: true }).count()) === 0;
   await page.keyboard.press("Escape");

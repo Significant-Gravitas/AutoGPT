@@ -83,9 +83,22 @@ def _start(
     stop_applies: bool = True,
 ):
     db_client = MagicMock()
+    # The persisted row the queued run is bound to before anything else.
     db_client.get_graph_execution_meta.return_value = SimpleNamespace(
-        status=status, stats=stats, expert_id=None, trigger_source=None
+        id=run.graph_exec_id,
+        user_id=run.user_id,
+        graph_id=run.graph_id,
+        graph_version=run.graph_version,
+        organization_id=run.execution_context.organization_id,
+        team_id=run.execution_context.team_id,
+        status=status,
+        stats=stats,
+        expert_id=None,
+        trigger_source=None,
     )
+    # The user still has live access to the org/team, so the membership
+    # check is what stops the run.
+    db_client.has_live_resource_access.return_value = True
     db_client.get_node_executions.return_value = [
         SimpleNamespace(node_exec_id="node-exec-1"),
         SimpleNamespace(node_exec_id="node-exec-2"),
@@ -119,7 +132,6 @@ def _start(
         ExecutionStatus.QUEUED,
         ExecutionStatus.INCOMPLETE,
         ExecutionStatus.RUNNING,
-        ExecutionStatus.REVIEW,
     ],
 )
 def test_a_run_queued_in_an_org_its_user_isnt_in_is_stopped(
@@ -129,7 +141,9 @@ def test_a_run_queued_in_an_org_its_user_isnt_in_is_stopped(
     the org or team, is stopped before it runs any further, with the steps
     still waiting in it, and its user is told why. A run picked up again
     keeps the record of what it has already done. Like any failed run, it
-    shows in the user's activity and analytics."""
+    shows in the user's activity and analytics. A run still waiting for
+    review isn't picked up at all, so it never reaches this check (see
+    ``test_review_execution_is_not_resumed_by_redelivery``)."""
     processor, state, db_client, analytics = _start(
         _run_in_another_org(),
         ("own-org", "own-team"),

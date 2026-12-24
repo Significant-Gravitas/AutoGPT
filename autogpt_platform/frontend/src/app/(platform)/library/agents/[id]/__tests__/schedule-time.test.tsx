@@ -12,6 +12,15 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { SelectedScheduleView } from "../components/NewAgentLibraryView/components/selected-views/SelectedScheduleView/SelectedScheduleView";
 import { SelectedTriggerAgentView } from "../components/NewAgentLibraryView/components/selected-views/SelectedTriggerAgentView/SelectedTriggerAgentView";
 
+// Only the person who made a schedule can edit it: the one signed in here.
+vi.mock("@/lib/auth/hooks/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: "user-id", email: "u@example.com" },
+    isLoggedIn: true,
+    isUserLoading: false,
+  }),
+}));
+
 describe.each(["schedule", "trigger"] as const)("%s next run", (view) => {
   afterEach(() => {
     vi.restoreAllMocks();

@@ -2,15 +2,18 @@
 
 ``add_graph_execution`` raises ``UserPaywalledError`` for a user without a
 plan. An MCP client must read that reason rather than "Failed to process
-request", on a direct run and on a preset run alike (SECRT-3350).
+request", on a direct run and on a preset run alike (SECRT-3350). A run
+refused because the person may not act in the organization at all
+(``OrgAccessRefusedError``) says that instead: no plan would let it run.
 """
 
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from autogpt_libs.auth.dependencies import NOT_AN_ACTIVE_MEMBER_DETAIL
 
-from backend.util.exceptions import UserPaywalledError
+from backend.util.exceptions import OrgAccessRefusedError, UserPaywalledError
 
 from ._test_data import make_session
 from .models import ErrorResponse
@@ -72,3 +75,25 @@ async def test_a_paywalled_run_says_a_subscription_is_required(
     assert response.message == _REFUSAL
     assert response.error == "subscription_required"
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [{"username_agent_slug": "someone/weekly-report"}, {"preset_id": "preset-1"}],
+    ids=["direct", "preset"],
+)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_run_refused_in_the_organization_says_so_rather_than_ask_for_a_plan(
+    paywalled_run, call
+):
+    paywalled_run.side_effect = OrgAccessRefusedError(
+        NOT_AN_ACTIVE_MEMBER_DETAIL, reason="not_member", org_id="org-1"
+    )
+    session = make_session(user_id="user-1")
+    session.organization_id, session.team_id = "org-1", "team-1"
+
+    response = await RunAgentTool()._execute(user_id="user-1", session=session, **call)
+
+    assert isinstance(response, ErrorResponse)
+    assert response.error == "org_access_refused"
+    assert response.message == NOT_AN_ACTIVE_MEMBER_DETAIL

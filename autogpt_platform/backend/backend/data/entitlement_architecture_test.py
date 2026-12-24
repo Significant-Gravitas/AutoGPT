@@ -8,10 +8,20 @@ call from anywhere else would judge work in a team organization by the wrong
 plan: paywalling a member the organization pays for, or using a personal
 trial's limits for a team plan's work. This test refuses such calls outside
 the entitlement modules, where they belong to the check itself.
+
+It also holds the routes to the organization whose plan decides: a route that
+acts on a chat, expert, schedule or webhook it finds by id checks the plan of
+the organization that is in, once found, never the one the request names.
 """
 
 import ast
 import pathlib
+
+from fastapi.dependencies.models import Dependant
+from fastapi.routing import APIRoute
+
+from backend.api.rest_api import app
+from backend.data.entitlement import enforce_payment_paywall
 
 BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[1]
 RATE_LIMIT_MODULE = "backend.copilot.rate_limit"
@@ -161,3 +171,89 @@ def _resolved(node: ast.ImportFrom, module_parts: tuple[str, ...]) -> str:
         return node.module or ""
     package = module_parts[: len(module_parts) - node.level]
     return ".".join([*package, *([node.module] if node.module else [])])
+
+
+# Path parameters naming something a route finds by id, by what it is. Only
+# path parameters: a route that finds work by an id in its body or query, as
+# starting a chat with an expert does, checks it in its handler.
+FOUND_BY_ID = {
+    "session_id": "a chat",
+    "expert_id": "an expert",
+    "schedule_id": "a schedule",
+    "schedule_key": "a scheduled chat",
+    "webhook_id": "a webhook",
+}
+
+# Routes that take the request's plan check and act on one of those by id,
+# each with why the organization the request names is the one the work runs
+# in: everything else such a route finds may be in another organization.
+# ``POST /api/chat/sessions/{session_id}/shared-copies`` belongs here once
+# its router is served: it finds the chat only in the organization the
+# request names, and makes its copy there.
+CHECKED_IN_THE_REQUESTS_ORGANIZATION: dict[str, str] = {
+    "PATCH /api/schedules/{schedule_id}": (
+        "finds the schedule only in the organization the request names, and "
+        "keeps it there"
+    ),
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections": (
+        "refuses an organization other than the one the request names, and "
+        "finds the expert only there"
+    ),
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/resume": (
+        "refuses an organization other than the one the request names, and "
+        "finds the expert only there"
+    ),
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows": (
+        "refuses an organization other than the one the request names, and "
+        "finds the expert only there"
+    ),
+}
+
+
+def test_a_route_acting_on_what_it_finds_by_id_checks_the_plan_where_that_is():
+    """Without this, the next such route copies the request's check, and a
+    covered member is refused their company's work from their personal
+    organization, or someone works unpaid in theirs from their company's."""
+    unlisted = {
+        key: found
+        for key, found in _paywalled_routes_finding_by_id().items()
+        if key not in CHECKED_IN_THE_REQUESTS_ORGANIZATION
+    }
+    assert not unlisted, (
+        "These routes take Depends(enforce_payment_paywall), which checks the "
+        "plan of the organization the request names, but act on something "
+        "they find by id, which may be in another one. Drop the dependency "
+        "and, once it is found, call enforce_entitlement(user_id, <the "
+        "organization the work is handed>, name_the_owner=True, "
+        "on_screen=ctx.org_id); or list the route in "
+        "CHECKED_IN_THE_REQUESTS_ORGANIZATION with why the request's "
+        f"organization is the one the work runs in: {unlisted}"
+    )
+
+
+def test_the_routes_checked_in_the_requests_organization_are_not_stale():
+    stale = set(CHECKED_IN_THE_REQUESTS_ORGANIZATION) - set(
+        _paywalled_routes_finding_by_id()
+    )
+    assert not stale, f"Drop these from CHECKED_IN_THE_REQUESTS_ORGANIZATION: {stale}"
+
+
+def _paywalled_routes_finding_by_id() -> dict[str, list[str]]:
+    """Each route taking the request's plan check whose path names something
+    it finds by id, and what that is."""
+    found: dict[str, list[str]] = {}
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        if not _depends_on(route.dependant, enforce_payment_paywall):
+            continue
+        named = [FOUND_BY_ID[p] for p in route.param_convertors if p in FOUND_BY_ID]
+        if named:
+            found.update({f"{method} {route.path}": named for method in route.methods})
+    return found
+
+
+def _depends_on(dependant: Dependant, call) -> bool:
+    return any(
+        dep.call is call or _depends_on(dep, call) for dep in dependant.dependencies
+    )

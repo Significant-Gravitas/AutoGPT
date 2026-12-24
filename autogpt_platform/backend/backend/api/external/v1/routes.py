@@ -3,7 +3,7 @@ import urllib.parse
 from typing import Annotated, Any, Optional, Sequence
 
 from fastapi import APIRouter, Body, HTTPException, Query, Response, Security, status
-from prisma.enums import AgentExecutionStatus, APIKeyPermission
+from prisma.enums import AgentExecutionStatus, APIKeyPermission, GrantCapability
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
@@ -12,9 +12,10 @@ import backend.api.features.store.db as store_db
 import backend.api.features.store.model as store_model
 import backend.blocks
 from backend.api.external.middleware import (
+    permission_dependency,
     require_auth,
     require_permission,
-    require_resource_permission,
+    require_permission_in_organization,
 )
 from backend.api.external.rate_limit import EXECUTION_LIMIT, READ_LIMIT
 from backend.api.features.search.hybrid_search import bound_search_query
@@ -30,6 +31,11 @@ from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.block import BlockInput, CompletedBlockOutput
 from backend.data.entitlement import enforce_entitlement
 from backend.data.execution import ExecutionContext, ExecutionTrigger
+from backend.data.grants import resolve_graph_grant
+from backend.data.tenancy import (
+    agent_graph_attachment_barrier,
+    live_resource_access_barrier,
+)
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
@@ -84,9 +90,7 @@ class UserInfoResponse(BaseModel):
     ],
 )
 async def get_user_info(
-    auth: APIAuthorizationInfo = Security(
-        require_permission(APIKeyPermission.IDENTITY)
-    ),
+    auth: APIAuthorizationInfo = require_permission(APIKeyPermission.IDENTITY),
 ) -> UserInfoResponse:
     user = await user_db.get_user_by_id(auth.user_id)
 
@@ -102,8 +106,8 @@ async def get_user_info(
     path="/blocks",
     tags=["blocks"],
     dependencies=[
-        Security(require_permission(APIKeyPermission.READ_BLOCK)),
         READ_LIMIT,
+        permission_dependency(APIKeyPermission.READ_BLOCK, hold_until_return=False),
     ],
 )
 async def get_graph_blocks() -> Sequence[dict[Any, Any]]:
@@ -116,7 +120,6 @@ async def get_graph_blocks() -> Sequence[dict[Any, Any]]:
     tags=["blocks"],
     response_model=CompletedBlockOutput,
     dependencies=[
-        Security(require_permission(APIKeyPermission.EXECUTE_BLOCK)),
         EXECUTION_LIMIT,
     ],
 )
@@ -125,15 +128,32 @@ async def execute_graph_block(
     data: BlockInput,
     response: Response,
     auth: APIAuthorizationInfo = Security(
-        require_resource_permission(APIKeyPermission.EXECUTE_BLOCK)
+        require_permission_in_organization(
+            APIKeyPermission.EXECUTE_BLOCK, hold_until_return=False
+        )
     ),
 ) -> Response:
-    # Sync block exec doesn't pass through ``add_graph_execution`` (no
-    # central enqueue), and external API routes use API-key auth instead
-    # of JWT so the JWT-based dep doesn't apply either. Inline strict
-    # gate with the same fail-closed (503-on-blip) posture as the dep —
-    # consistent with chat / internal block / internal graph routes.
-    await enforce_entitlement(auth.user_id)
+    async with live_resource_access_barrier(
+        auth.user_id,
+        auth.organization_id,
+        auth.team_id_restriction,
+        "execute",
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(403, detail="Execution access was revoked")
+    output = await _execute_graph_block_live(block_id, data, auth, response)
+    async with live_resource_access_barrier(
+        auth.user_id, auth.organization_id, auth.team_id_restriction, "execute"
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(403, detail="Execution access was revoked")
+        return output
+
+
+async def _execute_graph_block_live(
+    block_id: str, data: BlockInput, auth: APIAuthorizationInfo, response: Response
+) -> Response:
+    await enforce_entitlement(auth.user_id, auth.organization_id)
 
     obj = backend.blocks.get_block(block_id)
     if not obj:
@@ -180,24 +200,33 @@ async def _run_direct_block(
     user_timezone: str,
     response: Response,
 ) -> Response:
-    try:
-        await charge_for_direct_block_execution(
-            user_id=auth.user_id, block=obj, input_data=data, source="external"
-        )
-    except InsufficientBalanceError as e:
-        raise HTTPException(
-            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(e)
-        ) from e
-
-    # Direct block execution has no graph; build a minimal ExecutionContext
-    # carrying the caller's identity, the organization and team the credential
-    # acts in, and the timezone, so blocks reading those get correct data.
+    # Direct block execution has no graph: one minimal ExecutionContext, from
+    # the organization and team the credential acts in (where this request was
+    # admitted), is what the run is charged to and what the block runs under,
+    # with the caller's identity and timezone.
     execution_context = ExecutionContext(
         user_id=auth.user_id,
         user_timezone=get_user_timezone_or_utc(user_timezone),
         organization_id=auth.organization_id,
         team_id=auth.team_id_restriction,
     )
+    try:
+        async with live_resource_access_barrier(
+            auth.user_id, auth.organization_id, auth.team_id_restriction, "execute"
+        ) as allowed:
+            if not allowed:
+                raise HTTPException(403, detail="Execution access was revoked")
+            await charge_for_direct_block_execution(
+                user_id=auth.user_id,
+                block=obj,
+                input_data=data,
+                source="external",
+                execution_context=execution_context,
+            )
+    except InsufficientBalanceError as e:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(e)
+        ) from e
 
     try:
         output = await run_block_in_child(
@@ -219,18 +248,13 @@ async def _run_direct_block(
     tags=["graphs"],
     status_code=201,
     dependencies=[
-        Security(
-            require_permission(
-                APIKeyPermission.WRITE_GRAPH, APIKeyPermission.WRITE_LIBRARY
-            )
-        ),
         EXECUTION_LIMIT,
     ],
 )
 async def create_graph(
     graph: graph_db.Graph,
     auth: APIAuthorizationInfo = Security(
-        require_resource_permission(
+        require_permission_in_organization(
             APIKeyPermission.WRITE_GRAPH, APIKeyPermission.WRITE_LIBRARY
         )
     ),
@@ -247,27 +271,40 @@ async def create_graph(
     graph_model.reassign_ids(user_id=auth.user_id, reassign_graph_id=True)
     graph_model.validate_graph(for_run=False)
 
-    # Validate BEFORE persisting so a credential issue can't leave the graph
-    # and library agent half-saved.
-    graph_model = await before_graph_activate(graph_model, user_id=auth.user_id)
-
-    # Dual-write org/team tenancy to BOTH the graph and the library entry,
-    # matching the internal create route. An org- or team-scoped API key must
-    # not leave the graph untenanted while its library row is org-tagged.
-    await graph_db.create_graph(
-        graph_model,
-        user_id=auth.user_id,
-        organization_id=auth.organization_id,
-        team_id=auth.team_id_restriction,
-    )
-    await library_db.create_library_agent(
-        graph_model,
+    async with live_resource_access_barrier(
         auth.user_id,
-        organization_id=auth.organization_id,
-        team_id=auth.team_id_restriction,
-    )
+        auth.organization_id,
+        auth.team_id_restriction,
+        "create",
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Resource scope is inactive")
+        async with agent_graph_attachment_barrier(graph_model.id):
+            # Validate BEFORE persisting so a credential issue can't leave the graph
+            # and library agent half-saved.
+            graph_model = await before_graph_activate(
+                graph_model,
+                user_id=auth.user_id,
+                organization_id=auth.organization_id,
+            )
 
-    return graph_model
+            # Dual-write org/team tenancy to BOTH the graph and the library entry,
+            # matching the internal create route. An org- or team-scoped API key must
+            # not leave the graph untenanted while its library row is org-tagged.
+            saved = await graph_db.create_graph(
+                graph_model,
+                user_id=auth.user_id,
+                organization_id=auth.organization_id,
+                team_id=auth.team_id_restriction,
+            )
+            await library_db.create_library_agent(
+                graph_model,
+                auth.user_id,
+                organization_id=auth.organization_id,
+                team_id=auth.team_id_restriction,
+            )
+
+    return graph_model.owned_as(saved)
 
 
 @v1_router.post(
@@ -282,23 +319,64 @@ async def execute_graph(
     graph_version: int,
     node_input: Annotated[dict[str, Any], Body(..., embed=True, default_factory=dict)],
     auth: APIAuthorizationInfo = Security(
-        require_resource_permission(APIKeyPermission.EXECUTE_GRAPH)
+        require_permission_in_organization(APIKeyPermission.EXECUTE_GRAPH)
     ),
 ) -> dict[str, Any]:
     # Strict route-level paywall: 503 on tier-lookup failure (rather
     # than fail-open via the deep gate inside add_graph_execution).
     # Consistent with the JWT-gated internal graph-execute route.
-    await enforce_entitlement(auth.user_id)
+    await enforce_entitlement(auth.user_id, auth.organization_id)
 
-    # The run is attributed to the organization the credential acts in, and to
-    # its team when it is restricted to one; it acts only on workflows there.
-    if not await graph_db.get_graph(
-        graph_id=graph_id,
-        version=graph_version,
+    # Attribute the execution to the API key's org when the key is org-scoped,
+    # so a key issued for org A doesn't get billed/attributed to the user's
+    # default (personal) org. A team-restricted key pins the execution to
+    # that team; otherwise team stays org-home (None). Only fall back to the
+    # user's default org/team when the key carries no org.
+    org_id: str | None
+    team_id: str | None
+    if auth.organization_id:
+        org_id, team_id = auth.organization_id, auth.team_id_restriction
+    else:
+        # Best-effort: a DB hiccup here must not collapse a subsequent
+        # UserPaywalledError into 400 via the broad except below.
+        from backend.api.features.orgs.db import get_user_default_team
+
+        try:
+            org_id, team_id = await get_user_default_team(auth.user_id)
+        except Exception:
+            logger.warning(
+                "get_user_default_team failed for external execute",
+                exc_info=True,
+            )
+            org_id, team_id = None, None
+
+    from backend.api.features.library import db as library_db
+
+    library_agent = await library_db.get_library_agent_by_graph_id(
         user_id=auth.user_id,
-        organization_id=auth.organization_id,
-    ):
-        raise HTTPException(status_code=404, detail=f"Workflow #{graph_id} not found.")
+        graph_id=graph_id,
+        graph_version=graph_version,
+        organization_id=org_id,
+        team_id_restriction=team_id,
+        exact_scope=True,
+    )
+    execution_team_id = library_agent.team_id if library_agent else None
+    if library_agent is None and team_id is not None:
+        grant = await resolve_graph_grant(
+            auth.user_id,
+            graph_id,
+            capability=GrantCapability.EXECUTE,
+            graph_version=graph_version,
+            organization_id=org_id,
+            team_id_restriction=team_id,
+        )
+        if grant is not None:
+            execution_team_id = grant.principalId
+    if library_agent is None and execution_team_id is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Graph #{graph_id} is not available in this API key scope",
+        )
 
     try:
         graph_exec = await add_graph_execution(
@@ -306,8 +384,8 @@ async def execute_graph(
             user_id=auth.user_id,
             inputs=node_input,
             graph_version=graph_version,
-            organization_id=auth.organization_id,
-            team_id=auth.team_id_restriction,
+            organization_id=org_id,
+            team_id=execution_team_id,
             trigger=ExecutionTrigger.API,
             trigger_ref=auth.id if isinstance(auth, APIKeyInfo) else auth.type,
         )
@@ -347,54 +425,67 @@ async def get_graph_execution_results(
     graph_id: str,
     graph_exec_id: str,
     auth: APIAuthorizationInfo = Security(
-        require_resource_permission(APIKeyPermission.READ_GRAPH)
+        require_permission_in_organization(APIKeyPermission.READ_GRAPH)
     ),
 ) -> GraphExecutionResult:
-    # The credential's own runs, in the organization it acts in.
-    graph_exec = await execution_db.get_graph_execution(
-        user_id=auth.user_id,
-        execution_id=graph_exec_id,
-        include_node_executions=True,
-        organization_id=auth.organization_id,
-    )
-    if (
-        not graph_exec
-        or graph_exec.user_id != auth.user_id
-        or graph_exec.graph_id != graph_id
-    ):
-        raise HTTPException(
-            status_code=404, detail=f"Graph execution #{graph_exec_id} not found."
-        )
-
-    if not await graph_db.get_graph(
-        graph_id=graph_exec.graph_id,
-        version=graph_exec.graph_version,
-        user_id=auth.user_id,
-        organization_id=auth.organization_id,
-    ):
-        raise HTTPException(status_code=404, detail=f"Graph #{graph_id} not found.")
-
-    return GraphExecutionResult(
-        execution_id=graph_exec_id,
-        status=graph_exec.status.value,
-        nodes=[
-            ExecutionNode(
-                node_id=node_exec.node_id,
-                input=node_exec.input_data.get("value", node_exec.input_data),
-                output={k: v for k, v in node_exec.output_data.items()},
+    async with live_resource_access_barrier(
+        auth.user_id,
+        auth.organization_id,
+        auth.team_id_restriction,
+        "view",
+    ) as allowed:
+        if not allowed:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Graph execution #{graph_exec_id} not found.",
             )
-            for node_exec in graph_exec.node_executions
-        ],
-        output=(
-            [
-                {name: value}
-                for name, values in graph_exec.outputs.items()
-                for value in values
-            ]
-            if graph_exec.status == AgentExecutionStatus.COMPLETED
-            else None
-        ),
-    )
+        graph_exec = await execution_db.get_graph_execution(
+            user_id=auth.user_id,
+            execution_id=graph_exec_id,
+            include_node_executions=True,
+            organization_id=auth.organization_id,
+            team_id_restriction=auth.team_id_restriction,
+        )
+        if (
+            not graph_exec
+            or graph_exec.user_id != auth.user_id
+            or graph_exec.graph_id != graph_id
+        ):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Graph execution #{graph_exec_id} not found.",
+            )
+
+        if not await graph_db.get_graph(
+            graph_id=graph_exec.graph_id,
+            version=graph_exec.graph_version,
+            user_id=auth.user_id,
+            organization_id=auth.organization_id,
+            team_id=auth.team_id_restriction,
+        ):
+            raise HTTPException(status_code=404, detail=f"Graph #{graph_id} not found.")
+
+        return GraphExecutionResult(
+            execution_id=graph_exec_id,
+            status=graph_exec.status.value,
+            nodes=[
+                ExecutionNode(
+                    node_id=node_exec.node_id,
+                    input=node_exec.input_data.get("value", node_exec.input_data),
+                    output={k: v for k, v in node_exec.output_data.items()},
+                )
+                for node_exec in graph_exec.node_executions
+            ],
+            output=(
+                [
+                    {name: value}
+                    for name, values in graph_exec.outputs.items()
+                    for value in values
+                ]
+                if graph_exec.status == AgentExecutionStatus.COMPLETED
+                else None
+            ),
+        )
 
 
 ##############################################

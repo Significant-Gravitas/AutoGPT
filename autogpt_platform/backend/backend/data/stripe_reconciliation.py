@@ -27,7 +27,7 @@ from backend.data.credit import (
     set_subscription_tier,
     sync_subscription_from_stripe,
 )
-from backend.data.stripe_client import stripe_call
+from backend.data.stripe_client import stripe_call, stripe_dict
 
 logger = logging.getLogger(__name__)
 
@@ -357,11 +357,10 @@ async def _collect_status_page(
             )
             return True
         for sub in subs.data:
-            if (sub.get("metadata") or {}).get("trial_enrollment_id"):
+            fields = stripe_dict(sub)
+            if (fields.get("metadata") or {}).get("trial_enrollment_id"):
                 try:
-                    await sync_subscription_from_stripe(
-                        dict(sub), track_lifecycle=False
-                    )
+                    await sync_subscription_from_stripe(fields, track_lifecycle=False)
                 except Exception:
                     logger.exception(
                         "Trial reconciliation failed for subscription %s; its"
@@ -369,7 +368,7 @@ async def _collect_status_page(
                         sub.id,
                     )
                     if failed_trials is not None:
-                        failed_trials[sub.id] = str(sub.get("customer") or "")
+                        failed_trials[sub.id] = str(fields.get("customer") or "")
                     continue
                 user = await User.prisma().find_first(
                     where={"stripeCustomerId": str(sub.customer)}
@@ -383,9 +382,9 @@ async def _collect_status_page(
                             tier in (SubscriptionTier.PRO, SubscriptionTier.MAX)
                             and pro_subscriptions is not None
                         ):
-                            pro_subscriptions[str(sub.customer)] = dict(sub)
+                            pro_subscriptions[str(sub.customer)] = fields
                 continue
-            _record_subscription(sub, price_to_tier, tiers, pro_subscriptions)
+            _record_subscription(fields, price_to_tier, tiers, pro_subscriptions)
         if not subs.has_more or not subs.data:
             return False
         starting_after = subs.data[-1].id
@@ -399,7 +398,7 @@ async def _collect_status_page(
 
 
 def _record_subscription(
-    sub: stripe.Subscription,
+    sub: dict,
     price_to_tier: dict[str, SubscriptionTier],
     tiers: dict[str, SubscriptionTier],
     pro_subscriptions: dict[str, dict] | None = None,
@@ -423,7 +422,7 @@ def _record_subscription(
         and pro_subscriptions is not None
         and (existing is None or _TIER_RANK[tier] > _TIER_RANK[existing])
     ):
-        pro_subscriptions[customer] = dict(sub)
+        pro_subscriptions[customer] = sub
 
 
 _TIER_RANK: dict[SubscriptionTier, int] = {

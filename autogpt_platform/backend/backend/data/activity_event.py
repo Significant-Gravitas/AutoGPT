@@ -14,6 +14,7 @@ import prisma.models
 import prisma.types
 from pydantic import BaseModel, Field
 
+from backend.data.keyed_writes import inserted_once
 from backend.data.tenancy import tenancy_for_new_row
 from backend.util.json import SafeJson
 
@@ -74,13 +75,27 @@ class ActivityEvent(ActivityEventDraft):
 
 
 async def create_activity_event(
-    user_id: str, draft: ActivityEventDraft
+    user_id: str, draft: ActivityEventDraft, event_id: str | None = None
 ) -> ActivityEvent:
-    """Store *draft* as *user_id*'s event, in the draft's organization or,
-    without one, the user's personal organization."""
+    """Record *draft* as *user_id*'s, in the draft's organization or, without
+    one, the user's personal organization.
+
+    *event_id*, minted by the emitter once per event, is the row's id: a
+    resend of this call, made when its answer was lost, finds the event its
+    first send recorded and answers with it (`inserted_once`). Without one,
+    each call records an event."""
     organization_id, _ = await tenancy_for_new_row(user_id, draft.organization_id)
-    row = await prisma.models.ActivityEvent.prisma().create(
-        data={
+
+    async def recorded() -> ActivityEvent | None:
+        if event_id is None:
+            return None
+        row = await prisma.models.ActivityEvent.prisma().find_first(
+            where={"id": event_id, "userId": user_id, "eventType": draft.event_type}
+        )
+        return ActivityEvent.from_db(row) if row else None
+
+    async def record() -> ActivityEvent:
+        data: prisma.types.ActivityEventCreateInput = {
             "userId": user_id,
             "organizationId": organization_id,
             "expertId": draft.expert_id,
@@ -95,8 +110,12 @@ async def create_activity_event(
             "title": draft.title,
             "data": SafeJson(draft.data),
         }
-    )
-    return ActivityEvent.from_db(row)
+        if event_id:
+            data["id"] = event_id
+        row = await prisma.models.ActivityEvent.prisma().create(data=data)
+        return ActivityEvent.from_db(row)
+
+    return await inserted_once(event_id, recorded, record)
 
 
 async def list_activity_events(

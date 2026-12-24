@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from backend.copilot.background_task import (
+    BACKGROUND_NOTICE_KEY,
     BACKGROUND_TIMEOUT_MESSAGE,
     BackgroundChildResult,
     BackgroundOutcome,
@@ -24,6 +25,7 @@ from backend.copilot.model import (
 )
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.data import db
+from backend.data.personal_scope import canonical_personal_scope
 from backend.util.json import SafeJson
 
 
@@ -75,6 +77,7 @@ async def get_session_background_state(
 async def create_background_task(
     task: BackgroundTask, prompt: str, metadata: dict[str, Any]
 ) -> None:
+    task = await _in_stored_scope(task)
     async with db.transaction() as tx:
         parent = await _lock_session(tx, task.parent_session_id)
         child = await _lock_session(tx, task.child_session_id)
@@ -287,10 +290,14 @@ async def complete_background_task(
 
 
 async def list_background_tasks() -> list[BackgroundTask]:
+    """The next tasks the sweep looks at, least recently looked at first. A
+    follow-up put off until later (`defer_background_followup`) is left out
+    until then, so the batch is left to the ones that may go now."""
     return await db.query_raw_with_schema(
         """WITH due AS (
             SELECT id FROM {schema_prefix}"ChatBackgroundTask"
             WHERE "followupState" IN ('waiting','queued')
+              AND "updatedAt" <= CURRENT_TIMESTAMP
             ORDER BY "updatedAt" LIMIT 100 FOR UPDATE SKIP LOCKED
         ) UPDATE {schema_prefix}"ChatBackgroundTask" task
         SET "updatedAt"=CURRENT_TIMESTAMP FROM due WHERE task.id=due.id RETURNING task.*""",
@@ -305,6 +312,20 @@ async def enqueue_background_followup(
     metadata: dict[str, Any],
     terminal: bool = False,
 ) -> Literal["queued", "busy", "closed", "delivered"]:
+    """Wake the parent chat with the follow-up: queue it as the chat's next
+    turn ("queued"), or, for a terminal one, add it as an assistant row
+    ("delivered"). "busy" while the chat runs a turn; "closed" once the
+    task has nothing to wake.
+
+    A resend of this call, made by its client when the answer was lost,
+    finds the task past "waiting", moved there by its first send. The wake's
+    row in the parent chat, under the wake's id, tells it so: the answer is
+    the first send's, "queued" or "delivered", not "closed".
+
+    This holds for any send, not only a resend (`answering_a_resend`): the
+    wake row is this task's own, so a send that finds it answers with what
+    was done for this follow-up. The caller then dispatches a wake already
+    queued, which is harmless."""
     task = await get_background_task(task_id, user_id)
     if task is None:
         return "closed"
@@ -318,9 +339,11 @@ async def enqueue_background_followup(
             model=BackgroundTask,
             client=tx,
         )
-        if not rows or rows[0].followup_state != "waiting":
+        if not rows:
             return "closed"
         task = rows[0]
+        if task.followup_state != "waiting":
+            return await _answer_already_given(tx, task)
         if task.outcome is None or task.wake_suppressed:
             return "closed"
         if not _matches_scope(parent, task):
@@ -334,7 +357,7 @@ async def enqueue_background_followup(
                 "connection changed. "
                 f"[Open the subtask](/copilot?sessionId={task.child_session_id}) for details."
             )
-            metadata = {"background_task_notice": task.id}
+            metadata = {BACKGROUND_NOTICE_KEY: task.id}
             terminal = True
         if terminal:
             await _append(
@@ -358,8 +381,51 @@ async def enqueue_background_followup(
         return "queued"
 
 
+async def _answer_already_given(
+    tx: Prisma, task: BackgroundTask
+) -> Literal["queued", "closed", "delivered"]:
+    """What the send that moved *task* past "waiting" answered: "queued"
+    while its wake waits in the parent chat as the next turn, "delivered"
+    once it was added there as the follow-up's last word, and "closed" for
+    a task closed without a wake, or past either."""
+    wake = await ChatMessage.prisma(tx).find_first(
+        where={"id": task.wake_id, "sessionId": task.parent_session_id}
+    )
+    if wake is None:
+        return "closed"
+    if task.followup_state == "queued" and wake.role == "user":
+        return "queued"
+    if task.followup_state == "suppressed" and wake.role == "assistant":
+        return "delivered"
+    return "closed"
+
+
 async def suppress_background_followup(task_id: str, user_id: str) -> None:
     await _close(db.prisma, task_id, user_id)
+
+
+# The longest a follow-up is put off in one go.
+_LONGEST_DEFERRAL_SECONDS = 24 * 60 * 60
+
+
+async def defer_background_followup(task_id: str, user_id: str, seconds: float) -> None:
+    """Leave a waiting follow-up out of the sweep for *seconds*, at most a day
+    (`list_background_tasks`), as one the organization rollout refused waits
+    to be asked again.
+
+    A task's ``updatedAt`` is also when the sweep may next take it: the sweep
+    takes only tasks whose ``updatedAt`` has passed. So any write that sets it
+    to now, as Prisma's ``@updatedAt`` does on every update of the row, ends a
+    deferral early, which is safe: the follow-up is only asked sooner."""
+    seconds = min(max(seconds, 0.0), _LONGEST_DEFERRAL_SECONDS)
+    await db.execute_raw_with_schema(
+        """UPDATE {schema_prefix}"ChatBackgroundTask"
+        SET "updatedAt"=CURRENT_TIMESTAMP + make_interval(secs => $3::float8)
+        WHERE id=$1 AND "userId"=$2 AND "followupState"='waiting'""",
+        task_id,
+        user_id,
+        seconds,
+    )
 
 
 async def release_deleted_background_turn(
@@ -599,7 +665,7 @@ async def _finish_followup(tx: Prisma, task: BackgroundTask, error: str | None) 
             task.wake_id + "-notice",
             f"{notice} "
             f"[Open the subtask](/copilot?sessionId={task.child_session_id}) for details.",
-            {"background_task_notice": task.id},
+            {BACKGROUND_NOTICE_KEY: task.id},
             role="assistant",
         )
     return bool(changed)
@@ -655,6 +721,19 @@ def _matches(session: ChatSession | None, task: BackgroundTask) -> bool:
         task.context.llm_auth_provider,
         task.context.llm_credential_id,
     )
+
+
+async def _in_stored_scope(task: BackgroundTask) -> BackgroundTask:
+    """The task under the scope its chats are stored in: the database puts a
+    personal organization's work without a team in its default team, and the
+    record is matched against those rows exactly (``_matches_scope``)."""
+    organization_id, team_id = await canonical_personal_scope(
+        task.context.organization_id, task.context.team_id
+    )
+    context = task.context.model_copy(
+        update={"organization_id": organization_id, "team_id": team_id}
+    )
+    return task.model_copy(update={"context": context})
 
 
 def _matches_scope(session: ChatSession | None, task: BackgroundTask) -> bool:

@@ -29,7 +29,7 @@ from backend.util.json import SafeJson
 
 _RAW_QUERY_TARGET = "backend.copilot.db.db.query_raw_with_schema"
 _NULL_SAFE_DREAM_FILTER = "(metadata->>'kind' IS DISTINCT FROM 'dream')"
-_ORG_SCOPE = '("organizationId" = $2 OR "expertId" IS NOT NULL)'
+_ORG_SCOPE = '"organizationId" = $2'
 _NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
 
 
@@ -49,6 +49,7 @@ def _row(session_id: str, expert_id: str | None, minutes_ago: int):
         totalCompletionTokens=0,
         chatStatus="idle",
         isPinned=False,
+        isMultiplayer=False,
         isShared=False,
         shareToken=None,
         sharedAt=None,
@@ -77,7 +78,7 @@ async def test_both_reads_apply_the_same_visibility_rules_as_the_list():
     raw = _raw_reads([], [])
     with patch(_RAW_QUERY_TARGET, raw):
         await get_user_chat_session_groups(
-            "u1", 3, 30, organization_id="org-1", pinned=False
+            "u1", 3, 30, organization_id="org-1", team_ids=["team-1"], pinned=False
         )
 
     totals_call, rows_call = sorted(
@@ -89,9 +90,11 @@ async def test_both_reads_apply_the_same_visibility_rules_as_the_list():
         # A reset expert's archived chats neither count nor show.
         assert '"archivedAt" IS NULL' in query
         assert _ORG_SCOPE in query
-        assert 'AND NOT "isPinned"' in query
+        assert '("teamId" IS NULL OR "teamId" = ANY($3::text[]))' in query
+        assert 'OR "expertId" IS NOT NULL' not in query
+        assert 'AND NOT ("isPinned" AND "userId" = $1)' in query
     assert 'GROUP BY "expertId"' in totals_call.args[0]
-    assert totals_call.args[1:] == ("u1", "org-1")
+    assert totals_call.args[1:] == ("u1", "org-1", ["team-1"])
     assert (
         'PARTITION BY "expertId" ORDER BY "updatedAt" DESC, "id" DESC'
         in rows_call.args[0]
@@ -99,8 +102,8 @@ async def test_both_reads_apply_the_same_visibility_rules_as_the_list():
     assert 'ROW_NUMBER() OVER (ORDER BY "updatedAt" DESC, "id" DESC)' in (
         rows_call.args[0]
     )
-    assert '"groupRank" <= $3 OR "overallRank" <= $4' in rows_call.args[0]
-    assert rows_call.args[1:] == ("u1", "org-1", 3, 30)
+    assert '"groupRank" <= $4 OR "overallRank" <= $5' in rows_call.args[0]
+    assert rows_call.args[1:] == ("u1", "org-1", ["team-1"], 3, 30)
 
 
 @pytest.mark.asyncio
@@ -170,7 +173,11 @@ async def test_every_group_keeps_its_minimum_past_the_budget():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "pinned, condition", [(True, 'AND "isPinned"'), (False, 'AND NOT "isPinned"')]
+    "pinned, condition",
+    [
+        (True, 'AND ("isPinned" AND "userId" = $1)'),
+        (False, 'AND NOT ("isPinned" AND "userId" = $1)'),
+    ],
 )
 async def test_list_and_count_can_keep_only_pinned_or_only_unpinned(pinned, condition):
     raw = AsyncMock(return_value=[])
@@ -192,8 +199,8 @@ async def test_list_and_count_keep_pinned_and_unpinned_by_default():
         await get_user_session_count("u1")
 
     for call in raw.await_args_list:
-        assert 'AND "isPinned"' not in call.args[0]
-        assert 'NOT "isPinned"' not in call.args[0]
+        assert 'AND ("isPinned"' not in call.args[0]
+        assert 'NOT ("isPinned"' not in call.args[0]
 
 
 # ---------- Against the real database ----------

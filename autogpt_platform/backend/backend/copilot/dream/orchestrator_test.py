@@ -127,7 +127,9 @@ def force_sync_baseline(mocker):
 def _build_input(*, episodes=1, facts=1) -> DreamInput:
     return DreamInput(
         user_id="u",
-        group_id="g",
+        # The bundle's graph must derive from its owner: the batch path
+        # refuses a bundle whose ids name another graph (``memory_scope``).
+        group_id=MemoryScope.for_user("u").group_id,
         window_start=datetime(2026, 5, 1, tzinfo=timezone.utc),
         window_end=datetime(2026, 5, 14, tzinfo=timezone.utc),
         episodes=[
@@ -204,7 +206,7 @@ def _stub_billing(mocker):
 
 def _charge_spy() -> AsyncMock:
     """``record_phase_cost`` returning the usage it was given, as priced."""
-    return AsyncMock(side_effect=lambda ctx, usage: usage)
+    return AsyncMock(side_effect=lambda ctx, usage, **_: usage)
 
 
 @pytest.fixture(autouse=True)
@@ -1095,7 +1097,7 @@ async def test_the_pass_usage_totals_the_priced_phases(mocker):
     )
     _stub_three_phases_and_apply(mocker)
 
-    async def priced(ctx, usage):
+    async def priced(ctx, usage, **_):
         return usage.model_copy(update={"cost_usd": 0.25, "cost_source": "catalog"})
 
     mocker.patch.object(
@@ -2188,7 +2190,7 @@ async def test_a_sync_pass_records_each_step_on_its_row(mocker, fake_dream_db):
             lease_expires_at=result.started_at
             + timedelta(seconds=DEFAULT_LOCK_TTL_SECONDS),
             # The attribution the pass started under: the suite's ready,
-            # untrialed usage state.
+            # untrialed usage state, in the owner's own organization.
             cost_context={
                 "user_id": "u",
                 "trial_id": None,
@@ -2885,7 +2887,7 @@ async def test_the_nightly_fan_out_reaches_ratification_past_a_stalled_store(
 
     result = await asyncio.wait_for(nightly_batch_mod.run_nightly_batch_submit("u"), 10)
 
-    ratification.assert_awaited_once_with("u", expert_id=None)
+    ratification.assert_awaited_once_with("u", expert_id=None, organization_id=None)
     assert result.dream is not None
     assert result.dream.error == "pass: record_unconfirmed"
 
@@ -2938,7 +2940,7 @@ async def test_each_phase_cost_is_charged_under_the_passs_trial_attribution(
     )
     charged_under: list[str | None] = []
 
-    async def charge(ctx, usage):
+    async def charge(ctx, usage, **_):
         context = get_trial_cost_context(ctx.scope.user_id)
         charged_under.append(context.trial_id if context else None)
         return usage

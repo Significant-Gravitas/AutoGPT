@@ -29,6 +29,7 @@ from backend.data.execution import (
     update_node_execution_status,
     upsert_execution_output,
 )
+from backend.data.org_migration import personal_org_tenancy
 
 from .manager import AutoModManager
 
@@ -59,6 +60,8 @@ async def user_and_graph() -> AsyncIterator[tuple[str, str]]:
         await prisma.models.User.prisma().create(
             data={"id": user_id, "email": f"automod-{user_id}@example.com"}
         )
+        # Their own workflow, in their personal organization's default team.
+        organization_id, team_id = await personal_org_tenancy(user_id)
         await prisma.models.AgentGraph.prisma().create(
             data={
                 "id": graph_id,
@@ -66,7 +69,19 @@ async def user_and_graph() -> AsyncIterator[tuple[str, str]]:
                 "name": "automod-clear-test",
                 "userId": user_id,
                 "isActive": True,
-                "organizationId": "org-automod",
+                "organizationId": organization_id,
+                "teamId": team_id,
+            }
+        )
+        # A run is only created for a workflow in its user's library.
+        await prisma.models.LibraryAgent.prisma().create(
+            data={
+                "userId": user_id,
+                "agentGraphId": graph_id,
+                "agentGraphVersion": 1,
+                "isCreatedByUser": True,
+                "organizationId": organization_id,
+                "teamId": team_id,
             }
         )
         yield user_id, graph_id
@@ -74,6 +89,9 @@ async def user_and_graph() -> AsyncIterator[tuple[str, str]]:
         try:
             await prisma.models.AgentGraphExecution.prisma().delete_many(
                 where={"userId": user_id}
+            )
+            await prisma.models.LibraryAgent.prisma().delete_many(
+                where={"agentGraphId": graph_id}
             )
             await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
             await prisma.models.User.prisma().delete_many(where={"id": user_id})

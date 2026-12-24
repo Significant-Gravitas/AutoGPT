@@ -39,6 +39,7 @@ from backend.copilot.tools.e2b_sandbox import (
     find_owned_sandbox_id,
     kill_expert_sandbox,
 )
+from backend.data.expert_access import owner_access_where
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
 from backend.util.funnel_analytics import emit_funnel_event
@@ -80,10 +81,8 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
-            "ownerUserId": user_id,
-            "isTemplate": False,
+            **owner_access_where(user_id),
             "isArchived": False,
-            "visibility": prisma.enums.ResourceVisibility.PRIVATE,
         }
     )
     if expert is None:
@@ -260,7 +259,9 @@ async def _archive_chats(user_id: str, expert_id: str) -> int:
     for chat in still_shared:
         # The cascade the owner's own "stop sharing" runs: it also revokes
         # runs shared through this chat, and keeps runs shared on their own.
-        await disable_chat_session_share(chat.id, user_id)
+        await disable_chat_session_share(
+            chat.id, user_id, chat.organizationId, chat.teamId
+        )
     for chat in await sessions.find_many(
         where={"userId": user_id, "expertId": expert_id}
     ):

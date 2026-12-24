@@ -523,7 +523,7 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=[],
         description=(
             "Outside services this stack does not use, so the account erasure "
-            "may skip their step: a JSON list of any of buckets, falkordb, "
+            "may skip their step: a JSON list of any of buckets, e2b, falkordb, "
             'posthog, mailerlite, stripe, e.g. \'["posthog", "mailerlite"]\'. '
             "A step skipped for a service not listed stops the erasure before "
             "the account's rows go, and the request stays open."
@@ -958,6 +958,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "direct. Do not set it before the proxy exists: E2B fails closed, so a "
         "box pointed at nothing has no egress at all.",
     )
+    e2b_egress_proxy_per_user: bool = Field(
+        default=False,
+        description="With e2b_egress_proxy_address set: False pins every box "
+        "to the proxy; True pins only the boxes of users the "
+        "e2b-egress-proxy feature flag is on for, so a deployment can switch "
+        "the proxy on user by user. A box follows its user's flag at its next "
+        "create or reconnect.",
+    )
     # Documented in docs/platform/rate-limits.md: update it with any change here.
     e2b_deployment_sandbox_limit: int = Field(
         default=0,
@@ -1025,6 +1033,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Legacy single GCS bucket for public media and private user "
         "data. Split deployments should configure public_site_media_bucket and "
         "private_user_data_bucket.",
+    )
+
+    media_storage_dir: str = Field(
+        default="",
+        description="Local media directory used when GCS is not configured",
     )
 
     public_site_media_bucket: str = Field(

@@ -20,6 +20,7 @@ from prisma.models import (
     AgentNodeExecutionInputOutput,
 )
 
+from backend.api import org_rollout
 from backend.blocks.io import AgentOutputBlock
 from backend.blocks.maths import CalculatorBlock
 from backend.data import execution as execution_db
@@ -27,6 +28,7 @@ from backend.data import graph as graph_db
 
 GRAPH_ID = "graph-1"
 PERSONAL_ORG = "personal-org"
+PERSONAL_TEAM = "personal-team"
 RUN_ID = "run-1"
 STARTED = datetime(2026, 11, 19, 0, 51, tzinfo=UTC)
 CALCULATOR_INPUT = {"operation": "Add", "a": 5.5, "b": 6.5, "round_result": False}
@@ -46,15 +48,21 @@ async def test_a_completed_runs_outputs_keep_their_json_types(
     mocker, v1_client, v1_generated_keys, v1_key_rows
 ):
     owner = v1_key_rows[0].user_id
-    mocker.patch(
-        "backend.api.external.middleware.get_user_default_team",
-        AsyncMock(return_value=(PERSONAL_ORG, None)),
+    # The key names no organization, so it acts in its owner's personal
+    # organization and that organization's default team.
+    mocker.patch.object(
+        org_rollout,
+        "get_user_default_team",
+        AsyncMock(return_value=(PERSONAL_ORG, PERSONAL_TEAM)),
     )
-    mocker.patch.object(execution_db, "get_user_team_ids", AsyncMock(return_value=[]))
     owners_query = {
         "id": RUN_ID,
         "isDeleted": False,
-        "AND": execution_db._execution_visibility_filters(owner, PERSONAL_ORG, []),
+        "organizationId": PERSONAL_ORG,
+        "teamId": PERSONAL_TEAM,
+        "AND": execution_db._execution_visibility_filters(
+            owner, PERSONAL_ORG, [PERSONAL_TEAM]
+        ),
     }
     runs = AsyncMock()
     runs.find_first.side_effect = lambda *, where, include: (

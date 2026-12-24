@@ -107,18 +107,22 @@ export function copilotStreamSequenceHandler({
   );
 }
 
+export function createTestQueryClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
 function Wrapper({
   children,
   searchParams,
   hasMemory,
+  queryClient: givenClient,
 }: {
   children: ReactNode;
   searchParams: string;
   hasMemory: boolean;
+  queryClient?: QueryClient;
 }) {
-  const [queryClient] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  );
+  const [queryClient] = useState(() => givenClient ?? createTestQueryClient());
   return (
     <QueryClientProvider client={queryClient}>
       <NuqsTestingAdapter searchParams={searchParams} hasMemory={hasMemory}>
@@ -169,6 +173,8 @@ export function renderHost(
     /** Renders this instead of the chat host, e.g. the whole page when a test
      *  needs what the page mounts beside the chat. */
     ui?: ReactElement;
+    /** Pass one to read what its queries are doing. */
+    queryClient?: QueryClient;
   } = {},
 ) {
   server.use(
@@ -225,7 +231,11 @@ export function renderHost(
     : (opts.searchParams ?? `?sessionId=${TEST_SESSION_ID}`);
   return render(opts.strictMode ? <StrictMode>{host}</StrictMode> : host, {
     wrapper: ({ children }) => (
-      <Wrapper searchParams={searchParams} hasMemory={!!opts.newChat}>
+      <Wrapper
+        searchParams={searchParams}
+        hasMemory={!!opts.newChat}
+        queryClient={opts.queryClient}
+      >
         {children}
       </Wrapper>
     ),

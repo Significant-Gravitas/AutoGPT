@@ -38,6 +38,8 @@ import logging
 from typing import Literal
 
 from backend.copilot.config import ChatConfig
+from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.graphiti.scope_resolution import memory_organization_id
 from backend.copilot.inference.context import InferenceContext, InferenceUsage
 from backend.copilot.inference.record import price, record
 from backend.copilot.limit_tracking import track_limit_exceeded
@@ -132,7 +134,10 @@ async def check_dream_budget(
 
 
 async def record_phase_cost(
-    ctx: InferenceContext, usage: InferenceUsage
+    ctx: InferenceContext,
+    usage: InferenceUsage,
+    *,
+    memory_scope: MemoryScope | None = None,
 ) -> InferenceUsage:
     """Charge one phase's spend against the user's window and log its row.
 
@@ -142,7 +147,9 @@ async def record_phase_cost(
     ``graph_exec_id`` so a pass's three rows join up, and the
     ``dream_pass_id`` / ``dream_phase`` metadata keys dashboards read. The
     record adds the provider label, the execution path, the discount and
-    the expert.
+    the expert. *memory_scope*, the scope the pass consolidates, adds the
+    organization it belongs to and its scope key, so an organization's dream
+    spend is attributable to it.
 
     Returns *usage* as priced. No row and no charge for a phase with
     neither tokens nor a cost; tokens without a cost (a model with no
@@ -155,14 +162,21 @@ async def record_phase_cost(
     """
     priced = price(usage, ctx.route)
     try:
+        metadata: dict[str, str | None] = {
+            "dream_pass_id": ctx.job.correlation_id,
+            "dream_phase": ctx.job.phase,
+        }
+        if memory_scope is not None:
+            metadata |= {
+                "organization_id": await memory_organization_id(memory_scope),
+                "expert_id": memory_scope.expert_id,
+                "memory_scope_key": memory_scope.scope_key,
+            }
         return await record(
             ctx,
             usage,
             block_name=f"copilot:dream:{ctx.job.phase}",
-            metadata={
-                "dream_pass_id": ctx.job.correlation_id,
-                "dream_phase": ctx.job.phase,
-            },
+            metadata=metadata,
         )
     except Exception as exc:
         raise PhaseChargeError(priced, exc) from exc

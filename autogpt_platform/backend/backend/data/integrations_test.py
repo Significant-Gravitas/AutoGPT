@@ -5,6 +5,7 @@ import uuid
 import prisma.models
 import pytest
 
+from backend.api.features.orgs.db import create_org
 from backend.data import integrations
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
@@ -65,19 +66,22 @@ async def test_a_webhook_joins_its_tenants_team_and_leaves_it_with_none(
     server: SpinTestServer,
 ):
     user_id = await _user()
-    org_id, team_id = await tenancy_for_new_row(user_id, None)
-    assert team_id
+    # A personal organization's rows always keep its one team.
+    org = await create_org("Webhooks", f"wh-{user_id}", user_id)
+    team = await prisma.models.Team.prisma().find_first_or_raise(
+        where={"orgId": org.id, "isDefault": True}
+    )
     webhook_id = await _webhook(user_id)
 
     await integrations.set_webhook_tenancy(
-        webhook_id, organization_id=org_id, team_id=None
+        webhook_id, organization_id=org.id, team_id=team.id
     )
-    assert await _stored_team(webhook_id) is None
+    assert await _stored_team(webhook_id) == team.id
 
     await integrations.set_webhook_tenancy(
-        webhook_id, organization_id=org_id, team_id=team_id
+        webhook_id, organization_id=org.id, team_id=None
     )
-    assert await _stored_team(webhook_id) == team_id
+    assert await _stored_team(webhook_id) is None
 
 
 async def _user() -> str:

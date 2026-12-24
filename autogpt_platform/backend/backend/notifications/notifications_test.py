@@ -21,7 +21,7 @@ from backend.data.product_mail_audience import (
     product_mail_audience_where,
 )
 from backend.notifications import notifications as delivery
-from backend.notifications.conftest import make_db_client
+from backend.notifications.conftest import make_db_client, user_event
 from backend.notifications.notifications import NotificationManager
 from backend.notifications.preferences import SERVICE_MESSAGES
 from backend.util.settings import Config, UserNotificationsAudience
@@ -221,7 +221,7 @@ async def _deliver(
     db_client = make_db_client(
         get_product_mail_standing=AsyncMock(return_value=standing)
     )
-    event = SimpleNamespace(type=notification_type, user_id="user-1", data=MagicMock())
+    event = user_event(notification_type)
     with (
         patch.object(manager, "_parse_message", return_value=event),
         patch.object(

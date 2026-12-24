@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 
+from backend.copilot.graphiti.scope import MemoryScope
 from backend.data.dream_pass_models import OPEN_STATUSES, DreamPassRecord
 from backend.executor.batch_executor import PendingEntry
 
@@ -143,13 +144,31 @@ async def _owner_of(
     record of the pass names: its row, else its input bundle, the scope the
     phase handler checks a payload against. ``None`` for the owner when
     neither can be read: a batch's payload is only a copy, never enough to
-    charge an account or release its lock."""
+    charge an account or release its lock. The same for a row whose memory
+    scope (its ``scope_key``) none of the pass's records derives: the scope
+    whose lock is released must be the pass's own, never another
+    organization's."""
     row = await _row_again(bp.pass_id)
     if row is not None:
-        return row, _as_owner(bp, row.user_id, row.expert_id, "its row")
+        scope = _row_scope(bp, row)
+        if scope is None:
+            logger.warning(
+                f"Dream pass {bp.pass_id}: no record of the pass derives its "
+                "row's memory scope; nothing charged or released"
+            )
+            return row, None
+        return row, _as_owner(
+            bp, row.user_id, row.expert_id, scope.organization_id, "its row"
+        )
     bundle = await _input_bundle(bp.pass_id)
     if bundle is not None:
-        return None, _as_owner(bp, bundle.user_id, bundle.expert_id, "its input bundle")
+        return None, _as_owner(
+            bp,
+            bundle.user_id,
+            bundle.expert_id,
+            bundle.organization_id,
+            "its input bundle",
+        )
     logger.warning(
         f"Dream pass {bp.pass_id}: neither its row nor its input bundle could be "
         "read; nothing charged or released on its batch's payload alone"
@@ -183,17 +202,48 @@ async def _input_bundle(pass_id: str) -> DreamInput | None:
         return None
 
 
+def _row_scope(bp: BatchPass, row: DreamPassRecord) -> MemoryScope | None:
+    """The memory scope *row* names (its ``scope_key``), built from the
+    organization its input bundle names while the row keeps one, else from
+    the payload's copy of it or the owner's personal scope, whichever
+    derives that key; ``None`` when none does."""
+    candidates = [row.input_bundle.organization_id] if row.input_bundle else []
+    for organization_id in dict.fromkeys([*candidates, bp.organization_id, None]):
+        try:
+            scope = MemoryScope.build(row.user_id, row.expert_id, organization_id)
+        except ValueError:
+            continue
+        if scope.scope_key == row.scope_key:
+            return scope
+    return None
+
+
 def _as_owner(
-    bp: BatchPass, user_id: str, expert_id: str | None, source: str
+    bp: BatchPass,
+    user_id: str,
+    expert_id: str | None,
+    organization_id: str | None,
+    source: str,
 ) -> BatchPass:
     """*bp* with the owner *source* names: a record of the pass is the
-    authority on whose pass it is, a batch's payload only a copy."""
-    if bp.user_id and (bp.user_id, bp.expert_id) != (user_id, expert_id):
+    authority on whose pass it is, and in which organization's memory, a
+    batch's payload only a copy."""
+    if bp.user_id and (bp.user_id, bp.expert_id, bp.organization_id) != (
+        user_id,
+        expert_id,
+        organization_id,
+    ):
         logger.warning(
             f"Dream pass {bp.pass_id}: its batch's payload names another owner "
             f"than {source}; ending it as {source} says"
         )
-    return bp.model_copy(update={"user_id": user_id, "expert_id": expert_id})
+    return bp.model_copy(
+        update={
+            "user_id": user_id,
+            "expert_id": expert_id,
+            "organization_id": organization_id,
+        }
+    )
 
 
 async def _row(pass_id: str) -> DreamPassRecord | None:

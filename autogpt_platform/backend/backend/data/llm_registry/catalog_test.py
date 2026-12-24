@@ -689,6 +689,36 @@ def test_claude_opus_5_5_bills_at_authored_rates():
     assert opus55_entry.context_window == 200000
 
 
+@pytest.mark.parametrize(
+    ("slug", "dotted", "run_credits", "rates"),
+    [
+        ("claude-opus-5-6", "claude-opus-5.6", 11, (600.0, 3000.0, 30.0, 750.0)),
+        ("claude-sonnet-5-6", "claude-sonnet-5.6", 9, (300.0, 1500.0, 15.0, 375.0)),
+    ],
+)
+def test_claude_5_6_bills_at_authored_rates(
+    slug: str, dotted: str, run_credits: int, rates: tuple[float, ...]
+):
+    """Opus 5.6 ($4/$20 per 1M, cache read $0.20) and Sonnet 5.6 ($2/$10,
+    cache read $0.10) at the 1.5x margin."""
+    model = LLMModel(slug)
+    assert MODEL_COST[model] == run_credits
+    assert (
+        tuple(
+            TOKEN_COST[model].model_dump()[key]
+            for key in ("input", "output", "cache_read", "cache_creation")
+        )
+        == rates
+    )
+    assert MODEL_METADATA[model].max_output_tokens == 128000
+    entry = next(m for m in CATALOG.models if m.slug == slug)
+    assert entry.is_enabled
+    assert entry.price_tier == 3
+    assert entry.context_window == 200000
+    # OpenRouter's dotted slug resolves to the enum member.
+    assert LLMModel(f"anthropic/{dotted}") is model
+
+
 def test_gpt6_astra_bills_at_authored_rates():
     """GPT-6 Astra (OpenAI list price $10/$50 per 1M) — flat tier and
     per-1M projections must match the authored catalog entry."""
@@ -1197,6 +1227,28 @@ def test_muse_ember_bills_at_authored_rates():
     }
     assert MODEL_METADATA[ember].max_output_tokens == 943718
     entry = next(m for m in CATALOG.models if m.slug == "meta/muse-ember")
+    assert entry.price_tier == 1
+    assert entry.context_window == 1048576
+    assert entry.supports_tools is True
+    assert entry.supports_json_output is True
+    assert entry.supports_reasoning is True
+
+
+def test_muse_ember_1_1_bills_at_authored_rates():
+    """Muse Ember 1.1 (OpenRouter, Meta list price $0.07/$0.35 per 1M, cache
+    read $0.002/1M) — flat tier and per-1M projections must match the
+    authored catalog entry."""
+    ember = LLMModel("meta/muse-ember-1.1")
+    assert ember is LLMModel.META_MUSE_EMBER_1_1
+    assert MODEL_COST[ember] == 1
+    assert TOKEN_COST[ember].model_dump() == {
+        "input": 10.5,
+        "output": 52.5,
+        "cache_read": 0.3,
+        "cache_creation": 0.0,
+    }
+    assert MODEL_METADATA[ember].max_output_tokens == 943718
+    entry = next(m for m in CATALOG.models if m.slug == "meta/muse-ember-1.1")
     assert entry.price_tier == 1
     assert entry.context_window == 1048576
     assert entry.supports_tools is True
