@@ -39,10 +39,14 @@ from backend.copilot.model import (
     create_chat_session,
     invalidate_session_cache,
 )
-from backend.copilot.rate_limit import get_global_rate_limits, record_cost_usage
-from backend.copilot.token_tracking import persist_and_record_usage
+from backend.copilot.rate_limit import record_cost_usage
+from backend.copilot.token_tracking import (
+    drain_pending_cost_logs,
+    persist_and_record_usage,
+)
 from backend.data import entitlement_limits
 from backend.data.org_plan import forget_org_plan
+from backend.data.personal_scope import personal_org_ids
 from backend.data.user import get_or_create_user
 from backend.util.background import _background_tasks
 from backend.util.settings import BehaveAs, Settings
@@ -180,6 +184,8 @@ class World:
             where={"id": user.id}, data={"subscriptionTier": tier}
         )
         self._users.append(user.id)
+        # Signing up made their personal organization, which outlives them.
+        self._orgs.extend(await personal_org_ids(user.id))
         self.name(user.id, f"<{label}>")
         self.name(email, f"<{label}'s email>")
         return Account(user_id=user.id, email=email, label=label, role=role)
@@ -381,14 +387,15 @@ class World:
         await self._settle()
 
     async def spend_the_days_allowance(self, account: Account) -> None:
-        """Spend as much today as the platform allows ``account`` in a day.
+        """Spend as much today as the platform allows ``account`` in a day, on
+        their own counters (no organization names a team's).
 
         The day's counter is keyed by its UTC date, so the platform's clock
         stays at noon for the rest of the scenario: a run that crossed
         midnight would check the next day's empty counter."""
         self.environment.setattr(rate_limit, "datetime", _Noon)
         config = ChatConfig()
-        daily, _, _ = await get_global_rate_limits(
+        daily, _, _ = await entitlement_limits.get_global_rate_limits(
             account.user_id,
             config.daily_cost_limit_microdollars,
             config.weekly_cost_limit_microdollars,
@@ -417,6 +424,9 @@ class World:
             cost_usd=daily / 1_000_000,
             org_id=workspace.org_id,
         )
+        # Its cost log is written in the background; it lands now, so the
+        # cleanup finds it and nothing writes for a deleted account.
+        await drain_pending_cost_logs(timeout=SETTLE_SECONDS)
 
     async def observe(
         self,
@@ -580,6 +590,10 @@ class World:
             where={"userId": {"in": self._users}}
         )
         await prisma.models.LibraryAgent.prisma().delete_many(
+            where={"userId": {"in": self._users}}
+        )
+        # Deleting an account keeps its cost logs, with no account.
+        await prisma.models.PlatformCostLog.prisma().delete_many(
             where={"userId": {"in": self._users}}
         )
         await prisma.models.User.prisma().delete_many(where={"id": {"in": self._users}})
