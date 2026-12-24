@@ -73,15 +73,17 @@ Every event carries `environment` and `source: "platform"`.
 | agent_fail | `agent_run_finished` with `status: failed` | A run reaches FAILED. | `via`, `failure_reason`, `expert_id` |
 | — | `agent_run_finished` with `status: completed` | A run reaches COMPLETED. | `via`, `cost_cents`, `duration_seconds` |
 | — | `expert_hired` | A user hires an expert from a template, from any surface. | `expert_id`, `template_id`, `surface` |
-| — | `integration_connected` | A user connects a credential, by OAuth or by pasting a key. | `provider`, `credential_type`, `method` |
+| — | `integration_connected` | A user connects a credential: by OAuth, by pasting a key, with a Google or Microsoft sign-in (`method: sign_in`), to an MCP server, or through the external API (`surface: api`). | `provider`, `credential_type`, `method`, `surface`, `mcp_server_host` |
 | — | `credential_oauth_started` | The backend issues an OAuth login URL (`GET /api/integrations/{provider}/login`). Not Codex, which signs in with a device login. | `provider` |
 | — | `credential_oauth_exchange_failed` | `POST /api/integrations/{provider}/callback` returns an error, on any path. Not Codex. | `provider`, `status_code` (unset for an unexpected error), `failure_class`, `detail` (error message or class, secrets removed, at most 200 characters) |
 | agent_idle, stale account | *(not events)* | Computed states, see `agent_health` and `user_lifecycle`. | — |
 
 `credential_oauth_started`, `integration_connected` (`method: oauth`) and
 `credential_oauth_exchange_failed` give started / connected / failed per
-provider. They are sent by the backend so they are not held back by the
-browser's analytics consent. `failure_class` says where the callback failed:
+provider, for the Connect flow: leave out `surface: api` and `provider: mcp`,
+whose OAuth sends neither of the other two. They are sent by the backend so
+they are not held back by the browser's analytics consent. `failure_class`
+says where the callback failed:
 
 | `failure_class` | Status | Cause |
 | --- | --- | --- |
@@ -172,9 +174,12 @@ the client.
 2. Add the flag's key to `Experiment` in `backend/data/experiments.py` and run
    `pnpm generate:api`, so the frontend gets it as a generated enum.
 3. In the frontend, read it through `useExperiment(Experiment.YOUR_KEY)` from
-   `src/services/experiments/useExperiment.ts`. It returns `{ variant, isResolved }`:
+   `src/services/experiments/useExperiment.ts`. It returns `{ variant, isResolved, isError }`:
    render the control experience until `isResolved`, and do not fire one-shot
    side effects before then, or a late variant is mis-recorded as control.
+   `isError` says the read failed, which is not "not enrolled". Pass
+   `{ enabled: false }` to hold the read until it is wanted: reading the arm
+   enrols the user.
    The hook reads `GET /api/experiments/assignments/{experiment}`, which returns
    the user's stored arm, or buckets the signed-in user by id and stores that
    arm; the **first** arm stored is kept. `variant` is `null` while the user is
@@ -187,7 +192,35 @@ the client.
    `user_lifecycle`, `user_task_daily` or `unit_economics_monthly`.
 
 The onboarding paywall experiment (`subscription-pricing-page-initial-state`)
-is already wired this way.
+was removed in December 2026. Its stored assignments stay in
+`ExperimentAssignment` for past analysis.
+
+The onboarding interview experiment (`onboarding-interview-experiment`, arms
+`control` for the brain dump and `interview` for the interview with Otto) is
+read by both sides. Only people the `onboarding-interview` flag lets have the
+interview are enrolled, since the arm is read once that flag is on: they get
+the interview on the `interview` arm or when not enrolled, and the brain dump
+on any other arm. The wizard reads the arm with
+`useExperiment(experiment, { enabled })`, held until the flag answers, and
+every interview and call route checks it through
+`onboarding_dump.interview.interview_enabled`. The arm decides only who
+starts an interview: someone who already has one, typed or as a call, keeps
+it while the flag is on, whatever arm a later read gives them. Two places record what each
+person actually got and did:
+
+- `UserOnboarding.replyStepShown` (`interview` or `brain_dump`) and
+  `replyStepShownAt`: the reply step the wizard showed when the person first
+  reached it, set once from the wizard's own progress save. The write that
+  sets it also sets the PostHog person property `onboarding_reply_step` to
+  the same value (`product_analytics.set_onboarding_reply_step`), best-effort,
+  so PostHog can split by it where consent-gated browser events miss people.
+- `OnboardingInterviewTake`: one row per take, a typed interview or a voice
+  call that went live, with when it started and ended, why it ended
+  (`otto`, `turn_cap`, `clock`, `spend_cap`, `user_done`, `hangup`, `scope`,
+  `idle`, `cut_off`, `superseded` or `other`; null while under way or
+  abandoned), how many answers the person gave and their words in total and
+  per answer, whether a first task was agreed, and whether they confirmed the
+  profile card unchanged or edited. Counts only: no text of what was said.
 
 ## Deploying this change
 

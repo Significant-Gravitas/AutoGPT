@@ -87,6 +87,14 @@ describe("Register an OAuth app", () => {
     );
   });
 
+  test("shows no API key note above the scopes", async () => {
+    serve();
+    const dialog = await openDialog();
+
+    within(dialog).getByRole("group", { name: "Scopes" });
+    expect(within(dialog).queryByText(/never adds access/)).toBeNull();
+  });
+
   test("registers a confidential app and shows its secret once", async () => {
     serve();
     const bodies: CreateOAuthAppRequest[] = [];

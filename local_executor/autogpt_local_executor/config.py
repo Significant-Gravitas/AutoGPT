@@ -469,6 +469,26 @@ def load_config(
     to whatever this process happens to have set.
     """
     overrides = dict(overrides or {})
+    file_overrides = file_settings(config_path)
+    # ShimConfig(**kwargs) ranks every kwarg above the environment, so the
+    # environment is read here and layered over the file explicitly.
+    if not environment:
+        return _WithoutTheEnvironment(**{**file_overrides, **overrides})
+    from_env = environment_settings()
+    merged = {**file_overrides, **from_env, **overrides}
+    return ShimConfig(**merged)
+
+
+def file_settings(config_path: Path | None = None) -> dict[str, Any]:
+    """What the config file sets, by setting: the file `config_path`
+    names, or the one at the default place where none is named, and
+    nothing where no file is there. As load_config reads it, and before
+    anything is made of it: a setting the file does not name is not here,
+    whatever it comes to in the end.
+
+    Raises ConfigFileError where the file can't be used as one: a file
+    that was named and is not there, one that can't be read, or one that
+    is not TOML."""
     file_overrides: dict[str, Any] = {}
     path = config_path or _default_config_path()
     # A stat, not is_file(): that raises PermissionError past here up to
@@ -512,13 +532,7 @@ def load_config(
         for key in ("allowed_root", "audit_log_path", "recording_buffer_dir"):
             if key in file_overrides and isinstance(file_overrides[key], str):
                 file_overrides[key] = Path(file_overrides[key])
-    # ShimConfig(**kwargs) ranks every kwarg above the environment, so the
-    # environment is read here and layered over the file explicitly.
-    if not environment:
-        return _WithoutTheEnvironment(**{**file_overrides, **overrides})
-    from_env = environment_settings()
-    merged = {**file_overrides, **from_env, **overrides}
-    return ShimConfig(**merged)
+    return file_overrides
 
 
 class _WithoutTheEnvironment(ShimConfig):

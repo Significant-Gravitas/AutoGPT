@@ -27,7 +27,7 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   useToast: () => ({ toast: vi.fn(), dismiss: vi.fn() }),
 }));
 
-vi.mock("../../../tools/GenericTool/GenericTool", () => ({
+vi.mock("../../GenericTool/GenericTool", () => ({
   GenericTool: () => <div data-testid="generic-tool" />,
 }));
 
@@ -81,6 +81,42 @@ describe("expert change cards", () => {
     expect(screen.queryByText(/Weekly budget/)).toBeNull();
   });
 
+  it("shows a proposed expert's job title, else their role's title", () => {
+    const { rerender } = render(
+      <ExpertChangeCard
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          confirmation_id: "c-1",
+          preview: {
+            kind: "hire",
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+            job_title: "Lead Market Analyst",
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Lead Market Analyst")).toBeDefined();
+
+    rerender(
+      <ExpertChangeCard
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          confirmation_id: "c-1",
+          preview: {
+            kind: "hire",
+            name: "Ada",
+            role: "Market & Competitor Intelligence",
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Market Research Analyst")).toBeDefined();
+    expect(screen.queryByText("Market & Competitor Intelligence")).toBeNull();
+  });
+
   it("opens the full charter in the side panel from Show more", async () => {
     const user = userEvent.setup();
     render(
@@ -118,6 +154,34 @@ describe("expert change cards", () => {
       applied: false,
     });
     expect(screen.queryByText("You group the morning inbox.")).toBeNull();
+  });
+
+  it("hands the side panel the job title the card shows", async () => {
+    const user = userEvent.setup();
+    render(
+      <ExpertChangeCard
+        artifactId="call-raise"
+        output={{
+          type: "expert_change_proposed",
+          applied: false,
+          preview: {
+            kind: "raise",
+            name: "Nadia",
+            role: "Operations",
+            job_title: "Chief of Staff",
+            tagline: "Keeps the week on track.",
+            about: "You run the weekly plan.",
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Chief of Staff")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Details" }));
+
+    expect(
+      useCopilotUIStore.getState().artifactPanel.activeArtifact?.expert,
+    ).toMatchObject({ role: "Operations", jobTitle: "Chief of Staff" });
   });
 
   it("keeps the charter under Show more when the panel is unavailable", async () => {

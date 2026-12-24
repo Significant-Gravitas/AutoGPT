@@ -12,10 +12,11 @@ import posixpath
 from typing import cast
 
 import prisma
-from prisma.enums import ResourceVisibility
 from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import Expert as PrismaExpert
 from pydantic import BaseModel, Field
+
+from backend.data.expert_access import owner_access_where
 
 SESSIONS_ROOT = "/sessions/"
 EXPERTS_ROOT = "/experts/"
@@ -141,10 +142,8 @@ async def resolve_expert_workspace_scope(
         PrismaExpert.prisma().find_first(
             where={
                 "id": expert_id,
-                "ownerUserId": user_id,
-                "isTemplate": False,
+                **owner_access_where(user_id),
                 "isArchived": False,
-                "visibility": ResourceVisibility.PRIVATE,
             }
         ),
         PrismaChatSession.prisma().find_many(

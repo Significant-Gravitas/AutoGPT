@@ -1,5 +1,7 @@
+import inspect
 import json
 import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -15,6 +17,8 @@ from prisma.models import (
     AgentGraph,
     AgentNode,
     LibraryAgent,
+    Organization,
+    OrgMember,
     StoreListing,
     StoreListingVersion,
     User,
@@ -24,6 +28,7 @@ from pytest_snapshot.plugin import Snapshot
 import backend.api.features.library.db as library_db
 import backend.api.features.store.model as store
 from backend.api.features.graphs import routes as graphs_routes
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.model import CreateGraph
 from backend.blocks import _all_subclasses, load_all_blocks
 from backend.blocks._base import Block, BlockSchema
@@ -38,7 +43,7 @@ from backend.blocks.io import (
     AgentInputBlock,
     AgentOutputBlock,
 )
-from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
+from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, AITextGeneratorBlock, LLMModel
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.data.dynamic_fields import parse_execution_output
@@ -50,6 +55,7 @@ from backend.data.graph import (
     Link,
     Node,
     NodeModel,
+    _tool_properties,
     clear_sub_graph_refs_owned_by,
     copy_graph,
 )
@@ -64,15 +70,17 @@ from backend.data.graph import (
     get_graph_all_versions,
     get_graph_at_version,
     get_graph_settings,
+    get_owned_graph_scopes,
     get_store_listed_graphs,
     graph_in_library_filter,
-    graph_owner_id,
     is_graph_version_owner,
+    is_others_graph,
     make_graph_model,
     migrate_llm_models,
     validate_graph_execution_permissions,
 )
 from backend.data.model import CredentialsFieldInfo, SchemaField
+from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import DEFAULT_USER_ID
 from backend.usecases.sample import create_test_user
 from backend.util.exceptions import (
@@ -81,7 +89,7 @@ from backend.util.exceptions import (
     NotFoundError,
 )
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -432,6 +440,70 @@ async def test_is_graph_version_owner(server: SpinTestServer):
     assert not await is_graph_version_owner(
         created.id, created.version + 1, DEFAULT_USER_ID
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_get_owned_graph_scopes(server: SpinTestServer):
+    """A graph carries the tag of the version `get_graph(version=None)` gives
+    its owner: the active one, else the newest. Another user's is left out."""
+    other_user = await create_test_user(alt_user=True)
+    active_id, inactive_id, their_graph_id = str(uuid4()), str(uuid4()), str(uuid4())
+    suffix = active_id[:8]
+    # Each version's organization, with its owner in it: a graph is tagged
+    # only with an organization its owner belongs to.
+    orgs = {
+        name: (f"{name}-{suffix}", owner)
+        for name, owner in (
+            ("org-active", DEFAULT_USER_ID),
+            ("org-newer", DEFAULT_USER_ID),
+            ("org-old", DEFAULT_USER_ID),
+            ("org-newest", DEFAULT_USER_ID),
+            ("org-theirs", other_user.id),
+        )
+    }
+    try:
+        for org_id, owner in orgs.values():
+            await Organization.prisma().create(
+                data={"id": org_id, "name": org_id, "slug": org_id}
+            )
+            await OrgMember.prisma().create(data={"orgId": org_id, "userId": owner})
+        for graph, version, user_id, organization, is_active in (
+            (active_id, 1, DEFAULT_USER_ID, "org-active", True),
+            (active_id, 2, DEFAULT_USER_ID, "org-newer", False),
+            (inactive_id, 1, DEFAULT_USER_ID, "org-old", False),
+            (inactive_id, 2, DEFAULT_USER_ID, "org-newest", False),
+            (their_graph_id, 1, other_user.id, "org-theirs", True),
+        ):
+            await AgentGraph.prisma().create(
+                data={
+                    "id": graph,
+                    "version": version,
+                    "userId": user_id,
+                    "organizationId": orgs[organization][0],
+                    "isActive": is_active,
+                }
+            )
+
+        scopes = await get_owned_graph_scopes(
+            DEFAULT_USER_ID, [active_id, inactive_id, their_graph_id, "no-such-graph"]
+        )
+
+        assert scopes == {
+            active_id: (orgs["org-active"][0], None),
+            inactive_id: (orgs["org-newest"][0], None),
+        }
+        for graph_id, (organization_id, _) in scopes.items():
+            graph = await get_graph(graph_id, None, user_id=DEFAULT_USER_ID)
+            assert graph is not None and graph.organization_id == organization_id
+    finally:
+        # Graphs only: both users are shared, and an active graph left on
+        # DEFAULT_USER_ID is one a later test reads as its own.
+        await AgentGraph.prisma().delete_many(
+            where={"id": {"in": [active_id, inactive_id, their_graph_id]}}
+        )
+        await Organization.prisma().delete_many(
+            where={"id": {"in": [org_id for org_id, _ in orgs.values()]}}
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -998,6 +1070,7 @@ def _sheets_graph_row(owner_id: str) -> AgentGraph:
         name="Sheets",
         description="",
         userId=owner_id,
+        ownerType="USER",
         isActive=True,
         createdAt=datetime.now(timezone.utc),
         visibility=ResourceVisibility.PRIVATE,
@@ -1156,7 +1229,13 @@ async def test_a_duplicate_saved_again_in_the_builder_is_still_a_copy(
     )
     entry = await library_db.get_library_agent_by_graph_id(DEFAULT_USER_ID, original.id)
     assert entry is not None
-    duplicate = await library_db.fork_library_agent(entry.id, DEFAULT_USER_ID)
+    # Duplicated in the org and team the workflow is saved in.
+    duplicate = await library_db.fork_library_agent(
+        entry.id,
+        DEFAULT_USER_ID,
+        organization_id=entry.organization_id,
+        team_id=entry.team_id,
+    )
     copy = await get_graph(duplicate.graph_id, None, DEFAULT_USER_ID)
     assert copy is not None
     value_node, output_node = sorted(
@@ -1166,7 +1245,11 @@ async def test_a_duplicate_saved_again_in_the_builder_is_still_a_copy(
     edited = _value_to_output_graph({"name": "hello"}, value_node.id, output_node.id)
     edited.id = copy.id
     await graphs_routes.update_graph(
-        copy.id, edited, DEFAULT_USER_ID, _owner_context(DEFAULT_USER_ID)
+        copy.id,
+        edited,
+        DEFAULT_USER_ID,
+        await _owner_context(DEFAULT_USER_ID),
+        target_team_id=None,
     )
     latest = await get_graph(copy.id, None, DEFAULT_USER_ID)
     assert latest is not None and latest.version > copy.version
@@ -1256,11 +1339,15 @@ async def _workflow_with_a_sub_workflow(user_id: str) -> GraphModel:
 
 
 async def _in_library_from_the_marketplace(graph: GraphModel, user_id: str) -> None:
+    """*graph* listed from the workspace it was saved in, and added to
+    *user_id*'s library as an entry with no org, which a read naming none
+    finds."""
     listing = await StoreListing.prisma().create(
         data={
             "slug": f"sub-workflow-{uuid4()}",
             "agentGraphId": graph.id,
             "owningUserId": graph.user_id,
+            "owningOrgId": graph.organization_id,
             "hasApprovedVersion": True,
         }
     )
@@ -1270,6 +1357,8 @@ async def _in_library_from_the_marketplace(graph: GraphModel, user_id: str) -> N
             "version": 1,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
+            "organizationId": graph.organization_id,
+            "teamId": graph.team_id,
             "name": graph.name,
             "subHeading": "",
             "description": "",
@@ -1278,8 +1367,12 @@ async def _in_library_from_the_marketplace(graph: GraphModel, user_id: str) -> N
             "submissionStatus": SubmissionStatus.APPROVED,
         }
     )
+    # In the user's own library: their personal organization's default team.
+    organization_id, team_id = await tenancy_for_new_row(user_id, None)
     await LibraryAgent.prisma().create(
         data={
+            "organizationId": organization_id,
+            "teamId": team_id,
             "userId": user_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
@@ -1362,7 +1455,11 @@ async def test_an_edit_that_unnames_an_output_keeps_the_saved_version(
 
     with pytest.raises(fastapi.exceptions.HTTPException) as refused:
         await graphs_routes.update_graph(
-            created.id, edited, DEFAULT_USER_ID, _owner_context(DEFAULT_USER_ID)
+            created.id,
+            edited,
+            DEFAULT_USER_ID,
+            await _owner_context(DEFAULT_USER_ID),
+            target_team_id=None,
         )
 
     assert refused.value.status_code == 400
@@ -1371,6 +1468,118 @@ async def test_an_edit_that_unnames_an_output_keeps_the_saved_version(
     }
     versions = await get_graph_all_versions(created.id, user_id=DEFAULT_USER_ID)
     assert [version.version for version in versions] == [created.version]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_every_version_sharing_a_failing_sub_graph_names_the_same_cause(
+    server: SpinTestServer,
+):
+    # The versions share one sub-graph model, so only the first walks it. The
+    # rest read what that walk left behind, and must be told what it was: a
+    # refusal naming nothing is not actionable for whoever has to fix it.
+    sub_graph = await db_create_graph(
+        Graph(
+            name="Sub",
+            description="",
+            nodes=[
+                Node(
+                    block_id=AITextGeneratorBlock().id,
+                    input_default={"prompt": "Hi", "model": "no-such-model"},
+                )
+            ],
+        ),
+        DEFAULT_USER_ID,
+    )
+    parent_id = str(uuid4())
+    for _ in range(3):
+        await db_create_graph(
+            Graph(
+                id=parent_id,
+                name="Parent",
+                description="",
+                nodes=[
+                    Node(
+                        block_id=AgentExecutorBlock().id,
+                        input_default={
+                            "user_id": DEFAULT_USER_ID,
+                            "graph_id": sub_graph.id,
+                            "graph_version": sub_graph.version,
+                            "inputs": {},
+                            "input_schema": {},
+                            "output_schema": {},
+                        },
+                    )
+                ],
+            ),
+            DEFAULT_USER_ID,
+        )
+
+    versions = await get_graph_all_versions(
+        parent_id, user_id=DEFAULT_USER_ID, include_subgraphs=True
+    )
+
+    assert len(versions) == 3
+    depths = []
+    for version in versions:
+        with pytest.raises(ValueError, match="no-such-model") as raised:
+            version.credentials_input_schema
+        depths.append(len(traceback.extract_tb(raised.value.__traceback__)))
+
+    # The first version walks the sub-graph; the rest are told what it raised.
+    # Those retellings cost the same each time: raising one remembered instance
+    # again appends a frame to its traceback, so sharing it across a long
+    # version list would grow the traceback with the list.
+    assert depths[2] == depths[1]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_version_list_converts_and_strips_a_sub_graph_its_versions_share_once(
+    server: SpinTestServer, mocker
+):
+    sub_graph = await db_create_graph(
+        Graph(name="Sub", description="", nodes=[Node(block_id=StoreValueBlock().id)]),
+        DEFAULT_USER_ID,
+    )
+    parent_id = str(uuid4())
+    for _ in range(3):
+        await db_create_graph(
+            Graph(
+                id=parent_id,
+                name="Parent",
+                description="",
+                nodes=[
+                    Node(
+                        block_id=AgentExecutorBlock().id,
+                        input_default={
+                            "user_id": DEFAULT_USER_ID,
+                            "graph_id": sub_graph.id,
+                            "graph_version": sub_graph.version,
+                            "inputs": {},
+                            "input_schema": {},
+                            "output_schema": {},
+                        },
+                    )
+                ],
+            ),
+            DEFAULT_USER_ID,
+        )
+    node_from_db = mocker.spy(NodeModel, "from_db")
+
+    versions = await get_graph_all_versions(
+        parent_id, user_id=DEFAULT_USER_ID, include_subgraphs=True
+    )
+
+    assert len(versions) == 3
+    assert node_from_db.call_count == 3 + 1
+    assert len({id(version.sub_graphs[0]) for version in versions}) == 1
+    schemas = [version.credentials_input_schema for version in versions]
+    stripped_sub_graphs: dict[int, BaseGraph] = {}
+    copies = [version.shared_copy(stripped_sub_graphs) for version in versions]
+    assert len({id(copy.sub_graphs[0]) for copy in copies}) == 1
+    # What the owner's view derived from the unstripped nodes stays with it.
+    memo = copies[0].sub_graphs[0]._shared_memo
+    assert memo is not None and memo.credentials_inputs is None
+    assert [copy.credentials_input_schema for copy in copies] == schemas
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1387,7 +1596,11 @@ async def test_get_graph_at_version_reads_the_version_asked_for(
     edited = _value_to_output_graph({"name": "second"}, value_node.id, output_node.id)
     edited.id = created.id
     await graphs_routes.update_graph(
-        created.id, edited, DEFAULT_USER_ID, _owner_context(DEFAULT_USER_ID)
+        created.id,
+        edited,
+        DEFAULT_USER_ID,
+        await _owner_context(DEFAULT_USER_ID),
+        target_team_id=None,
     )
     versions = sorted(
         v.version
@@ -1403,10 +1616,14 @@ async def test_get_graph_at_version_reads_the_version_asked_for(
     ]
 
 
-def _owner_context(user_id: str) -> RequestContext:
+async def _owner_context(user_id: str) -> RequestContext:
+    """The owner's personal organization, at its home, where the test server
+    creates their graphs."""
+    org_id, _ = await get_user_default_team(user_id)
+    assert org_id
     return RequestContext(
         user_id=user_id,
-        org_id=f"test-org-{user_id}",
+        org_id=org_id,
         team_id=None,
         is_org_owner=True,
         is_org_admin=True,
@@ -1786,6 +2003,22 @@ def _make_mock_db_graph(user_id: str = "owner-user-id", version: int = 1) -> Mag
     return graph
 
 
+_PERSONAL_ORG = "org-personal"
+
+
+@pytest.fixture(autouse=True)
+def _personal_org_without_a_database(request, mocker):
+    """A test that doesn't ask for the database keeps its user's library in
+    one personal organization; a test that asks for it looks the user's own
+    up. Its own parameters decide, not its fixtures: CI's split adds the
+    server to every test of a group (`backend_test_split.request_the_server`)."""
+    if "server" not in inspect.signature(request.function).parameters:
+        mocker.patch(
+            "backend.data.graph.personal_org_ids",
+            new=AsyncMock(return_value=[_PERSONAL_ORG]),
+        )
+
+
 class _LibraryRow:
     """A LibraryAgent row as far as the access check is concerned."""
 
@@ -1799,6 +2032,7 @@ class _LibraryRow:
         is_deleted: bool = False,
         is_archived: bool = False,
         agent_graph: MagicMock | None = None,
+        organization_id: str = _PERSONAL_ORG,
     ) -> None:
         self.userId = user_id
         self.agentGraphId = graph_id
@@ -1807,6 +2041,7 @@ class _LibraryRow:
         self.isDeleted = is_deleted
         self.isArchived = is_archived
         self.AgentGraph = agent_graph
+        self.organizationId = organization_id
 
 
 def _library_row_matches(row: _LibraryRow, where: dict[str, Any]) -> bool:
@@ -1826,8 +2061,12 @@ def _library_row_matches(row: _LibraryRow, where: dict[str, Any]) -> bool:
             }, f"unexpected submitted-status set: {statuses}"
             if not row.submitted:
                 return False
-        elif isinstance(expected, (str, int, bool)):
+        elif expected is None or isinstance(expected, (str, int, bool)):
             if getattr(row, key) != expected:
+                return False
+        elif key == "organizationId" and set(expected) == {"in"}:
+            # With no org context, the person's personal org's rows count.
+            if getattr(row, key) not in expected["in"]:
                 return False
         else:
             raise AssertionError(
@@ -2509,6 +2748,8 @@ async def test_admin_can_access_pending_v2_via_get_graph_as_admin() -> None:
 # | regular  | no    | yes         | none present                 | true         | ALLOW    | test_validate_graph_execution_permissions_marketplace_sub_graph_without_library_allowed
 # | regular  | no    | no          | none present                 | true         | DENY acc | test_validate_graph_execution_permissions_unpublished_sub_graph_without_library_denied
 # | regular  | no    | no          | wrong version only           | false        | DENY acc | test_validate_graph_execution_permissions_library_wrong_version_denied
+# An own sub-graph is also scoped to its parent run's organization: ownership and
+# the owner's own library entry grant only there, a marketplace listing regardless.
 
 
 @pytest.mark.asyncio
@@ -2698,9 +2939,14 @@ async def test_validate_graph_execution_permissions_owner_without_library_denied
     ]
     assert first_where["agentGraphVersion"] == graph_version
     assert second_where == {
-        "userId": requester_id,
         "agentGraphId": graph_id,
         "isDeleted": False,
+        # No org context: only the owner's untagged library rows.
+        "organizationId": None,
+        "AND": [
+            {"OR": [{"userId": requester_id}, {"userId": None}]},
+            {"OR": [{"teamId": None}, {"teamId": {"in": []}}]},
+        ],
     }, "archiving hides an agent, it must not revoke the owner's run rights"
 
 
@@ -2745,9 +2991,14 @@ async def test_validate_graph_execution_permissions_owner_previous_archived_libr
     ]
     assert first_where["agentGraphVersion"] == graph_version
     assert second_where == {
-        "userId": requester_id,
         "agentGraphId": graph_id,
         "isDeleted": False,
+        # No org context: only the owner's untagged library rows.
+        "organizationId": None,
+        "AND": [
+            {"OR": [{"userId": requester_id}, {"userId": None}]},
+            {"OR": [{"teamId": None}, {"teamId": {"in": []}}]},
+        ],
     }, "archiving hides an agent, it must not revoke the owner's run rights"
 
 
@@ -3044,6 +3295,44 @@ async def test_sub_graph_named_by_another_users_graph(
                 await _validate_sub_graph_run(user_id="runner")
 
 
+@pytest.mark.parametrize(
+    "published, in_library, refusal",
+    [
+        (True, False, None),
+        (False, True, "another of your organizations"),
+        (False, False, "another of your organizations"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_own_sub_graph_from_another_organization(
+    published: bool, in_library: bool, refusal: str | None
+) -> None:
+    """A marketplace listing runs the user's own out-of-org workflow; their own
+    library entry does not, because the read path scopes it to the org too."""
+    with (
+        patch("backend.data.graph.AgentGraph.prisma") as mock_ag_prisma,
+        patch("backend.data.graph.LibraryAgent.prisma") as mock_lib_prisma,
+        _parent_run_of_graph_owned_by("runner", org_id="run-org"),
+        patch(
+            "backend.data.graph.is_graph_published_in_marketplace",
+            new_callable=AsyncMock,
+            return_value=published,
+        ),
+    ):
+        mock_ag_prisma.return_value.find_unique = AsyncMock(
+            return_value=MagicMock(userId="runner", organizationId="other-org")
+        )
+        mock_lib_prisma.return_value.find_first = AsyncMock(
+            side_effect=[MagicMock() if in_library else None, MagicMock()]
+        )
+
+        if refusal is None:
+            await _validate_sub_graph_run(user_id="runner")
+        else:
+            with pytest.raises(GraphNotAccessibleError, match=refusal):
+                await _validate_sub_graph_run(user_id="runner")
+
+
 @pytest.mark.asyncio
 async def test_sub_graph_needs_a_parent_run_of_the_users_own() -> None:
     with (
@@ -3110,10 +3399,15 @@ async def _validate_sub_graph_run(user_id: str) -> None:
     )
 
 
-def _parent_run_of_graph_owned_by(owner_id: str | None):
-    """Patch the parent-run lookup to find a run of a graph *owner_id* owns, or,
-    with None, no run of the user's."""
-    parent_run = MagicMock(AgentGraph=MagicMock(userId=owner_id)) if owner_id else None
+def _parent_run_of_graph_owned_by(owner_id: str | None, org_id: str | None = None):
+    """Patch the parent-run lookup to find a run of a graph *owner_id* owns, in
+    *org_id* or, by default, from before organizations; with None, no run of the
+    user's."""
+    parent_run = (
+        MagicMock(AgentGraph=MagicMock(userId=owner_id), organizationId=org_id)
+        if owner_id
+        else None
+    )
     client = MagicMock()
     client.find_first = AsyncMock(return_value=parent_run)
     return patch("backend.data.graph.AgentGraphExecution.prisma", return_value=client)
@@ -3339,10 +3633,12 @@ async def test_get_graph_settings_resolves_against_the_running_version(
     await User.prisma().create(
         data={"id": user_id, "email": f"{user_id}@example.com", "name": "Settings Test"}
     )
+    await join_test_org(user_id)
     try:
         for version in (1, 2, 3):
             await AgentGraph.prisma().create(
                 data={
+                    "organizationId": "org-test",
                     "id": graph_id,
                     "version": version,
                     "name": f"Settings Test v{version}",
@@ -3354,6 +3650,7 @@ async def test_get_graph_settings_resolves_against_the_running_version(
         for version, archived, safe_mode in ((1, False, True), (2, True, False)):
             await LibraryAgent.prisma().create(
                 data={
+                    "organizationId": "org-test",
                     "userId": user_id,
                     "agentGraphId": graph_id,
                     "agentGraphVersion": version,
@@ -3361,7 +3658,7 @@ async def test_get_graph_settings_resolves_against_the_running_version(
                     "isCreatedByUser": True,
                     "settings": SafeJson(
                         {
-                            "sensitive_action_safe_mode": safe_mode,
+                            "human_in_the_loop_safe_mode": safe_mode,
                             "builder_chat_session_id": f"settings-v{version}",
                         }
                     ),
@@ -3369,11 +3666,14 @@ async def test_get_graph_settings_resolves_against_the_running_version(
             )
 
         settings = await get_graph_settings(
-            user_id=user_id, graph_id=graph_id, graph_version=running_version
+            user_id=user_id,
+            graph_id=graph_id,
+            graph_version=running_version,
+            organization_id="org-test",
         )
 
         assert settings.builder_chat_session_id == expected_session_id
-        assert settings.sensitive_action_safe_mode is expected_safe_mode
+        assert settings.human_in_the_loop_safe_mode is expected_safe_mode
     finally:
         await LibraryAgent.prisma().delete_many(where={"userId": user_id})
         await AgentGraph.prisma().delete_many(where={"id": graph_id})
@@ -4052,6 +4352,7 @@ def test_graph_meta_from_db_carries_org_team():
         name="Org Graph",
         description="",
         userId="u1",
+        ownerType="USER",
         isActive=True,
         createdAt=datetime.now(),
         visibility=prisma.enums.ResourceVisibility.PRIVATE,
@@ -4076,7 +4377,7 @@ def test_graph_meta_from_db_carries_org_team():
 async def test_delete_graph_scopes_to_active_org(mocker):
     """Regression: ``delete_graph`` accepted ``organization_id`` but silently
     dropped it from the where clause — an org-scoped delete request executed
-    tenant-blind. Tenant-less (pre-backfill) rows must remain deletable."""
+    tenant-blind."""
     from backend.data.graph import delete_graph
 
     mock_client = AsyncMock()
@@ -4087,11 +4388,11 @@ async def test_delete_graph_scopes_to_active_org(mocker):
     where = mock_client.delete_many.call_args.kwargs["where"]
     assert where["id"] == "g-1"
     assert where["userId"] == "u-1"
-    assert where["OR"] == [{"organizationId": "org-A"}, {"organizationId": None}]
+    assert where["organizationId"] == "org-A"
 
     await delete_graph("g-1", user_id="u-1")
     where = mock_client.delete_many.call_args.kwargs["where"]
-    assert "OR" not in where
+    assert "organizationId" not in where
 
 
 @pytest.mark.asyncio
@@ -4122,10 +4423,6 @@ async def test_get_graph_org_visibility_where_clause(mocker):
     assert where["AND"] == [
         {
             "OR": [
-                {
-                    "userId": "u-1",
-                    "OR": [{"organizationId": "org-1"}, {"organizationId": None}],
-                },
                 {"organizationId": "org-1", "teamId": None},
                 {"organizationId": "org-1", "teamId": {"in": ["team-a"]}},
             ]
@@ -4586,6 +4883,159 @@ def test_linked_llm_model_preserves_required_legacy_credential_slot():
     assert next(iter(slots.values()))[2] is True
 
 
+@pytest.fixture(autouse=True)
+def _mock_grants_prisma():
+    """No-grant baseline for graph access checks.
+
+    ``get_graph``'s team-grant fallback and ``validate_graph_execution_permissions``
+    both call ``resolve_graph_grants``, which queries ``backend.data.grants.prisma``.
+    The get_graph/validate tests mock the AgentGraph/StoreListingVersion/LibraryAgent
+    clients but not this one, so without a patch the grant lookup hits the real,
+    unconnected client. Return no grant rows so the no-grant path is explicit;
+    tests that exercise grants patch this themselves.
+    """
+    with patch("backend.data.grants.prisma") as mock_grants_prisma:
+        mock_grants_prisma.agentgraphgrant.find_many = AsyncMock(return_value=[])
+        yield mock_grants_prisma
+
+
+@pytest.mark.asyncio
+async def test_fork_graph_separates_source_and_target_tenancy(mocker):
+    import backend.data.graph as graph_db
+
+    source = MagicMock(id="g1", version=1, name="Shared agent")
+    source_get_mock = mocker.patch.object(
+        graph_db, "get_graph", new=AsyncMock(return_value=source)
+    )
+    create_mock = mocker.patch.object(
+        graph_db, "_create_graph_with_barriers", new=AsyncMock()
+    )
+
+    result = await graph_db.fork_graph(
+        "g1",
+        1,
+        "viewer",
+        organization_id="target-org",
+        team_id="target-team",
+        source_organization_id="source-org",
+        source_team_id=None,
+    )
+
+    assert result is source
+    source_get_mock.assert_awaited_once_with(
+        "g1",
+        1,
+        user_id="viewer",
+        organization_id="source-org",
+        team_id=None,
+        for_export=True,
+    )
+    source.reassign_ids.assert_called_once_with(
+        user_id="viewer", reassign_graph_id=True
+    )
+    source.validate_graph.assert_called_once_with(for_run=False)
+    create_mock.assert_awaited_once_with(
+        source,
+        "viewer",
+        organization_id="target-org",
+        team_id="target-team",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_graph_tries_every_covering_grant_until_one_resolves() -> None:
+    requester_id = "team-user"
+    graph_id = "graph-id"
+    active_v3 = _make_mock_db_graph("owner-user")
+    active_v3.version = 3
+    pinned_v2 = _make_mock_db_graph("owner-user")
+    pinned_v2.version = 2
+    expected = MagicMock(name="PinnedGraphModel")
+    follow_latest = MagicMock(
+        organizationId="org-1",
+        followLatest=True,
+        agentGraphVersion=1,
+    )
+    pinned = MagicMock(
+        organizationId="org-1",
+        followLatest=False,
+        agentGraphVersion=2,
+    )
+
+    with (
+        patch("backend.data.graph.AgentGraph.prisma") as mock_ag_prisma,
+        patch("backend.data.graph.StoreListingVersion.prisma") as mock_slv_prisma,
+        patch("backend.data.graph.LibraryAgent.prisma") as mock_lib_prisma,
+        patch(
+            "backend.data.graph.resolve_graph_grants",
+            new_callable=AsyncMock,
+            return_value=[follow_latest, pinned],
+        ),
+        patch("backend.data.graph.GraphModel.from_db", return_value=expected),
+    ):
+        mock_ag_prisma.return_value.find_first = AsyncMock(
+            side_effect=[None, active_v3, pinned_v2]
+        )
+        mock_slv_prisma.return_value.find_first = AsyncMock(return_value=None)
+        mock_lib_prisma.return_value.find_first = AsyncMock(return_value=None)
+
+        result = await get_graph(
+            graph_id=graph_id,
+            version=2,
+            user_id=requester_id,
+        )
+
+    assert result is expected
+    assert mock_ag_prisma.return_value.find_first.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_validate_execution_permissions_accepts_later_matching_grant() -> None:
+    requester_id = "team-user"
+    graph_id = "graph-id"
+    graph_version = 2
+    mock_graph = MagicMock(
+        userId="owner-user",
+        organizationId="matching-org",
+        isActive=True,
+    )
+    wrong_org = MagicMock(
+        organizationId="wrong-org",
+        followLatest=False,
+        agentGraphVersion=graph_version,
+    )
+    matching = MagicMock(
+        organizationId="matching-org",
+        followLatest=False,
+        agentGraphVersion=graph_version,
+    )
+
+    with (
+        patch("backend.data.graph.AgentGraph.prisma") as mock_ag_prisma,
+        patch("backend.data.graph.LibraryAgent.prisma") as mock_lib_prisma,
+        patch(
+            "backend.data.graph.resolve_graph_grants",
+            new_callable=AsyncMock,
+            return_value=[wrong_org, matching],
+        ),
+        patch(
+            "backend.data.graph.is_graph_published_in_marketplace",
+            new_callable=AsyncMock,
+            return_value=False,
+        ) as mock_is_published,
+    ):
+        mock_ag_prisma.return_value.find_unique = AsyncMock(return_value=mock_graph)
+        mock_lib_prisma.return_value.find_first = AsyncMock(return_value=None)
+
+        await validate_graph_execution_permissions(
+            user_id=requester_id,
+            graph_id=graph_id,
+            graph_version=graph_version,
+        )
+
+    mock_is_published.assert_not_awaited()
+
+
 def _graph(name: str, graph_id: str | None = None, **kwargs) -> Graph:
     return Graph(
         id=graph_id or str(uuid4()),
@@ -4630,12 +5080,35 @@ async def test_create_graph_refuses_a_version_under_another_users_graph_id(
 async def test_a_graph_ids_owner_is_the_owner_of_its_first_version(
     server: SpinTestServer,
 ):
-    """A graph ID stays its creator's, whoever owns a later version of it."""
+    """A graph ID stays its creator's, whoever owns a later version of it. The
+    other owner is in the workspace the graph is in: a version's owner must
+    be."""
     owner = await create_test_user()
     other = await create_test_user(alt_user=True)
     owned = await db_create_graph(_graph("owned"), owner.id)
+    await prisma.models.OrgMember.prisma().upsert(
+        where={"orgId_userId": {"orgId": owned.organization_id, "userId": other.id}},
+        data={
+            "create": {
+                "orgId": owned.organization_id,
+                "userId": other.id,
+                "status": "ACTIVE",
+            },
+            "update": {"status": "ACTIVE"},
+        },
+    )
+    await prisma.models.TeamMember.prisma().upsert(
+        where={"teamId_userId": {"teamId": owned.team_id, "userId": other.id}},
+        data={
+            "create": {"teamId": owned.team_id, "userId": other.id, "status": "ACTIVE"},
+            "update": {"status": "ACTIVE"},
+        },
+    )
     await AgentGraph.prisma().create(
         data={
+            # In the first version's workspace, as every version of a graph is.
+            "organizationId": owned.organization_id,
+            "teamId": owned.team_id,
             "id": owned.id,
             "version": 2,
             "name": "owned",
@@ -4645,7 +5118,8 @@ async def test_a_graph_ids_owner_is_the_owner_of_its_first_version(
         }
     )
 
-    assert await graph_owner_id(owned.id) == owner.id
+    assert not await is_others_graph(owned.id, owner.id)
+    assert await is_others_graph(owned.id, other.id)
     saved = await db_create_graph(_graph("owned v3", graph_id=owned.id), owner.id)
     assert (saved.version, saved.user_id) == (3, owner.id)
 
@@ -4685,6 +5159,31 @@ async def test_update_graph_in_library_forks_another_users_graph(
 
     rows = await AgentGraph.prisma().find_many(where={"id": owned.id})
     assert [(row.version, row.userId) for row in rows] == [(1, owner.id)]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_copy_saved_without_a_workspace_lands_with_its_entry_in_the_default_team(
+    server: SpinTestServer,
+):
+    """Saved without a workspace, the caller's copy goes to their default team
+    together with its library entry, which defaults there: never a graph left
+    outside its own entry's workspace."""
+    owner = await create_test_user()
+    other = await create_test_user(alt_user=True)
+    owned = await db_create_graph(_graph("installed"), owner.id)
+
+    edited = _graph("installed, edited", graph_id=owned.id, version=owned.version)
+    forked, library_agent = await library_db.update_graph_in_library(edited, other.id)
+
+    default_team = await get_user_default_team(other.id)
+    assert default_team[0] is not None
+    saved = await AgentGraph.prisma().find_unique(
+        where={"graphVersionId": {"id": forked.id, "version": forked.version}}
+    )
+    entry = await LibraryAgent.prisma().find_unique(where={"id": library_agent.id})
+    assert saved is not None and entry is not None
+    assert (saved.organizationId, saved.teamId) == default_team
+    assert (entry.organizationId, entry.teamId) == default_team
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -4878,6 +5377,53 @@ def test_a_link_into_an_mcp_tool_without_an_object_schema_is_refused(
 
     with pytest.raises(ValueError):
         make_graph_model(graph, user_id="user-1").validate_graph(for_run=False)
+
+
+def test_a_refused_link_into_an_mcp_tool_names_its_arguments():
+    graph = make_graph_model(
+        _value_to_mcp_tool_graph("bogus", required=[]), user_id="user-1"
+    )
+
+    with pytest.raises(ValueError, match="`bogus` invalid") as refused:
+        graph.validate_graph(for_run=False)
+
+    assert "'query'" in str(refused.value)
+    assert "'createRequest'" in str(refused.value)
+
+
+def test_links_into_an_mcp_tool_do_not_copy_its_arguments_per_link(mocker):
+    copies = 0
+
+    class CountingArguments(dict):
+        def __iter__(self):
+            nonlocal copies
+            copies += 1
+            return super().__iter__()
+
+    mocker.patch(
+        "backend.data.graph._tool_properties",
+        side_effect=lambda node_input: CountingArguments(
+            _tool_properties(node_input) or {}
+        ),
+    )
+    link_count = 200
+    graph = _value_to_mcp_tool_graph("query", required=[])
+    graph.nodes[1].input_default["tool_input_schema"]["properties"] = {
+        f"argument_{i}": {"type": "string"} for i in range(link_count)
+    }
+    graph.links = [
+        Link(
+            source_id="value",
+            sink_id="tool",
+            source_name="output",
+            sink_name=f"argument_{i}",
+        )
+        for i in range(link_count)
+    ]
+
+    make_graph_model(graph, user_id="user-1").validate_graph(for_run=False)
+
+    assert copies < link_count
 
 
 def _value_to_mcp_tool_graph(sink_name: str, required: list[str]) -> Graph:

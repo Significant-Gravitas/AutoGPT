@@ -5,6 +5,7 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   assistantTextChunks,
   copilotStreamErrorHandler,
@@ -336,6 +337,8 @@ describe("Send at reset", () => {
   });
 
   it("creates the chat first from the new-chat screen, then schedules it", async () => {
+    // A new chat is created in the active organization, so one must be loaded.
+    useOrgTeamStore.setState({ activeOrgID: "org-1", isLoaded: true });
     const atReset = fakeAtReset();
     server.use(
       ...budgetHandlers({ usage: weeklyExhausted() }),
@@ -431,15 +434,17 @@ describe("Out of budget", () => {
         resets_at: null,
       },
       trialResponse({ usage_policy: "lifetime", allowance_used_percent: 100 }),
+      /^Start Pro/,
     ],
     [
       "an account without a plan",
       { tier: "NO_TIER" as const, resets_at: null },
       undefined,
+      "See plans",
     ],
   ])(
     "offers only an upgrade for %s, which never refills",
-    async (_, over, trial) => {
+    async (_, over, trial, action) => {
       server.use(...budgetHandlers({ usage: weeklyExhausted(over), trial }));
       renderChat();
 
@@ -447,7 +452,7 @@ describe("Out of budget", () => {
         name: "Usage notice",
       });
       expect(
-        await within(notice).findByRole("button", { name: /^Start Pro/ }),
+        await within(notice).findByRole("button", { name: action }),
       ).toBeDefined();
       expect(within(notice).queryByText(/resets|refreshes/)).toBeNull();
       expect(
@@ -489,7 +494,10 @@ describe("Out of budget", () => {
 
     await waitFor(() =>
       expect(
-        queryClient.getQueryState(getGetV2GetCopilotUsageQueryKey())?.status,
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: getGetV2GetCopilotUsageQueryKey(), exact: false })
+          ?.state.status,
       ).toBe("success"),
     );
     const user = userEvent.setup();

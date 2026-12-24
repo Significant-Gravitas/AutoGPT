@@ -161,6 +161,9 @@ _UNGATED = frozenset(
         "connect_integration",
         "request_credential_grant",
         "resume_capability",
+        # Closes the onboarding interview it is called in, and reaches nothing
+        # outside that chat.
+        "end_interview",
         # Previews: they only park a proposal and put it to the user on its own
         # card. The confirm that applies it is what the gate holds.
         "hire_expert",
@@ -198,6 +201,14 @@ _EFFECTS: dict[str, Effect] = {
     **{name: Effect.EXTERNAL for name in _EXTERNAL | _BY_SUBJECT},
     **{name: Effect.UNGATED for name in _UNGATED},
 }
+
+# The policy a recorded verdict was reached under: ``chat_gate_shadow_decision``
+# carries it beside the supervisor's ``rubric_version``, so verdicts from two
+# policies are never counted as one. Raise it with any change to what the gate
+# decides for some call: this table, an effect, what can be parked, or a step
+# of ``check_action``. ``policy_test.py`` fails a change to this table until
+# the version moves with it.
+POLICY_VERSION = 1
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a

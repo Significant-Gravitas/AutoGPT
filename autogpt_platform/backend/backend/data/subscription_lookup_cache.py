@@ -12,6 +12,8 @@ from typing import Awaitable, Callable
 import stripe
 from pydantic import BaseModel
 
+from backend.data.stripe_billing_period import billing_period
+from backend.data.stripe_object import stripe_dict
 from backend.data.versioned_cache import VersionedCache
 
 SUBSCRIPTION_LOOKUP_TTL_SECONDS = 15
@@ -43,12 +45,14 @@ def summarize_subscription(
 ) -> ActiveSubscription | None:
     if subscription is None:
         return None
-    items = (subscription.get("items") or {}).get("data") or []
+    fields = stripe_dict(subscription)
+    items = (fields.get("items") or {}).get("data") or []
     price = items[0].get("price") if items else None
+    period = billing_period(fields)
     return ActiveSubscription(
-        status=subscription.get("status"),
-        current_period_start=subscription.get("current_period_start"),
-        current_period_end=subscription.get("current_period_end"),
+        status=fields.get("status"),
+        current_period_start=period.start,
+        current_period_end=period.end,
         price_id=price if isinstance(price, str) else (price or {}).get("id"),
     )
 
