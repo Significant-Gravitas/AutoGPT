@@ -19,6 +19,7 @@ from . import (
     _evaluate_flag_value,
     _flag_backend_configured,
     _flag_backend_gave_up,
+    _variant_read_as_boolean,
     defined_flag_keys,
     evaluate_flags_in_memory,
 )
@@ -37,6 +38,8 @@ class FrontendFlag(str, Enum):
     A key the backend reads too comes from the backend's `Flag`, so it is written once.
     """
 
+    # Shows "Create organization" in the account menu.
+    SHOW_ORG_SETTINGS = Flag.SHOW_ORG_SETTINGS.value
     MARKETPLACE_SEARCH_TERMS = "marketplace-search-terms"
     CHAT_MODE_OPTION = Flag.CHAT_MODE_OPTION.value
     LOCAL_PC_EXECUTOR = Flag.LOCAL_PC_EXECUTOR.value
@@ -148,9 +151,17 @@ async def _visitor_flags(visitor_id: str) -> dict[FrontendFlag, Any]:
     )
     flags = dict(await _anonymous_flags())
     for flag in FrontendFlag:
-        if _takes_own_answer(flag, own.get(flag.value)):
-            flags[flag] = own[flag.value]
+        value = _read_as_switch(flag, own.get(flag.value))
+        if _takes_own_answer(flag, value):
+            flags[flag] = value
     return flags
+
+
+def _read_as_switch(flag: FrontendFlag, value: Any) -> Any:
+    # A switch also served as variants, such as auto mode's "shadow", is the
+    # boolean the shared read and every backend reader take it as.
+    as_boolean = _variant_read_as_boolean(flag.value, value)
+    return value if as_boolean is None else as_boolean
 
 
 async def _evaluate(user_id: str) -> dict[FrontendFlag, Any]:

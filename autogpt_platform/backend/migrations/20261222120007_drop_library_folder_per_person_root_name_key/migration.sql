@@ -1,0 +1,16 @@
+-- An old unique key goes, now that the key per organization or scope stands
+-- beside it. One live root folder name per person, from before organizations;
+-- LibraryFolder_userId_scope_name_root_live_key (20261219120010) keys it per
+-- scope. A server from before 20261219120010 relies on the old key, so it goes
+-- only once no such server runs.
+--
+-- Dropped CONCURRENTLY, so no read or write of the table waits for it, which is
+-- why this is the only statement in the file: Prisma sends a migration's
+-- statements together, and a second one would put both in a transaction. An
+-- interrupted drop can leave the index INVALID; IF EXISTS then finishes it. To
+-- recover: mark this migration rolled back (prisma migrate resolve
+-- --rolled-back 20261222120007_drop_library_folder_per_person_root_name_key)
+-- and deploy again.
+--
+-- From 20261101130000_library_folder_root_name_per_scope, line 8.
+DROP INDEX CONCURRENTLY IF EXISTS "LibraryFolder_userId_name_root_live_key";

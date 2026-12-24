@@ -9,6 +9,7 @@ import {
   getEmptyMessage,
   getFileDownloadUrl,
   getFilePreviewUrl,
+  getFileSource,
   getFileTypeIcon,
   getFileTypeLabel,
   getPreviewKind,
@@ -21,7 +22,9 @@ describe("deriveFileOrigin", () => {
     expect(origin.kind).toBe("session");
     if (origin.kind === "session") {
       expect(origin.sessionId).toBe("abc-123");
-      expect(origin.href).toBe("/copilot?sessionId=abc-123");
+      expect(origin.href).toBe(
+        "/copilot?sessionId=abc-123&organizationId=__personal__&teamId=__org_home__",
+      );
     }
   });
 
@@ -29,28 +32,30 @@ describe("deriveFileOrigin", () => {
     const origin = deriveFileOrigin("/sessions/has space/x");
     expect(origin.kind).toBe("session");
     if (origin.kind === "session") {
-      expect(origin.href).toBe("/copilot?sessionId=has%20space");
+      expect(origin.href).toBe(
+        "/copilot?sessionId=has+space&organizationId=__personal__&teamId=__org_home__",
+      );
     }
   });
 
   test("falls back to builder for non-session paths", () => {
     expect(deriveFileOrigin("/uploads/file.txt")).toEqual({
       kind: "builder",
-      href: "/build",
+      href: "/build?organizationId=__personal__&teamId=__org_home__",
     });
   });
 
   test("handles undefined safely", () => {
     expect(deriveFileOrigin(undefined)).toEqual({
       kind: "builder",
-      href: "/build",
+      href: "/build?organizationId=__personal__&teamId=__org_home__",
     });
   });
 
   test("a literal /sessions path without a child segment is not a session", () => {
     expect(deriveFileOrigin("/sessions/")).toEqual({
       kind: "builder",
-      href: "/build",
+      href: "/build?organizationId=__personal__&teamId=__org_home__",
     });
   });
 });
@@ -109,10 +114,11 @@ describe("downloadFileBlob", () => {
       .spyOn(HTMLAnchorElement.prototype, "click")
       .mockImplementation(() => {});
 
-    await downloadFileBlob("file 1", "out.txt");
+    await downloadFileBlob("file 1", "out.txt", "org-1", "team-1");
 
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/proxy/api/workspace/files/file%201/download",
+      { headers: { "X-Org-Id": "org-1", "X-Team-Id": "team-1" } },
     );
     expect(clickSpy).toHaveBeenCalled();
     expect(URL.createObjectURL).toHaveBeenCalled();
@@ -123,7 +129,7 @@ describe("downloadFileBlob", () => {
       new Response("nope", { status: 404 }),
     );
 
-    await expect(downloadFileBlob("f", "n")).rejects.toThrow(/404/);
+    await expect(downloadFileBlob("f", "n", null, null)).rejects.toThrow(/404/);
   });
 });
 
@@ -539,5 +545,85 @@ describe("getEmptyMessage - nested folders and the expert filter", () => {
         expertName: null,
       }),
     ).toBe("No files from this expert here");
+  });
+});
+
+describe("getFileSource", () => {
+  const base = {
+    path: "/report.md",
+    origin: "generated" as const,
+    expert_id: null,
+    session_id: null,
+    session_title: null,
+    organization_id: null,
+    team_id: null,
+  };
+
+  test("a personal chat file is Otto's, linked to its chat", () => {
+    expect(
+      getFileSource({
+        ...base,
+        path: "/sessions/s1/report.md",
+        session_id: "s1",
+        session_title: "  Q3 plan  ",
+      }),
+    ).toEqual({
+      label: "Otto",
+      chat: {
+        title: "Q3 plan",
+        href: "/copilot?sessionId=s1&organizationId=__personal__&teamId=__org_home__",
+      },
+    });
+  });
+
+  test("an untitled chat still gets a link", () => {
+    expect(
+      getFileSource({
+        ...base,
+        path: "/sessions/s1/report.md",
+        session_id: "s1",
+      }).chat,
+    ).toEqual({
+      title: "Untitled chat",
+      href: "/copilot?sessionId=s1&organizationId=__personal__&teamId=__org_home__",
+    });
+  });
+
+  test("a chat link opens the chat in the file's organization and team", () => {
+    expect(
+      getFileSource({
+        ...base,
+        path: "/sessions/s1/report.md",
+        session_id: "s1",
+        organization_id: "org-1",
+        team_id: "team-1",
+      }).chat?.href,
+    ).toBe("/copilot?sessionId=s1&organizationId=org-1&teamId=team-1");
+  });
+
+  test("an expert's chat file leaves the name to the expert badge", () => {
+    const source = getFileSource({
+      ...base,
+      path: "/sessions/s1/report.md",
+      expert_id: "expert-a",
+      session_id: "s1",
+      session_title: "Launch",
+    });
+    expect(source.label).toBeNull();
+    expect(source.chat?.title).toBe("Launch");
+  });
+
+  test("a file in a chat the API left out has no link and no reason given", () => {
+    expect(
+      getFileSource({ ...base, path: "/sessions/gone/report.md" }),
+    ).toEqual({ label: "Chat unavailable", chat: null });
+  });
+
+  test("labels files made outside a chat by where they came from", () => {
+    expect(getFileSource({ ...base, origin: "uploaded" })).toEqual({
+      label: "Upload",
+      chat: null,
+    });
+    expect(getFileSource(base)).toEqual({ label: "Builder", chat: null });
   });
 });

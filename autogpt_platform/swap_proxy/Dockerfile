@@ -17,13 +17,17 @@ RUN poetry install --only main
 
 FROM python:3.13-slim
 
-RUN useradd --system --create-home --home-dir /var/lib/swap-proxy swap-proxy
+# A fixed numeric uid and gid: Kubernetes' runAsNonRoot can only verify a
+# numeric USER, and the chart's runAsUser, runAsGroup and fsGroup match it.
+RUN groupadd --system --gid 10001 swap-proxy \
+    && useradd --system --uid 10001 --gid 10001 --create-home \
+        --home-dir /var/lib/swap-proxy swap-proxy
 COPY --from=builder /app /app
 
 # The signing CA is not in the image and is not generated: mount the provisioned
 # one (mitmproxy-ca.pem, plus mitmproxy-dhparam.pem if the mount is read-only)
 # at SWAP_PROXY_CONFDIR.  Without it the service refuses to start.  See README.
-USER swap-proxy
+USER 10001:10001
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     SWAP_PROXY_CONFDIR=/var/lib/swap-proxy/ca

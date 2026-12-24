@@ -5,6 +5,7 @@ import { ReactNode, useEffect, useState } from "react";
 import useCredits from "@/hooks/useCredits";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
+import { useActiveOrgWallet } from "@/services/org-team/useActiveOrgWallet";
 import { useOnboarding } from "@/providers/onboarding/onboarding-provider";
 
 import { DailyTopUpAutoOpener } from "./DailyTopUpAutoOpener";
@@ -19,11 +20,15 @@ export function TopUpPromptProvider({ children }: Props) {
   const { user, isLoggedIn } = useAuth();
   const identityKey = user?.id ?? null;
   const { isPaymentEnabled: isBillingEnabled } = usePlatformPayment();
+  // A team organization's credits can't be bought, so nothing here nudges
+  // anyone to top one up.
+  const { isTeamOrg } = useActiveOrgWallet();
+  const canPromptTopUp = isLoggedIn && !isTeamOrg;
   const { isOnboardingComplete } = useOnboarding();
   const { credits, autoTopUpConfig } = useCredits({
     identityKey,
-    fetchInitialCredits: isLoggedIn,
-    fetchInitialAutoTopUpConfig: isLoggedIn,
+    fetchInitialCredits: canPromptTopUp,
+    fetchInitialAutoTopUpConfig: canPromptTopUp,
   });
 
   // Backend treats amount === 0 as disabled, so auto-refill only actually
@@ -38,6 +43,7 @@ export function TopUpPromptProvider({ children }: Props) {
   // A new account has 0 credits until onboarding sets up its plan.
   const isOutOfCredits =
     !!isBillingEnabled &&
+    !isTeamOrg &&
     isOnboardingComplete === true &&
     credits !== null &&
     credits <= 0 &&
@@ -65,7 +71,7 @@ export function TopUpPromptProvider({ children }: Props) {
       {children}
       <TopUpDialog
         key={identityKey ?? "anonymous"}
-        isOpen={isOpen}
+        isOpen={isOpen && !isTeamOrg}
         onClose={closeTopUp}
       />
       {isOutOfCredits && <DailyTopUpAutoOpener />}

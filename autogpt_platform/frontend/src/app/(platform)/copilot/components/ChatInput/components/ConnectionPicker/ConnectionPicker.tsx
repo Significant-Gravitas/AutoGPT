@@ -61,6 +61,7 @@ export function ConnectionPicker({
   const {
     offers,
     active,
+    offersPlans,
     tier,
     showTiers,
     hasConnectionChoice,
@@ -69,7 +70,9 @@ export function ConnectionPicker({
   } = picker;
   const advancedLock = tierLock(active, "advanced");
   const showMaxUpgrade =
-    active?.auth_method === "deployment" && Boolean(advancedLock);
+    offersPlans &&
+    active?.auth_method === "deployment" &&
+    Boolean(advancedLock);
 
   if (isLoading && offers.length === 0) return null;
 

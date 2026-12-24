@@ -40,6 +40,13 @@ x-scripted-model-env: &scripted-model-env
   # local backend/.env may hold, so a journeys stack never sends real email.
   POSTMARK_API_URL: http://scripted_model:4010
   POSTMARK_SERVER_API_TOKEN: "fake-postmark-accepts-any-token" # pragma: allowlist secret
+  # PostHog is a fake in the scripted model too, which keeps every event the
+  # backend sends for the journeys to read (its "Fake PostHog" section). It
+  # answers flag reads with no flags, so a flag reads as with PostHog off. The
+  # key is a placeholder; both also replace real ones a local backend/.env may
+  # hold, so a journeys stack never sends real analytics.
+  POSTHOG_API_KEY: "phc_journeys_fake_posthog" # pragma: allowlist secret
+  POSTHOG_HOST: http://scripted_model:4010
   # The fake MCP server (scripted_model/README.md) is on this network, at an
   # address the platform refuses unless an operator trusts it, as one would
   # trust an MCP server of their own. Only the fake's name: every other
