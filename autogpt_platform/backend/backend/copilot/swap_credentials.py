@@ -19,10 +19,14 @@ names only the ``swap_hosts`` as the hosts it may be sent to, so the proxy's
 own host check refuses to swap it into a request to a content host.
 """
 
+import asyncio
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from pydantic import BaseModel
 
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.integration_creds import (
     ProviderTokenUnavailable,
     expert_allowed_ids,
@@ -38,8 +42,19 @@ from backend.integrations.expert_connections import (
     one_look,
     team_expert_actor,
 )
+from backend.util.cache import cached
 from backend.util.e2b_network import credential_record
 from backend.util.exceptions import NotFoundError
+from backend.util.feature_flag.posthog import get_flag_client
+
+logger = logging.getLogger(__name__)
+
+# How long an answer about the flag is kept, and how long it may take.
+_CHATS_ON_CACHE_SECONDS = 30
+_CHATS_ON_TIMEOUT_SECONDS = 5
+# The first question builds the flag client. On a thread of its own, so one that
+# hangs holds up neither the event loop nor the threads everybody's swaps use.
+_flag_client_builder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="flags")
 
 
 class SwapCredential(BaseModel):
@@ -108,6 +123,21 @@ async def _box_record(box: str, user_id: str) -> dict:
     return record
 
 
+@cached(maxsize=10_000, ttl_seconds=_CHATS_ON_CACHE_SECONDS)
+async def _team_expert_chats_on(user_id: str) -> bool:
+    """Whether chats with a team's expert are on for *user_id*. No when that can't
+    be read in time."""
+    try:
+        async with asyncio.timeout(_CHATS_ON_TIMEOUT_SECONDS):
+            await asyncio.get_running_loop().run_in_executor(
+                _flag_client_builder, get_flag_client
+            )
+            return await team_expert_chats_enabled(user_id)
+    except Exception:
+        logger.warning("Could not read whether team expert chats are on", exc_info=True)
+        return False
+
+
 async def resolve_swap_credential(
     user_id: str, name: str, host: str, box: str
 ) -> Optional[SwapCredential]:
@@ -131,8 +161,9 @@ async def resolve_swap_credential(
     still yields a token (disconnected since): in each case the placeholder
     goes out as it is.  :class:`NoLiveBox` if *box* is not a live box of
     *user_id*'s that gets swaps (a revoked or rotated credential, a block's
-    box).  A failure to read the box's or the expert's grants, or to look up
-    or refresh every granted token, raises too (``ProviderTokenUnavailable``
+    box), or if a team's expert works on it and such chats are switched off.  A
+    failure to read the box's or the expert's grants, or to look up or refresh
+    every granted token, raises too (``ProviderTokenUnavailable``
     for the latter) rather than answering ``None``: the proxy scrubs responses
     against this answer, so a failure has to reach it as an outage (it refuses
     what it cannot scrub), not as "nothing to scrub".  One granted credential that
@@ -169,6 +200,9 @@ async def resolve_swap_credential(
             raise NoLiveBox("the chat this box was made for is gone")
     else:
         actor = await team_expert_actor(user_id, expert_id)
+    # Asked for a team's expert only: nobody else's swap waits for a flag.
+    if actor is not None and not await _team_expert_chats_on(user_id):
+        raise NoLiveBox("chats with a team's expert are switched off")
     organization_id = record.get("organization_id") or None
     with credential_scope(organization_id), acting_only_as(actor), one_look():
         allowed_ids = await expert_allowed_ids(user_id, expert_id)

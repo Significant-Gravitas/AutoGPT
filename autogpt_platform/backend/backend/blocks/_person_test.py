@@ -48,6 +48,7 @@ def test_a_new_block_that_says_nothing_is_refused_by_name_and_logged_once(
     class SomethingNewBlock(StoreValueBlock):
         pass
 
+    _person._log_undeclared.cache_clear()
     with caplog.at_level(logging.WARNING, logger="backend.blocks._person"):
         refusal = refusal_for_a_teams_expert(SomethingNewBlock())
         assert refusal_for_a_teams_expert(SomethingNewBlock()) == refusal

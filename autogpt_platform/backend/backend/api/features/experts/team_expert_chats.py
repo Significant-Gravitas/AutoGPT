@@ -50,9 +50,15 @@ async def team_expert_autopilot_mode(
     user_id: str, expert_id: str
 ) -> AutopilotMode | None:
     """The approval mode whoever manages the team's experts gave it: new chats
-    start on it, and none is looser. None is the platform's default."""
+    start on it, and none is looser. None is the platform's default.
+
+    Raises:
+        ExpertNotFoundError: *user_id* may not work with it, or it's gone.
+    """
     row = await _expert_at_work(user_id, expert_id)
-    return autopilot_mode_of(row) if row else None
+    if row is None:
+        raise ExpertNotFoundError(expert_id)
+    return autopilot_mode_of(row)
 
 
 async def _expert_at_work(user_id: str, expert_id: str) -> ExpertRow | None:

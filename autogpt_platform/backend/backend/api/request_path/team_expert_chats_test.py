@@ -724,6 +724,8 @@ async def test_nothing_of_the_persons_own_runs_it(
     monkeypatch.setattr(start, "enforce_codex_access_http", _allowed)
     refused = await _start(api, scene, scene.member, **asked)
     assert refused.status_code == 409, refused.text
+    if "expert_kickoff" in asked:
+        assert "has no setup chat" in refused.json()["detail"]
     assert not await prisma.chatsession.count(where={"expertId": scene.expert_id})
 
 
@@ -900,6 +902,11 @@ async def test_a_chat_whose_expert_is_gone_isnt_the_persons_own_instead(
     assert left is not None and left.metadata.team_expert and left.expert_id is None
 
     assert (await _go_on(api, scene, left)).status_code == 404
+    # Nor is a mode chosen for it as if its managers had set none.
+    with pytest.raises(ExpertNotFoundError):
+        await team_expert_chats.team_expert_autopilot_mode(
+            scene.member.user_id, str(uuid.uuid4())
+        )
     with pytest.raises(ExpertSessionUnavailableError):
         await processor._normalize_private_expert_session_tenancy(left)
     with pytest.raises(ExpertNotFoundError):

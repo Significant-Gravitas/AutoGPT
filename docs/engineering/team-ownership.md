@@ -310,8 +310,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     approvals are enforced (`copilot-auto-mode`): without them the expert would
     ask nothing, so these chats are refused. **First SECRT-4345** where the swap
     proxy is on: a key the expert no longer has is still removed from answers.
-    Switching it off stops new chats, new messages and turns still waiting; one
-    that runs finishes.
+    Switching it off stops new chats, new messages and turns still waiting. A turn
+    that is running may finish, but its shell loses the team's connections, within
+    a minute or two.
 - **Runs.** In a chat with it, a member has it run the workflows its team gave
   it, now and never on a schedule, from a trigger or as a preset.
   - The run is the member's: private to them, in the expert's organization and
