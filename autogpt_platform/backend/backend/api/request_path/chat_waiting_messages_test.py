@@ -28,7 +28,7 @@ from backend.copilot.pending_messages import (
 )
 from backend.data.db import prisma
 from backend.data.redis_client import get_redis_async
-from backend.util.exceptions import DatabaseError
+from backend.util.exceptions import NEW_CHAT_UNAVAILABLE_MESSAGE
 from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -167,13 +167,18 @@ async def test_a_chat_isnt_made_if_old_messages_cant_be_dropped(
 ) -> None:
     person = await accounts.personal()
     chat_id = str(uuid.uuid4())
-    failing = AsyncMock(side_effect=ConnectionError("Redis is away"))
-    monkeypatch.setattr(chat_db, "empty_for_new_chat", failing)
+    with monkeypatch.context() as away:
+        failing = AsyncMock(side_effect=ConnectionError("Redis is away"))
+        away.setattr(pending_messages, "get_redis_async", failing)
+        refused = await api.post(
+            SESSIONS, json={"session_id": chat_id}, headers=person.headers()
+        )
 
-    with pytest.raises(DatabaseError):
-        await _start(api, person, chat_id)
-
+    assert refused.status_code == 503, refused.text
+    assert refused.json()["detail"] == NEW_CHAT_UNAVAILABLE_MESSAGE
     assert await prisma.chatsession.find_unique(where={"id": chat_id}) is None
+    # As it says, the same create can be sent again.
+    assert await _start(api, person, chat_id) == 200
 
 
 @pytest.mark.parametrize("silent_when", ["connecting", "deleting"])
@@ -197,8 +202,10 @@ async def test_a_chat_isnt_made_while_redis_doesnt_answer(
                 await answered.wait()
 
     async def delete(key: str) -> None:
-        await redis.delete(key)
-        await answer("deleting")
+        if silent_when == "deleting" and not answered.is_set():
+            await answer("deleting")
+        else:
+            await redis.delete(key)
 
     async def connect() -> MagicMock:
         await answer("connecting")
@@ -211,7 +218,7 @@ async def test_a_chat_isnt_made_while_redis_doesnt_answer(
             silent.setattr(pending_messages, "get_redis_async", connect)
             finished, _ = await asyncio.wait({creating}, timeout=20)
         assert finished
-        assert isinstance(creating.exception(), DatabaseError)
+        assert creating.result() == 503
         given_up = _tasks_emptying(chat_id)
         assert len(given_up) == 1
 

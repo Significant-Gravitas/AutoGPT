@@ -21,6 +21,7 @@ import threading
 from collections.abc import Callable, Collection
 from random import uniform
 from time import sleep
+from uuid import uuid4
 
 from backend.copilot.transcript import (
     chat_of_project_dir,
@@ -87,12 +88,24 @@ def remove_folders_of_gone_chats(running_chats: Callable[[], Collection[str]]) -
         # Again, now that nothing can take its place any more: a new chat's folder
         # may have, right before the rename.
         if _state_of(os.path.basename(cleared)) != folders[chat_id]:
-            logger.info(f"Put back {name}: another chat has the id now")
-            os.rename(cleared, os.path.join(projects_base(), name))
+            _put_back(cleared, name)
             continue
         shutil.rmtree(cleared, ignore_errors=True)
-        removed += 1
+        removed += not os.path.exists(cleared)
     return removed
+
+
+def _put_back(cleared: str, name: str) -> None:
+    """Give a folder back to the chat that has the id now. If that chat has made
+    another one by then, this one keeps a name that no sweep deletes."""
+    for given in (name, f"{name}.kept-{uuid4().hex}"):
+        try:
+            os.rename(cleared, os.path.join(projects_base(), given))
+        except OSError as e:
+            logger.warning(f"Could not put {name} back: {type(e).__name__}")
+        else:
+            logger.info(f"Put back as {given}: another chat has the id now")
+            return
 
 
 def _chat_folders() -> dict[str, tuple[int, int] | None]:
