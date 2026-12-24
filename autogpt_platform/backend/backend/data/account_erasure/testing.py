@@ -4,7 +4,8 @@ and read back what it leaves."""
 from types import SimpleNamespace
 
 import pytest
-from e2b import SandboxQuery, SandboxState
+from e2b import SandboxException, SandboxQuery, SandboxState
+from e2b.exceptions import SandboxNotFoundException
 
 from backend.data.account_erasure import computers
 from backend.data.account_erasure.models import Subject
@@ -59,6 +60,16 @@ class FakeE2B:
 
     def list(self, *, query: SandboxQuery, api_key: str) -> "FakeE2BPages":
         return FakeE2BPages(self, query, api_key)
+
+    async def get_info(self, sandbox_id: str, *, api_key: str) -> SimpleNamespace:
+        self.refuse_when_down()
+        if sandbox_id not in self.boxes:
+            raise SandboxNotFoundException(f"No sandbox {sandbox_id}")
+        if self.only_under.get(sandbox_id) not in (None, api_key):
+            raise SandboxException("403: another team's")
+        return SimpleNamespace(
+            sandbox_id=sandbox_id, metadata=self.boxes[sandbox_id][1]
+        )
 
     async def kill(self, sandbox_id: str, *, api_key: str) -> bool:
         self.refuse_when_down()
