@@ -24,7 +24,6 @@ from .executed_files import FILLED_IN, Run, run_of
 from .program_options import BY_NAME, Unclear, known_as
 from .shell_commands import (
     CDS,
-    Folders,
     Shell,
     ShellCommands,
     own,
@@ -61,22 +60,37 @@ _OPTION_VARIABLES = re.compile(
 _SETS_PATH = re.compile(r"PATH(?:\[[^\]]*\])?\+?=(.*)", re.DOTALL)
 
 
+class Target(BaseModel):
+    """A file a command runs, by the places it may be in."""
+
+    # Its absolute path from every folder the shell may be in.
+    paths: list[str]
+    # Where it is if it is missing from one of those: a shell given a script by its name
+    # alone looks on PATH only then.
+    then: list[str] = []
+
+
 class RunTargets(BaseModel):
-    paths: list[str] = []
+    targets: list[Target] = []
     # Runs whose file could not be told, as written: an unknown option, a path or
     # folder the shell works out, or a command that could not be read whole.
     unclear: list[str] = []
-    # There are more than are looked for; ``paths`` has the first.
+    # There are more than are looked for; ``targets`` has the first.
     too_many: bool = False
+
+    @property
+    def paths(self) -> list[str]:
+        """Every place one of them may be."""
+        places = [[*target.paths, *target.then] for target in self.targets]
+        return list(dict.fromkeys(path for found in places for path in found))
 
 
 def run_targets(command: str) -> RunTargets:
-    """The absolute paths of the files ``command`` runs directly, and the runs it
-    could not resolve."""
+    """The files ``command`` runs directly, and the runs it could not resolve."""
     finder = _Finder()
     finder.read(command, Shell(folders=frozenset({E2B_WORKDIR})))
     return RunTargets(
-        paths=list(finder.paths),
+        targets=finder.targets,
         unclear=list(dict.fromkeys(finder.unclear)),
         too_many=finder.too_many,
     )
@@ -104,16 +118,17 @@ class _Finder:
     """Finds the runs in a command, and in the code it gives to a shell."""
 
     def __init__(self) -> None:
-        self.paths: dict[str, None] = {}
+        self.targets: list[Target] = []
+        self.places: set[str] = set()
         self.unclear: list[str] = []
         self.chars_left = _MAX_CHARS_READ
-        # The files named so far, by where they were looked for: a command can run one
+        # The runs named so far, by the shell they were in: a command can run one
         # script thousands of times.
-        self.named: set[tuple[Folders, tuple[str, ...], bool, tuple[str, ...]]] = set()
+        self.named: set[tuple[Shell, str]] = set()
 
     @property
     def too_many(self) -> bool:
-        return len(self.paths) > _MAX_PATHS
+        return len(self.places) > _MAX_PATHS
 
     def read(self, code: str, shell: Shell) -> None:
         self.chars_left -= len(code)
@@ -143,20 +158,33 @@ class _Finder:
         searched = shell.on_path if run.on_path else ()
         if searched is None:
             raise Unclear("PATH")
-        named = (shell.folders, searched, shell.new_home, tuple(run.files))
+        named = (shell, run.model_dump_json())
         if named in self.named:
             return
         # A quoted `~` can still be the home folder: to `exec`, and to `bash --rcfile`.
         homes = [file[2:] for file in run.files if file.startswith("./~/")]
-        on_path = [f"{folder}/{run.on_path}" for folder in searched]
-        for file in [*run.files, *homes, *on_path]:
-            paths = resolve_path(shell.folders, file, shell.new_home)
-            if paths is None:
-                raise Unclear(file)
-            self.paths |= dict.fromkeys(sorted(paths))
+        for file in [*run.files, *homes]:
+            target = Target(paths=self._places(file, shell))
+            if file == run.on_path:
+                found = [self._places(f"{folder}/{file}", shell) for folder in searched]
+                on_path = [path for places in found for path in places]
+                # `source` takes the one on PATH, so that is never left unread.
+                target = (
+                    Target(paths=target.paths + on_path)
+                    if run.path_first
+                    else Target(paths=target.paths, then=on_path)
+                )
+            self.targets.append(target)
             if self.too_many:
                 return
         self.named.add(named)
+
+    def _places(self, file: str, shell: Shell) -> list[str]:
+        paths = resolve_path(shell.folders, file, shell.new_home)
+        if paths is None:
+            raise Unclear(file)
+        self.places |= paths
+        return sorted(paths)
 
 
 def _is_misread(found: ShellCommands) -> bool:

@@ -74,8 +74,10 @@ class RunFiles(BaseModel):
 
 class Run(BaseModel):
     files: list[str] = []
-    # One of them given by its name alone, to a shell, which looks on PATH for it too.
+    # One of them given by its name alone, to a shell, which looks on PATH for it too:
+    # `bash` when it is not in its folder, `source` before it looks there.
     on_path: str = ""
+    path_first: bool = False
     # Shell code given in the command, read for the files it runs in turn.
     code: str | None = None
 
@@ -181,8 +183,9 @@ def _interpreted(
         return Run(files=files)
     if "stdin" in kinds or not given:
         return Run(files=files + _feeding(command.stdin))
-    by_name = program.shell and "/" not in given[0]
-    return Run(files=files + script, on_path=given[0] if by_name else "")
+    if not program.shell or "/" in given[0]:
+        return Run(files=files + script)
+    return Run(files=files + script, on_path=given[0], path_first=program.path_first)
 
 
 def _loaded(option: Option, program: ProgramOptions) -> list[str]:

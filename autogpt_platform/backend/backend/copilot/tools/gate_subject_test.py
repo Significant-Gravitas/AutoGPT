@@ -47,9 +47,10 @@ from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.reads import screen_read
 from backend.copilot.gate.review import review_payload
+from backend.copilot.gate.run_files import MAX_SCRIPTS_READ
 from backend.copilot.gate.subject import workflow_subject
 from backend.copilot.model import AutopilotMode, ChatSession, ChatSessionMetadata
-from backend.copilot.tools.bash_exec import MAX_SCRIPTS_READ, BashExecTool
+from backend.copilot.tools.bash_exec import BashExecTool
 from backend.copilot.tools.models import (
     BashExecResponse,
     BlockOutputResponse,
@@ -66,6 +67,7 @@ from backend.util.sandbox_login_test import FakeRedis, FakeSandbox, stock_files
 usage_snapshot = usage_activation_fixtures.usage_snapshot
 _GATE = "backend.copilot.gate"
 _BASH = "backend.copilot.tools.bash_exec"
+_READING = "backend.copilot.gate.run_files"
 _CLASSIFIER = "backend.copilot.gate.classifier"
 _CAP = "backend.copilot.tools.run_capability"
 _AGENT_GRAPH = "backend.copilot.tools.run_agent._agent_graph"
@@ -1042,7 +1044,7 @@ async def test_no_more_is_read_once_there_are_too_many_scripts(gate):
 
 
 async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
-    """By their names, as most of the ten places each is looked for in are guesses."""
+    """By their names, as each is looked for in every folder it may run from."""
 
     async def read(_, path: str) -> None:
         if path != "/home/user/a.sh":
@@ -1052,7 +1054,7 @@ async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
     with (
         patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
         patch(f"{_BASH}.read_capped", read),
-        patch(f"{_BASH}.SCRIPTS_READ_SECONDS", 0.01),
+        patch(f"{_READING}.SCRIPTS_READ_SECONDS", 0.01),
         patch(f"{_GATE}.supervise", classify),
     ):
         result = await BashExecTool().execute(
@@ -1064,12 +1066,12 @@ async def test_a_sandbox_too_slow_to_read_them_all_from_holds_the_call(gate):
     assert _is_held(result)
     classify.assert_not_awaited()
     assert gate.open_review.await_args.args[5] == (
-        "Could not read a.sh, b.sh, c.sh, d.sh, e.sh, so this could not be checked."
+        "Could not read b.sh, c.sh, d.sh, e.sh, f.sh, so this could not be checked."
     )
 
 
 async def test_a_script_that_cannot_be_read_goes_by_its_name():
-    """Not by the ten places it is looked for in: each read has a limit of its own too."""
+    """Not by the places it is looked for in: each read has a limit of its own too."""
     read = AsyncMock(side_effect=RuntimeError("no answer in 5 seconds"))
     with (
         patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
@@ -1088,7 +1090,7 @@ async def test_what_was_read_in_time_is_kept_when_another_read_is_too_slow():
     with (
         patch(f"{_BASH}.get_current_sandbox", return_value=FakeSandbox({})),
         patch(f"{_BASH}.read_capped", read),
-        patch(f"{_BASH}.SCRIPTS_READ_SECONDS", 0.01),
+        patch(f"{_READING}.SCRIPTS_READ_SECONDS", 0.01),
     ):
         files = await BashExecTool().gate_context({"command": "./a.sh; ./b.sh"})
     assert files is not None

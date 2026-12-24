@@ -57,6 +57,8 @@ class ProgramOptions(BaseModel):
     # whatever comes with it (``-oe pipefail``), and a file given by its name alone may
     # be one on PATH.
     shell: bool = False
+    # It looks there before it looks in its own folder.
+    path_first: bool = False
 
 
 def _opts(
@@ -166,8 +168,9 @@ INTERPRETERS = {
         script="-f -F --file --process-file",
     ),
     # The file comes first, with no options.
-    "source": _opts(shell=True),
-    ".": _opts(shell=True),
+    **dict.fromkeys(
+        ("source", "."), _opts(shell=True).model_copy(update={"path_first": True})
+    ),
 }
 # Words that run the rest of the command, with the options each takes.
 PREFIXES = {

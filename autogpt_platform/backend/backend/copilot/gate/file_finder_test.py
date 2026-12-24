@@ -9,6 +9,7 @@ import pytest
 from backend.copilot.gate import file_finder
 from backend.copilot.gate.file_finder import (
     RunTargets,
+    Target,
     run_targets,
     run_targets_in_time,
 )
@@ -122,15 +123,55 @@ def _off_path(targets: RunTargets) -> list[str]:
     ],
 )
 def test_a_shell_may_find_a_script_given_by_its_name_alone_on_path(command):
-    """`source` looks there first, and one in its folder is then not what runs."""
     paths = [f"{folder}/x.sh" for folder in [_HOME, *_ON_PATH]]
-    assert run_targets(command) == RunTargets(paths=paths)
+    assert _read(command) == (paths, [])
 
 
-def test_only_the_script_is_looked_for_on_path():
-    paths = run_targets("bash --rcfile rc x.sh").paths
-    assert "/usr/bin/x.sh" in paths and f"{_HOME}/rc" in paths
-    assert "/usr/bin/rc" not in paths
+def _read(command: str) -> tuple[list[str], list[str]]:
+    """Every place a file it runs may be, and the runs that are unclear."""
+    targets = run_targets(command)
+    assert not targets.too_many
+    return targets.paths, targets.unclear
+
+
+@pytest.mark.parametrize(
+    "command, folders",
+    [
+        ("bash x.sh", [_HOME]),
+        ("sh -e x.sh 1", [_HOME]),
+        ("cd a; sudo bash x.sh", [f"{_HOME}/a", _HOME]),
+    ],
+)
+def test_a_shell_looks_on_path_only_for_a_script_that_is_not_in_its_folder(
+    command, folders
+):
+    """So those places are read only then, and a failed read of one holds no call
+    whose script is where it was looked for first."""
+    (target,) = run_targets(command).targets
+    assert target.paths == [f"{folder}/x.sh" for folder in folders]
+    assert target.then == [f"{folder}/x.sh" for folder in _ON_PATH]
+
+
+@pytest.mark.parametrize("command", ["source x.sh", "builtin . x.sh 1"])
+def test_source_looks_on_path_before_its_own_folder(command):
+    """So the one on PATH is never left unread for the one beside it."""
+    (target,) = run_targets(command).targets
+    assert target.paths == [f"{folder}/x.sh" for folder in [_HOME, *_ON_PATH]]
+    assert target.then == []
+
+
+def test_a_script_given_to_both_is_looked_for_as_each_does():
+    by_bash, by_source = run_targets("bash x.sh; source x.sh").targets
+    assert by_bash.then and not by_source.then
+    assert set(by_source.paths) == {*by_bash.paths, *by_bash.then}
+
+
+def test_only_the_script_given_by_its_name_alone_is_looked_for_on_path():
+    targets = run_targets("bash --rcfile rc x.sh").targets
+    assert targets == [
+        Target(paths=[f"{_HOME}/rc"]),
+        Target(paths=[f"{_HOME}/x.sh"], then=[f"{folder}/x.sh" for folder in _ON_PATH]),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -138,7 +179,7 @@ def test_only_the_script_is_looked_for_on_path():
     ["source ./x.sh", "bash ~/x.sh", "bash < x.sh", "python3 x.sh", "node x.sh"],
 )
 def test_nothing_else_is_looked_for_on_path(command):
-    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/x.sh"])
+    assert run_targets(command).targets == [Target(paths=[f"{_HOME}/x.sh"])]
 
 
 @pytest.mark.parametrize(
@@ -175,7 +216,7 @@ def test_a_folder_the_command_puts_on_path_is_looked_in_too(command, folders):
 def test_a_path_that_cannot_be_told_leaves_a_name_alone_unclear(path):
     """Not a script given by its path, nor a program's name, which is never looked up."""
     command = f"export PATH={path}; ./y.sh; python3 z.py; jq . a.json"
-    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/y.sh", f"{_HOME}/z.py"])
+    assert _read(command) == ([f"{_HOME}/y.sh", f"{_HOME}/z.py"], [])
     assert run_targets(f"{command}; bash x.sh").unclear == ["bash x.sh"]
 
 
@@ -209,7 +250,7 @@ def test_a_path_that_cannot_be_told_leaves_a_name_alone_unclear(path):
 )
 def test_a_run_inside_a_block_or_a_substitution_is_found(command):
     """Unfound, the supervisor is not even told there is a script it did not see."""
-    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/x.sh"])
+    assert _read(command) == ([f"{_HOME}/x.sh"], [])
 
 
 @pytest.mark.parametrize(
@@ -381,7 +422,7 @@ def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
 def test_a_run_is_named_in_every_folder_it_may_start_from(command, folders):
     """Those that are not there are dropped, so it takes no one's answer."""
     paths = [f"{_HOME}/{folder}x.sh" for folder in folders]
-    assert run_targets(command) == RunTargets(paths=paths)
+    assert _read(command) == (paths, [])
 
 
 @pytest.mark.parametrize(
@@ -460,7 +501,7 @@ async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
 
     def slow(command: str) -> RunTargets:
         release.wait(60)
-        return RunTargets(paths=["/late.sh"])
+        return RunTargets(targets=[Target(paths=["/late.sh"])])
 
     monkeypatch.setattr(file_finder, "run_targets", slow)
     monkeypatch.setattr(file_finder, "_MAX_SECONDS", 0.01)
@@ -473,8 +514,8 @@ async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
 
 
 def test_the_same_word_is_looked_up_again_with_another_home():
-    targets = run_targets("~/x.sh; sudo bash -c '~/x.sh'")
-    assert targets == RunTargets(paths=[f"{_HOME}/x.sh"], unclear=["~/x.sh"])
+    targets = _read("~/x.sh; sudo bash -c '~/x.sh'")
+    assert targets == ([f"{_HOME}/x.sh"], ["~/x.sh"])
 
 
 async def test_nesting_too_deep_is_unclear_on_a_thread_of_its_own_too():

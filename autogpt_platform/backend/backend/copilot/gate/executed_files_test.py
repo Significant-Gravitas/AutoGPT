@@ -136,7 +136,9 @@ def _only_command_in(text: str) -> SimpleCommand:
     "command, run",
     [
         ("bash -e x.sh", Run(files=["x.sh"], on_path="x.sh")),
-        ("source x.sh 1", Run(files=["x.sh"], on_path="x.sh")),
+        # `source` looks on PATH before its own folder, and bash after.
+        ("source x.sh 1", Run(files=["x.sh"], on_path="x.sh", path_first=True)),
+        (". x.sh", Run(files=["x.sh"], on_path="x.sh", path_first=True)),
         ("bash --init-file rc x.sh", Run(files=["rc", "x.sh"], on_path="x.sh")),
         ("bash -s - --yes", Run()),
         # A lone `-` ends the options, so this is the name of a file.
