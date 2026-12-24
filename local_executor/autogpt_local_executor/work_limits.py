@@ -33,6 +33,10 @@ POLL_SECONDS = 1.0
 # A reading is only taken again once the last is this old: a counter read
 # twice in a moment tells nothing.
 MIN_READING_GAP_SECONDS = 0.25
+# From this share of the load limit on, commands start one at a time: one more
+# could take the processor over the limit. Below it there is room, and
+# commands that arrive together start together.
+NEAR_LIMIT = 0.75
 
 # Cumulative (busy, total) processor time, in any unit: the load is the share
 # of the time between two readings that was busy.
@@ -226,8 +230,9 @@ class WorkLimits:
         self._load_line: collections.deque[tuple[int, object]] = collections.deque()
         self._line_moved = asyncio.Event()
         self._next_arrival = 0
-        # When the last command was let through the load wait: the next is
-        # held a poll, so that its reading can show that command at work.
+        # When the last command was let through near the load limit: the next is
+        # held a poll, so that its reading can show that command at work. None
+        # when the last one started with room to spare: it holds nothing back.
         self._last_admitted: float | None = None
 
     @property
@@ -364,11 +369,11 @@ class WorkLimits:
             while True:
                 moved = self._line_moved
                 left = give_up - loop.time()
-                # A command that will wait is held until a poll has passed
-                # since the last one started and the load shows it: the
-                # reading that let that one through can't yet see it, so a
-                # backlog would all start on it. One that won't wait looks at
-                # the load as it is.
+                # When the last command started near the limit, one that will
+                # wait is held until a poll has passed since then and the load
+                # shows it: the reading that let that one through can't yet
+                # see it, so a backlog would all start on it. One that won't
+                # wait looks at the load as it is.
                 patient = left > 0
                 hold = 0.0
                 if self._load_line[0] is ticket:
@@ -377,9 +382,10 @@ class WorkLimits:
                         load = self._load.percent()
                         stale = patient and getattr(self._load, "stale", False)
                         if not stale and (load is None or load <= cap):
-                            self._last_admitted = loop.time()
+                            near = load is not None and load > cap * NEAR_LIMIT
+                            self._last_admitted = loop.time() if near else None
                             invalidate = getattr(self._load, "invalidate", None)
-                            if callable(invalidate):
+                            if near and callable(invalidate):
                                 invalidate()
                             return True, waited
                 if left <= 0:

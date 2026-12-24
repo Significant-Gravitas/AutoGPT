@@ -325,6 +325,31 @@ async def test_a_backlog_is_let_through_a_poll_apart_when_the_load_is_just_under
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("load", [5, None], ids=["idle", "can't be read"])
+async def test_commands_start_together_while_the_processor_has_room(load: int | None) -> None:
+    """The poll here is longer than the test may take, so one that is held for
+    it fails: on an idle computer nobody waits, whoever started just before."""
+    limits = WorkLimits(10, wait_seconds=300, max_cpu_percent=80, poll_seconds=120)
+    limits._load = _Fixed(load)
+    together = asyncio.gather(*(limits.admit() for _ in range(4)))
+    assert await asyncio.wait_for(together, 30) == [(None, False)] * 4
+    assert await asyncio.wait_for(limits.admit(max_wait=1), 30) == (None, False)
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_that_finds_room_again_is_not_held_after_its_first_start() -> None:
+    """Near the limit commands start one at a time; once the load has dropped,
+    the rest of them start together."""
+    load = _Fixed(79)
+    limits = WorkLimits(10, wait_seconds=300, max_cpu_percent=80, poll_seconds=0.2)
+    limits._load = load
+    assert await limits.admit() == (None, False)
+    load.value = 5
+    rest = asyncio.gather(*(limits.admit() for _ in range(3)))
+    assert await asyncio.wait_for(rest, 30) == [(None, True)] * 3
+
+
+@pytest.mark.asyncio
 async def test_a_command_that_will_not_wait_does_not_wait_for_a_poll() -> None:
     limits = WorkLimits(4, wait_seconds=0, max_cpu_percent=80, poll_seconds=5)
     limits._load = _Fixed(10)

@@ -1215,7 +1215,10 @@ did.
 | `command_wait_seconds` | `AUTOGPT_SHIM_COMMAND_WAIT_SECONDS` | How long a command that can't start yet waits, in the order it came, before it is turned away (0 to 300; 0 turns it away at once, as before). The wait counts against the command's timeout, and a command is turned away rather than started with less than a second left to run. |
 
 Both limits apply together: a new command needs a free place and a load under
-the ceiling. A command that waits too long is turned away with a message that
+the ceiling. While the processor has room, commands start as they come. Once
+its load is within the last quarter below the ceiling, those that can wait
+start about a second apart, so that each start shows in the load before the
+next. A command that waits too long is turned away with a message that
 says which limit held it (`SHIM_OVERLOADED`, `details.reason` is
 `command_commands_limit` or `command_load_limit`), so the chat can try again.
 Work that is already running is never stopped when a limit changes or the load
