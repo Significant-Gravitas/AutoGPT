@@ -960,7 +960,7 @@ async def test_a_call_that_may_not_run_as_the_expert_is_answered(
     unanswered = await probe.execute(scene.member.user_id, session, "call-2")
 
     assert (refused.success, unanswered.success) == (False, False)
-    assert "archived it" in str(refused.output)
+    assert "expert_unavailable" in str(refused.output)
     assert "could not be checked" in str(unanswered.output)
     ended = [call.kwargs["outcome"] for call in sent.call_args_list]
     assert [(outcome.is_error, outcome.error) for outcome in ended] == [
