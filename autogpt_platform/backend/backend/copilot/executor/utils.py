@@ -8,7 +8,7 @@
 
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -464,6 +464,9 @@ async def schedule_turn(
     scheduled: ScheduledTurnOrigin | None = None,
     delegated: bool = False,
     impersonated: bool = False,
+    expert_id: str | None = None,
+    refuse_if_expert_busy: bool = False,
+    on_publishing: Callable[[], None] | None = None,
 ) -> None:
     """End-to-end "start a copilot turn": reserve a per-user concurrency
     slot, register the session in the stream registry, then publish the
@@ -518,9 +521,17 @@ async def schedule_turn(
             )
 
     capacity = get_delegated_turn_limit() if delegated else get_inflight_turn_limit()
-    async with acquire_turn_slot(user_id, session_id, capacity=capacity) as slot:
+    async with acquire_turn_slot(
+        user_id,
+        session_id,
+        capacity=capacity,
+        expert_id=expert_id,
+        refuse_if_expert_busy=refuse_if_expert_busy,
+    ) as slot:
         if user_id and not slot.admitted:
             raise SessionNotIdle(session_id)
+        if on_publishing is not None:
+            on_publishing()
         await dispatch_turn(
             slot,
             session_id=session_id,
@@ -1035,7 +1046,9 @@ async def _schedule_chat_turn_locked(
         # display stripper would take the user's own text with it.
         message = VOICE_TURN_PREFIX + strip_server_injected_tags(message)
 
-    async with acquire_turn_slot(slot_user_id or user_id, session_id) as slot:
+    async with acquire_turn_slot(
+        slot_user_id or user_id, session_id, expert_id=expert_id
+    ) as slot:
         if (message_already_persisted or require_fresh_slot) and not slot.admitted:
             return None
         if user_id and not slot.admitted:

@@ -24,7 +24,10 @@ from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
 )
 from backend.copilot import stream_registry
-from backend.copilot.active_turns import ConcurrentTurnLimitError
+from backend.copilot.active_turns import (
+    ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
+)
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
 from backend.copilot.config import CopilotLLMModel
 from backend.copilot.continuation import KEEP_GOING_NOTE
@@ -105,6 +108,8 @@ async def continue_session(
             llm_credential_id=session.metadata.llm_credential_id,
             permissions=resolve_session_permissions(session),
         )
+    except ExpertAdmitLockTimeout as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ConcurrentTurnLimitError as exc:
         track_turn_cap(user_id, exc, surface="chat", outcome="refused")
         raise HTTPException(status_code=429, detail=str(exc)) from exc

@@ -142,6 +142,7 @@ from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH, normalize_schedule_n
 from backend.data.user import is_user_refused
 from backend.executor import schedule_events, schedule_skips
 from backend.executor import utils as execution_utils
+from backend.executor.idle_runs import run_idle_sweep
 from backend.executor.jobstore import (
     WRITE_TIMEOUT,
     ResilientSQLAlchemyJobStore,
@@ -2747,6 +2748,35 @@ def reconcile_memory_scope_crons() -> None:
     _scheduler_instance._reconcile_memory_crons()
 
 
+IDLE_SWEEP_JOB_ID = "idle_instructions_sweep"
+IDLE_SWEEP_INTERVAL_SECONDS = 60
+IDLE_SWEEP_TIMEOUT_SECONDS = 55
+
+
+def run_idle_instructions_job() -> None:
+    """System task, every minute: start the expert idle instructions that are
+    due (``idle_runs.run_idle_sweep``). Process-local like the community sweep:
+    the row's compare-and-set claim, not the job store, is what keeps two
+    schedulers from starting the same run."""
+    if _scheduler_instance is None:
+        logger.warning("Idle instructions sweep skipped: scheduler not running")
+        return
+    try:
+        counts = run_async(
+            run_idle_sweep(),
+            timeout=IDLE_SWEEP_TIMEOUT_SECONDS,
+            cancel_on_timeout=True,
+        )
+    except concurrent.futures.TimeoutError:
+        logger.warning("Idle instructions sweep timed out")
+        return
+    except Exception:
+        logger.warning("Idle instructions sweep failed", exc_info=True)
+        return
+    if counts:
+        logger.info(f"Idle instructions sweep: {counts}")
+
+
 def rebuild_due_communities_job() -> None:
     """System task, hourly: the weekly community rebuild of every scope that
     is due (``copilot/dream/community_sweep.py``), after removing the
@@ -3924,6 +3954,7 @@ class Scheduler(AppService):
             self._register_recording_purge()
             self._register_memory_cron_reconcile()
             self._register_community_sweep()
+            self._register_idle_instructions_sweep()
             # Off the startup path: a full scan of the jobstore.
             threading.Thread(
                 target=self._drop_stored_misfire_graces,
@@ -6038,6 +6069,18 @@ class Scheduler(AppService):
             max_instances=1,
             coalesce=True,
             next_run_time=datetime.now(ZoneInfo("UTC")),
+            jobstore=Jobstores.MEMORY_CRON_RECONCILE.value,
+        )
+
+    def _register_idle_instructions_sweep(self) -> None:
+        """The per-minute idle sweep (``run_idle_instructions_job``)."""
+        self.scheduler.add_job(
+            run_idle_instructions_job,
+            IntervalTrigger(seconds=IDLE_SWEEP_INTERVAL_SECONDS),
+            id=IDLE_SWEEP_JOB_ID,
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
             jobstore=Jobstores.MEMORY_CRON_RECONCILE.value,
         )
 

@@ -52,6 +52,7 @@ from backend.copilot import service as chat_service
 from backend.copilot import stream_registry, turn_queue
 from backend.copilot.active_turns import (
     ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
     get_inflight_turn_limit,
     inflight_turn_limit_message,
 )
@@ -3356,6 +3357,9 @@ async def stream_chat_post(
             detail="Another reply started while this message was being sent. "
             "Please send this message again.",
         ) from exc
+    except ExpertAdmitLockTimeout as exc:
+        await release_client_message_claim()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ConcurrentTurnLimitError as exc:
         if resume_persisted_kickoff:
             track_turn_cap(user_id, exc, surface="chat", outcome="refused")

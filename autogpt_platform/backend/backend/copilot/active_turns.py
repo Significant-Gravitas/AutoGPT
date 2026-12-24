@@ -98,6 +98,14 @@ def spawn_limit_message() -> str:
     )
 
 
+class ExpertAdmitLockTimeout(Exception):
+    """The expert admission lock stayed held for the whole owner wait.
+
+    This is contention, not the running-turn cap, so the chat route must
+    refuse the message instead of queueing it.
+    """
+
+
 class ConcurrentTurnLimitError(Exception):
     """User has reached the configured running Otto turn cap.
 
@@ -191,6 +199,9 @@ async def acquire_turn_slot(
     user_id: str | None,
     session_id: str,
     capacity: int | None = None,
+    *,
+    expert_id: str | None = None,
+    refuse_if_expert_busy: bool = False,
 ) -> AsyncIterator[TurnSlot]:
     """Reserve a turn slot for the duration of the ``async with`` block.
 
@@ -205,7 +216,86 @@ async def acquire_turn_slot(
     * **Rejected** — at the cap; raises :class:`ConcurrentTurnLimitError`.
 
     Anonymous sessions (``user_id`` falsy) bypass the cap entirely.
+
+    When ``expert_id`` is set, admission holds that expert's lock so an
+    idle run and an owner turn cannot both pass a busy check and then
+    both start. ``refuse_if_expert_busy`` is the idle path: while the
+    lock is held it rechecks the expert and raises ``SessionNotIdle``
+    when another chat is already queued or running.
     """
+    if user_id and expert_id:
+        from backend.api.features.experts.idle_admit_lock import (
+            OWNER_WAIT_SECONDS,
+            admission_lock_still_held,
+            expert_admission_lock,
+        )
+
+        wait_seconds = None if refuse_if_expert_busy else OWNER_WAIT_SECONDS
+        async with expert_admission_lock(
+            user_id, expert_id, wait_seconds=wait_seconds
+        ) as held:
+            if not held and not refuse_if_expert_busy:
+                raise ExpertAdmitLockTimeout(
+                    "This expert is starting another turn. Try again in a moment."
+                )
+            if held and not await admission_lock_still_held():
+                if refuse_if_expert_busy:
+                    raise SessionNotIdle(session_id)
+                raise ExpertAdmitLockTimeout(
+                    "This expert is starting another turn. Try again in a moment."
+                )
+            if refuse_if_expert_busy:
+                await _refuse_busy_expert(
+                    user_id, expert_id, session_id, lock_held=held
+                )
+            async with _acquire_turn_slot_body(user_id, session_id, capacity) as slot:
+                if held and not await admission_lock_still_held():
+                    raise ExpertAdmitLockTimeout(
+                        "This expert is starting another turn. Try again in a moment."
+                    )
+                yield slot
+        return
+
+    async with _acquire_turn_slot_body(user_id, session_id, capacity) as slot:
+        yield slot
+
+
+async def _refuse_busy_expert(
+    user_id: str, expert_id: str, session_id: str, *, lock_held: bool
+) -> None:
+    from datetime import datetime, timezone
+
+    from backend.api.features.experts.idle_admit_lock import current_idle_due_snapshot
+    from backend.data.db_accessors import experts_db
+
+    now = datetime.now(timezone.utc)
+    if not lock_held or await experts_db().expert_is_busy(
+        user_id,
+        expert_id,
+        now=now,
+        exclude_session_id=session_id,
+    ):
+        raise SessionNotIdle(session_id)
+    snapshot = current_idle_due_snapshot()
+    if snapshot is None:
+        return
+    if not await experts_db().instruction_still_due(
+        snapshot.instruction_id,
+        snapshot.user_id,
+        snapshot.expert_id,
+        snapshot.observed_last_run_at,
+        now,
+        session_id,
+    ):
+        raise SessionNotIdle(session_id)
+
+
+@asynccontextmanager
+async def _acquire_turn_slot_body(
+    user_id: str | None,
+    session_id: str,
+    capacity: int | None,
+) -> AsyncIterator[TurnSlot]:
     handle = TurnSlot(user_id or "", session_id)
     if not user_id:
         yield handle

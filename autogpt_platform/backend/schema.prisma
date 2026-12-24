@@ -252,6 +252,7 @@ model User {
 
 
   ExpertRoutines       ExpertRoutine[]
+  ExpertIdleInstructions ExpertIdleInstruction[]
   DreamPasses          DreamPass[]
   ScheduledChatStreaks ScheduledChatStreak[]
   MemoryScopeSchedules MemoryScopeSchedule[]
@@ -1862,6 +1863,7 @@ model Expert {
   PauseEvents     ExpertPauseEvent[]
   BundledSkills   ExpertSkillListing[]
   Routines        ExpertRoutine[]
+  IdleInstruction ExpertIdleInstruction?
   DreamPasses     DreamPass[]
   MemorySchedule  MemoryScopeSchedule?
   NotificationMutes ExpertNotificationMute[]
@@ -1911,9 +1913,69 @@ model ExpertWorkflow {
   scheduleCron String?
   scheduleId   String?
 
+  IdleInstructions ExpertIdleInstruction[]
+
   // Duplicate install on an expert returns the existing row.
   @@unique([expertId, storeListingVersionId])
   @@index([expertId, createdAt, id])
+}
+
+// What an expert does when it has nothing else to do: a prompt, or one of its
+// installed workflows, run as a single turn once the expert has been quiet for
+// `idleMinutes`. One per expert. Routines run on a clock; this runs on a lull,
+// so it never competes with a conversation the owner is having.
+//
+// `userId` is the owner and is stored on the row (not only reachable through
+// the expert) so every read and write can filter on it directly: another
+// account never sees, sets or triggers someone else's idle instructions.
+model ExpertIdleInstruction {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  expertId String @unique
+  Expert   Expert @relation(fields: [expertId], references: [id], onDelete: Cascade)
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // At least one of `prompt` and `workflowId` is set (checked by the API; the
+  // workflow side can be nulled later when the workflow is uninstalled, and a
+  // row with neither is skipped rather than run empty).
+  prompt     String?
+  workflowId String?
+  Workflow   ExpertWorkflow? @relation(fields: [workflowId], references: [id], onDelete: SetNull)
+
+  // How long the expert has to be quiet before this runs.
+  idleMinutes     Int  @default(60)
+  // Minimum gap between two runs. Null means none beyond the idle window.
+  cooldownMinutes Int?
+
+  // Whether chats that automation opened (routines, scheduled follow-ups) count
+  // as the expert being active. Off by default: only chats someone is using do.
+  // The idle run's own chat never counts.
+  countAutomationActivity Boolean @default(false)
+
+  // When a run may start, in the owner's timezone. Weekdays are 0 (Monday) to 6
+  // (Sunday); none means every day. The window is minutes after midnight and
+  // may cross midnight (start after end). Both null means all day. A timezone
+  // is required whenever days or a window is set.
+  activeDays        Int[]    @default([])
+  activeStartMinute Int?
+  activeEndMinute   Int?
+  activeTimezone    String?
+
+  // Set while the owner has it paused. A paused row keeps its settings.
+  pausedAt DateTime?
+
+  // The owner's view of it: when it last ran, in which chat (the chat holds
+  // what the expert did), and why it last did not.
+  lastRunAt        DateTime?
+  lastRunSessionId String?
+  lastSkipReason   String?
+
+  @@index([pausedAt, lastRunAt])
+  @@index([userId])
 }
 
 enum ExpertSetupStatus {

@@ -290,7 +290,7 @@ class TestStartChatTurn:
         slot = MagicMock()
 
         @asynccontextmanager
-        async def granted(_user_id, _session_id, capacity=None):
+        async def granted(_user_id, _session_id, capacity=None, **_kwargs):
             yield slot
 
         acquire = MagicMock(side_effect=granted)
@@ -356,6 +356,48 @@ class TestStartChatTurn:
             "chat_bot",
         )
         assert (event["used"], event["cap"]) == (3, 3)
+
+    @pytest.mark.asyncio
+    async def test_an_expert_admission_timeout_is_a_retryable_denial(self, turn_slot):
+        from backend.copilot.active_turns import ExpertAdmitLockTimeout
+
+        turn_slot.acquire.side_effect = ExpertAdmitLockTimeout(
+            "This expert is starting another turn. Try again in a moment."
+        )
+        db_mock = MagicMock()
+        db_mock.find_user_link_owner = AsyncMock(return_value="owner-1")
+        mock_append = AsyncMock(return_value=MagicMock())
+        mock_dispatch = AsyncMock()
+        with (
+            patch(
+                "backend.platform_linking.chat.platform_linking_db",
+                return_value=db_mock,
+            ),
+            patch(
+                "backend.platform_linking.chat.create_chat_session",
+                new=AsyncMock(
+                    return_value=MagicMock(
+                        session_id="sess-new", organization_id=None, team_id=None
+                    )
+                ),
+            ),
+            patch(
+                "backend.platform_linking.chat.append_and_save_message",
+                new=mock_append,
+            ),
+            patch(
+                "backend.platform_linking.chat.resolve_default_chat_route",
+                new=AsyncMock(return_value=("platform", None)),
+            ),
+            patch("backend.platform_linking.chat.dispatch_turn", new=mock_dispatch),
+        ):
+            handle = await start_chat_turn(_request())
+
+        assert handle.denial is not None
+        assert handle.denial.reason == "unavailable"
+        assert "Try again" in handle.denial.message
+        mock_append.assert_not_awaited()
+        mock_dispatch.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_anyone_in_a_linked_server_runs_as_the_linking_account(self):

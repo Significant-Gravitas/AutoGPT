@@ -13,7 +13,10 @@ from backend.api.features.chat import admission
 from backend.api.features.chat import continuation as continuation_routes
 from backend.api.features.chat import routes as chat_routes
 from backend.copilot import model as chat_model
-from backend.copilot.active_turns import ConcurrentTurnLimitError
+from backend.copilot.active_turns import (
+    ConcurrentTurnLimitError,
+    ExpertAdmitLockTimeout,
+)
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
 from backend.copilot.constants import COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
@@ -165,6 +168,18 @@ def test_a_microsoft_365_chat_is_refused_and_nothing_is_sent(chat):
     assert response.status_code == 409
     assert response.json()["detail"] == "unsupported_connection"
     chat.schedule.assert_not_awaited()
+    chat.publish.assert_not_awaited()
+
+
+def test_an_owner_lock_timeout_is_a_409_and_is_not_queued(chat):
+    chat.schedule.side_effect = ExpertAdmitLockTimeout(
+        "This expert is starting another turn. Try again in a moment."
+    )
+
+    response = client.post(URL)
+
+    assert response.status_code == 409
+    assert "starting another turn" in response.json()["detail"]
     chat.publish.assert_not_awaited()
 
 

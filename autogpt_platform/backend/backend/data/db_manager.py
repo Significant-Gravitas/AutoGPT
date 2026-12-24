@@ -947,6 +947,15 @@ class DatabaseManager(AppService):
     record_routine_thread = _(experts_routine_jobs.record_routine_thread)
     record_routine_fired = _(experts_routine_jobs.record_routine_fired)
     mark_routine_unscheduled = _(experts_routine_jobs.mark_routine_unscheduled)
+    # The scheduler's idle sweep: which expert idle instructions are due, the
+    # compare-and-set that claims one, and what a run writes back.
+    list_due_idle_instructions = _(experts_db.list_due_idle_instructions)
+    claim_idle_instruction = _(experts_db.claim_idle_instruction)
+    instruction_still_due = _(experts_db.instruction_still_due)
+    record_idle_run_session = _(experts_db.record_idle_run_session)
+    record_idle_skip = _(experts_db.record_idle_skip)
+    release_idle_claim = _(experts_db.release_idle_claim)
+    expert_is_busy = _(experts_db.expert_is_busy)
     enforce_expert_run_budget = _(experts_scheduling.enforce_expert_run_budget)
     spend_approval_required = _(experts_spend_approval.spend_approval_required)
     park_execution_for_spend_approval = _(
@@ -1656,6 +1665,13 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     record_routine_thread = d.record_routine_thread
     record_routine_fired = d.record_routine_fired
     mark_routine_unscheduled = d.mark_routine_unscheduled
+    list_due_idle_instructions = d.list_due_idle_instructions
+    claim_idle_instruction = d.claim_idle_instruction
+    instruction_still_due = d.instruction_still_due
+    record_idle_run_session = d.record_idle_run_session
+    record_idle_skip = d.record_idle_skip
+    release_idle_claim = d.release_idle_claim
+    expert_is_busy = d.expert_is_busy
     create_routine = d.create_routine
     list_routines = d.list_routines
     enable_routine = d.enable_routine

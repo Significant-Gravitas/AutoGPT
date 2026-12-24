@@ -10057,6 +10057,212 @@
         }
       }
     },
+    "/api/experts/{expert_id}/idle-instruction": {
+      "delete": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Delete Expert Idle Instruction",
+        "operationId": "delete_expert_idle_instruction",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or idle instruction not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Get Expert Idle Instruction",
+        "description": "What the expert does when idle, when it last ran, and in which chat.\nNull when none is set.",
+        "operationId": "get_expert_idle_instruction",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/IdleInstruction" },
+                    { "type": "null" }
+                  ],
+                  "title": "Response Get Expert Idle Instruction"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or idle instruction not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Set Expert Idle Instruction",
+        "description": "Set or replace the expert's idle instruction. The plan of the\norganization the expert was hired into decides, whichever one the request\nnames.",
+        "operationId": "set_expert_idle_instruction",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IdleInstructionInput" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IdleInstruction" }
+              }
+            }
+          },
+          "400": {
+            "description": "The workflow is not installed on this expert"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
+          },
+          "404": { "description": "Expert or idle instruction not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/idle-instruction/pause": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Pause Expert Idle Instruction",
+        "description": "Stop it running, keeping the settings.",
+        "operationId": "pause_expert_idle_instruction",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IdleInstruction" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or idle instruction not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/idle-instruction/resume": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Resume Expert Idle Instruction",
+        "description": "Let a paused idle instruction run again. The plan of the organization\nthe expert was hired into decides, whichever one the request names.",
+        "operationId": "resume_expert_idle_instruction",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/IdleInstruction" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "402": {
+            "description": "The plan of the organization the expert is in"
+          },
+          "404": { "description": "Expert or idle instruction not found" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/experts/{expert_id}/mode": {
       "patch": {
         "tags": ["v2", "experts", "experts", "private"],
@@ -34648,6 +34854,158 @@
         "type": "object",
         "required": ["kind", "user_agent", "created_at"],
         "title": "IPEventEntry"
+      },
+      "IdleInstruction": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "expert_id": { "type": "string", "title": "Expert Id" },
+          "prompt": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Prompt"
+          },
+          "workflow_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Workflow Id"
+          },
+          "workflow_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Workflow Name"
+          },
+          "idle_minutes": { "type": "integer", "title": "Idle Minutes" },
+          "cooldown_minutes": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Cooldown Minutes"
+          },
+          "paused": { "type": "boolean", "title": "Paused" },
+          "count_automation_activity": {
+            "type": "boolean",
+            "title": "Count Automation Activity"
+          },
+          "active_days": {
+            "items": { "type": "integer" },
+            "type": "array",
+            "title": "Active Days"
+          },
+          "active_start_minute": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Active Start Minute"
+          },
+          "active_end_minute": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Active End Minute"
+          },
+          "active_timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Active Timezone"
+          },
+          "last_run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Last Run At"
+          },
+          "last_run_session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Last Run Session Id"
+          },
+          "last_skip_reason": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Last Skip Reason"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "expert_id",
+          "prompt",
+          "workflow_id",
+          "idle_minutes",
+          "cooldown_minutes",
+          "paused",
+          "count_automation_activity",
+          "active_days",
+          "active_start_minute",
+          "active_end_minute",
+          "active_timezone",
+          "last_run_at",
+          "last_run_session_id",
+          "last_skip_reason",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "IdleInstruction"
+      },
+      "IdleInstructionInput": {
+        "properties": {
+          "prompt": {
+            "anyOf": [
+              { "type": "string", "maxLength": 4000 },
+              { "type": "null" }
+            ],
+            "title": "Prompt"
+          },
+          "workflow_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Workflow Id"
+          },
+          "idle_minutes": {
+            "type": "integer",
+            "maximum": 10080.0,
+            "minimum": 5.0,
+            "title": "Idle Minutes",
+            "default": 60
+          },
+          "cooldown_minutes": {
+            "anyOf": [
+              { "type": "integer", "maximum": 43200.0, "minimum": 1.0 },
+              { "type": "null" }
+            ],
+            "title": "Cooldown Minutes"
+          },
+          "paused": { "type": "boolean", "title": "Paused", "default": false },
+          "count_automation_activity": {
+            "type": "boolean",
+            "title": "Count Automation Activity",
+            "default": false
+          },
+          "active_days": {
+            "items": { "type": "integer" },
+            "type": "array",
+            "title": "Active Days"
+          },
+          "active_start_minute": {
+            "anyOf": [
+              { "type": "integer", "exclusiveMaximum": 1440.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Active Start Minute"
+          },
+          "active_end_minute": {
+            "anyOf": [
+              { "type": "integer", "exclusiveMaximum": 1440.0, "minimum": 0.0 },
+              { "type": "null" }
+            ],
+            "title": "Active End Minute"
+          },
+          "active_timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Active Timezone"
+          }
+        },
+        "type": "object",
+        "title": "IdleInstructionInput",
+        "description": "What the owner sets. At least one of ``prompt`` and ``workflow_id``."
       },
       "ImageURLResponse": {
         "properties": {

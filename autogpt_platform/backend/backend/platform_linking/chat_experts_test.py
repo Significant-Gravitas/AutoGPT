@@ -248,7 +248,7 @@ def _turn_patches(stack: ExitStack, *, cached, created, experts_db, entitled=Tru
 
 
 @asynccontextmanager
-async def _granted_slot(_user_id, _session_id, capacity=None):
+async def _granted_slot(_user_id, _session_id, capacity=None, **_kwargs):
     yield MagicMock()
 
 
