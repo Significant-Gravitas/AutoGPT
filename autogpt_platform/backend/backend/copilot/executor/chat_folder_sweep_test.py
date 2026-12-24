@@ -244,12 +244,14 @@ def test_a_folder_that_cant_be_put_back_stays_and_the_sweep_goes_on(
     with monkeypatch.context() as racing:
         racing.setattr(chat_folder_sweep, "clear_project_dir", renamed_in_between)
         assert remove_folders_of_gone_chats(_nobody) == len(gone)
-    service.chats = {reused}
-    assert remove_folders_of_gone_chats(_nobody) == 0
-
     assert (folders[reused] / "second").exists()
-    assert len(list(projects.glob(f"{folders[reused].name}*/first"))) == 1
     assert not any(folders[chat_id].exists() for chat_id in gone)
+
+    # With the chat gone too, only the name keeps the folder that was set aside.
+    assert remove_folders_of_gone_chats(_nobody) == 1
+    (kept,) = projects.iterdir()
+    assert kept.name.startswith(f"{folders[reused].name}.kept-")
+    assert (kept / "first").exists()
 
 
 def test_a_folder_that_cant_be_deleted_isnt_counted(

@@ -97,7 +97,8 @@ def remove_folders_of_gone_chats(running_chats: Callable[[], Collection[str]]) -
 
 def _put_back(cleared: str, name: str) -> None:
     """Give a folder back to the chat that has the id now. If that chat has made
-    another one by then, this one keeps a name that no sweep deletes."""
+    another one by then, this one keeps a name that no sweep deletes. If the disk
+    refuses that too, it stays as it was renamed, and the next sweep deletes it."""
     for given in (name, f"{name}.kept-{uuid4().hex}"):
         try:
             os.rename(cleared, os.path.join(projects_base(), given))
