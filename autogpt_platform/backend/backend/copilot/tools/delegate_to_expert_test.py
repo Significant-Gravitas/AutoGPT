@@ -333,8 +333,9 @@ class TestTheUserGoesOnInTheThread:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("last", ["an answer", "a report"])
     async def test_a_next_task_still_in_the_queue_is_not_given_the_last_answer(
-        self, roster, mock_turn, mock_sessions, monkeypatch
+        self, last, roster, mock_turn, mock_sessions, monkeypatch
     ):
         """The queue takes the chat a moment before it saves the message."""
         parent, thread = await _delegate(mock_sessions)
@@ -345,6 +346,11 @@ class TestTheUserGoesOnInTheThread:
             ChatMessage(role="user", content="between us"),
             ChatMessage(role="assistant", content="Private"),
         ]
+        if last == "a report":
+            report = {"report": {"from_session_id": "another-chat"}}
+            thread.messages.append(
+                ChatMessage(role="user", content="Ada finished", metadata=report)
+            )
 
         polled = await _poll(parent, thread, monkeypatch)
 
