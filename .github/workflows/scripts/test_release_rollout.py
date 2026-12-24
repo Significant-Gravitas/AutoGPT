@@ -1666,9 +1666,13 @@ class TestSheet(RepoCase):
                 code, _ = self.report(services, **missing)
 
                 self.assertEqual(code, 1)
-                self.assertEqual(
-                    [url for _, url, _, _ in services.requests],
-                    [url for _, url, _, _ in services.requests if "discord.com" in url],
+                # Only the failure's post went out: nothing to GitHub or PostHog.
+                self.assertTrue(services.requests)
+                self.assertTrue(
+                    all(
+                        url.startswith("https://discord.com/")
+                        for _, url, _, _ in services.requests
+                    )
                 )
                 self.assertEqual(
                     services.texts,
