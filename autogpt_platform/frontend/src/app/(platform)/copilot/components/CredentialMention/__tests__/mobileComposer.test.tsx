@@ -10,14 +10,22 @@ import { useChatInput } from "../../ChatInput/useChatInput";
 import { CredentialMentionEditor } from "../CredentialMentionEditor";
 
 const MESSAGE = "Check [Work Gmail](credential://google/work-credential-id)";
+const IPHONE =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1";
 
 interface Props {
   onSend: (message: string) => void;
   onEnqueue?: (message: string) => Promise<void>;
   isStreaming?: boolean;
+  submitOnTouchEnter?: boolean;
 }
 
-function Composer({ onSend, onEnqueue, isStreaming }: Props) {
+function Composer({
+  onSend,
+  onEnqueue,
+  isStreaming,
+  submitOnTouchEnter,
+}: Props) {
   const input = useChatInput({ onSend, onEnqueue, isStreaming });
   return (
     <form onSubmit={input.handleSubmit}>
@@ -26,6 +34,7 @@ function Composer({ onSend, onEnqueue, isStreaming }: Props) {
         value={input.value}
         onChange={input.setValue}
         onKeyDown={() => {}}
+        submitOnTouchEnter={submitOnTouchEnter}
       />
       <button type="submit">Send</button>
     </form>
@@ -70,6 +79,31 @@ describe("mobile composer focus", () => {
       expect(emptyInput.tagName).toBe("TEXTAREA");
       expect(emptyInput.value).toBe("");
       expect(document.activeElement).not.toBe(emptyInput);
+    },
+  );
+
+  // An iPhone's keyboard turns Shift on by itself after a full stop and a space.
+  it.each([false, true])(
+    "sends a badge on a phone's Return where the host asked for it (Shift %s)",
+    async (shiftKey) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
+      vi.spyOn(window, "matchMedia").mockReturnValue({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as MediaQueryList);
+      const onSend = vi.fn();
+      render(<Composer onSend={onSend} submitOnTouchEnter />);
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: MESSAGE },
+      });
+      const editor = screen.getByRole("textbox");
+      expect(editor.tagName).toBe("DIV");
+      expect(editor.getAttribute("enterkeyhint")).toBe("send");
+
+      fireEvent.keyDown(editor, { key: "Enter", shiftKey });
+
+      await waitFor(() => expect(onSend).toHaveBeenCalledWith(MESSAGE));
     },
   );
 

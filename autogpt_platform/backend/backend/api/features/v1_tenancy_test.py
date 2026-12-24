@@ -491,7 +491,7 @@ def _mock_update_graph_pipeline(
     if new_version_active:
         mocker.patch(
             "backend.api.features.graphs.routes.before_graph_activate",
-            new=AsyncMock(side_effect=lambda graph, user_id: graph),
+            new=AsyncMock(side_effect=lambda graph, **_: graph),
         )
         mocker.patch(
             "backend.api.features.graphs.routes.graph_db.set_graph_active_version",
