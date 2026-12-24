@@ -130,12 +130,12 @@ async def test_an_interrupted_tool_runs_again_on_its_input_and_is_charged_once(
     # The mask stands for the credentials the run was started with.
     masks = {node.id: {"data": {"id": "cred-1"}}}
     processor.nodes_input_masks = masks
-    pins = ["input_$_0", "input_$_1", "input_$_2"]
+    pins = ["input_$_0", "input_$_1", "input_$_2", "data_#_id"]
     clean = {OrchestratorBlock.cleanup(pin): pin for pin in pins}
     tool = OrchestratorBlock._build_tool_info_from_args(
         "call-1",
         "store",
-        dict(zip(clean, "abc")),
+        dict(zip(clean, ["a", "b", "c", "another-workspace"])),
         {
             "function": {
                 "name": "store",
@@ -188,7 +188,8 @@ async def test_an_interrupted_tool_runs_again_on_its_input_and_is_charged_once(
         [row] = await get_node_executions(run.id, statuses=[ExecutionStatus.RUNNING])
         assert wallets.spent == {payer: 3}
         assert row.input_data["input"] == ["a", "b", "c"]
-        # A dispatch adds the masks itself; they aren't stored with the node.
+        # A dispatch adds the masks itself. Neither they nor what the model sent
+        # under them is stored as the node's input.
         assert "data" not in row.input_data
 
         # What the run's dispatch does with a row it finds RUNNING.

@@ -98,9 +98,9 @@ class ToolInfo(BaseModel):
     left_out: set[str] = Field(default_factory=set)
 
     def merge_dynamic_pins(self, inputs: dict[str, Any]) -> dict[str, Any]:
-        """*inputs* with each dynamic pin merged into the input it belongs to,
-        as the executor does for a queued node. One the model left out adds
-        nothing; a null it did send is a value like any other.
+        """A copy of *inputs* with each dynamic pin merged into the input it
+        belongs to, as the executor does for a queued node. One the model left
+        out adds nothing; a null it did send is a value like any other.
 
         Raises ValueError on an unsafe or oversized dynamic path."""
         given = {
@@ -108,7 +108,7 @@ class ToolInfo(BaseModel):
             for name, value in inputs.items()
             if value is not None or name not in self.left_out
         }
-        return {**inputs, **merge_execution_input(given)}
+        return {**inputs, **merge_execution_input(copy.deepcopy(given))}
 
 
 class ExecutionParams(BaseModel):
@@ -1227,7 +1227,7 @@ class OrchestratorBlock(Block):
 
         # Refuse pins that can't be merged before any row is written: an
         # unfinished one would be picked up by the next call to this node.
-        tool_info.merge_dynamic_pins(copy.deepcopy(merged_input_data))
+        tool_info.merge_dynamic_pins(merged_input_data)
 
         for input_name, input_value in merged_input_data.items():
             node_exec_result, final_input_data = await db_client.upsert_execution_input(
@@ -1271,12 +1271,20 @@ class OrchestratorBlock(Block):
 
         # Use the execution manager to execute the tool node
         try:
-            # Before the charge, which prices the input the block runs on.
+            # The model's pins are merged first and the run's mask laid over the
+            # result, whole fields at a time: a pin under a masked field must
+            # neither change the mask's value nor reach the mask, which every
+            # node and later call shares. Before the charge, which prices the
+            # input the block runs on.
+            node_input_mask = copy.deepcopy(
+                (nodes_input_masks or {}).get(sink_node_id) or {}
+            )
             merged_input = tool_info.merge_dynamic_pins(node_exec_entry.inputs)
-            node_exec_entry.input_to_store = merged_input
-            node_exec_entry.inputs = {
-                **merged_input,
-                **((nodes_input_masks or {}).get(sink_node_id) or {}),
+            node_exec_entry.inputs = {**merged_input, **node_input_mask}
+            node_exec_entry.input_to_store = {
+                name: value
+                for name, value in merged_input.items()
+                if name not in node_input_mask
             }
 
             # Charge the pre-flight cost BEFORE running the tool, as the main

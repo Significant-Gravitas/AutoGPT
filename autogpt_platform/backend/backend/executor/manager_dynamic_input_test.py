@@ -1,6 +1,7 @@
 """Dynamic pins (``input_#_name``) of a node the Orchestrator runs as a tool are
 merged into their input once, as the queue merges those of any other node."""
 
+import copy
 import threading
 from collections import defaultdict
 from types import SimpleNamespace
@@ -8,14 +9,16 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import SecretStr
 
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.data_manipulation import CreateDictionaryBlock
 from backend.blocks.orchestrator import ExecutionParams, OrchestratorBlock
+from backend.blocks.pinecone import PineconeInsertBlock
 from backend.blocks.text import TextReplaceBlock
 from backend.data.execution import ExecutionContext, NodeExecutionEntry
 from backend.data.graph import Node
-from backend.data.model import GraphExecutionStats
+from backend.data.model import APIKeyCredentials, GraphExecutionStats
 from backend.executor.manager import _validate_queued_input, execute_node
 
 
@@ -24,6 +27,8 @@ async def _run_as_tool(
     pins: list[str],
     arguments: dict[str, Any],
     stored: dict[str, Any] | None = None,
+    masks: dict[str, dict[str, Any]] | None = None,
+    creds_manager: MagicMock | None = None,
 ) -> tuple:
     """Have the Orchestrator call *node*, linked to *pins*, with *arguments* by
     pin name. Returns the input it was charged on and what its block put out;
@@ -48,13 +53,14 @@ async def _run_as_tool(
 
     async def run(node_exec: NodeExecutionEntry, **_: Any):
         async for output in execute_node(
-            node, node_exec, SimpleNamespace(creds_manager=MagicMock())
+            node, node_exec, processor, nodes_input_masks=masks
         ):
             outputs.append(output)
         return SimpleNamespace(error=None)
 
     processor = MagicMock(
-        nodes_input_masks=None,
+        nodes_input_masks=masks,
+        creds_manager=creds_manager or MagicMock(),
         running_node_execution=defaultdict(MagicMock),
         execution_stats=GraphExecutionStats(),
         execution_stats_lock=threading.Lock(),
@@ -143,6 +149,76 @@ async def test_pins_that_cannot_be_merged_leave_no_row_behind():
         await _run_as_tool(node, pins, dict.fromkeys(pins, "x"), stored)
 
     assert stored == {}
+
+
+def _pinecone_key(credentials_id: str) -> dict[str, str]:
+    return {"id": credentials_id, "provider": "pinecone", "type": "api_key"}
+
+
+@pytest.mark.asyncio
+async def test_a_pin_under_a_masked_field_changes_neither_the_run_nor_the_mask(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The run was started with this workspace's credentials. The model names
+    another workspace's in a pin under that field, then calls again without."""
+    ran_on: list[Any] = []
+
+    async def run(self: Any, input_data: Any, **_: Any):
+        ran_on.append(input_data)
+        yield "upsert_response", "ok"
+
+    async def get(user_id: str, credentials_id: str, **_: Any):
+        return APIKeyCredentials(
+            id=credentials_id, provider="pinecone", api_key=SecretStr("k")
+        )
+
+    monkeypatch.setattr(PineconeInsertBlock, "run", run)
+    creds_manager = MagicMock(get=AsyncMock(side_effect=get))
+    creds_manager.scoped.return_value = creds_manager
+    node = Node(
+        id="insert",
+        block_id=PineconeInsertBlock().id,
+        input_default={
+            "credentials": _pinecone_key("saved-on-the-node"),
+            "metadata": {"source": "saved"},
+            "index": "notes",
+            "embeddings": [[1.0]],
+        },
+    )
+    masks = {
+        node.id: {
+            "credentials": _pinecone_key("this-workspace"),
+            "metadata": {"source": "run", "nested": {"kept": True}},
+        }
+    }
+    started_with = copy.deepcopy(masks)
+    pins = ["chunks_$_0", "credentials_#_id", "metadata_#_nested_#_kept"]
+
+    for arguments in (
+        {
+            "chunks_$_0": "a",
+            "credentials_#_id": "another-workspace",
+            "metadata_#_nested_#_kept": "changed",
+        },
+        {"chunks_$_0": "b"},
+    ):
+        charged_on, outputs = await _run_as_tool(
+            node, pins, arguments, masks=masks, creds_manager=creds_manager
+        )
+
+        assert outputs == [("upsert_response", "ok")]
+        ran = ran_on[-1]
+        for name, value in started_with[node.id].items():
+            assert charged_on[name] == value
+            assert charged_on[name] is not masks[node.id][name]
+        assert ran.credentials.id == "this-workspace"
+        assert ran.metadata == started_with[node.id]["metadata"]
+        assert charged_on["chunks"] == ran.chunks == [arguments["chunks_$_0"]]
+        assert masks == started_with
+    assert [call.args[1] for call in creds_manager.get.await_args_list] == [
+        "this-workspace",
+        "this-workspace",
+    ]
 
 
 @pytest.mark.asyncio
