@@ -21,8 +21,7 @@ name: AutoGPT Platform - PostHog Flag Snapshot
 # check and the next push take `posthog-flag-keys`, which only a run that read
 # PostHog publishes. Such a run also checks that PostHog trusts the job: in
 # neither project, it writes nothing and passes; in only one, it fails. A push
-# that reuses a snapshot doesn't ask, so the schedule notices within 30
-# minutes.
+# that reuses a snapshot doesn't ask; the next scheduled or manual run does.
 
 on:
   push:
@@ -34,7 +33,9 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Per event too: a push replaces an older push on its branch, but never a
+  # scheduled or manual read, which it might only reuse.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -59,28 +60,31 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Download the newest earlier snapshot
-        # Only a push looks for one to reuse. The same runs count as for the
-        # pull request check: on dev or master, by a push, the schedule or a
+        # Only a push looks for one to reuse. This is the pull request check's
+        # own script, so the same snapshot counts: the newest posthog-flag-keys
+        # artifact of a run on dev or master by a push, the schedule or a
         # manual run. The next step reuses it only if PostHog was read for it
         # in the last 30 minutes.
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS_DIR: ${{ runner.temp }}/flag-snapshot-previous
+          SNAPSHOT_DIR: ${{ runner.temp }}/flag-snapshot-previous
         run: |
-          run_ids=$(gh run list --repo "$GITHUB_REPOSITORY" \
-            --workflow platform-feature-flags-snapshot.yml --status completed --limit 20 \
+          eligible=$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow platform-feature-flags-snapshot.yml --status completed --limit 200 \
             --json databaseId,headBranch,event \
-            --jq '.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | .databaseId') \
-            || run_ids=""
-          for run_id in $run_ids; do
-            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
-              --name posthog-flag-keys --dir "$PREVIOUS_DIR"; then
-              echo "Found the snapshot from run $run_id."
-              exit 0
-            fi
-          done
-          echo "No earlier snapshot could be downloaded."
+            --jq '[.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | .databaseId]') \
+            || eligible="[]"
+          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=posthog-flag-keys&per_page=100" \
+            --jq '.artifacts | sort_by(.created_at) | reverse | .[] | select(.expired | not) | .workflow_run.id' \
+            | jq -rn --argjson eligible "$eligible" 'first(inputs | select(IN($eligible[])))') \
+            || run_id=""
+          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+            --name posthog-flag-keys --dir "$SNAPSHOT_DIR"; then
+            echo "Downloaded the snapshot from run $run_id."
+          else
+            echo "No snapshot could be downloaded."
+          fi
 
       - name: Read the flag lists, or reuse a recent snapshot
         id: read

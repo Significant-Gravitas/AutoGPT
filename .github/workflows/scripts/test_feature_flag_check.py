@@ -8,6 +8,8 @@ import io
 import json
 import pathlib
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -1220,9 +1222,12 @@ def load(path: pathlib.Path) -> dict:
 PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
 
 
-def run_filter(script: str) -> str:
-    """The jq filter that picks which snapshot runs a download trusts."""
-    return re.search(r"--jq '([^']*)'", script).group(1)
+def pr_check_download() -> dict:
+    """The pull request check's step that finds and downloads the snapshot."""
+    (job,) = load(CI_WORKFLOW)["jobs"].values()
+    return next(
+        step for step in job["steps"] if "gh run download" in step.get("run", "")
+    )
 
 
 class TestWorkflows(unittest.TestCase):
@@ -1265,6 +1270,17 @@ class TestWorkflows(unittest.TestCase):
         self.assertEqual(workflow["on"]["schedule"], [{"cron": "*/30 * * * *"}])
         self.assertEqual(workflow["permissions"], {})
 
+    def test_a_push_never_cancels_a_scheduled_or_manual_read(self):
+        concurrency = load(SNAPSHOT_WORKFLOW)["concurrency"]
+
+        # One group per event as well as per branch, so a push only replaces
+        # an older push: it might reuse a snapshot rather than read PostHog.
+        self.assertEqual(
+            concurrency["group"],
+            "${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}",
+        )
+        self.assertIs(concurrency["cancel-in-progress"], True)
+
     def test_only_the_snapshot_job_can_get_a_posthog_token(self):
         text = SNAPSHOT_WORKFLOW.read_text(encoding="utf-8")
         workflow = load(SNAPSHOT_WORKFLOW)
@@ -1288,12 +1304,6 @@ class TestWorkflows(unittest.TestCase):
     def test_only_a_push_looks_for_a_snapshot_to_reuse(self):
         steps = load(SNAPSHOT_WORKFLOW)["jobs"]["snapshot"]["steps"]
         (checkout, download, reader, publish) = steps
-        (pr_check,) = load(CI_WORKFLOW)["jobs"].values()
-        pr_download = next(
-            step
-            for step in pr_check["steps"]
-            if "gh run download" in step.get("run", "")
-        )
 
         self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
         self.assertIn("gh run download", download["run"])
@@ -1301,23 +1311,17 @@ class TestWorkflows(unittest.TestCase):
         self.assertEqual(reader["env"]["FLAG_CHECK_MODE"], "snapshot")
         self.assertEqual(
             reader["env"]["FLAG_SNAPSHOT_PREVIOUS_PATH"],
-            download["env"]["PREVIOUS_DIR"] + "/posthog-flag-keys.json",
+            download["env"]["SNAPSHOT_DIR"] + "/posthog-flag-keys.json",
         )
         self.assertTrue(publish["uses"].startswith("actions/upload-artifact@"))
-        # The same runs count as for the pull request check.
-        self.assertEqual(run_filter(download["run"]), run_filter(pr_download["run"]))
-        self.assertIn("--workflow platform-feature-flags-snapshot.yml", download["run"])
+        # The pull request check's own script, so the same snapshot counts.
+        self.assertEqual(download["run"], pr_check_download()["run"])
 
     def test_only_a_fresh_read_is_published_under_the_name_others_take(self):
         workflow = load(SNAPSHOT_WORKFLOW)
         snapshot, drift = workflow["jobs"]["snapshot"], workflow["jobs"]["drift"]
         download, publish = snapshot["steps"][1], snapshot["steps"][3]
-        (pr_check,) = load(CI_WORKFLOW)["jobs"].values()
-        pr_download = next(
-            step
-            for step in pr_check["steps"]
-            if "gh run download" in step.get("run", "")
-        )
+        pr_download = pr_check_download()
         (drift_download,) = [
             step
             for step in drift["steps"]
@@ -1335,9 +1339,18 @@ class TestWorkflows(unittest.TestCase):
             drift_download["with"]["name"], "${{ needs.snapshot.outputs.artifact }}"
         )
         for step in (download, pr_download):
+            self.assertIn(f"artifacts?name={ffc.SNAPSHOT_ARTIFACT}&", step["run"])
             self.assertRegex(step["run"], rf"--name {ffc.SNAPSHOT_ARTIFACT} ")
             self.assertNotIn(ffc.REUSED_ARTIFACT, step["run"])
         self.assertNotEqual(ffc.REUSED_ARTIFACT, ffc.SNAPSHOT_ARTIFACT)
+
+    def test_the_run_list_reaches_past_any_burst_of_pushes(self):
+        # The run that published the newest read must still be in the list.
+        # A read happens at least every 30 minutes, so 100 runs is plenty.
+        limits = re.findall(r"--limit (\d+)", pr_check_download()["run"])
+
+        self.assertEqual(len(limits), 1)
+        self.assertGreaterEqual(int(limits[0]), 100)
 
     def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
         for path in (CI_WORKFLOW, SNAPSHOT_WORKFLOW):
@@ -1349,6 +1362,91 @@ class TestWorkflows(unittest.TestCase):
                         self.assertRegex(step["uses"], PINNED)
                         if step["uses"].startswith("actions/checkout@"):
                             self.assertIs(step["with"]["persist-credentials"], False)
+
+
+def snapshot_run(run_id: int, branch: str, event: str) -> dict:
+    """A run as `gh run list --json databaseId,headBranch,event` gives it."""
+    return {"databaseId": run_id, "headBranch": branch, "event": event}
+
+
+def snapshot_artifact(run_id: int, created: str, expired: bool = False) -> dict:
+    """A posthog-flag-keys artifact as GitHub's artifact list gives it."""
+    return {
+        "name": "posthog-flag-keys",
+        "created_at": created,
+        "expired": expired,
+        "workflow_run": {"id": run_id, "head_branch": "dev"},
+    }
+
+
+@unittest.skipUnless(shutil.which("jq"), "needs jq, which GitHub's runners have")
+class TestSnapshotDiscovery(unittest.TestCase):
+    """The download step's own jq programs, run on made-up GitHub answers.
+    gh's --jq is gojq; the programs use only what both implement."""
+
+    def setUp(self):
+        script = pr_check_download()["run"]
+        self.runs_filter, self.artifacts_filter = re.findall(r"--jq '([^']*)'", script)
+        self.pick = re.search(
+            r"""jq -rn --argjson eligible "\$eligible" '([^']*)'""", script
+        ).group(1)
+
+    def jq(self, program: str, data: str, *options: str) -> str:
+        return subprocess.run(
+            ["jq", *options, program],
+            input=data,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    def choose(self, runs: list, artifacts: list) -> str:
+        eligible = self.jq(self.runs_filter, json.dumps(runs), "-c").strip()
+        ids = self.jq(self.artifacts_filter, json.dumps({"artifacts": artifacts}))
+        return self.jq(self.pick, ids, "-rn", "--argjson", "eligible", eligible).strip()
+
+    def test_only_runs_on_dev_or_master_by_a_push_the_schedule_or_by_hand_count(self):
+        runs = [
+            snapshot_run(1, "dev", "push"),
+            snapshot_run(2, "dev", "pull_request"),  # a fork's branch can be dev
+            snapshot_run(3, "master", "schedule"),
+            snapshot_run(4, "feature", "push"),
+            snapshot_run(5, "master", "workflow_dispatch"),
+        ]
+
+        eligible = self.jq(self.runs_filter, json.dumps(runs), "-c")
+
+        self.assertEqual(json.loads(eligible), [1, 3, 5])
+
+    def test_the_newest_unexpired_artifact_of_an_eligible_run_wins(self):
+        runs = [snapshot_run(n, "dev", "push") for n in (1, 3, 5)]
+        runs.append(snapshot_run(2, "dev", "pull_request"))
+        artifacts = [
+            snapshot_artifact(1, "2026-12-24T12:00:00Z"),
+            snapshot_artifact(2, "2026-12-24T12:30:00Z"),  # a pull request's upload
+            snapshot_artifact(3, "2026-12-24T12:20:00Z", expired=True),
+            snapshot_artifact(5, "2026-12-24T12:10:00Z"),
+        ]
+
+        self.assertEqual(self.choose(runs, artifacts), "5")
+
+    def test_pushes_that_reused_a_snapshot_do_not_hide_it(self):
+        # Thirty newer pushes that published only the reused name have no
+        # posthog-flag-keys artifact, so they never crowd the read out.
+        runs = [snapshot_run(100 + n, "dev", "push") for n in range(30)]
+        runs.append(snapshot_run(1, "master", "schedule"))
+
+        chosen = self.choose(runs, [snapshot_artifact(1, "2026-12-24T12:00:00Z")])
+
+        self.assertEqual(chosen, "1")
+
+    def test_without_an_eligible_artifact_nothing_is_chosen(self):
+        pull_request_only = [snapshot_artifact(2, "2026-12-24T12:00:00Z")]
+
+        self.assertEqual(
+            self.choose([snapshot_run(1, "dev", "push")], pull_request_only), ""
+        )
+        self.assertEqual(self.choose([], []), "")
 
 
 if __name__ == "__main__":
