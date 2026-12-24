@@ -1,10 +1,18 @@
 import asyncio
+import gzip
+import json
 
 import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from yarl import URL
 
 from backend.blocks.mcp import tool_pages
+from backend.blocks.mcp.client import MCPClient
+from backend.blocks.mcp.protocol import MCPProtocolEra
 from backend.blocks.mcp.tool_pages import collect_tool_pages
-from backend.util.request import HTTPClientError
+from backend.util.request import HTTPClientError, Requests
 
 SERVER = "mcp.example.com"
 # Bounds a hang; the wait is expected to finish.
@@ -14,7 +22,7 @@ _HANG_SECONDS = 10
 def _sender(pages):
     calls = []
 
-    async def send(method, params=None):
+    async def send(method, params=None, *, reply_bytes):
         calls.append((method, params))
         return pages[(params or {}).get("cursor")]
 
@@ -104,7 +112,7 @@ async def test_the_tools_after_an_empty_page_are_listed(caplog, pages):
     ]
     del replies[-1]["nextCursor"]
 
-    async def send(method, params=None):
+    async def send(method, params=None, *, reply_bytes):
         return replies.pop(0)
 
     tools = await collect_tool_pages(send, SERVER)
@@ -118,7 +126,7 @@ async def test_three_pages_in_a_row_with_no_new_tool_end_the_list():
     """A server can send a fresh cursor each time."""
     sent = 0
 
-    async def send(method, params=None):
+    async def send(method, params=None, *, reply_bytes):
         nonlocal sent
         sent += 1
         return {"tools": [{"name": "a"}], "nextCursor": f"c{sent}"}
@@ -138,16 +146,6 @@ async def test_an_empty_last_page_is_a_whole_list(caplog):
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_first_page_past_the_size_limit_is_kept_whole_and_the_last(monkeypatch):
-    monkeypatch.setattr(tool_pages, "MAX_PAGED_CHARS", 100)
-    big = [{"name": "a", "description": "x" * 100}, {"name": "b"}]
-    send, calls = _sender({None: {"tools": big, "nextCursor": "p2"}})
-
-    assert await collect_tool_pages(send, SERVER) == big
-    assert len(calls) == 1
-
-
-@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "later",
     [{"nextCursor": "p3"}, {"tools": None}, {"tools": {"name": "b"}}, None],
@@ -163,12 +161,12 @@ async def test_a_page_without_tools_keeps_the_ones_before_it(later):
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_only_a_failure_on_the_first_page_is_raised(caplog):
-    async def send(method, params=None):
+    async def send(method, params=None, *, reply_bytes):
         if params is None:
             return {"tools": [{"name": "a"}], "nextCursor": "p2"}
         raise ConnectionError("gone")
 
-    async def down(method, params=None):
+    async def down(method, params=None, *, reply_bytes):
         raise ConnectionError("gone")
 
     assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
@@ -182,7 +180,7 @@ async def test_only_a_failure_on_the_first_page_is_raised(caplog):
 async def test_a_refused_later_page_keeps_the_ones_before_it(status):
     """A server that lists its first page works today, whatever its next says."""
 
-    async def send(method, params=None):
+    async def send(method, params=None, *, reply_bytes):
         if params is None:
             return {"tools": [{"name": "a"}], "nextCursor": "p2"}
         raise HTTPClientError("refused", status)
@@ -194,7 +192,7 @@ async def test_a_refused_later_page_keeps_the_ones_before_it(status):
 async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
     monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 0)
 
-    async def send(method, params=None):
+    async def send(method, params=None, *, reply_bytes):
         if params is None:
             return {"tools": [{"name": "a"}], "nextCursor": "p2"}
         await asyncio.Event().wait()
@@ -207,18 +205,19 @@ async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "limit, value, pages",
-    [("MAX_TOOL_PAGES", 3, 3), ("MAX_PAGED_TOOLS", 4, 2), ("MAX_PAGED_CHARS", 31, 2)],
+    [("MAX_TOOL_PAGES", 3, 3), ("MAX_PAGED_TOOLS", 4, 2), ("MAX_PAGED_BYTES", 20, 2)],
 )
 async def test_a_list_that_never_ends_is_left_at_each_limit(
     monkeypatch, limit, value, pages
 ):
-    """Two tools a page."""
+    """Two tools and ten bytes a page."""
     monkeypatch.setattr(tool_pages, limit, value)
     sent = 0
 
-    async def send(method, params=None):
+    async def send(method, params=None, *, reply_bytes):
         nonlocal sent
         sent += 1
+        reply_bytes.read += 10
         return {
             "tools": [{"name": f"{sent}-1"}, {"name": f"{sent}-2"}],
             "nextCursor": f"c{sent}",
@@ -226,3 +225,98 @@ async def test_a_list_that_never_ends_is_left_at_each_limit(
 
     assert len(await collect_tool_pages(send, SERVER)) == 2 * pages
     assert sent == pages
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def serve(monkeypatch: pytest.MonkeyPatch):
+    """Lists the tools of a server on this machine that answers with *pages*
+    (the last one again and again), and says what it was sent."""
+    servers: list[TestServer] = []
+    trusted_here = Requests.__init__
+
+    def init(self, *args, **kwargs):
+        trusted_here(self, *args, **{**kwargs, "trusted_origins": [str(origin)]})
+
+    origin: URL | None = None
+
+    async def list_from(pages: list[bytes]) -> tuple[list[str], list[int]]:
+        nonlocal origin
+        sent: list[int] = []
+
+        async def answer(request: web.Request) -> web.Response:
+            sent.append(len(await request.read()))
+            return web.Response(
+                body=gzip.compress(pages[min(len(sent), len(pages)) - 1], 1),
+                headers={
+                    "Content-Type": "application/json",
+                    "Content-Encoding": "gzip",
+                },
+            )
+
+        app = web.Application(client_max_size=100_000_000)
+        app.router.add_post("/mcp", answer)
+        servers.append(TestServer(app))
+        await servers[-1].start_server()
+        origin = servers[-1].make_url("/")
+        monkeypatch.setattr(Requests, "__init__", init)
+        client = MCPClient(str(servers[-1].make_url("/mcp")))
+        client.era = MCPProtocolEra.LEGACY
+        return [tool.name for tool in await client.list_tools()], sent
+
+    yield list_from
+    for server in servers:
+        await server.close()
+
+
+def _page(name: str, cursor: str | None = None, filler: int = 0) -> bytes:
+    tools = [{"name": name}, *([0] * filler)]
+    result = {"tools": tools} | ({"nextCursor": cursor} if cursor else {})
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_page_past_the_size_limit_is_not_read(serve):
+    """Counted as read, decompressed, whether or not its entries are tools."""
+    over = tool_pages.MAX_PAGED_BYTES // len("0, ") + 1
+
+    names, sent = await serve([_page("a", "p2"), _page("b", "p3", filler=over)])
+
+    assert names == ["a"]
+    assert len(sent) == 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_pages_count_together_toward_the_size_limit(serve):
+    half = tool_pages.MAX_PAGED_BYTES // len("0, ") // 2
+
+    names, sent = await serve(
+        [
+            _page("a", "p2"),
+            _page("b", "p3", filler=half),
+            _page("c", "p4", filler=half),
+            _page("d"),
+        ]
+    )
+
+    assert names == ["a", "b"]
+    assert len(sent) == 3
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_first_page_past_the_size_limit_is_kept_whole_and_the_last(serve):
+    over = tool_pages.MAX_PAGED_BYTES // len("0, ") + 1
+
+    names, sent = await serve([_page("a", "p2", filler=over), _page("b")])
+
+    assert names == ["a"]
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_cursors_sent_back_stay_within_the_size_limit(serve):
+    pages = [_page(f"t{n}", f"{n}" + "x" * 3_000_000) for n in range(8)]
+
+    names, sent = await serve(pages)
+
+    assert names == ["t0", "t1", "t2"]
+    assert sum(sent) < tool_pages.MAX_PAGED_BYTES

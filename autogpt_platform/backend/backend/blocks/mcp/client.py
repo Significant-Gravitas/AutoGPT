@@ -54,8 +54,13 @@ from backend.blocks.mcp.protocol import (
     name_header_for,
     negotiate_version,
 )
-from backend.blocks.mcp.tool_pages import collect_tool_pages
-from backend.util.request import HTTPClientError, Requests, Response
+from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
+from backend.util.request import (
+    DEFAULT_MAX_RESPONSE_BYTES,
+    HTTPClientError,
+    Requests,
+    Response,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -268,7 +273,12 @@ class MCPClient:
 
     # ───────────────────────── HTTP plumbing ─────────────────────────
 
-    async def _post(self, payload: dict[str, Any], headers: dict[str, str]) -> Response:
+    async def _post(
+        self,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+        reply_bytes: ReplyBytes | None = None,
+    ) -> Response:
         """POST one JSON-RPC message and return the raw reply.
 
         Status handling is done by the caller: modern era detection needs to
@@ -282,7 +292,10 @@ class MCPClient:
         sent without the trailing slash a user may have pasted, and a server
         that serves only that form, as nginx does a ``location /mcp/``,
         redirects there, where a GET is not the call that was made.
+
+        The reply counts toward *reply_bytes*, and within its limit.
         """
+        left = reply_bytes.left if reply_bytes else None
         requests = Requests(
             raise_for_status=False,
             retry_max_attempts=(
@@ -290,10 +303,18 @@ class MCPClient:
             ),
             extra_headers=headers,
             keep_post_on_same_origin_redirect=True,
+            max_response_bytes=(
+                DEFAULT_MAX_RESPONSE_BYTES
+                if left is None
+                else min(left, DEFAULT_MAX_RESPONSE_BYTES)
+            ),
         )
-        return await requests.post(
+        response = await requests.post(
             self.server_url, json=payload, allow_redirects=self.follow_redirects
         )
+        if reply_bytes:
+            reply_bytes.read += len(response.content)
+        return response
 
     def _decode_reply(self, response: Response, *, strict: bool) -> _Reply:
         """Decode a reply body as JSON or SSE.
@@ -340,11 +361,15 @@ class MCPClient:
     # ───────────────────────── legacy era ─────────────────────────
 
     async def _send_legacy(
-        self, method: str, params: dict[str, Any] | None = None
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        reply_bytes: ReplyBytes | None = None,
     ) -> Any:
         """Legacy request: session header in, ``Mcp-Session-Id`` captured out."""
         payload = self._build_jsonrpc_request(method, params)
-        response = await self._post(payload, self._build_headers())
+        response = await self._post(payload, self._build_headers(), reply_bytes)
         response.raise_for_status()
 
         session_id = response.headers.get(HEADER_SESSION_ID)
@@ -427,13 +452,17 @@ class MCPClient:
         return headers
 
     async def _post_modern(
-        self, method: str, params: dict[str, Any] | None, protocol_version: str
+        self,
+        method: str,
+        params: dict[str, Any] | None,
+        protocol_version: str,
+        reply_bytes: ReplyBytes | None = None,
     ) -> _Reply:
         body_params = dict(params or {})
         body_params["_meta"] = build_request_meta(protocol_version)
         payload = self._build_jsonrpc_request(method, body_params)
         headers = self._modern_headers(method, params, protocol_version)
-        response = await self._post(payload, headers)
+        response = await self._post(payload, headers, reply_bytes)
         return self._decode_reply(response, strict=False)
 
     def _adopt_negotiated_version(self, reply: _Reply) -> str:
@@ -455,11 +484,12 @@ class MCPClient:
         method: str,
         params: dict[str, Any] | None = None,
         *,
+        reply_bytes: ReplyBytes | None = None,
         _retried_version: bool = False,
         _retried_headers: bool = False,
     ) -> Any:
         version = self.protocol_version or MODERN_PROTOCOL_VERSION
-        reply = await self._post_modern(method, params, version)
+        reply = await self._post_modern(method, params, version, reply_bytes)
 
         if reply.status in _NO_FALLBACK_STATUSES or reply.status >= 500:
             # Credential, rate-limit and server errors keep their HTTP meaning
@@ -475,6 +505,7 @@ class MCPClient:
             return await self._send_modern(
                 method,
                 params,
+                reply_bytes=reply_bytes,
                 _retried_version=True,
                 _retried_headers=_retried_headers,
             )
@@ -491,6 +522,7 @@ class MCPClient:
             return await self._send_modern(
                 method,
                 params,
+                reply_bytes=reply_bytes,
                 _retried_version=_retried_version,
                 _retried_headers=True,
             )
@@ -694,7 +726,11 @@ class MCPClient:
     # ───────────────────────── public API ─────────────────────────
 
     async def _send_request(
-        self, method: str, params: dict[str, Any] | None = None
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        reply_bytes: ReplyBytes | None = None,
     ) -> Any:
         """Send a JSON-RPC request to the MCP server and return the result.
 
@@ -705,8 +741,8 @@ class MCPClient:
         if self.era is None:
             await self.initialize()
         if self.era is MCPProtocolEra.MODERN:
-            return await self._send_modern(method, params)
-        return await self._send_legacy(method, params)
+            return await self._send_modern(method, params, reply_bytes=reply_bytes)
+        return await self._send_legacy(method, params, reply_bytes=reply_bytes)
 
     async def discover_auth(self) -> dict[str, Any] | None:
         """Probe the MCP server's OAuth metadata (RFC 9728 / MCP spec).

@@ -360,7 +360,7 @@ class _Transport:
         self.script = {k: list(v) for k, v in script.items()}
         self.sent: list[tuple[dict[str, Any], dict[str, str]]] = []
 
-    def __call__(self, payload: dict[str, Any], headers: dict[str, str]):
+    def __call__(self, payload: dict[str, Any], headers: dict[str, str], *_: Any):
         self.sent.append((payload, headers))
         queue = self.script.get(payload["method"])
         if not queue:

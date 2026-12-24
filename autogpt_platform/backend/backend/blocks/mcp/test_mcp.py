@@ -210,7 +210,7 @@ class TestMCPClient:
         }
         calls = []
 
-        async def mock_send(method, params=None):
+        async def mock_send(method, params=None, **_):
             calls.append((method, params))
             return pages[(params or {}).get("cursor")]
 

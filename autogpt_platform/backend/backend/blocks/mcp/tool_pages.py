@@ -1,10 +1,10 @@
 """``tools/list`` paging: collect every page by following ``nextCursor``."""
 
 import asyncio
-import json
 import logging
-from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
+
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -12,16 +12,34 @@ logger = logging.getLogger(__name__)
 # cursors can't keep us reading. A page already read is kept whole.
 MAX_TOOL_PAGES = 100
 MAX_PAGED_TOOLS = 1000
-MAX_PAGED_CHARS = 10_000_000
+# Read in all, decompressed, the first page included: what a page holds costs
+# us the same whether we keep it or not, and its cursor is sent back.
+MAX_PAGED_BYTES = 10_000_000
 # In a row. A server may send an empty page with more tools after it.
 MAX_PAGES_WITH_NOTHING_NEW = 3
 # For all pages after the first; keep it below what callers give a listing.
 MAX_PAGING_SECONDS = 10
 
 
-async def collect_tool_pages(
-    send: Callable[[str, dict[str, Any] | None], Awaitable[Any]], server: str
-) -> list[dict[str, Any]]:
+class ReplyBytes(BaseModel):
+    """What the replies to some requests have come to, and the most they may.
+    A reply that would pass *limit* is refused while it is read."""
+
+    read: int = 0
+    limit: int | None = None
+
+    @property
+    def left(self) -> int | None:
+        return None if self.limit is None else max(self.limit - self.read, 0)
+
+
+class SendPage(Protocol):
+    async def __call__(
+        self, method: str, params: dict[str, Any] | None, *, reply_bytes: ReplyBytes
+    ) -> Any: ...
+
+
+async def collect_tool_pages(send: SendPage, server: str) -> list[dict[str, Any]]:
     """Return the raw tool entries from every ``tools/list`` page.
 
     The cursor is passed back as-is; an empty string is still a cursor and only
@@ -32,16 +50,20 @@ async def collect_tool_pages(
     page refused for a credential or a rate limit too: the server took the same
     credential for the first page.
     """
-    result = await send("tools/list", None)
+    # The first page is only counted: it alone is what a server could send
+    # before we read any others.
+    reply_bytes = ReplyBytes()
+    result = await send("tools/list", None, reply_bytes=reply_bytes)
     if not result or "tools" not in result:
         return []
     if result.get("nextCursor") is None:
         return result["tools"]
     listed = _Listed()
     listed.add(result["tools"])
+    reply_bytes.limit = MAX_PAGED_BYTES
     try:
         async with asyncio.timeout(MAX_PAGING_SECONDS):
-            stopped = await _follow(send, result, listed)
+            stopped = await _follow(send, result, listed, reply_bytes)
     except Exception as e:
         stopped = f"a later page failed ({type(e).__name__})"
     if stopped:
@@ -50,9 +72,10 @@ async def collect_tool_pages(
 
 
 async def _follow(
-    send: Callable[[str, dict[str, Any] | None], Awaitable[Any]],
+    send: SendPage,
     page: dict[str, Any],
     listed: "_Listed",
+    reply_bytes: ReplyBytes,
 ) -> str | None:
     """Read the pages after *page* into *listed*; why it stopped early, if so."""
     seen_cursors: set[str] = set()
@@ -65,11 +88,11 @@ async def _follow(
         if (
             len(seen_cursors) + 1 >= MAX_TOOL_PAGES
             or len(listed.tools) >= MAX_PAGED_TOOLS
-            or listed.chars >= MAX_PAGED_CHARS
+            or reply_bytes.left == 0
         ):
             return "the list goes on past our limit"
         seen_cursors.add(cursor)
-        page = await send("tools/list", {"cursor": cursor})
+        page = await send("tools/list", {"cursor": cursor}, reply_bytes=reply_bytes)
         if not isinstance(page, dict) or not isinstance(page.get("tools"), list):
             return "a page has no tools"
         nothing_new = 0 if listed.add(page["tools"]) else nothing_new + 1
@@ -92,7 +115,6 @@ class _Listed:
     def __init__(self) -> None:
         self.tools: list[dict[str, Any]] = []
         self._names: set[str] = set()
-        self.chars = 0
 
     def add(self, page: list[Any]) -> bool:
         """Take in *page*'s tools; whether any was new."""
@@ -101,7 +123,6 @@ class _Listed:
             if _is_tool(tool) and tool["name"] not in self._names:
                 self._names.add(tool["name"])
                 self.tools.append(tool)
-                self.chars += len(json.dumps(tool))
         return len(self.tools) > before
 
 
