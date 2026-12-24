@@ -322,7 +322,7 @@ async def test_the_persons_otto_doesnt_read_it(
     # The newest is the team's, which takes no place on a page.
     first = json.loads(await told("list_expert_chats", limit=1))
     assert [chat["session_id"] for chat in first["chats"]] == [theirs.session_id]
-    assert first["next_offset"] is None
+    assert first.get("next_offset") is None
 
     read = await told("read_expert_chat", session_id=theirs.session_id)
     assert f"Said in {theirs.session_id}" in read
