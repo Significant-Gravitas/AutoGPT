@@ -127,6 +127,7 @@ async def build_cards() -> list[dict[str, Any]]:
             "backend.copilot.tools.expert_delegation.experts_db",
             return_value=_experts(),
         ),
+        patch("backend.copilot.expert_context.experts_db", return_value=_experts()),
     ):
         cards = [await _card(*call) for call in _CALLS]
     return json.loads(json.dumps(cards, default=str))
@@ -174,7 +175,7 @@ async def _card(story: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _library() -> MagicMock:
-    async def get_folder(folder_id: str, user_id: str) -> LibraryFolder:
+    async def get_folder(folder_id: str, user_id: str, **_scope) -> LibraryFolder:
         if folder_id not in _FOLDERS:
             raise NotFoundError(f"Folder #{folder_id} not found")
         now = datetime(2026, 9, 24, tzinfo=UTC)
@@ -201,6 +202,8 @@ def _library() -> MagicMock:
         return _presets().get(preset_id)
 
     lib = MagicMock()
+    # Every folder is the user's, in one workspace, where it is read.
+    lib.get_folder_scope = AsyncMock(return_value=("org-1", "team-1"))
     lib.get_folder = AsyncMock(side_effect=get_folder)
     lib.get_library_agent = AsyncMock(side_effect=get_library_agent)
     lib.get_library_agent_by_graph_id = AsyncMock(side_effect=by_graph)
@@ -239,6 +242,9 @@ def _experts() -> MagicMock:
     experts.get_expert = AsyncMock(return_value=hired)
     hired.bio, hired.is_archived = None, False
     hired.avatar_url, hired.color = None, "#0ea5e9"
+    # Hired into the chat's workspace, the only one a hand-off reaches.
+    hired.organization_id, hired.team_id = None, None
+    experts.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     routine = ExpertRoutine(
         id="rt-close",
         expert_id="exp-ada",

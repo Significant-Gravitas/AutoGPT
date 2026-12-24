@@ -23,6 +23,7 @@ interface Props {
   onLoadEarlier: () => void;
   onSend: (text: string) => boolean;
   onToast: (toast: ToastState) => void;
+  onSelectText?: (text: string) => void;
   /** The floating header's height; the first turn starts below it. */
   topInset: number;
   listRef: RefObject<FlashListRef<Turn> | null>;
@@ -45,6 +46,7 @@ export function MessageList({
   onLoadEarlier,
   onSend,
   onToast,
+  onSelectText,
   topInset,
   listRef,
   blankSpace,
@@ -111,6 +113,7 @@ export function MessageList({
             status={status}
             onSend={onSend}
             onToast={onToast}
+            onSelectText={onSelectText}
             onLayout={index === lastIndex ? handleLastTurnLayout : undefined}
           />
         )}

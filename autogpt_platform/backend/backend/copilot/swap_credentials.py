@@ -30,6 +30,8 @@ from backend.copilot.integration_creds import (
     granted_to_box,
 )
 from backend.copilot.providers import SUPPORTED_PROVIDERS, ProviderEntry
+from backend.integrations.credential_scope import acting_only_as, credential_scope
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util.e2b_network import credential_record
 from backend.util.exceptions import NotFoundError
 
@@ -141,29 +143,35 @@ async def resolve_swap_credential(
     sandbox_id = record.get("sandbox_id")
     granted = await granted_to_box(sandbox_id, name) if sandbox_id else set()
     kind, _, owner_id = str(record.get("owner") or "").partition(":")
-    allowed_ids = await expert_allowed_ids(
-        user_id, owner_id if kind == "expert" else None
-    )
     values: dict[str, str] = {}
     failure: ProviderTokenUnavailable | None = None
-    for credential_id in sorted(granted):
-        # The token cache's path, keyed by the credential: one lookup per
-        # granted credential, not one per stored account.  Locked: concurrent resolves for two hosts must not both spend a
-        # single-use refresh token, and this service runs on one event loop.
-        try:
-            token = await get_provider_token(
-                user_id,
-                name,
-                credential_id=credential_id,
-                allowed_ids=allowed_ids,
-                strict=True,
-                lock=True,
-            )
-        except ProviderTokenUnavailable as exc:
-            failure = exc
-            continue
-        if token:
-            values[credential_id] = token
+    # The organization whose connections the box was created with, from the
+    # backend's own record of the box (``e2b_network._remember``), never from
+    # the proxy: a grant resolves only within that organization's credentials.
+    expert_id = owner_id if kind == "expert" else None
+    actor = await team_expert_actor(user_id, expert_id)
+    organization_id = record.get("organization_id") or None
+    with credential_scope(organization_id), acting_only_as(actor):
+        allowed_ids = await expert_allowed_ids(user_id, expert_id)
+        for credential_id in sorted(granted):
+            # The token cache's path, keyed by the credential: one lookup per
+            # granted credential, not one per stored account.  Locked:
+            # concurrent resolves for two hosts must not both spend a
+            # single-use refresh token, and this service runs on one event loop.
+            try:
+                token = await get_provider_token(
+                    user_id,
+                    name,
+                    credential_id=credential_id,
+                    allowed_ids=allowed_ids,
+                    strict=True,
+                    lock=True,
+                )
+            except ProviderTokenUnavailable as exc:
+                failure = exc
+                continue
+            if token:
+                values[credential_id] = token
     if not values:
         if failure is not None:
             raise failure

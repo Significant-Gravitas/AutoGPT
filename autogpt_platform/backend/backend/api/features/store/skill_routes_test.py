@@ -3,6 +3,7 @@
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth import get_request_context
 
 from backend.util.models import Pagination
 
@@ -18,6 +19,9 @@ def authenticated(mock_jwt_user):
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    # The routes act in the request's org; resolving it reads memberships,
+    # which the sync TestClient must not do on its own loop.
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
 
@@ -68,7 +72,10 @@ def test_install_targets_the_expert_the_caller_named(
     )
 
     assert response.status_code == 200
-    install.assert_awaited_once_with(test_user_id, "a-skill", expert_id=expert_id)
+    # Into the org the request acts in, where skills are kept.
+    install.assert_awaited_once_with(
+        test_user_id, "a-skill", expert_id=expert_id, organization_id="test-org"
+    )
 
 
 def test_install_onto_someone_elses_expert_is_a_404_that_writes_nothing(
@@ -86,7 +93,7 @@ def test_install_onto_someone_elses_expert_is_a_404_that_writes_nothing(
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Expert 'not-mine' not found"
-    owns.assert_awaited_once_with(test_user_id, "not-mine")
+    owns.assert_awaited_once_with(test_user_id, "not-mine", organization_id="test-org")
     install.assert_not_awaited()
 
 

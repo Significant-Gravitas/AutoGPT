@@ -69,17 +69,36 @@ async def enable_for_owner_grant(tx: Prisma, org_id: str, owner_id: str) -> bool
     return True
 
 
+async def enable_for_owner(
+    tx: Prisma, org_id: str, owner_id: str, admin_id: str, note: str | None
+) -> None:
+    """Switch on a team organization an admin set up for *owner_id*; one that
+    is on already stays as it was."""
+    row = await _enable(tx, org_id, admin_id, owner_id, note)
+    if row is not None:
+        await _audit(tx, admin_id, row, True)
+
+
 async def set_owned_orgs(
-    tx: Prisma, owner_id: str, admin_id: str, on: bool, note: str | None
+    tx: Prisma,
+    owner_id: str,
+    admin_id: str,
+    on: bool,
+    note: str | None,
+    *,
+    keep_planned: bool = False,
 ) -> list[str]:
     """Switch on or off the live team organizations *owner_id* actively owns
-    right now; the ids that changed. Each change writes an AuditLog row."""
+    right now; the ids that changed. Each change writes an AuditLog row. With
+    *keep_planned*, switching off takes only what came through the account's
+    own grant, and leaves those with a plan on."""
     if on:
         rows = await query_raw_with_schema(
             _ENABLE_OWNED, owner_id, admin_id, note, client=tx
         )
     else:
-        rows = await query_raw_with_schema(_DISABLE_OWNED, owner_id, client=tx)
+        disable = _DISABLE_GRANTED_WITHOUT_PLAN if keep_planned else _DISABLE_OWNED
+        rows = await query_raw_with_schema(disable, owner_id, client=tx)
     for row in rows:
         await _audit(tx, admin_id, row, on)
     return [row["organizationId"] for row in rows]
@@ -137,7 +156,7 @@ async def owned_organizations(user_id: str) -> list[dict[str, Any]]:
 async def lock_account_orgs(tx: Prisma, *user_ids: str) -> None:
     """The transaction's first call: holds the organizations of *user_ids*
     still until it ends, locking the accounts in id order. Creating or joining
-    an organization takes the same lock first (``_check_membership_count`` in
+    an organization takes the same lock first (``check_membership_count`` in
     ``orgs/db.py``), and so do the account switch and a transfer of ownership,
     so none of them can miss another's change. Under READ COMMITTED, the
     statements after it see what the change before it committed."""
@@ -257,6 +276,21 @@ _DISABLE_OWNED = (
     WHERE "organizationId" IN ("""
     + _OWNED_ORGS
     + ")"
+    + _RETURNING
+)
+
+_DISABLE_GRANTED_WITHOUT_PLAN = (
+    """
+    DELETE FROM {schema_prefix}"OrganizationAccess"
+    WHERE "organizationId" IN ("""
+    + _OWNED_ORGS
+    + """)
+      AND "viaUserId" = $1
+      AND "organizationId" NOT IN (
+        SELECT plan."organizationId"
+        FROM {schema_prefix}"OrganizationSubscription" plan
+        WHERE plan."planTier" IS NOT NULL
+      )"""
     + _RETURNING
 )
 

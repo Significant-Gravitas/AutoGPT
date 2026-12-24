@@ -24,7 +24,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from backend.copilot.rate_limit import is_user_paywalled
+from backend.data.entitlement import is_user_paywalled
 from backend.data.redis_client import get_redis_async
 from backend.util.cache import cached
 from backend.util.platform_payment import is_platform_payment_enabled

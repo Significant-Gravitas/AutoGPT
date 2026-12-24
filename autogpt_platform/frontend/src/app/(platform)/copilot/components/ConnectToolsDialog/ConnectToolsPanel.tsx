@@ -111,6 +111,7 @@ export function ConnectToolsPanel({
     showContinue,
     isContinueDisabled,
     isConnecting,
+    oauthServer,
     handleSelect,
     handleBackToList,
     handleInlineConnectSuccess,
@@ -212,6 +213,7 @@ export function ConnectToolsPanel({
                 onSelectMethod={setSelectedMethod}
                 apiKeyForm={apiKeyForm}
                 onApiKeySubmit={handleApiKeySubmit}
+                oauthServer={oauthServer}
                 mcpSignIn={mcpSignIn}
                 // Without this, approving on the phone or finishing MCP OAuth
                 // drops the user back on the initial "Connect <provider>"

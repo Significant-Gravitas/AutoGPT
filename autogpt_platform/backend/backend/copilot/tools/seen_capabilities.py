@@ -50,7 +50,7 @@ class SeenCapabilities(BaseModel):
         return bool(self.described or self.skills)
 
 
-def _call_name_and_args(tool_call: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+def call_name_and_args(tool_call: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """Name and argument dict of one persisted tool call.
 
     The SDK engine stores ``{"function": {"name", "arguments": <json str>}}``;
@@ -134,7 +134,7 @@ def seen_capabilities(session: ChatSession) -> SeenCapabilities:
                 continue
             if str(tool_call.get("id") or "") not in answered:
                 continue
-            name, args = _call_name_and_args(tool_call)
+            name, args = call_name_and_args(tool_call)
             if name == READ_SKILL_TOOL:
                 skill = str(args.get("name") or "").strip().lower()
                 if skill:
