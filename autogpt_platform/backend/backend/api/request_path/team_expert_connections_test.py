@@ -903,10 +903,9 @@ async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
 
 
 async def test_a_new_box_for_the_chat_starts_with_the_teams_keys_only(
-    scene: Scene, opened: Opened, monkeypatch: pytest.MonkeyPatch
+    scene: Scene, opened: Opened
 ) -> None:
     """As the page opens it, outside any turn."""
-    monkeypatch.setattr(e2b_sandbox, "proxy_address", lambda: "proxy:1080")
     await _grant(scene, scene.github)
     before, person = opened.times, scene.member.user_id
     with_team = await _chat(scene, scene.expert_id)
@@ -915,8 +914,13 @@ async def test_a_new_box_for_the_chat_starts_with_the_teams_keys_only(
     async def starts_with(chat: str) -> set[str]:
         owner = SandboxOwner.for_session(chat, None).egress_owner(person)
         with credential_scope(scene.org_id):
-            return set((await e2b_sandbox._placeholder_grants(owner, chat)).values())
+            grants = await e2b_sandbox._placeholder_grants(owner, address, chat)
+            return set(grants.values())
 
+    # Nothing in a box that isn't behind the proxy, whoever else's is.
+    address = None
+    assert await starts_with(with_team) == set()
+    address = "proxy:1080"
     assert await starts_with(with_team) == {scene.github}
     assert opened.times == before
     own = await starts_with(with_otto)

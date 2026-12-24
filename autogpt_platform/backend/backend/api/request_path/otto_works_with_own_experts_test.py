@@ -212,7 +212,8 @@ async def test_what_an_expert_without_a_team_was_handed_is_read_too(
     again = await _tool(shared, "delegate_to_expert", expert_id=solo, prompt="Go.")
     assert (again["type"] != "error") is near, again
     assert company.turns.await_count == int(near)
-    assert await _reaches(shared, thread) is near
+    # Beyond the result it asked for, it reads no chat only its person can open.
+    assert not await _reaches(shared, thread)
     result = await _tool(
         shared, "get_sub_session_result", sub_session_id=thread.session_id
     )
