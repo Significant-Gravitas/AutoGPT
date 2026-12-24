@@ -8,7 +8,11 @@ from backend.api.features.integrations.router import (
     delete_and_revoke_credentials,
 )
 from backend.data.model import Credentials, is_sdk_default
-from backend.data.user import cleanup_user_managed_credentials
+from backend.data.user import (
+    cleanup_user_managed_credentials,
+    organizations_with_credentials,
+)
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.credentials_store import (
     is_system_credential,
 )
@@ -23,7 +27,8 @@ MAX_CONCURRENT_REVOKES = 10
 
 
 async def revoke_connected_apps(user_id: str) -> None:
-    """Delete each credential the user connected and revoke it at its provider.
+    """Delete each credential the user connected, in any organization, and
+    revoke it at its provider.
 
     Uses the same delete-then-revoke path as the "disconnect" button, with
     `force=True` so webhooks still in use by an agent are unlinked too, and a
@@ -41,6 +46,14 @@ async def revoke_connected_apps(user_id: str) -> None:
     all. An error listing the credentials or from the managed cleanup
     propagates, so the account stays open.
     """
+    for organization_id in await organizations_with_credentials(user_id):
+        with credential_scope(organization_id):
+            await _revoke_here(user_id)
+    await cleanup_user_managed_credentials(user_id)
+
+
+async def _revoke_here(user_id: str) -> None:
+    """`revoke_connected_apps` in the organization the scope names."""
     credentials = await creds_manager.store.get_all_creds(user_id)
     # At most a few provider calls at once: someone with many connected apps
     # shouldn't burst the HTTP pool or trip a provider's rate limit.
@@ -51,7 +64,6 @@ async def revoke_connected_apps(user_id: str) -> None:
             await _revoke_one(user_id, creds)
 
     await asyncio.gather(*(revoke(c) for c in credentials if _is_user_connected(c)))
-    await cleanup_user_managed_credentials(user_id)
 
 
 def _is_user_connected(creds: Credentials) -> bool:

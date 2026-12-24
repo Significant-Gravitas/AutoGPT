@@ -181,7 +181,9 @@ async def _run_with(
                 ),
                 e2b_credentials=e2b,
                 anthropic_credentials=anthropic,
-                execution_context=ExecutionContext(user_id="user-a"),
+                execution_context=ExecutionContext(
+                    user_id="user-a", organization_id="org-1"
+                ),
             )
         ]
     return outputs, execute
@@ -239,7 +241,10 @@ async def test_the_users_key_never_reaches_the_sandbox(relay):
     assert create.await_args.kwargs["envs"] == relay.env
     assert any(command == "make setup" for command, _ in commands)
     relay.mint.assert_awaited_once_with(
-        "user-a", TEST_ANTHROPIC_CREDENTIALS.id, ttl_seconds=360
+        "user-a",
+        TEST_ANTHROPIC_CREDENTIALS.id,
+        ttl_seconds=360,
+        organization_id="org-1",
     )
 
 

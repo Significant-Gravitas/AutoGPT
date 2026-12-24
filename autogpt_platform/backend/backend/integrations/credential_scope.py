@@ -2,25 +2,68 @@
 
 None means the original personal organization, including old persisted jobs.
 The store passes this value explicitly over DB RPC; ContextVars never cross it.
+
+A request, a turn and a run each set it. Work outside them, such as a schedule
+being saved, names the organization itself (``store.scoped``): with neither, the
+personal organization is read, and that is logged as an error, because in any
+other organization it answers "no such connection" to somebody who has one.
 """
 
+import logging
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
+from pathlib import Path
 
 
 class CurrentCredentialScope(Enum):
     CURRENT = "current"
 
 
-_organization_id: ContextVar[str | None] = ContextVar(
-    "credential_organization_id", default=None
+logger = logging.getLogger(__name__)
+
+
+class _Unset(Enum):
+    UNSET = "unset"
+
+
+_organization_id: ContextVar[str | None | _Unset] = ContextVar(
+    "credential_organization_id", default=_Unset.UNSET
 )
+# Each place is logged once per process: some would be on every call.
+_logged_places: set[str] = set()
 
 
 def credential_organization_id() -> str | None:
-    return _organization_id.get()
+    organization_id = _organization_id.get()
+    if organization_id is _Unset.UNSET:
+        _log_unnamed_organization()
+        return None
+    return organization_id
+
+
+def _log_unnamed_organization() -> None:
+    # What only passes the read on: the store, and the SDK's wrapper of it.
+    integrations = Path(__file__).parent
+    on_the_way = {integrations, integrations.parent / "sdk"}
+    place = next(
+        (
+            f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+            for frame in reversed(traceback.extract_stack(limit=40))
+            if "backend" in Path(frame.filename).parts
+            and not on_the_way.intersection(Path(frame.filename).parents)
+        ),
+        "unknown",
+    )
+    if place in _logged_places:
+        return
+    _logged_places.add(place)
+    logger.error(
+        f"Connections read with no organization named, at {place}: reading the "
+        "personal one's"
+    )
 
 
 @contextmanager

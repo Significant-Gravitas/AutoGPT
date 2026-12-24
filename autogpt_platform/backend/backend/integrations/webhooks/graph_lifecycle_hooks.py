@@ -7,6 +7,7 @@ from backend.blocks.autopilot import AutoPilotTransport
 from backend.copilot.constants import AUTOPILOT_BLOCK_ID
 from backend.data.graph import set_node_webhook
 from backend.data.integrations import get_webhook
+from backend.data.user import connected_credential_ids
 from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util.exceptions import GraphActivationError, SharedCredentialsRefusedError
@@ -25,7 +26,9 @@ logger = logging.getLogger(__name__)
 credentials_manager = IntegrationCredentialsManager()
 
 
-async def before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphModel":
+async def before_graph_activate(
+    graph: "GraphModel", user_id: str, *, organization_id: str | None
+) -> "GraphModel":
     """
     Pre-activation hook: validates node credentials and clears stale optional
     credential references in-memory, along with picked files whose embedded
@@ -39,19 +42,29 @@ async def before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMode
 
     ⚠️ Assumes node entities are not re-used between graph versions. ⚠️
 
+    Args:
+        organization_id: Where the graph is saved, whose logins its steps may
+            name; None is the user's personal organization. The graph can't
+            say: one that isn't saved yet has none.
+
     Raises:
         GraphActivationError: when a required node credential is missing or
             unusable.
     """
-    with credential_scope(graph.organization_id):
-        await clear_unowned_auto_credentials(graph, user_id)
+    with credential_scope(organization_id):
+        await clear_unowned_auto_credentials(
+            graph, user_id, organization_id=organization_id
+        )
         return await _before_graph_activate(graph, user_id)
 
 
-async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> None:
+async def clear_unowned_auto_credentials(
+    graph: "GraphModel", user_id: str, *, organization_id: str | None
+) -> None:
     """
     Keep picker-selected files (e.g. from the Google Drive picker) that embed one
-    of the user's own credentials, and clear the rest. The user's own picks must
+    of the user's own credentials in *organization_id*, where the graph is saved
+    (None is their personal one), and clear the rest. The user's own picks must
     survive a save. An agent imported from someone else's export still embeds
     their `_credentials_id`, which the executor can't resolve for this user.
 
@@ -62,9 +75,9 @@ async def clear_unowned_auto_credentials(graph: "GraphModel", user_id: str) -> N
         return
     owned_ids = {
         c.id
-        for c in await credentials_manager.scoped(
-            graph.organization_id
-        ).store.get_all_creds(user_id)
+        for c in await credentials_manager.scoped(organization_id).store.get_all_creds(
+            user_id
+        )
     }
     for node, field_name, credentials_id in graph.clear_auto_credentials(
         keep_ids=owned_ids
@@ -105,6 +118,8 @@ async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMod
     cred_by_id: dict[str, "Credentials | None | BaseException"] = dict(
         zip(unique_ids, results)
     )
+    missing = [cid for cid, found in cred_by_id.items() if found is None]
+    elsewhere = await connected_credential_ids(user_id, missing) if missing else set()
 
     for new_node, creds_field_name, creds_meta, block_input_schema in refs:
         _apply_credential_result(
@@ -113,6 +128,7 @@ async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMod
             creds_meta,
             block_input_schema,
             cred_by_id[creds_meta["id"]],
+            in_another_organization=creds_meta["id"] in elsewhere,
         )
 
     return graph
@@ -124,6 +140,8 @@ def _apply_credential_result(
     creds_meta: dict,
     block_input_schema: BlockSchema,
     result: "Credentials | None | BaseException",
+    *,
+    in_another_organization: bool = False,
 ) -> None:
     """Apply the resolution outcome for one credential reference: leave
     usable ones alone, clear stale optional ones in-memory, or raise
@@ -217,6 +235,12 @@ def _apply_credential_result(
     if unavailable:
         raise GraphActivationError(
             f"{credential_ref} could not be loaded just now. Please try again."
+        )
+    if in_another_organization:
+        raise GraphActivationError(
+            f"{credential_ref} is connected in another of your organizations, not in "
+            "this one. Please connect it here or pick a different credential, and "
+            "try again."
         )
     raise GraphActivationError(
         f"{credential_ref} no longer exists. Please pick a different "

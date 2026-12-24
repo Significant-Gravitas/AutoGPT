@@ -60,6 +60,9 @@ def _sdk_default() -> APIKeyCredentials:
 
 @pytest.fixture
 def get_all_creds(mocker: MockerFixture) -> AsyncMock:
+    mocker.patch(
+        f"{MODULE}.organizations_with_credentials", AsyncMock(return_value=["org-1"])
+    )
     manager = mocker.patch(f"{MODULE}.creds_manager")
     manager.store.get_all_creds = AsyncMock(return_value=[])
     return manager.store.get_all_creds
