@@ -68,7 +68,8 @@ RUN poetry install --no-ansi --no-root
 COPY autogpt_platform/backend/schema.prisma ./
 COPY autogpt_platform/backend/backend/data/partial_types.py ./backend/data/partial_types.py
 COPY autogpt_platform/backend/scripts/gen_prisma_types_stub.py ./scripts/
-RUN poetry run prisma generate && poetry run gen-prisma-stub
+COPY autogpt_platform/backend/scripts/optimize_prisma_runtime.py ./scripts/
+RUN poetry run prisma generate && poetry run gen-prisma-stub && poetry run optimize-prisma-runtime
 
 # =============================== DB MIGRATOR =============================== #
 

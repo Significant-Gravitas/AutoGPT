@@ -220,6 +220,9 @@ export function useWizardProgress({
           ? "Your saved progress is available on this device. Changes will sync when the connection returns."
           : null,
       });
+      // The step shown is the step saved: the server records which reply
+      // step a person was shown from it, and resuming maps the brain dump
+      // and the interview onto whichever of the two a layout holds.
       let previous = snapshotProgress();
       if (needsSync || (progress && !sameProgress(previous, progress)))
         controller.enqueue(previous);

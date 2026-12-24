@@ -161,3 +161,17 @@ export const URLExample: Story = {
     );
   },
 };
+
+export const FileName: Story = {
+  args: {
+    value: "quarterly-revenue-report-final-v3.png",
+    overflow: "middle",
+  },
+  render: function FileNameStory(args) {
+    return (
+      <div className="w-40">
+        <OverflowText {...args} />
+      </div>
+    );
+  },
+};

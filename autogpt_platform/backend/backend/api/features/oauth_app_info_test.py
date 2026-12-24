@@ -48,6 +48,21 @@ async def test_app_info_refuses_a_redirect_uri_the_app_did_not_register(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_id", "local_pc"),
+    [("autogpt-local-executor", True), ("client-123", False)],
+)
+async def test_app_info_says_which_app_is_the_instances_own_for_a_computer(
+    client_id: str, local_pc: bool
+):
+    """The consent page asks about the computer for that app alone, and goes
+    by this answer: an app's name is whatever it was registered with."""
+    info = await _get_app_info(REGISTERED, client_id=client_id)
+
+    assert info.local_pc is local_pc
+
+
+@pytest.mark.asyncio
 async def test_a_self_registered_app_is_not_found_while_registration_is_off(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -70,6 +85,26 @@ async def test_a_self_registered_app_is_shown_as_one_while_registration_is_on(
     info = await _get_app_info(None, owner_id=None)
 
     assert info.self_registered
+
+
+@pytest.mark.asyncio
+async def test_the_local_pc_app_an_install_registered_is_the_instances_own(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """It has no owner because no account existed yet, but no client
+    registered it: the page shows it with registration off too, and not as
+    an app nobody reviewed."""
+    monkeypatch.setenv(
+        "CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID", "autogpt-local-executor"
+    )
+    _allow_registration(monkeypatch, False)
+
+    info = await _get_app_info(
+        REGISTERED, owner_id=None, client_id="autogpt-local-executor"
+    )
+
+    assert info.local_pc
+    assert not info.self_registered
 
 
 @pytest.mark.asyncio
@@ -250,12 +285,13 @@ async def _get_app_info(
     owner_id: str | None = "owner",
     registered: str = REGISTERED,
     also: str | None = None,
+    client_id: str = "client-123",
 ):
     now = datetime.now(UTC)
     app = OAuthApplicationInfo(
         id="app-123",
         name="Test app",
-        client_id="client-123",
+        client_id=client_id,
         redirect_uris=[registered, *([also] if also else [])],
         grant_types=["authorization_code"],
         scopes=[APIKeyPermission.READ_GRAPH],
@@ -266,5 +302,5 @@ async def _get_app_info(
     )
     with patch.object(oauth, "get_oauth_application", AsyncMock(return_value=app)):
         return await oauth.get_oauth_app_info(
-            "client-123", redirect_uri=redirect_uri, user_id="user"
+            client_id, redirect_uri=redirect_uri, user_id="user"
         )

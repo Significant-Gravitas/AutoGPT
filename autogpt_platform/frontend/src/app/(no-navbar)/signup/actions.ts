@@ -11,6 +11,7 @@ import {
   scheduleAccountCreatedGoal,
   wasAccountCreated,
 } from "@/services/analytics/datafast-server";
+import { getRequestCookieConsentReport } from "@/services/consent/consent-server";
 import { signupFormSchema } from "@/types/auth";
 import * as Sentry from "@sentry/nextjs";
 import { APIError } from "better-auth/api";
@@ -93,7 +94,9 @@ export async function signup(
     }
 
     try {
-      const createUserResponse = await postV1GetOrCreateUser();
+      const createUserResponse = await postV1GetOrCreateUser(
+        await getRequestCookieConsentReport(),
+      );
       if (wasAccountCreated(createUserResponse)) {
         await scheduleAccountCreatedGoal("email");
         await markAccountCreated("email");

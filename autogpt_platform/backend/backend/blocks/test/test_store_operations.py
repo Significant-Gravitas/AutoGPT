@@ -133,7 +133,7 @@ async def test_search_store_agents_block(mocker):
     )
 
     outputs = {}
-    async for name, value in block.run(input_data):
+    async for name, value in block.run(input_data, user_id="test-user"):
         outputs[name] = value
 
     assert len(outputs["agents"]) == 2
@@ -156,7 +156,7 @@ async def test_search_store_agents_block_empty_results(mocker):
     input_data = block.Input(query="nonexistent", limit=10)
 
     outputs = {}
-    async for name, value in block.run(input_data):
+    async for name, value in block.run(input_data, user_id="test-user"):
         outputs[name] = value
 
     assert outputs["agents"] == []
@@ -182,7 +182,6 @@ def _real_library_agent(creator_name: str) -> library_model.LibraryAgent:
         credentials_input_schema=None,
         has_external_trigger=False,
         has_human_in_the_loop=False,
-        has_sensitive_action=False,
         new_output=False,
         can_access_graph=True,
         is_latest_version=True,

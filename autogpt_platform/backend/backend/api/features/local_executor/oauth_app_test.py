@@ -1,6 +1,7 @@
 """How a deployment's row for the executor's OAuth app is held to the one
 definition in ``oauth_app``."""
 
+import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,7 +11,10 @@ from prisma.enums import APIKeyPermission
 from prisma.errors import UniqueViolationError
 from prisma.models import OAuthApplication
 
+from . import oauth_app
 from .oauth_app import (
+    APP_DESCRIPTION,
+    APP_NAME,
     CALLBACK_PORTS,
     GRANT_TYPES,
     REDIRECT_URIS,
@@ -18,6 +22,7 @@ from .oauth_app import (
     RegistrationCheck,
     compare_registration,
     ensure_local_executor_oauth_app,
+    is_local_pc_app,
 )
 
 CLIENT_ID = "autogpt-local-executor"
@@ -29,7 +34,7 @@ def _row(**changes) -> OAuthApplication:
         "createdAt": datetime(2026, 12, 1, tzinfo=UTC),
         "updatedAt": datetime(2026, 12, 1, tzinfo=UTC),
         "lastUsedAt": datetime(2026, 12, 1, tzinfo=UTC),
-        "name": "AutoGPT Local Executor",
+        "name": APP_NAME,
         "description": None,
         "logoUrl": None,
         "clientId": CLIENT_ID,
@@ -162,6 +167,52 @@ def test_an_extra_scope_is_a_note_not_a_problem():
     ]
 
 
+def test_a_row_registered_under_an_earlier_name_is_a_note_not_a_problem():
+    """A row keeps the name it was registered with, and people are shown it:
+    in the list of apps that can use their account."""
+    check = compare_registration(CLIENT_ID, _row(name="AutoGPT Local Executor"))
+
+    assert check.problems == []
+    assert check.notes == [
+        'it is named "AutoGPT Local Executor", and the app is now called '
+        '"AutoGPT Local PC Connection"'
+    ]
+
+
+@pytest.mark.parametrize("text", [APP_NAME, APP_DESCRIPTION])
+def test_what_a_person_is_shown_for_the_app_is_in_the_products_words(text: str):
+    assert not any(
+        word in text.lower() for word in ("executor", "shim", "companion", "daemon")
+    )
+
+
+def test_the_app_for_connecting_a_computer_is_known_by_its_client_id():
+    assert is_local_pc_app(CLIENT_ID)
+    assert not is_local_pc_app("another-app")
+    assert not is_local_pc_app(CLIENT_ID.upper())
+    assert not is_local_pc_app("")
+
+
+def test_the_client_id_is_read_once_for_each_value_of_its_variable(
+    monkeypatch: pytest.MonkeyPatch, mocker: pytest_mock.MockerFixture
+):
+    """The OAuth routes ask about every app with no owner, more than once a
+    request, and building ChatConfig reads the environment and the .env
+    file; a new value of the variable is still read."""
+    first, second = f"app-{uuid.uuid4()}", f"app-{uuid.uuid4()}"
+    built = mocker.spy(oauth_app, "ChatConfig")
+    monkeypatch.setenv("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID", first)
+
+    assert is_local_pc_app(first)
+    assert is_local_pc_app(first)
+    assert not is_local_pc_app(second)
+    monkeypatch.setenv("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID", second)
+    assert is_local_pc_app(second)
+    assert not is_local_pc_app(first)
+
+    assert built.call_count == 2
+
+
 def _table(mocker: pytest_mock.MockerFixture, existing: OAuthApplication | None):
     table = MagicMock()
     table.find_unique = AsyncMock(return_value=existing)
@@ -193,6 +244,17 @@ async def test_a_missing_app_is_registered_for_its_owner(
     )
     assert data["redirectUris"] == REDIRECT_URIS
     assert data["scopes"] == SCOPES
+
+
+@pytest.mark.asyncio
+async def test_an_install_registers_the_app_before_any_account_exists(
+    mocker: pytest_mock.MockerFixture,
+):
+    table = _table(mocker, existing=None)
+
+    assert await ensure_local_executor_oauth_app(None) == "created"
+    data = table.create.await_args.kwargs["data"]
+    assert (data["ownerId"], data["isPublic"], data["isActive"]) == (None, True, True)
 
 
 @pytest.mark.asyncio

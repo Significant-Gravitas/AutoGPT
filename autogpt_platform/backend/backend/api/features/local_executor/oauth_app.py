@@ -3,13 +3,16 @@
 
 The executor is the public OAuth client named by
 ``ChatConfig.local_pc_executor_oauth_client_id``. Each deployment registers
-it in its own database: an admin through ``POST /api/oauth/admin/local-executor``
-on a real deployment, and the preview seed (``seed-preview-marketplace``) on a
-preview. Both write the row defined here, and
-``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
+it in its own database: the installer through ``register-local-executor-app``
+on a self-hosted install, an admin through
+``POST /api/oauth/admin/local-executor``, and the preview seed
+(``seed-preview-marketplace``) on a preview. All of them write the row defined
+here, and ``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
 """
 
 import asyncio
+import functools
+import os
 import secrets
 import uuid
 from typing import Literal
@@ -24,9 +27,13 @@ from pydantic import BaseModel, Field
 from backend.copilot.config import ChatConfig
 from backend.data.auth.oauth import is_registered_redirect_uri
 
-APP_NAME = "AutoGPT Local Executor"
+# What a person is shown for the app: in the list of apps that can use their
+# account, and wherever the app is named to them. The product's words, not
+# the code's.
+APP_NAME = "AutoGPT Local PC Connection"
 APP_DESCRIPTION = (
-    "The Local PC companion (autogpt-shim), which links a computer to AutoGPT."
+    "AutoGPT on a computer you connect, so Otto can work in the folders you "
+    "choose there."
 )
 # `autogpt-shim auth` listens on the first free port of these.
 CALLBACK_PORTS = range(41899, 41911)
@@ -57,11 +64,40 @@ class RegistrationCheck(BaseModel):
     )
 
 
+def is_local_pc_app(client_id: str) -> bool:
+    """Whether `client_id` is this deployment's own app for connecting a
+    computer. The consent page asks about the computer for it, where any
+    other app gets the page that names the app and lists what it asks for,
+    and the OAuth routes don't take its row for a self-registered app when it
+    has no owner."""
+    return client_id == _local_pc_client_id(
+        os.environ.get("CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID")
+    )
+
+
+# Building ChatConfig reads the environment and the .env file (about 75 ms),
+# and the OAuth routes ask is_local_pc_app about every app with no owner
+# they look up, more than once a request. So the ID is read once for each
+# value its variable takes, and a test that sets the variable reads its own.
+@functools.lru_cache(maxsize=8)
+def _local_pc_client_id(variable: str | None) -> str:
+    return ChatConfig().local_pc_executor_oauth_client_id
+
+
 async def ensure_local_executor_oauth_app(
-    owner_id: str,
+    owner_id: str | None,
 ) -> Literal["created", "existing"]:
     """Register the executor's public OAuth app unless one with its client
-    id exists: "created", or "existing" for one left as it is."""
+    id exists: "created", or "existing" for one left as it is.
+
+    `owner_id` is None for the registration an install makes before any
+    account exists. The OAuth routes take that row for this deployment's own
+    app, not one that registered itself (``is_self_registered``), and the
+    idle-client cleanup spares it. That holds only for a client ID that is not
+    a metadata document's address: under one, the routes take a row with no
+    owner for the document's client, so the installer's command registers
+    none there.
+    """
     client_id = ChatConfig().local_pc_executor_oauth_client_id
     if await OAuthApplication.prisma().find_unique(where={"clientId": client_id}):
         return "existing"
@@ -148,6 +184,11 @@ def compare_registration(
         check.notes.append(
             "it may also request "
             f"{', '.join(extra_scopes)}, which the executor never asks for"
+        )
+    # A row keeps the name it was registered with, and people are shown it.
+    if app.name != APP_NAME:
+        check.notes.append(
+            f'it is named "{app.name}", and the app is now called "{APP_NAME}"'
         )
     # The executor only ever listens on the computer it runs on, so a callback
     # anywhere else hands a sign-in for this client to another machine.

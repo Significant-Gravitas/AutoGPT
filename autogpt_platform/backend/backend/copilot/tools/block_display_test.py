@@ -53,10 +53,6 @@ async def test_run_block_emits_name_before_execution_or_setup(
             "backend.copilot.tools.helpers.expand_file_refs_in_args",
             new=AsyncMock(side_effect=lambda data, *args, **kwargs: data),
         ),
-        patch(
-            "backend.copilot.tools.run_block.check_hitl_review",
-            new=AsyncMock(return_value=("execution-id", {})),
-        ),
         patch("backend.copilot.tools.run_block.execute_block", new=execute),
     ):
         result = await RunBlockTool()._execute(
