@@ -1013,6 +1013,11 @@ class TestGetSubSessionResult:
             no_active_session,
         )
 
+        # Whether a read is screened first is the gate's own test's subject.
+        monkeypatch.setattr(
+            "backend.copilot.gate.reads.release_held_read", AsyncMock(return_value=None)
+        )
+
         result = await execute_tool(
             tool_name="run_capability",
             parameters={
