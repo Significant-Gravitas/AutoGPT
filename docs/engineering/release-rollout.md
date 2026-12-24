@@ -207,3 +207,5 @@ stay there, and a retry posts every message again. Re-running only the failed
 report job posts the facts collected the first time, which the run keeps for
 a week. Re-running every job collects them again: a sheet then reads its
 range's tip afresh, and a digest covers the last full week as of the re-run.
+A sheet's first line names the commit its facts were collected at, such as
+`.. dev at 1a2b3c4d5e`, so a sheet posted again still says which tip it covers.

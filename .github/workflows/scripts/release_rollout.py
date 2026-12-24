@@ -78,6 +78,7 @@ WEBHOOK_RE = re.compile(
     r"https://discord\.com/api/(?:v[0-9]{1,2}/)?webhooks/([0-9]{17,20})/([A-Za-z0-9_-]{20,100})"
 )
 RUN_ID_RE = re.compile(r"[0-9]{1,20}")
+COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
 
 STEPS = ("collect", "report")
 MODES = ("sheet", "digest")
@@ -716,8 +717,15 @@ def collect(
         code = read_code(git, head)
         introduced = introduced_by(git, code, head)
         commits = range_commits(git, base, head, code, introduced)
+        # The commit `to` named when the facts were collected, so a sheet
+        # posted later, or posted again, says which tip it covers.
+        to_commit = git.run("rev-parse", "--short=10", f"{head}^{{commit}}").strip()
         facts.update(
-            from_tag=from_tag, from_date=commit_date(git, base), to=to, commits=commits
+            from_tag=from_tag,
+            from_date=commit_date(git, base),
+            to=to,
+            to_commit=to_commit,
+            commits=commits,
         )
         out(
             f"Collected {len(commits)} pull requests from {from_tag} to {to}, and {len(code.keys)} declared flags."
@@ -832,6 +840,7 @@ class WorkloadToken:
         self.out = out
         self.value = ""
         self.trades = 0
+        self.waited = 0.0  # seconds slept on retries, across every trade
 
     def get(self) -> str:
         return self.value or self.renew()
@@ -844,7 +853,6 @@ class WorkloadToken:
             )
         self.trades += 1
         failure = ""
-        waited = 0.0
         for attempt in range(TRIES):
             # A fresh OIDC token for each offer: one PostHog turned away may
             # count as used. Each attempt asks GitHub once, so only this loop
@@ -874,10 +882,11 @@ class WorkloadToken:
                     if status == 429:
                         # PostHog says how long its rate limit lasts.
                         wait = response.retry_after(RETRY_WAIT)
-            if attempt + 1 == TRIES or waited + wait > RATE_LIMIT_BUDGET:
+            # One budget for the whole run, however many tokens it trades for.
+            if attempt + 1 == TRIES or self.waited + wait > RATE_LIMIT_BUDGET:
                 break
             self.sleep(wait)
-            waited += wait
+            self.waited += wait
         raise RolloutError(failure)
 
     def _oidc_token(self) -> tuple[str | None, str]:
@@ -1516,8 +1525,14 @@ def sheet_text(ctx: Context) -> str:
         flag = ctx.flags[key]
         if classify(key, flag.state, ctx.config_keys, ctx.cohorts).kind == "config":
             config += 1
+    to_commit = facts.get("to_commit")
+    at = (
+        f" at {to_commit}"
+        if isinstance(to_commit, str) and COMMIT_RE.fullmatch(to_commit)
+        else ""
+    )
     lines = ctx.head() + [
-        f"Rollout sheet: {facts['from_tag']} .. {facts['to']}, {ctx.where}, read {ctx.now:%Y-%m-%d %H:%M} UTC",
+        f"Rollout sheet: {facts['from_tag']} .. {facts['to']}{at}, {ctx.where}, read {ctx.now:%Y-%m-%d %H:%M} UTC",
         f"The {ctx.where} feature flags that are not on for everyone, read from PostHog and the code. "
         "A change belongs to one of them when its code mentions the flag, and also when it is plainly "
         "about the feature the flag's description names, even if its code never mentions the flag. "

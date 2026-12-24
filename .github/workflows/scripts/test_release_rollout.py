@@ -171,8 +171,10 @@ class FakeServices:
         if url == "https://eu.posthog.com/oauth/token/":
             assert method == "POST", method
             self.trades.append(dict(urllib.parse.parse_qsl(body.decode())))
-            if self.exchange:
-                return self.exchange.pop(0)
+            # None in the list lets that trade go through.
+            answer = self.exchange.pop(0) if self.exchange else None
+            if answer is not None:
+                return answer
             token = f"phA{len(self.access_tokens) + 1}_" + "a" * 40
             self.access_tokens.append(token)
             self.uses = 0
@@ -1460,17 +1462,25 @@ class TestSheet(RepoCase):
         return run(values, services)
 
     def test_the_sheet_says_who_has_each_flag_and_which_prs_touch_it(self):
-        self.collect()
+        _, _, facts = self.collect()
         services = posthog_for_the_fixture()
+        tip = (
+            rr.Git(self.repo.root)
+            .run("rev-parse", "--short=10", "refs/remotes/origin/dev")
+            .strip()
+        )
 
         code, lines = self.report(services)
         text = "\n".join(services.texts)
 
         self.assertEqual(code, 0)
+        # The facts name the commit `to` pointed at, and the sheet shows it.
+        self.assertEqual(facts["to_commit"], tip)
         self.assertEqual(len(services.texts), 1)
         self.assertTrue(
             text.startswith(
-                "```\n[sheet 1/1]\nRollout sheet: autogpt-platform-beta-v0.1.0 .. dev, production, read 2026-12-10 10:00 UTC\n"
+                "```\n[sheet 1/1]\nRollout sheet: autogpt-platform-beta-v0.1.0 .. dev "
+                f"at {tip}, production, read 2026-12-10 10:00 UTC\n"
                 "The production feature flags that are not on for everyone, read from PostHog and the code. "
                 "A change belongs to one of them when its code mentions the flag, and also when it is plainly "
                 "about the feature the flag's description names, even if its code never mentions the flag. "
@@ -1543,6 +1553,21 @@ class TestSheet(RepoCase):
             ["Posted the sheet to release-rollout: 1 messages, 6 flags read."],
         )
         self.assertEqual(lines[0], f"::add-mask::{TOKEN}")
+
+    def test_a_commit_that_isnt_one_stays_out_of_the_header(self):
+        _, _, facts = self.collect()
+        for value in ("dev`\n@everyone", "ABCDEF1234", None):
+            with self.subTest(value=value):
+                facts["to_commit"] = value
+                self.facts_path.write_text(json.dumps(facts), encoding="utf-8")
+                services = posthog_for_the_fixture()
+
+                self.report(services)
+
+                self.assertIn(
+                    "Rollout sheet: autogpt-platform-beta-v0.1.0 .. dev, production, read",
+                    services.texts[0],
+                )
 
     def test_paging_never_follows_posthogs_next_link(self):
         self.collect()
@@ -1920,13 +1945,47 @@ class TestSheet(RepoCase):
                     ],
                 )
 
+    def test_the_wait_budget_is_one_for_the_run_not_one_per_token(self):
+        self.collect()
+        services = posthog_for_the_fixture()
+        services.expire_after = 2
+        busy = rr.Response(429, b"", {"Retry-After": "40"})
+        # The first trade waits 40 s and goes through. Waiting 40 s more for
+        # the second token would pass a minute in all, so that trade fails.
+        services.exchange = [busy, None, busy]
+        sleeps, lines = [], []
+
+        rr.run(
+            {
+                "ROLLOUT_STEP": "report",
+                "ROLLOUT_ENVIRONMENT": "release-rollout",
+                "ROLLOUT_FACTS_PATH": str(self.facts_path),
+                **OIDC_ENV,
+                "DISCORD_ROLLOUT_WEBHOOK_URL": WEBHOOK,
+            },
+            transport=services,
+            sleep=sleeps.append,
+            now=NOW,
+            out=lines.append,
+        )
+
+        self.assertEqual(sleeps, [40.0])
+        self.assertEqual(len(services.trades), 3)
+        # Whichever read met the 401, the refusal is what it reports.
+        self.assertIn(
+            "PostHog's token exchange: the answer was 429.",
+            "\n".join(lines + services.texts),
+        )
+
     def test_a_test_run_reads_the_dev_project_and_says_so(self):
         self.collect()
         services = posthog_for_the_fixture()
 
         self.report(services, ROLLOUT_ENVIRONMENT="release-rollout-test")
 
-        self.assertIn("dev, Dev project, read", services.texts[0])
+        self.assertRegex(
+            services.texts[0], r"\.\. dev at [0-9a-f]{10}, Dev project, read"
+        )
         self.assertIn("- beta-flag | beta: selected users only", services.texts[0])
         self.assertEqual(
             [trade["resource"] for trade in services.trades],
