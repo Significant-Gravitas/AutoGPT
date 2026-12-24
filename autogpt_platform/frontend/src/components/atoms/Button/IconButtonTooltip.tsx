@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useRef, useState, type ReactElement } from "react";
+import { useContext, type ReactElement } from "react";
 import {
   Tooltip,
   TooltipContent,
@@ -14,26 +14,16 @@ interface Props {
 }
 
 export function IconButtonTooltip({ children, label }: Props) {
-  const [open, setOpen] = useState(false);
   const pointerInput = useContext(TooltipPointerInputContext);
-  const allowOpen = useRef(true);
 
   return (
-    <Tooltip
-      open={open}
-      onOpenChange={(next) => {
-        if (!next || allowOpen.current) setOpen(next);
-      }}
-    >
+    <Tooltip>
       <TooltipTrigger
         asChild
-        onFocus={() => {
-          // Menus and dialogs restore focus after pointer and keyboard input.
-          // Let their focus handlers run in either case.
-          allowOpen.current = !pointerInput?.current;
-        }}
-        onPointerMove={() => {
-          allowOpen.current = true;
+        onFocus={(event) => {
+          // A menu or dialog hands focus back after a click too. The button's
+          // own focus handler has already run; this only skips Radix's open.
+          if (pointerInput?.current) event.preventDefault();
         }}
       >
         {children}

@@ -132,3 +132,24 @@ test("pointer and keyboard focus return to an icon menu trigger", async ({
   await expect(trigger).toBeFocused();
   await expect(tooltip).toBeVisible();
 });
+
+test("a pointer focus return leaves the next tooltip its delay", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/src/playwright/tooltip/index.html?variant=icon-menu");
+  const trigger = page.getByRole("button", { name: "More actions" });
+  const slowHint = page.getByRole("button", { name: "Slow hint" });
+
+  await trigger.click();
+  await page.getByRole("menuitem", { name: "Menu action" }).click();
+  await expect(trigger).toBeFocused();
+  // Hovering the trigger to click it opened and closed its own tooltip, and
+  // for 300ms after that the next one may open at once.
+  await page.clock.runFor(1000);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+  await slowHint.hover();
+  await page.clock.runFor(1000);
+  await expect(slowHint).toHaveAttribute("data-state", "delayed-open");
+});

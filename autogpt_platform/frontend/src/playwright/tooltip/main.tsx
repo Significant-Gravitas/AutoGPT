@@ -27,6 +27,10 @@ function TooltipFixture({ variant }: { variant: string }) {
             <DropdownMenu.Item>Menu action</DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu.Root>
+        <Tooltip inheritDelay>
+          <TooltipTrigger>Slow hint</TooltipTrigger>
+          <TooltipContent>Opens after the usual delay</TooltipContent>
+        </Tooltip>
       </TooltipProvider>
     );
   }
