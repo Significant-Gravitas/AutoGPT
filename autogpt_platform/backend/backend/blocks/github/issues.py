@@ -1,4 +1,3 @@
-import logging
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -23,10 +22,7 @@ from ._auth import (
     GithubCredentialsInput,
 )
 
-logger = logging.getLogger(__name__)
 
-
-# --8<-- [start:GithubCommentBlockExample]
 class GithubCommentBlock(Block):
     class Input(BlockSchemaInput):
         credentials: GithubCredentialsInput = GithubCredentialsField("repo")
@@ -81,7 +77,6 @@ class GithubCommentBlock(Block):
                     "https://github.com/owner/repo/issues/1#issuecomment-1337",
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -112,9 +107,6 @@ class GithubCommentBlock(Block):
         )
         yield "id", id
         yield "url", url
-
-
-# --8<-- [end:GithubCommentBlockExample]
 
 
 class GithubUpdateCommentBlock(Block):
@@ -185,7 +177,6 @@ class GithubUpdateCommentBlock(Block):
         data = {"body": body_text}
         url = convert_comment_url_to_api_endpoint(comment_url)
 
-        logger.info(url)
         response = await api.patch(url, json=data)
         comment = response.json()
         return comment["id"], comment["html_url"]
@@ -405,7 +396,6 @@ class GithubMakeIssueBlock(Block):
                     "https://github.com/owner/repo/issues/1",
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 

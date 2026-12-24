@@ -1,8 +1,10 @@
-"""The caller's role in the organization, and in the team, on v1.
+"""v1's routes on the organization's workflows and runs, and the dependency
+they share, `require_permission_in_organization`.
 
-A membership whose only role is billing manager covers spend, not workflows and
-runs. A credential acting in the organization is refused v1's workflow and run
-routes, as the web app refuses them, and keeps the rest.
+Every member's role in the organization and its teams covers these, a billing
+manager's included (`../resource_roles_db_test.py` checks it against
+Postgres). What the dependency adds is the organization: a credential that
+names none acts in its owner's personal one.
 """
 
 import inspect
@@ -16,14 +18,16 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from prisma.enums import APIKeyPermission
 
-from backend.api.external.middleware import require_resource_permission
+from backend.api.external.middleware import require_permission_in_organization
 from backend.api.external.v1.app import v1_app
 from backend.data.auth.base import APIAuthorizationInfo
-from backend.data.tenancy import BILLING_ONLY_ORG_ROLE, BILLING_ONLY_TEAM_ROLE
 
-ROLE_CHECK = require_resource_permission().__code__
+RESOURCE_CHECK = require_permission_in_organization().__code__
 
-ON_WORKFLOWS_AND_RUNS = {
+# The v1 routes that run or change the organization's workflows and runs, a
+# single block's run included.
+RESOURCE_ROUTES = {
+    "POST /blocks/{block_id}/execute",
     "POST /graphs",
     "POST /graphs/{graph_id}/execute/{graph_version}",
     "GET /graphs/{graph_id}/executions/{graph_exec_id}/results",
@@ -42,65 +46,39 @@ def _auth(organization_id: str | None, team_id: str | None = None):
     )
 
 
-def test_the_workflow_and_run_routes_check_the_role_and_no_other_does():
-    """Identity, blocks, the marketplace and credentials stay open to a billing
-    manager's credential."""
-    checked = {key for key, route in _routes() if _checks_the_role(route.dependant)}
+def test_these_routes_and_no_other_go_through_the_resource_check():
+    checked = {key for key, route in _routes() if _uses_the_check(route.dependant)}
 
-    assert checked == ON_WORKFLOWS_AND_RUNS
+    assert checked == RESOURCE_ROUTES
 
 
-@pytest.mark.parametrize(
-    "team_id, refusal",
-    [
-        (None, BILLING_ONLY_ORG_ROLE),
-        ("team-1", BILLING_ONLY_TEAM_ROLE.format(team_id="team-1")),
-    ],
-    ids=["organization", "team"],
-)
-async def test_a_role_that_covers_only_billing_gets_a_403_that_says_so(
-    mocker: pytest_mock.MockFixture, team_id: str | None, refusal: str
+@pytest.mark.parametrize("team_id", [None, "team-1"], ids=["org home", "team"])
+async def test_a_credential_in_an_organization_acts_there(
+    mocker: pytest_mock.MockFixture, team_id: str | None
 ):
-    lookup = mocker.patch(
-        "backend.api.external.middleware.resource_role_refusal",
+    """Whatever its owner's role there: no role is read."""
+    default_team = mocker.patch(
+        "backend.api.external.middleware.get_user_default_team",
         new_callable=AsyncMock,
-        return_value=refusal,
     )
-    check = require_resource_permission(APIKeyPermission.WRITE_GRAPH)
+    auth = _auth("org-1", team_id)
 
-    with pytest.raises(HTTPException) as raised:
-        await check(auth=_auth("org-1", team_id))
-
-    assert (raised.value.status_code, raised.value.detail) == (403, refusal)
-    lookup.assert_awaited_once_with("user-1", "org-1", team_id)
-
-
-async def test_a_role_that_covers_workflows_passes(roles_cover_workflows: AsyncMock):
-    auth = _auth("org-1", "team-1")
-
-    assert await require_resource_permission()(auth=auth) is auth
-    roles_cover_workflows.assert_awaited_once_with("user-1", "org-1", "team-1")
+    assert await require_permission_in_organization()(auth=auth) is auth
+    default_team.assert_not_awaited()
 
 
 async def test_a_credential_without_an_organization_acts_in_the_personal_one(
     mocker: pytest_mock.MockFixture,
 ):
-    """Its owner owns that organization, so no role is read."""
-    lookup = mocker.patch(
-        "backend.api.external.middleware.resource_role_refusal",
-        new_callable=AsyncMock,
-        return_value=BILLING_ONLY_ORG_ROLE,
-    )
     mocker.patch(
         "backend.api.external.middleware.get_user_default_team",
         new_callable=AsyncMock,
         return_value=("personal-org", "personal-team"),
     )
 
-    bound = await require_resource_permission()(auth=_auth(None))
+    bound = await require_permission_in_organization()(auth=_auth(None))
 
     assert (bound.organization_id, bound.team_id_restriction) == ("personal-org", None)
-    lookup.assert_not_awaited()
 
 
 async def test_a_credential_without_an_organization_is_refused_without_a_personal_one(
@@ -113,7 +91,7 @@ async def test_a_credential_without_an_organization_is_refused_without_a_persona
     )
 
     with pytest.raises(HTTPException) as raised:
-        await require_resource_permission()(auth=_auth(None))
+        await require_permission_in_organization()(auth=_auth(None))
 
     assert raised.value.status_code == 403
 
@@ -125,9 +103,9 @@ def _routes():
                 yield f"{method} {route.path}", route
 
 
-def _checks_the_role(dependant: Dependant) -> bool:
+def _uses_the_check(dependant: Dependant) -> bool:
     return any(
-        (inspect.isfunction(dep.call) and dep.call.__code__ is ROLE_CHECK)
-        or _checks_the_role(dep)
+        (inspect.isfunction(dep.call) and dep.call.__code__ is RESOURCE_CHECK)
+        or _uses_the_check(dep)
         for dep in dependant.dependencies
     )

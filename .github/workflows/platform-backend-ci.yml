@@ -16,10 +16,18 @@ on:
       - ".github/scripts/test_validate_backend_skips.py"
       - ".github/scripts/backend_test_shard.py"
       - ".github/scripts/test_backend_test_shard.py"
+      - ".github/scripts/backend_test_split.py"
+      - ".github/scripts/test_backend_test_split.py"
+      - ".github/scripts/backend-test-durations.json"
+      - ".github/scripts/validate_cobertura.py"
+      - ".github/scripts/test_backend_coverage_contract.py"
       - ".github/scripts/backend-allowed-skips.json"
       - "autogpt_platform/backend/**"
       - "autogpt_platform/autogpt_libs/**"
+      - "autogpt_platform/catalog/**"
       - "autogpt_platform/frontend/public/integrations/**"
+      # blocks/test/test_docs_minimal_block.py runs the block on this page.
+      - "docs/platform/new_blocks.md"
   pull_request:
     branches: [master, dev, release-*]
     paths:
@@ -35,10 +43,18 @@ on:
       - ".github/scripts/test_validate_backend_skips.py"
       - ".github/scripts/backend_test_shard.py"
       - ".github/scripts/test_backend_test_shard.py"
+      - ".github/scripts/backend_test_split.py"
+      - ".github/scripts/test_backend_test_split.py"
+      - ".github/scripts/backend-test-durations.json"
+      - ".github/scripts/validate_cobertura.py"
+      - ".github/scripts/test_backend_coverage_contract.py"
       - ".github/scripts/backend-allowed-skips.json"
       - "autogpt_platform/backend/**"
       - "autogpt_platform/autogpt_libs/**"
+      - "autogpt_platform/catalog/**"
       - "autogpt_platform/frontend/public/integrations/**"
+      # blocks/test/test_docs_minimal_block.py runs the block on this page.
+      - "docs/platform/new_blocks.md"
   merge_group:
   # On-demand run of the full backend test + coverage suite for any branch.
   # Useful when a branch's changes don't match the paths filter above (so the
@@ -62,6 +78,9 @@ defaults:
   run:
     shell: bash
     working-directory: autogpt_platform/backend
+
+env:
+  POETRY_REQUESTS_MAX_RETRIES: "2"
 
 jobs:
   lint:
@@ -120,6 +139,11 @@ jobs:
 
       - name: Run Linters
         run: poetry run lint --skip-pyright
+
+      # Fails on unused functions, methods and classes that
+      # dead-code-baseline.txt does not list; `--update` rewrites the list.
+      - name: Check for new unused code
+        run: poetry run dead-code
 
     env:
       CI: true
@@ -236,14 +260,81 @@ jobs:
       CI: true
       PLAIN_OUTPUT: True
 
+  # The source checks (backend/util/architecture*_test.py) read the code and
+  # start nothing: the same answer on every Python, and nothing for coverage
+  # to measure. They run once here, without services or coverage, and every
+  # test shard leaves them out. See STATIC in
+  # .github/scripts/backend_test_shard.py.
+  static:
+    name: test (static)
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Python dependency cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/pypoetry
+          key: poetry-${{ runner.os }}-py3.12-${{ hashFiles('autogpt_platform/backend/poetry.lock') }}
+
+      - name: Install Poetry
+        run: |
+          HEAD_POETRY_VERSION=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
+          echo "Using Poetry version ${HEAD_POETRY_VERSION}"
+          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$HEAD_POETRY_VERSION"
+
+      - name: Install Python dependencies
+        timeout-minutes: 10
+        run: poetry install
+
+      - name: Generate Prisma Client
+        uses: $/.github/actions/generate-prisma-client
+
+      - name: Run source checks
+        run: >-
+          python ../../.github/scripts/backend_test_shard.py static --
+          -p no:cacheprovider -q --junitxml=junit-static.xml
+
+      - name: Validate test report
+        if: ${{ always() }}
+        run: >-
+          python ../../.github/scripts/validate_junit.py --synthesize-invalid
+          --require-no-skips
+          junit-static.xml
+
+      - name: Upload test report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-static-test-report
+          path: autogpt_platform/backend/junit-static.xml
+          if-no-files-found: error
+
+    env:
+      CI: true
+      PLAIN_OUTPUT: True
+
   test:
     name: test (${{ matrix.python-version }}, ${{ matrix.test-shard }})
     permissions:
       contents: read
       # The time-limit warning reads when this job started.
       actions: read
-    # Each Python leg preserves the complete suite while its five disjoint path
-    # groups run on separate standard runners. The cap is a hang guard, not a
+    # Each Python leg runs the complete suite: seven disjoint path groups, each
+    # split by measured time into parts that run on separate standard runners
+    # (.github/scripts/backend_test_shard.py). The cap is a hang guard, not a
     # performance budget: on merge_group a cancelled job reads as a failed
     # check and ejects the PR from the queue, so keep it well above p99.
     timeout-minutes: 35
@@ -251,7 +342,39 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
-        test-shard: [data, copilot, copilot-sdk, util-executor, remainder]
+        # "<group>-<part>"; PARTS in backend_test_shard.py sets how many parts
+        # each group has, and test_backend_test_shard.py checks this list.
+        test-shard:
+          - data-1
+          - data-2
+          - data-3
+          - copilot-1
+          - copilot-2
+          - copilot-3
+          - copilot-4
+          - copilot-5
+          - copilot-sdk-1
+          - copilot-sdk-2
+          - util-1
+          - util-2
+          - executor-1
+          - executor-2
+          - executor-3
+          - executor-4
+          - executor-5
+          - executor-6
+          - api-1
+          - api-2
+          - api-3
+          - api-4
+          - api-5
+          - api-6
+          - api-7
+          - api-8
+          - remainder-1
+          - remainder-2
+          - remainder-3
+          - remainder-4
     runs-on: ubuntu-latest
 
     services:
@@ -337,9 +460,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHECK_RUN_ID: ${{ job.check_run_id }}
-          # Seven minutes under the job's timeout-minutes, so a shard that
-          # creeps towards it is split before a merge queue run is cancelled.
-          WARN_AFTER_MINUTES: 28
+          # A shard takes about 10 to 14 minutes; one that creeps past this
+          # gets rebalanced long before a merge queue run is cancelled at 35.
+          WARN_AFTER_MINUTES: 20
         run: |
           # From the job's own start, as its timeout counts: the service
           # containers come up before this step, sometimes minutes before.
@@ -357,7 +480,7 @@ jobs:
             fi
             sleep 5
           done
-          echo "::warning title=Backend test shard near its time limit::This job has run ${WARN_AFTER_MINUTES} minutes and is cancelled at 35, which drops a PR from the merge queue. Split the shard or speed up its slowest tests (the junit report lists their times)."
+          echo "::warning title=Backend test shard running long::This job has run ${WARN_AFTER_MINUTES} minutes and is cancelled at 35, which drops a PR from the merge queue. Refresh .github/scripts/backend-test-durations.json (backend_test_split.py update), give its group more PARTS (backend_test_shard.py), or speed up its slowest tests (the junit report lists their times)."
 
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -375,34 +498,23 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - name: Checkout skills catalog
-        # The expert roster and the marketplace skills live in a separate
-        # repo. The shards read it from SKILLS_CATALOG_PATH so no test
-        # resolves `main` through the GitHub API: runners share one
-        # unauthenticated rate limit and hit 403s under load.
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          repository: Significant-Gravitas/skills-catalog
-          path: skills-catalog
-          persist-credentials: false
-
       - name: Configure test shard
         shell: bash
         env:
           MATRIX_TEST_SHARD: ${{ matrix.test-shard }}
         run: |
-          # The trial tests' safety guard only accepts localhost:5432/postgres
-          # under GITHUB_ACTIONS, and the per-shard names are cosmetic anyway —
-          # each shard already has its own runner and its own Postgres container.
-          case "$MATRIX_TEST_SHARD" in
+          # The trial and activation tests' safety guards only accept the
+          # databases postgres (data) and ci_copilot (copilot) under
+          # GITHUB_ACTIONS, so a shard's database is named after its group.
+          # The names are cosmetic otherwise: each shard has its own runner
+          # and its own Postgres container.
+          group="${MATRIX_TEST_SHARD%-*}"
+          case "$group" in
             data)
               database_name="postgres"
               ;;
-            copilot|remainder)
-              database_name="ci_${MATRIX_TEST_SHARD}"
-              ;;
-            util-executor|copilot-sdk)
-              database_name="ci_${MATRIX_TEST_SHARD//-/_}"
+            copilot|copilot-sdk|util|executor|api|remainder)
+              database_name="ci_${group//-/_}"
               ;;
             *)
               echo "Unknown backend test shard: $MATRIX_TEST_SHARD" >&2
@@ -629,7 +741,9 @@ jobs:
       - name: Test shard
         shell: bash
         env:
-          COVERAGE_FILE: .coverage-${{ matrix.test-shard }}
+          # Coverage data only: the coverage job below combines every shard's
+          # and makes one report per Python version.
+          COVERAGE_FILE: coverage-data-${{ matrix.test-shard }}
           LOG_LEVEL: ${{ runner.debug && 'DEBUG' || 'INFO' }}
           EXECUTION_MANAGER_PORT: "18002"
           DATABASE_API_PORT: "18005"
@@ -638,6 +752,9 @@ jobs:
           NOTIFICATION_SERVICE_PORT: "18007"
           REDIS_HOST: localhost
           TRIAL_TEST_DATABASE: "1"
+          # A run an executor turns away comes back after this long; the
+          # 30 s default made the admin requeue tests wait it out.
+          GRAPH_RUN_REQUEUE_DELAY_SECONDS: "1"
         run: |
           export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/${DATABASE_NAME}"
           export DIRECT_URL="$DATABASE_URL"
@@ -646,7 +763,6 @@ jobs:
             --cov=backend
             --cov-branch
             --cov-report=
-            --cov-report="xml:coverage-${TEST_SHARD}.xml"
             --junitxml="junit-${TEST_SHARD}.xml"
           )
           if [[ "${{ runner.debug }}" == "1" ]]; then
@@ -665,42 +781,45 @@ jobs:
           --python-version "${{ matrix.python-version }}"
           "junit-${TEST_SHARD}.xml"
 
-      - name: Validate coverage reports
+      - name: Validate coverage data
+        id: validate-coverage-data
         if: ${{ always() }}
         run: |
-          python - "coverage-${TEST_SHARD}.xml" <<'PY'
+          python - "coverage-data-${TEST_SHARD}" <<'PY'
+          import sqlite3
           import sys
           from pathlib import Path
-          from xml.etree import ElementTree
 
-          report = Path(sys.argv[1])
-          if not report.is_file() or not report.stat().st_size:
-              raise SystemExit(f"Missing or empty report: {report}")
-          ElementTree.parse(report)
-          print(f"Validated nonempty XML report: {report}")
+          data = Path(sys.argv[1])
+          if not data.is_file() or not data.stat().st_size:
+              raise SystemExit(f"Missing or empty coverage data: {data}")
+          with sqlite3.connect(f"file:{data}?mode=ro", uri=True) as db:
+              (files,) = db.execute("select count(*) from file").fetchone()
+          if not files:
+              raise SystemExit(f"Coverage data names no files: {data}")
+          print(f"Validated coverage data for {files} files: {data}")
           PY
 
-      - name: Upload test and coverage reports
+      - name: Upload test reports
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-test-reports-py${{ matrix.python-version }}-${{ matrix.test-shard }}
           path: |
             autogpt_platform/backend/junit-${{ matrix.test-shard }}.xml
-            autogpt_platform/backend/coverage-${{ matrix.test-shard }}.xml
+            autogpt_platform/backend/split-${{ matrix.test-shard }}.json
           if-no-files-found: error
 
-      - name: Upload coverage reports to Codecov
-        if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+      - name: Upload coverage data
+        if: ${{ !cancelled() && steps.validate-coverage-data.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          flags: platform-backend
-          override_pr: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
-          files: ./autogpt_platform/backend/coverage-${{ matrix.test-shard }}.xml
+          name: backend-coverage-py${{ matrix.python-version }}-${{ matrix.test-shard }}
+          path: autogpt_platform/backend/coverage-data-${{ matrix.test-shard }}
+          if-no-files-found: error
 
       # The warning step checks for this file every 5 s and ends, so the job,
-      # which waits for its background steps, doesn't wait out the 28 minutes.
+      # which waits for its background steps, doesn't wait out the 20 minutes.
       - name: Stop the time-limit warning
         if: ${{ always() }}
         # /tmp, like the warning step: the default folder doesn't exist when checkout failed.
@@ -713,8 +832,6 @@ jobs:
       RUN_ENV: local
       PORT: 8080
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      SKILLS_CATALOG_PATH: ${{ github.workspace }}/skills-catalog
-      SKILLS_CATALOG_TOKEN: ${{ github.token }}
       # The job's own broker login and FalkorDB password. Service containers
       # start before any step can generate a value, so both are derived from
       # the run instead, with the same expression the services above use.
@@ -722,9 +839,81 @@ jobs:
       RABBITMQ_DEFAULT_PASS: "ci-${{ github.run_id }}-${{ github.run_attempt }}"
       GRAPHITI_FALKORDB_PASSWORD: "ci-${{ github.run_id }}-${{ github.run_attempt }}"
 
+  # Each shard measures part of a Python version's suite and uploads its
+  # coverage data. This job combines a version's into the one report Codecov
+  # gets for it (after_n_builds in codecov.yml), and sends none unless every
+  # shard's data is there.
+  coverage:
+    name: coverage (${{ matrix.python-version }})
+    needs: [test]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install coverage
+        # The version the tests measured with (poetry.lock), so the data reads back.
+        run: |
+          version=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py coverage)
+          python -m pip install "coverage==${version}"
+
+      - name: Download the shards' coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: backend-coverage-py${{ matrix.python-version }}-*
+          path: autogpt_platform/backend/shard-coverage
+          merge-multiple: true
+
+      - name: Check every shard's coverage data is here
+        # A report combined without a shard's, say one that failed before its
+        # upload, would still stand for the whole version.
+        run: python ../../.github/scripts/backend_test_split.py coverage --data-dir shard-coverage
+
+      - name: Combine coverage data
+        # The shards ran the same checkout path, so their file paths match
+        # this one; pyproject.toml's [tool.coverage] settings apply.
+        run: |
+          python -m coverage combine --data-file=.coverage shard-coverage/coverage-data-*
+          python -m coverage xml --data-file=.coverage -o coverage.xml
+
+      - name: Validate coverage report
+        id: validate-backend-coverage
+        run: python3 ../../.github/scripts/validate_cobertura.py coverage.xml
+
+      - name: Upload coverage report to Codecov
+        if: ${{ !cancelled() && steps.validate-backend-coverage.outcome == 'success' }}
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: platform-backend
+          override_pr: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
+          files: ./autogpt_platform/backend/coverage.xml
+          disable_search: true
+          name: backend-py${{ matrix.python-version }}
+
+    env:
+      CI: true
+      PLAIN_OUTPUT: True
+
   validate-skip-policy:
     name: Validate backend skip policy
-    needs: test
+    needs: [static, test]
     if: ${{ always() }}
     permissions:
       contents: read
@@ -751,11 +940,19 @@ jobs:
         if: ${{ always() }}
         env:
           SHARD_JOB_RESULT: ${{ needs.test.result }}
+          STATIC_JOB_RESULT: ${{ needs.static.result }}
         run: |
-          if [[ "$SHARD_JOB_RESULT" != "success" ]]; then
-            echo "Backend shard jobs did not all succeed; reports may be incomplete." >&2
+          if [[ "$SHARD_JOB_RESULT" != "success" || "$STATIC_JOB_RESULT" != "success" ]]; then
+            echo "Backend test jobs did not all succeed; reports may be incomplete." >&2
             exit 1
           fi
           python3 .github/scripts/validate_backend_skips.py \
             --allow-skips-from .github/scripts/backend-allowed-skips.json \
             --reports-dir backend-shard-reports
+
+      # Each part of a group reports the tests it collected and kept: all of a
+      # group's parts must have collected the same tests and kept each once.
+      - name: Check each test ran in exactly one shard
+        run: >-
+          python3 .github/scripts/backend_test_split.py verify
+          --reports-dir backend-shard-reports

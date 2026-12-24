@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth/auth";
 import { connectAtSignInScopes } from "@/lib/auth/connect-at-sign-in";
 import { sanitizeAuthNext } from "@/lib/auth-redirect";
+import { providerCallbackPath } from "@/lib/auth/provider-callback";
 import { LoginProvider } from "@/types/auth";
 import { APIError } from "better-auth/api";
 import { NextResponse } from "next/server";
@@ -9,7 +10,7 @@ import { isWaitlistError, logWaitlistError } from "../../utils";
 export async function POST(request: Request) {
   let body: {
     provider?: LoginProvider;
-    redirectTo?: string;
+    redirectTo?: unknown;
     connect?: boolean;
   };
   try {
@@ -22,15 +23,20 @@ export async function POST(request: Request) {
 
   try {
     const provider: LoginProvider | undefined = body?.provider;
-    const redirectTo: string | undefined = body?.redirectTo;
+    const redirectTo = body?.redirectTo;
 
     if (!provider) {
       return NextResponse.json({ error: "Invalid provider" }, { status: 400 });
     }
 
     try {
+      // Better Auth sends the browser here after the provider and, called
+      // in-process, does not check it. Of what the page asked for, only the
+      // page to return to is kept, and only as a path of this site.
       const callbackURL =
-        redirectTo || process.env.AUTH_CALLBACK_URL || "/auth/callback";
+        typeof redirectTo === "string" && redirectTo
+          ? providerCallbackPath(provider, nextOf(redirectTo))
+          : process.env.AUTH_CALLBACK_URL || "/auth/callback";
       // Google and Microsoft are also asked for the data scopes when their
       // sign-in can connect (connect-at-sign-in.ts), unless the person chose
       // to sign in without connecting.

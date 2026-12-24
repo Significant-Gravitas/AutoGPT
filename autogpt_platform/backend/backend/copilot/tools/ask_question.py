@@ -4,7 +4,9 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from backend.copilot.limit_report import cut_to_limit
 from backend.copilot.model import ChatSession, PendingQuestion
+from backend.copilot.onboarding_interview import is_onboarding_interview
 from backend.data.db_accessors import chat_db
 
 from .base import BaseTool
@@ -15,6 +17,8 @@ logger = logging.getLogger(__name__)
 # The model can be steered by untrusted page content (agent_browser, MCP tools),
 # and every option is replayed into context on each subsequent turn.
 MAX_QUESTIONS = 10
+MAX_QUESTION_LENGTH = 2_000
+MAX_KEYWORD_LENGTH = 100
 MAX_OPTIONS = 25
 MAX_OPTION_LENGTH = 200
 MAX_OPTION_SCAN = 500
@@ -101,16 +105,26 @@ class AskQuestionTool(BaseTool):
         session: ChatSession,
         **kwargs: Any,
     ) -> ToolResponseBase:
-        del user_id
         raw_questions = kwargs.get("questions", [])
         if not isinstance(raw_questions, list) or not raw_questions:
             raise ValueError("ask_question requires a non-empty 'questions' array")
 
-        questions = _parse_questions(raw_questions)
+        questions = _parse_questions(
+            raw_questions, session.user_id if session else user_id
+        )
         if not questions:
             raise ValueError(
                 "ask_question requires at least one valid question in 'questions'"
             )
+        if session and is_onboarding_interview(session):
+            # One line each: the card's answer quotes a question by its first
+            # line, and an interview reads what follows as the person's words.
+            questions = [
+                question.model_copy(
+                    update={"question": " ".join(question.question.split())}
+                )
+                for question in questions
+            ]
 
         text = "; ".join(q.question for q in questions)
         if session:
@@ -142,16 +156,16 @@ async def _mark_pending(session: ChatSession, text: str) -> None:
         )
 
 
-def _parse_questions(raw: list[Any]) -> list[ClarifyingQuestion]:
+def _parse_questions(raw: list[Any], user_id: str | None) -> list[ClarifyingQuestion]:
     """Parse and validate raw question dicts into ClarifyingQuestion objects."""
     return [
         q
         for idx, item in enumerate(raw[:MAX_QUESTIONS])
-        if (q := _parse_one(item, idx)) is not None
+        if (q := _parse_one(item, idx, user_id)) is not None
     ]
 
 
-def _parse_one(item: Any, idx: int) -> ClarifyingQuestion | None:
+def _parse_one(item: Any, idx: int, user_id: str | None) -> ClarifyingQuestion | None:
     """Parse a single question item, returning None for invalid entries."""
     if not isinstance(item, dict):
         logger.warning("ask_question: skipping non-dict item at index %d", idx)
@@ -167,7 +181,9 @@ def _parse_one(item: Any, idx: int) -> ClarifyingQuestion | None:
 
     raw_keyword = item.get("keyword")
     keyword = (
-        str(raw_keyword).strip()
+        cut_to_limit(
+            str(raw_keyword).strip(), MAX_KEYWORD_LENGTH, "keyword_length", user_id
+        )
         if raw_keyword is not None and str(raw_keyword).strip()
         else f"question-{idx}"
     )
@@ -175,7 +191,9 @@ def _parse_one(item: Any, idx: int) -> ClarifyingQuestion | None:
     options = _parse_options(item.get("options"))
 
     return ClarifyingQuestion(
-        question=text.strip(),
+        question=cut_to_limit(
+            text.strip(), MAX_QUESTION_LENGTH, "question_length", user_id
+        ),
         keyword=keyword,
         example=", ".join(options) if options else None,
         options=options,

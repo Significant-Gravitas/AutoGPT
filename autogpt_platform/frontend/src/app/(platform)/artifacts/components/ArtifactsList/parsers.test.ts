@@ -40,6 +40,18 @@ describe("parseCsv", () => {
   it("returns null for empty input", () => {
     expect(parseCsv("")).toBeNull();
   });
+
+  it("drops a partial last row that follows a long run of blank lines", () => {
+    const before = process.cpuUsage();
+    const parsed = parseCsv(`name,age\nAlice,30${"\n".repeat(200_000)}Bo`);
+    const { user, system } = process.cpuUsage(before);
+
+    expect(parsed).toEqual({
+      headers: ["name", "age"],
+      rows: [["Alice", "30"]],
+    });
+    expect((user + system) / 1000).toBeLessThan(1000);
+  });
 });
 
 describe("parseIcs", () => {

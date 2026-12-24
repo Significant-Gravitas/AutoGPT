@@ -160,7 +160,12 @@ def posthog(mocker: MockerFixture) -> MagicMock:
 @pytest.fixture
 def edges(mocker: MockerFixture, account: Account, posthog: MagicMock) -> Edges:
     creds_manager = mocker.patch(f"{PACKAGE}.connected_apps.creds_manager")
+    creds_manager.store.scoped.return_value = creds_manager.store
     creds_manager.store.get_all_creds = AsyncMock(return_value=_credentials())
+    mocker.patch(
+        f"{PACKAGE}.connected_apps.organizations_with_credentials",
+        AsyncMock(return_value=["org-1"]),
+    )
     _no_autopilot_work(mocker)
     return Edges(
         stripe_list=mocker.patch(
@@ -263,9 +268,9 @@ async def test_an_account_without_a_plan_can_delete_itself(
 ):
     """NO_TIER and paywalled: the route is never behind the payment paywall."""
     await _update(account, {"stripeCustomerId": None})
+    # The paywall and the executor's entitlement gate both read it here.
     paywalled = AsyncMock(return_value=True)
     mocker.patch("backend.copilot.rate_limit.is_user_paywalled", new=paywalled)
-    mocker.patch("backend.executor.utils.is_user_paywalled", new=paywalled)
 
     response = await api.post(DELETE, json=account.confirm())
 

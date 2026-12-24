@@ -34,7 +34,7 @@ def _probe(stdout: str, returncode: int = 0) -> MagicMock:
 @pytest.mark.parametrize(
     "stdout",
     [
-        "2.1.248",
+        "2.1.284",
         "2.1.284 (Claude Code)",
         "2.1.284 (Claude Code)\n",
         "2.1.284 (Claude Code)\nsecond line",
@@ -53,11 +53,13 @@ def test_supported_cli_is_accepted_and_its_path_returned(cli: str, stdout: str):
     assert run.call_args.kwargs["timeout"] == 10
 
 
-@pytest.mark.parametrize("stdout", ["2.1.247 (Claude Code)", "2.0.999", "1.9.300"])
+@pytest.mark.parametrize(
+    "stdout", ["2.1.283 (Claude Code)", "2.1.248", "2.0.999", "1.9.300"]
+)
 def test_older_cli_is_refused(cli: str, stdout: str):
     with (
         patch(_RUN, _probe(stdout)),
-        pytest.raises(RuntimeError, match="older than 2.1.248"),
+        pytest.raises(RuntimeError, match="older than 2.1.284"),
     ):
         require_verbatim_prompts_cli(cli)
 

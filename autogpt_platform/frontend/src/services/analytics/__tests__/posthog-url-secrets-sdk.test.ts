@@ -41,6 +41,7 @@ const CORS = {
 
 let page = "";
 let clients: PostHog[] = [];
+let lifecycleListeners: Parameters<typeof window.addEventListener>[] = [];
 
 beforeEach(() => {
   page = window.location.href;
@@ -49,6 +50,10 @@ beforeEach(() => {
 afterEach(async () => {
   await Promise.all(clients.map((client) => client.shutdown()));
   clients = [];
+  for (const listener of lifecycleListeners) {
+    window.removeEventListener(...listener);
+  }
+  lifecycleListeners = [];
   vi.restoreAllMocks();
   window.history.replaceState({}, "", page);
   window.localStorage.clear();
@@ -62,6 +67,7 @@ afterEach(async () => {
 function startPostHog(config: Partial<PostHogConfig>) {
   const client = new PostHog();
   clients.push(client);
+  const listen = vi.spyOn(window, "addEventListener");
   client.init("phc_test", {
     ...CONFIG,
     api_host: HOST,
@@ -69,6 +75,12 @@ function startPostHog(config: Partial<PostHogConfig>) {
     loaded: maskStoredLandingBeforeFlags,
     before_send: [maskStoredLandingOnCapture(client), scrubURLSecrets],
   });
+  lifecycleListeners.push(
+    ...listen.mock.calls.filter(([type]) =>
+      ["beforeunload", "pagehide", "pageshow", "unload"].includes(type),
+    ),
+  );
+  listen.mockRestore();
   return client;
 }
 
@@ -211,3 +223,65 @@ test("posthog-js sends the landing a visitor's earlier visit kept masked, before
   );
   expect(pathsHolding(sent, TOKEN)).toEqual([]);
 });
+
+const SHARE_TOKEN = "5a7e0c1d-9b2f-4e8a-a6d3-0f1e2d3c4b5a";
+
+// posthog-js sends a page leave with sendBeacon as the page unloads.
+function recordBeacons(sent: Sent[]) {
+  vi.spyOn(navigator, "sendBeacon").mockImplementation((target, data) => {
+    const url = new URL(String(target));
+    const body = data instanceof Blob ? data.arrayBuffer() : null;
+    void body?.then((bytes) =>
+      sent.push({
+        path: url.pathname,
+        body: decode(url, new Uint8Array(bytes)),
+      }),
+    );
+    return true;
+  });
+}
+
+test.each([
+  ["a shared chat", "/share/chat/"],
+  ["a shared run", "/share/"],
+  ["a setup link", "/link/"],
+])(
+  "posthog-js sends %s's token in no page view, page leave or flag request",
+  async (_, route) => {
+    const sent = recordRequestsTo(HOST);
+    recordBeacons(sent);
+    const origin = window.location.origin;
+    visit(`${route}${SHARE_TOKEN}`, `${origin}${route}${SHARE_TOKEN}`);
+    // Not "memory": posthog-js shares that store between its clients, so it
+    // would still hold the referrer an earlier test stored.
+    const client = startPostHog({
+      persistence: "localStorage",
+      capture_pageleave: true,
+    });
+
+    // As the app's page view tracker sends it.
+    client.capture("$pageview", { $current_url: window.location.href });
+    const sentEvents = () => eventsIn(sent).map((event) => event.event);
+    await vi.waitFor(
+      () => {
+        expect(sentEvents()).toContain("$pageview");
+        expect(flagRequestsIn(sent)).not.toEqual([]);
+      },
+      { timeout: 10_000 },
+    );
+    window.dispatchEvent(new Event("unload"));
+    await vi.waitFor(() => expect(sentEvents()).toContain("$pageleave"), {
+      timeout: 10_000,
+    });
+
+    const masked = `${origin}${route}${REDACTED}`;
+    for (const event of eventsIn(sent)) {
+      expect(event.properties).toMatchObject({
+        $current_url: masked,
+        $pathname: `${route}${REDACTED}`,
+        $referrer: masked,
+      });
+    }
+    expect(pathsHolding(sent, SHARE_TOKEN)).toEqual([]);
+  },
+);

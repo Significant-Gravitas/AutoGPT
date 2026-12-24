@@ -1,7 +1,16 @@
+---
+description: Search for people in Apollo's B2B contact database with filters.
+layout:
+  description:
+    visible: false
+---
+
 # Apollo People
 <!-- MANUAL: file_description -->
 Blocks for searching people in Apollo's B2B contact database with various filters.
 <!-- END MANUAL -->
+
+[Apollo.io on AutoGPT](https://agpt.co/integrations/apollo/)
 
 ## Search People
 

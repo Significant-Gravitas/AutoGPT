@@ -3,9 +3,10 @@
 FastAPI reads and parses a route's body before the route runs, so the bound
 sits in front of the routes. Each route gets the limit of its kind: an upload
 route's multipart body may carry a whole file, every other body is held to
-`max_request_body_mb`.
+`max_request_body_mb`. An upload route takes a multipart body only.
 """
 
+import logging
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -18,11 +19,16 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.util.settings import Settings
 
+logger = logging.getLogger(__name__)
 settings = Settings()
 
 MiB = 1024 * 1024
 # The multipart framing around an uploaded file.
 MULTIPART_OVERHEAD = MiB
+# The allowance of a body an upload route does not take; refused with a 415.
+NOT_MULTIPART = 0
+
+MULTIPART_REQUIRED = "This endpoint takes a multipart/form-data body."
 
 # Set by a mounted app that bounds its own bodies, so its error shape answers.
 _BOUNDED_INSIDE = "backend.request_body_bounded"
@@ -72,8 +78,8 @@ def route_body_limit(scope: Scope) -> int | None:
         own = _ENDPOINT_LIMITS.get(route.endpoint)
         if own is not None:
             return own
-        if _takes_a_file(route) and _is_multipart(scope):
-            return upload_body_limit()
+        if _takes_a_file(route):
+            return upload_body_limit() if is_multipart(scope) else NOT_MULTIPART
     return settings.config.max_request_body_mb * MiB
 
 
@@ -139,7 +145,7 @@ class BodyGuard:
             self._limit = self._resolve_limit(self._scope)
             declared = declared_length(self._scope)
             if self._limit is not None and (declared or 0) > self._limit:
-                await self._refuse()
+                await self._refuse(declared or 0)
         if self._refused:
             raise RequestBodyTooLarge()
 
@@ -148,7 +154,7 @@ class BodyGuard:
             return message
         self._received += len(message.get("body", b""))
         if self._received > self._limit:
-            await self._refuse()
+            await self._refuse(self._received)
             raise RequestBodyTooLarge()
         return message
 
@@ -160,13 +166,29 @@ class BodyGuard:
             self._response_started = True
         await self._send(message)
 
-    async def _refuse(self) -> None:
+    async def _refuse(self, measured: int) -> None:
         self._refused = True
         if self._response_started or self._answered:
             return
         assert self._limit is not None
+        report_body_refused(self._scope, self._limit, measured)
         self._answered = True
         await self._too_large(self._limit)(self._scope, self._receive, self._send)
+
+
+def report_body_refused(scope: Scope, limit: int, measured: int) -> None:
+    """A caller who hits a body limit must not go unnoticed: ERROR is the only
+    level the backend's Sentry integration turns into an event."""
+    logger.error(
+        "Request body limit reached",
+        extra={
+            "path": scope.get("path", ""),
+            "method": scope.get("method", ""),
+            "limit": "multipart_required" if limit == NOT_MULTIPART else "body_bytes",
+            "measured": measured,
+            "cap": limit,
+        },
+    )
 
 
 def declared_length(scope: Scope) -> int | None:
@@ -179,12 +201,19 @@ def declared_length(scope: Scope) -> int | None:
         return None
 
 
-def _is_multipart(scope: Scope) -> bool:
-    content_type = Headers(scope=scope).get("content-type", "")
-    return content_type.lower().startswith("multipart/form-data")
+def is_multipart(scope: Scope) -> bool:
+    """Whether the body is multipart. The media type is matched whole: a
+    `multipart/form-datax` body is not one an upload route takes."""
+    media_type = Headers(scope=scope).get("content-type", "").split(";", 1)[0]
+    return media_type.strip().lower() == "multipart/form-data"
 
 
 def _too_large(limit: int) -> Response:
+    if limit == NOT_MULTIPART:
+        return JSONResponse(
+            {"detail": MULTIPART_REQUIRED},
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+        )
     # The upload toast shows this detail, so it reads as a size, not bytes.
     return JSONResponse(
         {"detail": f"The request is too large. The limit is {_readable(limit)}."},

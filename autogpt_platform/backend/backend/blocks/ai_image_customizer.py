@@ -2,8 +2,6 @@ from enum import Enum
 from typing import Literal
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
-from replicate.helpers import FileOutput
 
 from backend.blocks._base import (
     Block,
@@ -13,6 +11,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.replicate._helper import run_prediction
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     APIKeyCredentials,
@@ -28,6 +27,7 @@ class GeminiImageModel(str, Enum):
     NANO_BANANA = "google/nano-banana"
     NANO_BANANA_PRO = "google/nano-banana-pro"
     NANO_BANANA_2 = "google/nano-banana-2"
+    NANO_BANANA_3 = "google/nano-banana-3"
 
 
 class AspectRatio(str, Enum):
@@ -78,7 +78,7 @@ class AIImageCustomizerBlock(Block):
         )
         model: GeminiImageModel = SchemaField(
             description="The AI model to use for image generation and editing",
-            default=GeminiImageModel.NANO_BANANA_2,
+            default=GeminiImageModel.NANO_BANANA_3,
             title="Model",
         )
         images: list[MediaFileType] = SchemaField(
@@ -112,7 +112,7 @@ class AIImageCustomizerBlock(Block):
             output_schema=AIImageCustomizerBlock.Output,
             test_input={
                 "prompt": "Make the scene more vibrant and colorful",
-                "model": GeminiImageModel.NANO_BANANA_2,
+                "model": GeminiImageModel.NANO_BANANA_3,
                 "images": [],
                 "aspect_ratio": AspectRatio.MATCH_INPUT_IMAGE,
                 "output_format": OutputFormat.JPG,
@@ -183,26 +183,24 @@ class AIImageCustomizerBlock(Block):
         aspect_ratio: str,
         output_format: str,
     ) -> MediaFileType:
-        client = ReplicateClient(api_token=api_key.get_secret_value())
-
         input_params: dict = {
             "prompt": prompt,
             "aspect_ratio": aspect_ratio,
             "output_format": output_format,
         }
 
+        if model_name == GeminiImageModel.NANO_BANANA_3.value:
+            # Replicate bills Nano Banana 3 by output resolution; pin the
+            # tier that block_cost_config.py prices.
+            input_params["resolution"] = "1K"
+
         # Add images to input if provided (API expects "image_input" parameter)
         if images:
             input_params["image_input"] = [str(img) for img in images]
 
-        output: FileOutput | str = await client.async_run(  # type: ignore
-            model_name,
-            input=input_params,
-            wait=False,
-        )
+        prediction = await run_prediction(api_key, model_name, input_params)
 
-        if isinstance(output, FileOutput):
-            return MediaFileType(output.url)
+        output = prediction.output
         if isinstance(output, str):
             return MediaFileType(output)
 

@@ -26,10 +26,12 @@ _TOKEN_KEY_PREFIX = "anthropic-relay:token:"
 
 
 class RelayGrant(BaseModel):
-    """What a relay token stands for: one user's one Anthropic credential."""
+    """What a relay token stands for: the one Anthropic credential a run of
+    *user_id*'s in *organization_id* uses; None is their personal one."""
 
     user_id: str
     credentials_id: str
+    organization_id: str | None = None
 
 
 class RelayUnreachableError(ValueError):
@@ -44,11 +46,21 @@ def relay_base_url() -> str:
     return f"{base}{RELAY_PATH}"
 
 
-async def mint_relay_token(user_id: str, credentials_id: str, ttl_seconds: int) -> str:
+async def mint_relay_token(
+    user_id: str,
+    credentials_id: str,
+    ttl_seconds: int,
+    *,
+    organization_id: str | None,
+) -> str:
     """A token the relay accepts for *credentials_id* until it is revoked or
     *ttl_seconds* pass. Only its digest is stored."""
     token = secrets.token_urlsafe(32)
-    grant = RelayGrant(user_id=user_id, credentials_id=credentials_id)
+    grant = RelayGrant(
+        user_id=user_id,
+        credentials_id=credentials_id,
+        organization_id=organization_id,
+    )
     redis = await get_redis_async()
     await redis.set(_token_key(token), grant.model_dump_json(), ex=ttl_seconds)
     return token
