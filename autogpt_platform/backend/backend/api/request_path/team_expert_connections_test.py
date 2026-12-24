@@ -25,7 +25,7 @@ from prisma.enums import CredentialOwnerType, OwnerType, ResourceVisibility
 from pydantic import BaseModel, SecretStr
 
 from backend.api.features.experts import team_expert_grants
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.conftest import Account, Accounts, waiting_on
 from backend.blocks.mcp.helpers import (
     auto_lookup_mcp_credential,
     invalidate_mcp_credential,
@@ -1134,8 +1134,9 @@ async def test_a_connection_given_while_the_expert_is_archived_goes_with_it(
         )
         await found.wait()
         archiving = both.create_task(api.delete(scene.path(), headers=lead))
-        # Without the wait it is through by now.
-        await asyncio.wait([archiving], timeout=1)
+        # Fails when either of the two stops taking the team's lock.
+        lock = f"team-experts:{scene.squad}"
+        assert await waiting_on([lock]) == lock
         write.set()
     assert archiving.result().status_code == 204, archiving.result().text
     assert giving.result().status_code in (200, 404), giving.result().text
