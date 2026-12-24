@@ -40,10 +40,26 @@ from backend.data.credit import (
 from backend.data.model import TransactionHistory
 from backend.data.org_credit import OrgCreditModel
 from backend.data.spend_view import SpendView
+from backend.data.top_up_reconciliation_run import OutOfTime
 
 app = fastapi.FastAPI()
 app.include_router(router)
 client = fastapi.testclient.TestClient(app)
+
+
+def _wallet() -> AsyncMock:
+    """A credit model nothing was topped up in since the request came in."""
+    wallet = AsyncMock()
+    wallet.topped_up_since.return_value = False
+    return wallet
+
+
+def _user_wallet(mocker: pytest_mock.MockFixture) -> UserCredit:
+    """The real one, with every top-up its card paid for credited long ago."""
+    wallet = UserCredit()
+    mocker.patch.object(wallet, "finish_paid_top_ups", AsyncMock())
+    mocker.patch.object(wallet, "topped_up_since", AsyncMock(return_value=False))
+    return wallet
 
 
 @pytest.fixture(autouse=True)
@@ -115,6 +131,15 @@ async def auto_top_up_lock_redis(
         new=AsyncMock(return_value=redis),
     )
     await redis.aclose()
+
+
+@pytest.fixture(autouse=True)
+def save_received_now(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    """The auto top-up route dates a save by the database's clock."""
+    return mocker.patch(
+        "backend.api.features.billing.credits.routes.database_time",
+        AsyncMock(side_effect=lambda: datetime.now(timezone.utc)),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -390,7 +415,7 @@ def test_configure_auto_top_up(
     )
 
     # Mock credit model to avoid Stripe API calls
-    mock_credit_model = mocker.AsyncMock()
+    mock_credit_model = _wallet()
     mock_credit_model.get_credits.return_value = 50  # Current balance below threshold
     mock_credit_model.top_up_credits.return_value = None
 
@@ -421,7 +446,7 @@ def test_a_closed_account_cannot_set_auto_top_up(
         status_code=401, detail="This account is closed."
     )
     saved = mocker.patch("backend.api.features.billing.credits.routes.set_auto_top_up")
-    model = mocker.AsyncMock()
+    model = _wallet()
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
         return_value=model,
@@ -445,7 +470,7 @@ def test_an_account_closed_while_the_save_waits_for_its_lock_is_not_charged(
         fastapi.HTTPException(status_code=401, detail="This account is closed."),
     ]
     saved = mocker.patch("backend.api.features.billing.credits.routes.set_auto_top_up")
-    model = mocker.AsyncMock()
+    model = _wallet()
     model.get_credits.return_value = 300
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
@@ -472,7 +497,7 @@ def test_auto_top_up_set_as_the_account_closed_is_switched_off(
         fastapi.HTTPException(status_code=401, detail="This account is closed."),
     ]
     saved = mocker.patch("backend.api.features.billing.credits.routes.set_auto_top_up")
-    model = mocker.AsyncMock()
+    model = _wallet()
     model.get_credits.return_value = 5000
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
@@ -494,7 +519,7 @@ def test_configure_auto_top_up_refuses_when_model_has_no_payment_path(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
     )
 
-    mock_credit_model = mocker.AsyncMock()
+    mock_credit_model = _wallet()
     mock_credit_model.get_credits.return_value = 50
     mock_credit_model.top_up_credits.side_effect = NotImplementedError(
         "Org-level Stripe top-up not yet implemented"
@@ -520,7 +545,7 @@ def test_configure_auto_top_up_validation_errors(
     mocker.patch("backend.api.features.billing.credits.routes.set_auto_top_up")
 
     # Mock credit model to avoid Stripe API calls for the successful case
-    mock_credit_model = mocker.AsyncMock()
+    mock_credit_model = _wallet()
     mock_credit_model.get_credits.return_value = 50
     mock_credit_model.top_up_credits.return_value = None
 
@@ -553,7 +578,7 @@ def test_configure_auto_top_up_at_stripes_ceiling_is_saved(
     set_auto_top_up = mocker.patch(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
     )
-    credit_model = mocker.AsyncMock()
+    credit_model = _wallet()
     credit_model.get_credits.return_value = 0
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
@@ -587,7 +612,7 @@ def test_configure_auto_top_up_beyond_stripes_ceiling_is_refused(
     set_auto_top_up = mocker.patch(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
     )
-    credit_model = mocker.AsyncMock()
+    credit_model = _wallet()
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
         return_value=credit_model,
@@ -608,10 +633,13 @@ class _Ledger:
     def __init__(self, start: int) -> None:
         self.balance = start
         self.charges: list[int] = []
-        self.credited: set[str | None] = set()
+        self.credited: dict[str | None, datetime] = {}
 
     async def get_credits(self, user_id: str) -> int:
         return self.balance
+
+    async def topped_up_since(self, user_id: str, moment: datetime) -> bool:
+        return any(credited > moment for credited in self.credited.values())
 
     async def top_up_credits(
         self, user_id: str, amount: int, idempotency_key: str | None = None
@@ -622,13 +650,14 @@ class _Ledger:
         # The charge is a Stripe round trip; the balance moves after it.
         await asyncio.sleep(0)
         self.balance += amount
-        self.credited.add(idempotency_key)
+        self.credited[idempotency_key] = datetime.now(timezone.utc)
 
 
 def _use_ledger(mocker: pytest_mock.MockFixture, ledger: _Ledger) -> AsyncMock:
-    credit_model = mocker.AsyncMock()
+    credit_model = _wallet()
     credit_model.get_credits.side_effect = ledger.get_credits
     credit_model.top_up_credits.side_effect = ledger.top_up_credits
+    credit_model.topped_up_since.side_effect = ledger.topped_up_since
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
         return_value=credit_model,
@@ -755,20 +784,49 @@ def test_an_empty_request_key_is_refused(mocker: pytest_mock.MockFixture) -> Non
     credit_model.top_up_credits.assert_not_called()
 
 
-async def test_saves_without_a_key_are_separate_saves(
+async def test_a_save_that_waited_for_a_charge_does_not_charge_again(
     mocker: pytest_mock.MockFixture,
 ) -> None:
-    """Without a key nothing says two saves are the same one, so each charges
-    while the balance is under the threshold: from -$1 one $5 refill leaves $4.
-    The app sends a key per save; this is what a client that doesn't gets."""
+    """Two saves that arrive together top up once, whether or not they name
+    themselves: from -$1 one $5 refill leaves $4, still under $5, but the second
+    save came in before that refill. One that comes in after it is a new
+    intent, and charges."""
     ledger = _Ledger(-100)
     _use_ledger(mocker, ledger)
     config = AutoTopUpConfig(threshold=500, amount=500)
 
     await asyncio.gather(_save(config, None), _save(config, None))
 
+    assert ledger.charges == [500]
+
+    await _save(config, None)
+
     assert ledger.charges == [500, 500]
     assert ledger.balance == 900
+
+
+@pytest.mark.parametrize(
+    "error",
+    [stripe.APIConnectionError("no answer"), OutOfTime("out of time")],
+    ids=["lost", "slow"],
+)
+def test_a_save_that_cannot_check_the_last_top_up_charges_and_saves_nothing(
+    mocker: pytest_mock.MockFixture, error: Exception
+) -> None:
+    credit_model = _use_ledger(mocker, _Ledger(300))
+    credit_model.finish_paid_top_ups.side_effect = error
+    set_auto_top_up = mocker.patch(
+        "backend.api.features.billing.credits.routes.set_auto_top_up"
+    )
+
+    response = client.post(
+        "/credits/auto-top-up", json={"threshold": 500, "amount": 1000}
+    )
+
+    assert response.status_code == 503
+    assert "couldn't check your last top-up" in response.json()["detail"]
+    credit_model.top_up_credits.assert_not_called()
+    set_auto_top_up.assert_not_called()
 
 
 def test_auto_top_up_is_not_charged_when_the_save_cannot_be_locked(
@@ -780,7 +838,7 @@ def test_auto_top_up_is_not_charged_when_the_save_cannot_be_locked(
     set_auto_top_up = mocker.patch(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
     )
-    credit_model = mocker.AsyncMock()
+    credit_model = _wallet()
     credit_model.get_credits.return_value = 300
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
@@ -817,7 +875,7 @@ async def test_turning_auto_top_up_off_waits_for_a_save_that_is_charging(
     async def set_auto_top_up(user_id: str, config: AutoTopUpConfig) -> None:
         saved.append(config)
 
-    credit_model = mocker.AsyncMock()
+    credit_model = _wallet()
     credit_model.get_credits.return_value = -100
     credit_model.top_up_credits.side_effect = top_up_credits
     mocker.patch(
@@ -853,7 +911,7 @@ def test_auto_top_up_can_be_turned_off_while_redis_is_down(
     set_auto_top_up = mocker.patch(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
     )
-    credit_model = mocker.AsyncMock()
+    credit_model = _wallet()
     credit_model.get_credits.return_value = 300
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
@@ -875,7 +933,7 @@ async def test_a_declined_save_frees_the_lock_for_the_retry(
     """Both saves share one Redis, so a lock left behind by the decline would
     make the retry wait it out and answer 503."""
     mocker.patch("backend.api.features.billing.credits.routes.set_auto_top_up")
-    credit_model = mocker.AsyncMock()
+    credit_model = _wallet()
     credit_model.get_credits.return_value = 300
     credit_model.top_up_credits.side_effect = [
         CardDeclinedError("Your card was declined."),
@@ -1067,9 +1125,9 @@ def test_configure_auto_top_up_maps_an_unavailable_backend_to_501(
     mocker: pytest_mock.MockFixture,
 ) -> None:
     """A context without auto top-up must say so, not surface as a 500."""
-    credit_model = Mock()
-    credit_model.get_credits = AsyncMock(return_value=0)
-    credit_model.top_up_credits = AsyncMock(side_effect=NotImplementedError)
+    credit_model = _wallet()
+    credit_model.get_credits.return_value = 0
+    credit_model.top_up_credits.side_effect = NotImplementedError
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",
         AsyncMock(return_value=credit_model),
@@ -1091,7 +1149,7 @@ def test_configure_auto_top_up_with_a_declined_card_says_why(
     set_auto_top_up = mocker.patch(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
     )
-    credit_model = UserCredit()
+    credit_model = _user_wallet(mocker)
     mocker.patch.object(credit_model, "get_credits", AsyncMock(return_value=balance))
     mocker.patch(
         "backend.data.credit._top_up_credited_for_request",
@@ -1157,7 +1215,7 @@ def test_configure_auto_top_up_with_a_card_wanting_bank_approval_says_why(
     set_auto_top_up = mocker.patch(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
     )
-    credit_model = UserCredit()
+    credit_model = _user_wallet(mocker)
     mocker.patch.object(credit_model, "get_credits", AsyncMock(return_value=5000))
     mocker.patch.object(
         credit_model, "_add_transaction", AsyncMock(return_value=(0, "tx_pending"))
@@ -1207,7 +1265,7 @@ def test_turning_auto_top_up_off_checks_no_card(
     set_auto_top_up = mocker.patch(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
     )
-    credit_model = UserCredit()
+    credit_model = _user_wallet(mocker)
     mocker.patch.object(credit_model, "get_credits", AsyncMock(return_value=balance))
     add_transaction = mocker.patch.object(
         credit_model, "_add_transaction", AsyncMock(return_value=(0, "tx_pending"))
@@ -1381,7 +1439,7 @@ def test_top_up_beyond_stripes_ceiling_is_refused_before_stripe(
 
 def _real_top_up_path(mocker: pytest_mock.MockFixture) -> tuple[AsyncMock, AsyncMock]:
     """Run the real UserCredit.top_up_intent with Stripe and the ledger mocked."""
-    credit_model = UserCredit()
+    credit_model = _user_wallet(mocker)
     add_transaction = mocker.patch.object(
         credit_model, "_add_transaction", new_callable=AsyncMock
     )

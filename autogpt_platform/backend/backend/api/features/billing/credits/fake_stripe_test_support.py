@@ -22,6 +22,7 @@ from uuid import uuid4
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 from pydantic import BaseModel
 
 # How long the first of two charges is held for a second one to join it. Code
@@ -128,7 +129,7 @@ class FakeStripe:
     ) -> tuple[int, Any] | None:
         """A status and body, or None for an answer lost on the way."""
         if path == "/jwks":
-            public = jwt.algorithms.RSAAlgorithm.to_jwk(self._key.public_key())
+            public = RSAAlgorithm.to_jwk(self._key.public_key())
             return 200, {
                 "keys": [
                     {**json.loads(public), "kid": "k", "alg": "RS256", "use": "sig"}
