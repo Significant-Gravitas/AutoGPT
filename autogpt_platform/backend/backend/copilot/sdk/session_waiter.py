@@ -52,7 +52,7 @@ from backend.copilot.result_waiters import awaiting_result
 from backend.copilot.tree import SpawnRequest, TreeRefusal
 from backend.copilot.turn_pause import TurnPause
 from backend.copilot.turn_queue import queued_turn_refusal
-from backend.data.db_accessors import chat_db
+from backend.data.db_accessors import chat_db, credit_db
 from backend.data.redis_helpers import RedisListCapacityExceeded
 
 from .stream_accumulator import EventAccumulator, ToolCallEntry, process_event
@@ -369,6 +369,11 @@ async def run_copilot_turn_via_queue(
     try:
         if in_flight:
             raise SessionNotIdle(session_id)
+        # Checked here; the turn checks again when it starts.
+        if not await credit_db().has_live_resource_access(
+            user_id, session.organization_id, session.team_id, "execute"
+        ):
+            raise RuntimeError("workspace_access_revoked")
         await schedule_turn(
             session_id=session_id,
             user_id=user_id,
@@ -376,6 +381,8 @@ async def run_copilot_turn_via_queue(
             message=message,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
             llm_auth_provider=session.metadata.llm_auth_provider,
             llm_credential_id=session.metadata.llm_credential_id,
             permissions=permissions,
@@ -402,7 +409,12 @@ async def run_copilot_turn_via_queue(
         )
         try:
             state = await queue_user_message(
-                session_id=session_id, message=message, metadata=message_metadata
+                session_id=session_id,
+                user_id=user_id,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+                message=message,
+                metadata=message_metadata,
             )
         except RedisListCapacityExceeded:
             return "refused", SessionResult(refusal=PENDING_BUFFER_FULL_REFUSAL)
@@ -443,6 +455,8 @@ async def run_copilot_turn_via_queue(
                 tool_name=tool_name,
                 spawn=spawn,
                 message_metadata=message_metadata,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
                 llm_auth_provider=session.metadata.llm_auth_provider,
                 llm_credential_id=session.metadata.llm_credential_id,
                 running_cap=exc,
@@ -534,6 +548,8 @@ async def _queue_for_slot(
     tool_name: str,
     spawn: SpawnRequest | None,
     message_metadata: dict[str, Any] | None,
+    organization_id: str | None,
+    team_id: str | None,
     llm_auth_provider: CopilotLlmAuthProvider,
     llm_credential_id: str | None,
     running_cap: ConcurrentTurnLimitError,
@@ -548,6 +564,8 @@ async def _queue_for_slot(
             message=message,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
+            organization_id=organization_id,
+            team_id=team_id,
             llm_auth_provider=llm_auth_provider,
             llm_credential_id=llm_credential_id,
             permissions=permissions,

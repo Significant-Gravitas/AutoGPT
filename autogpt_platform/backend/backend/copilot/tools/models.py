@@ -440,6 +440,18 @@ class CredentialRejection(BaseModel):
     credential_title: str | None = None
 
 
+class MCPCatalogSetupInfo(BaseModel):
+    """What the MCP catalog says about a server's connect card.
+
+    Present only when the server is in the catalog, so the card can name it,
+    show its icon and offer only the sign-in methods it supports.
+    """
+
+    auth_methods: list[str]
+    icon_id: str | None = None
+    setup_instructions: str | None = None
+
+
 class SetupRequirementsResponse(ToolResponseBase):
     """Response for validate action."""
 
@@ -450,6 +462,7 @@ class SetupRequirementsResponse(ToolResponseBase):
     # Set only when a credential we had was rejected; its absence is what
     # "never connected" looks like, so the two cases stay distinguishable.
     rejection: CredentialRejection | None = None
+    mcp_catalog: MCPCatalogSetupInfo | None = None
 
 
 # Execution models
@@ -621,7 +634,10 @@ class SubSessionStatusResponse(ToolResponseBase):
     )
     response: str | None = Field(
         default=None,
-        description="Assistant response text when status=completed.",
+        description=(
+            "Assistant response text when status=completed, or the unfinished "
+            "text of a child session that was stopped."
+        ),
     )
     sub_autopilot_session_id: str | None = Field(
         default=None,

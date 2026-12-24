@@ -293,6 +293,7 @@ class TurnDenial(BaseModel):
         "unavailable",
         "empty_message",
         "invalid_message",
+        "organizations_off",
     ]
     message: str
     button_label: str | None = None

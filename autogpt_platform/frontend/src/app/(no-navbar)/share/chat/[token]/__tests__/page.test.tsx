@@ -22,6 +22,7 @@ import {
   removeCookiebot,
 } from "@/tests/integrations/cookiebot";
 import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+import ShareLayout from "../../../layout";
 import SharedChatPage from "../page";
 
 const mockUseParams = vi.hoisted(() => vi.fn());
@@ -92,6 +93,47 @@ function deployChatMessages(): SharedChatMessagesPage {
         function_call: null,
         sequence: 0,
         created_at: new Date("2026-05-12T00:00:01Z"),
+      },
+    ],
+    has_more: false,
+    oldest_sequence: 0,
+  };
+}
+
+// Otto asked a teammate, whose card shows their picture.
+function consultMessages(avatarUrl: string): SharedChatMessagesPage {
+  const [question] = deployChatMessages().messages;
+  const blank = { ...question, content: null };
+  return {
+    messages: [
+      question,
+      {
+        ...blank,
+        id: "m2",
+        role: "assistant",
+        sequence: 1,
+        tool_calls: [
+          {
+            id: "call-1",
+            type: "function",
+            function: { name: "consult_teammate", arguments: "{}" },
+          },
+        ],
+      },
+      {
+        ...blank,
+        id: "m3",
+        role: "tool",
+        sequence: 2,
+        tool_call_id: "call-1",
+        content: JSON.stringify({
+          type: "team_consult",
+          message: "Ada ruled: PASS.",
+          verdict: "pass",
+          reason: "Every commitment is covered.",
+          quotes: [],
+          reviewer: { id: "ada", name: "Ada", avatar_url: avatarUrl },
+        }),
       },
     ],
     has_more: false,
@@ -194,7 +236,7 @@ describe("SharedChatPage", () => {
 
   test("shows a report from another chat as a report row, never the owner's message", async () => {
     server.use(
-      getGetV2GetSharedChatMockHandler200(deployChat),
+      getGetV2GetSharedChatMockHandler200(deployChat()),
       getGetV2GetSharedChatMessagesMockHandler200(
         (): SharedChatMessagesPage => ({
           messages: [
@@ -247,6 +289,54 @@ describe("SharedChatPage", () => {
       ),
     ).not.toBeNull();
     expect(screen.queryByRole("link", { name: "Open Bit's chat" })).toBeNull();
+  });
+
+  test.each([
+    ["https://pictures.example/ada.svg", "expert-general-01"],
+    ["/autogpt-characters/v2.1/expert-jules/neutral/128.webp", "expert-jules"],
+  ])("draws an expert whose picture is %s as %s", async (avatarUrl, drawn) => {
+    server.use(
+      getGetV2GetSharedChatMockHandler200(deployChat()),
+      getGetV2GetSharedChatMessagesMockHandler200(consultMessages(avatarUrl)),
+    );
+
+    const { container } = render(
+      <ShareLayout>
+        <SharedChatPage />
+      </ShareLayout>,
+    );
+
+    expect(await screen.findByText("No objection")).toBeDefined();
+    expect(container.querySelector(`img[src*="${drawn}"]`)).not.toBeNull();
+    expect(container.innerHTML).not.toContain("pictures.example");
+  });
+
+  test("links to a message's picture on another site instead of drawing it", async () => {
+    const [question] = deployChatMessages().messages;
+    server.use(
+      getGetV2GetSharedChatMockHandler200(deployChat()),
+      getGetV2GetSharedChatMessagesMockHandler200({
+        messages: [
+          {
+            ...question,
+            content: "See ![the map](https://pictures.example/map.png)",
+          },
+        ],
+        has_more: false,
+        oldest_sequence: 0,
+      }),
+    );
+
+    const { container } = render(
+      <ShareLayout>
+        <SharedChatPage />
+      </ShareLayout>,
+    );
+
+    expect((await screen.findByText("the map")).dataset.streamdown).toBe(
+      "link",
+    );
+    expect(container.querySelector('img[src*="pictures.example"]')).toBeNull();
   });
 
   test("centers the loading state across the shared chat chrome", () => {

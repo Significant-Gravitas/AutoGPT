@@ -2095,8 +2095,12 @@ describe("ChatMessagesContainer — pending reviews", () => {
       .map((el) => JSON.parse(el.getAttribute("data-props") ?? "{}"));
   }
 
+  // Both lists read in the chat's saved scope; this chat has none (personal).
+  const chatScope = { organizationId: null, teamId: null };
+
   const chatList = (pollWhileEmpty: boolean, refetchKey: number) => ({
     chatSessionId: "sess-123",
+    ...chatScope,
     pollWhileEmpty,
     refetchKey,
     expertName: null,
@@ -2149,7 +2153,7 @@ describe("ChatMessagesContainer — pending reviews", () => {
     );
 
     expect(mounted()).toEqual([
-      { runs: [{ graphExecId: "exec-9" }] },
+      { runs: [{ graphExecId: "exec-9" }], ...chatScope },
       chatList(false, 1),
     ]);
   });
@@ -2190,7 +2194,7 @@ describe("ChatMessagesContainer — pending reviews", () => {
     // One held call and two block runs on screen: fetched, but polled only
     // if a card comes back.
     expect(mounted()).toEqual([
-      { runs: [{ graphExecId: "exec-9" }] },
+      { runs: [{ graphExecId: "exec-9" }], ...chatScope },
       chatList(false, 3),
     ]);
   });

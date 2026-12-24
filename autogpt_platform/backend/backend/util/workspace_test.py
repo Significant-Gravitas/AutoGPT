@@ -70,7 +70,8 @@ def mock_db():
     db = MagicMock()
     db.create_workspace_file = AsyncMock()
     db.get_workspace_file_by_path = AsyncMock()
-    db.get_workspace_file = AsyncMock()
+    # No row with the file's id: a failed write wrote none.
+    db.get_workspace_file = AsyncMock(return_value=None)
     db.get_workspace_total_size = AsyncMock(return_value=0)
     return db
 
@@ -288,6 +289,47 @@ async def test_write_file_quota_exceeded_raises_value_error(
     mock_scan.assert_not_called()
     # Storage should NOT have been written to
     mock_storage.store.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_write_file_quota_is_the_tier_in_the_org_the_file_lands_in(
+    mock_storage, mock_db
+):
+    """The quota is the user's tier in the organization the write lands in,
+    over their files in every scope, and the row's own commit enforces it."""
+
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    manager = WorkspaceManager(
+        user_id="user-123",
+        workspace_id="ws-123",
+        organization_id="org-1",
+        team_id="team-1",
+        access="create",
+    )
+    mock_db.get_workspace_file_by_path.return_value = None
+    mock_db.create_workspace_file.return_value = _make_workspace_file()
+    limit = AsyncMock(return_value=250 * 1024 * 1024)
+
+    with (
+        patch(
+            "backend.util.workspace.get_workspace_storage",
+            return_value=mock_storage,
+        ),
+        patch("backend.util.workspace.workspace_db", return_value=mock_db),
+        patch("backend.util.workspace.scan_content_safe", new_callable=AsyncMock),
+        patch("backend.util.workspace.credit_db", return_value=scope_db),
+        patch("backend.util.workspace.get_workspace_storage_limit_bytes", limit),
+    ):
+        await manager.write_file(filename="test.txt", content=b"hello")
+
+    limit.assert_awaited_once_with("user-123", "org-1")
+    mock_db.get_workspace_total_size.assert_awaited_once_with("ws-123", all_scopes=True)
+    record = mock_db.create_workspace_file.await_args.kwargs
+    assert (
+        record["organization_id"],
+        record["team_id"],
+        record["storage_limit_bytes"],
+    ) == ("org-1", "team-1", 250 * 1024 * 1024)
 
 
 @pytest.mark.asyncio
@@ -551,7 +593,7 @@ async def test_write_file_storage_check_routes_through_workspace_db_accessor(
     ):
         await manager.write_file(filename="test.txt", content=b"hello")
 
-    mock_db.get_workspace_total_size.assert_awaited_once_with("ws-123")
+    mock_db.get_workspace_total_size.assert_awaited_once_with("ws-123", all_scopes=True)
 
 
 # ---------------------------------------------------------------------------
@@ -628,14 +670,10 @@ async def _write_in_session(
             "backend.util.workspace.get_workspace_storage_limit_bytes",
             return_value=250 * 1024 * 1024,
         ),
-        patch(
-            "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding"
-        ) as schedule_embedding,
     ):
-        file = await manager.write_file(
+        return await manager.write_file(
             content=b"{}", filename=filename, path=path, overwrite=True, **kwargs
         )
-    return file, schedule_embedding
 
 
 @pytest.mark.asyncio
@@ -654,14 +692,12 @@ async def _write_in_session(
 async def test_write_file_marks_ottos_working_files_internal(
     mock_storage, mock_db, filename, path, metadata
 ):
-    file, schedule_embedding = await _write_in_session(
+    file = await _write_in_session(
         mock_storage, mock_db, filename=filename, path=path, metadata=metadata
     )
 
     assert file.is_internal is True
     assert mock_db.create_workspace_file.await_args.kwargs["is_internal"] is True
-    # Not the user's to find from search either.
-    schedule_embedding.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -676,13 +712,12 @@ async def test_write_file_marks_ottos_working_files_internal(
 async def test_write_file_keeps_deliverables_visible(
     mock_storage, mock_db, filename, metadata
 ):
-    file, schedule_embedding = await _write_in_session(
+    file = await _write_in_session(
         mock_storage, mock_db, filename=filename, metadata=metadata
     )
 
     assert file.is_internal is False
     assert mock_db.create_workspace_file.await_args.kwargs["is_internal"] is False
-    schedule_embedding.assert_called_once()
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from backend.copilot.constants import COPILOT_SYSTEM_PREFIX, STREAM_INCOMPLETE_MARKER
 from backend.copilot.continuation import KICKOFF_NOTES
 from backend.copilot.expert_context import escape_prompt_xml_tags
+from backend.copilot.expert_reach import reaches_chat
 from backend.copilot.gate import resolve_mode
 from backend.copilot.gate.content import judge_content
 from backend.copilot.gate.reads import judged_source, screen_mode
@@ -32,6 +33,7 @@ from backend.copilot.pending_messages import (
     push_pending_report,
     report_block,
 )
+from backend.copilot.tools.delegated_turn import delegated_turn
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import background_task_db, experts_db, review_db
 from backend.data.redis_client import get_redis_async
@@ -89,7 +91,10 @@ async def _draft(
     ):
         return None
     session = await get_chat_session(session_id, user_id)
-    if session is None:
+    delegator = await get_chat_session(delegator_id, user_id)
+    if session is None or delegator is None:
+        return None
+    if not await _may_read_this_turn(user_id, session, delegator):
         return None
     note_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{session_id}:{turn_id}"))
     if not await _claim(note_id):
@@ -105,6 +110,19 @@ async def _draft(
             else session.expert_id
         ),
         outcome=await _outcome(user_id, session, failed=failed),
+    )
+
+
+async def _may_read_this_turn(
+    user_id: str, session: ChatSession, delegator: ChatSession
+) -> bool:
+    """Whether ``get_sub_session_result`` would give the delegator this turn: it
+    still reaches the chat, and the user has not gone on there by themselves."""
+    if not await reaches_chat(user_id, session, delegator):
+        return False
+    return (
+        session.expert_id == delegator.expert_id
+        or delegated_turn(session, delegator.session_id) is None
     )
 
 

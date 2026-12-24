@@ -11,7 +11,12 @@ import logging
 from typing import Any
 
 from backend.copilot.expert_kickoff import is_hidden_chat_message
-from backend.copilot.hidden_rows import is_hidden_from_model
+from backend.copilot.expert_reach import (
+    chat_in_reach,
+    experts_elsewhere,
+    reaches_chat,
+)
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.pending_messages import (
     REPORT_METADATA_KEY,
@@ -116,6 +121,7 @@ class ListExpertChatsTool(BaseTool):
         page_size = _clamp(limit, _DEFAULT_LIMIT)
         start = max(0, offset or 0)
         try:
+            elsewhere = await experts_elsewhere(user_id, session)
             # One row past the page, so a full page can say whether it is the
             # last one rather than costing a call to find out.
             chats = await chat_db().get_user_chat_sessions(
@@ -123,9 +129,11 @@ class ListExpertChatsTool(BaseTool):
                 page_size + 1,
                 start,
                 organization_id=session.organization_id,
+                team_id=session.team_id,
                 expert_id=one_expert,
                 # Mutually exclusive with expert_id, which already implies it.
                 experts_only=one_expert is None,
+                experts_elsewhere=elsewhere or None,
             )
         except Exception as e:
             logger.warning(f"list_expert_chats lookup failed: {e}")
@@ -135,9 +143,10 @@ class ListExpertChatsTool(BaseTool):
             )
 
         has_more = len(chats) > page_size
-        chats = chats[:page_size]
+        # The query lists only these. The same rule as reading one by its id.
+        chats = [c for c in chats[:page_size] if chat_in_reach(c, session, elsewhere)]
 
-        names = await _expert_names(user_id)
+        names = await _expert_names(user_id, organization_id=session.organization_id)
         if not chats:
             who = names.get(one_expert, one_expert) if one_expert else "any expert"
             return ExpertChatListResponse(
@@ -264,14 +273,20 @@ class ReadExpertChatTool(BaseTool):
             ).from_outside()
 
         try:
+            chat = await chat_db().get_chat_session_metadata(chat_id)
+            if chat is None or not (
+                chat.user_id == user_id and await reaches_chat(user_id, chat, session)
+            ):
+                return self._not_found(chat_id, session)
             page = await chat_db().get_chat_messages_paginated(
                 chat_id,
                 _clamp(limit, _DEFAULT_LIMIT),
                 before_sequence,
-                # The ownership check: a chat owned by anyone else, or one
-                # outside the caller's org scope, comes back as None.
+                # The ownership check again, in the query: a chat owned by
+                # anyone else, or moved meanwhile, comes back as None.
                 user_id=user_id,
-                organization_id=session.organization_id,
+                organization_id=chat.organization_id,
+                team_id=chat.team_id,
             )
         except Exception as e:
             logger.warning(f"read_expert_chat lookup failed for {chat_id}: {e}")
@@ -287,10 +302,7 @@ class ReadExpertChatTool(BaseTool):
             or page.session.expert_id is None
             or page.session.metadata.kind == "dream"
         ):
-            return ErrorResponse(
-                message=_NOT_FOUND.format(session_id=chat_id),
-                session_id=session.session_id,
-            ).from_outside()
+            return self._not_found(chat_id, session)
 
         rendered = [
             message
@@ -334,6 +346,12 @@ class ReadExpertChatTool(BaseTool):
             next_before_sequence=next_cursor,
         ).from_outside(kept, page.session.title)
 
+    def _not_found(self, chat_id: str, session: ChatSession) -> ToolResponseBase:
+        return ErrorResponse(
+            message=_NOT_FOUND.format(session_id=chat_id),
+            session_id=session.session_id,
+        ).from_outside()
+
 
 def _clamp(value: int | None, default: int) -> int:
     return max(1, min(value if value is not None else default, _MAX_LIMIT))
@@ -351,7 +369,7 @@ def _render(
     """
     if message.sequence is None or is_hidden_chat_message(message.metadata):
         return None
-    if is_hidden_from_model(message.metadata):
+    if not visible_to_model([message]):
         return None
     if message.role == "tool" and not include_tool_results:
         return None
@@ -406,10 +424,14 @@ def _fit_budget(
     return kept, False
 
 
-async def _expert_names(user_id: str) -> dict[str, str]:
+async def _expert_names(
+    user_id: str, *, organization_id: str | None = None
+) -> dict[str, str]:
     """Expert id → name, so a listing reads as a person rather than a uuid."""
     try:
-        experts = await experts_db().list_experts(user_id, with_metrics=False)
+        experts = await experts_db().list_experts(
+            user_id, with_metrics=False, organization_id=organization_id
+        )
     except Exception as e:
         logger.warning(f"expert roster lookup failed: {e}")
         return {}

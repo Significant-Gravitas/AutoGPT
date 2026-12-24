@@ -58,7 +58,7 @@ from backend.copilot.pending_messages import (
 from backend.copilot.result_waiters import awaiting_result, is_result_awaited
 from backend.copilot.sdk import session_waiter
 from backend.copilot.sdk.session_waiter import wait_for_session_result
-from backend.copilot.tools.expert_delegation import is_card_retry
+from backend.copilot.tools.expert_delegation import DELEGATED_TASK_KEY, is_card_retry
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
 from backend.data import redis_client
 from backend.data.redis_client import get_redis_async
@@ -423,7 +423,7 @@ async def test_a_turn_that_ended_on_a_budget_pause_says_it_paused(
     add_session(world, ids.bit, delegated_by=ids.otto)
     session = world.sessions[ids.bit]
     if not started:
-        session.messages.append(ChatMessage(role="user", content="Now the docs."))
+        session.messages.append(asked("Now the docs.", ids.otto))
     append_pause_marker(
         session, TurnPause(reason="daily", started=started, checkpoint_saved=started)
     )
@@ -457,7 +457,7 @@ async def test_a_turn_resumed_after_a_pause_reports_its_own_end(world, ids, kick
 async def test_a_turn_without_closing_text_does_not_borrow_an_earlier_reply(world, ids):
     add_session(world, ids.bit, delegated_by=ids.otto, reply="Earlier turn's result.")
     world.sessions[ids.bit].messages += [
-        ChatMessage(role="user", content="Now open the draft PR."),
+        asked("Now open the draft PR.", ids.otto),
         ChatMessage(role="assistant", content="", tool_calls=[{"id": "call-1"}]),
         ChatMessage(role="tool", content="PR opened", tool_call_id="call-1"),
     ]
@@ -647,6 +647,36 @@ async def test_a_report_goes_one_hop_up_a_delegation_chain(world, ids):
     assert await next_turn(ids.otto) == []
 
 
+async def test_a_turn_the_user_started_in_the_experts_chat_is_not_reported(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    world.sessions[ids.bit].messages += [
+        asked("Now something of mine.", None),
+        ChatMessage(role="assistant", content="Here is something private."),
+    ]
+
+    await end_turn(ids.bit, ids.turn)
+
+    assert world.pushes == []
+
+
+@pytest.mark.parametrize(
+    "gone, team", [(True, None), (False, "team-the-delegator-cannot-reach")]
+)
+async def test_no_report_for_a_chat_that_could_not_read_the_result(
+    world, ids, gone, team
+):
+    add_session(world, ids.bit, delegated_by=ids.otto, team=team)
+    if gone:
+        del world.sessions[ids.otto]
+    else:
+        # Other people read this chat, so it works with its own team's experts only.
+        world.sessions[ids.otto].is_multiplayer = True
+
+    await end_turn(ids.bit, ids.turn)
+
+    assert world.pushes == []
+
+
 async def test_a_wait_that_outlives_its_count_leaves_none_behind(ids):
     redis = await get_redis_async()
     key = result_waiters._key(ids.bit)
@@ -806,21 +836,40 @@ def add_session(
     reply: str = "Opened the draft PR and CI is green.",
     handed_off: bool = False,
     subtask: bool = False,
+    team: str | None = None,
 ) -> None:
+    # Otto has no Expert of its own, and a subtask runs as its delegator's.
+    expert = "expert-bit" if delegated_by else None
+    if delegated_by and delegated_by not in world.sessions:
+        world.sessions[delegated_by] = ChatSession.new(
+            USER,
+            dry_run=False,
+            session_id=delegated_by,
+            expert_id=expert if subtask else None,
+        )
     session = ChatSession.new(
         USER,
         dry_run=False,
         session_id=session_id,
-        expert_id="expert-bit",
-        delegated_by_expert_id="expert-bit" if subtask else None,
+        team_id=team,
+        expert_id=expert,
+        delegated_by_expert_id=expert if subtask else None,
         delegated_by_session_id=delegated_by,
         handed_off_from_expert_id="expert-otto" if handed_off else None,
     )
     session.messages = [
-        ChatMessage(role="user", content="Open a draft PR for the fix."),
+        asked("Open a draft PR for the fix.", delegated_by),
         ChatMessage(role="assistant", content=reply),
     ]
     world.sessions[session_id] = session
+
+
+def asked(content: str, delegated_by: str | None) -> ChatMessage:
+    """What starts a turn: a task a chat gave the Expert, or the user's message."""
+    task = {"from_session_id": delegated_by, DELEGATED_TASK_KEY: True}
+    return ChatMessage(
+        role="user", content=content, metadata=task if delegated_by else None
+    )
 
 
 async def end_turn(session_id: str, turn_id: str, error: str | None = None) -> None:

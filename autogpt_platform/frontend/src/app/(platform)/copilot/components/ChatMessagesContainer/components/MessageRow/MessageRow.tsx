@@ -1,5 +1,6 @@
 import { memo, type ReactNode, useContext } from "react";
 import type { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
+import { Text } from "@/components/atoms/Text/Text";
 import {
   Message,
   MessageContent,
@@ -24,6 +25,7 @@ import { SentFromBadge } from "../SentFromBadge";
 import { UserMessageClamp } from "../UserMessageClamp";
 import { AssistantRowActions } from "./components/AssistantRowActions";
 import { UserRowActions } from "./components/UserRowActions";
+import { getWorkspaceDownloadHref } from "@/services/org-team/workspace";
 import {
   areMessageRowPropsEqual,
   getFeedbackCardTarget,
@@ -82,12 +84,18 @@ interface Props {
   readOnly: boolean;
   compact: boolean;
   filePattern?: RegExp;
+  /** Defaults to the workspace download in the chat's saved scope. */
   fileUrlBuilder?: (fileId: string) => string;
+  organizationId?: string | null;
+  teamId?: string | null;
   onRetry?: () => void;
   /** Whose name a work check on this row carries; set on the last row only. */
   expert?: ExpertIdentity | null;
   /** Whose chat a report row was sent to. */
   reportRecipient?: string | null;
+  /** Who sent this user message, when it is someone else in a multiplayer
+   *  chat. */
+  authorLabel?: string | null;
 }
 
 // memo-boundary: a transcript row. The transcript re-renders on every
@@ -114,9 +122,12 @@ export const MessageRow = memo(function MessageRow({
   compact,
   filePattern,
   fileUrlBuilder,
+  organizationId,
+  teamId,
   onRetry,
   expert,
   reportRecipient = "Otto",
+  authorLabel,
 }: Props) {
   const {
     runMetadata,
@@ -140,6 +151,10 @@ export const MessageRow = memo(function MessageRow({
     readOnly,
     sessionSentFrom,
   });
+  const scopedFileUrlBuilder =
+    fileUrlBuilder ??
+    ((fileId: string) =>
+      getWorkspaceDownloadHref(fileId, organizationId ?? null, teamId ?? null));
   const showsFooters = useContext(MessageFootersContext);
 
   // A run-post rides structured metadata — render a compact WorkCard
@@ -209,6 +224,11 @@ export const MessageRow = memo(function MessageRow({
 
   return (
     <Message from={message.role} data-message-id={message.id} entrance="rise">
+      {authorLabel && !isAssistant && (
+        <Text variant="small" weight="medium" tone="muted" align="right">
+          {authorLabel}
+        </Text>
+      )}
       <MessageContent className={getMessageContentClassName(compact)}>
         {isAssistant ? (
           <ChainMessageParts
@@ -218,7 +238,7 @@ export const MessageRow = memo(function MessageRow({
             canActOnCards={isLastAssistant && !isTurnSettling}
             isLatestAnswer={isLatestAnswer}
             onRetry={isLastAssistant ? onRetry : undefined}
-            fileUrlBuilder={fileUrlBuilder}
+            fileUrlBuilder={scopedFileUrlBuilder}
             readOnly={readOnly}
             compactionPhase={compactionPhase}
             liveCompactionCallId={liveCompactionCallId}
@@ -235,7 +255,7 @@ export const MessageRow = memo(function MessageRow({
                 part={part}
                 messageID={renderKey}
                 partIndex={i}
-                fileUrlBuilder={fileUrlBuilder}
+                fileUrlBuilder={scopedFileUrlBuilder}
                 readOnly={readOnly}
                 compactionPhase={compactionPhase}
                 liveCompactionCallId={liveCompactionCallId}
@@ -274,6 +294,9 @@ export const MessageRow = memo(function MessageRow({
           folders={folderParts}
           isUser={message.role === "user"}
           filePattern={filePattern}
+          fileUrlBuilder={scopedFileUrlBuilder}
+          organizationId={organizationId}
+          teamId={teamId}
           readOnly={readOnly}
         />
       )}
