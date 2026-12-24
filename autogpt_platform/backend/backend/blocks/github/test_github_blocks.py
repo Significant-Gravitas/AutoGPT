@@ -669,14 +669,34 @@ class TestGetPaginated:
 
 
 class TestConvertCommentUrl:
-    def test_api_url_passes_through(self):
+    def test_issue_comment_api_url_passes_through(self):
         url = "https://api.github.com/repos/owner/repo/issues/comments/1"
+        assert convert_comment_url_to_api_endpoint(url) == url
+
+    def test_pr_review_comment_api_url_passes_through(self):
+        url = "https://api.github.com/repos/owner/repo/pulls/comments/77"
         assert convert_comment_url_to_api_endpoint(url) == url
 
     def test_issue_comment_anchor(self):
         assert (
             convert_comment_url_to_api_endpoint(
                 "https://github.com/owner/repo/issues/1#issuecomment-99"
+            )
+            == "https://api.github.com/repos/owner/repo/issues/comments/99"
+        )
+
+    def test_pr_conversation_comment_anchor(self):
+        assert (
+            convert_comment_url_to_api_endpoint(
+                "https://github.com/owner/repo/pull/7#issuecomment-99"
+            )
+            == "https://api.github.com/repos/owner/repo/issues/comments/99"
+        )
+
+    def test_notification_link_comment_anchor(self):
+        assert (
+            convert_comment_url_to_api_endpoint(
+                "https://github.com/owner/repo/issues/42?notification_referrer_id=NT_123#issuecomment-99"
             )
             == "https://api.github.com/repos/owner/repo/issues/comments/99"
         )
@@ -689,23 +709,28 @@ class TestConvertCommentUrl:
             == "https://api.github.com/repos/owner/repo/pulls/comments/77"
         )
 
-    def test_url_without_anchor_falls_back_to_plain_conversion(self):
-        assert (
-            convert_comment_url_to_api_endpoint(
-                "https://github.com/owner/repo/issues/1"
-            )
-            == "https://api.github.com/repos/owner/repo/issues/1"
-        )
-
-    def test_repo_root_url(self):
-        assert (
-            convert_comment_url_to_api_endpoint("https://github.com/owner/repo")
-            == "https://api.github.com/repos/owner/repo"
-        )
-
-    def test_url_without_a_repo_is_rejected(self):
-        with pytest.raises(ValueError):
-            convert_comment_url_to_api_endpoint("https://github.com/owner")
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://github.com/owner/repo/issues/1",
+            "https://github.com/owner/repo/pull/7",
+            "https://github.com/owner/repo",
+            "https://github.com/owner",
+            "https://github.com/owner/repo/issues/1#issuecomment-",
+            "https://github.com/owner/repo/issues/1#issuecomment-abc",
+            "https://github.com/owner/repo/pull/1#discussion_r",
+            "https://github.com/owner/repo/issues/1#issuecomment-\u0661",
+            "https://github.com/owner/../issues/1#issuecomment-1",
+            "https://github.com/own%2Fer/repo/issues/1#issuecomment-1",
+            "https://api.github.com/repos/owner/../issues/comments/1",
+            "https://api.github.com/repos/owner/repo/issues/42",
+            "https://api.github.com/repos/owner/repo/pulls/7",
+            "https://api.github.com/repos/owner/repo",
+        ],
+    )
+    def test_non_comment_urls_are_rejected(self, url):
+        with pytest.raises(ValueError, match="must be a link to a GitHub comment"):
+            convert_comment_url_to_api_endpoint(url)
 
 
 def test_subject_html_url_of_a_repo_root_is_not_rewritten():
@@ -1441,7 +1466,7 @@ class _FakeAiohttpResponse:
         return None
 
 
-def _via_requests(call, responses: list[object]):
+async def _await_via_requests(call, responses: list[object]):
     """Run `call` through the real `Requests` stack (only aiohttp.ClientSession
     stubbed); return its result and the (method, url, json) of each request."""
     import contextlib
@@ -1462,8 +1487,13 @@ def _via_requests(call, responses: list[object]):
         yield mock.Mock(request=fake_request)
 
     with mock.patch.object(request_module.aiohttp, "ClientSession", fake_session):
-        result = asyncio.run(call())
+        result = await call()
     return result, sent
+
+
+def _via_requests(call, responses: list[object]):
+    """`_await_via_requests` for a test that isn't async."""
+    return asyncio.run(_await_via_requests(call, responses))
 
 
 def _graphql_via_requests(responses: list[object], **kwargs):
@@ -1579,29 +1609,82 @@ def test_a_client_that_rewrites_urls_reaches_the_api_host_whatever_it_is_given(
             f"https://api.github.com{_COMMENT_PATH}",
             f"https://api.github.com{_COMMENT_PATH}",
         ),
+        # Only the checked owner, repo, kind and id are passed on.
         (
-            _URL_THE_PARSERS_DISAGREE_ON,
-            "https://api.github.com/repos/@api.github.com" + _COMMENT_PATH,
+            f"http://api.github.com:8443{_COMMENT_PATH}/?per_page=1;x#frag",
+            f"https://api.github.com{_COMMENT_PATH}",
+        ),
+        (
+            "https://github.com/some_corp/my.repo/pull/1/files?w=1#issuecomment-99",
+            "https://api.github.com/repos/some_corp/my.repo/issues/comments/99",
         ),
     ],
 )
-def test_update_comment_patches_the_api_host_whatever_url_it_is_given(
-    comment_url, patches
-):
-    """The real chain: `convert_comment_url_to_api_endpoint` into the client.
-
-    The converter decides pass-through by host, so it has to read the host the
-    client will connect to rather than a second parse of the caller's string.
-    """
+async def test_update_comment_patches_the_comment_on_the_api_host(comment_url, patches):
+    """The real chain: `convert_comment_url_to_api_endpoint` into the client."""
 
     async def call():
         return await GithubUpdateCommentBlock.update_comment(
             TEST_CREDENTIALS, comment_url, "body"
         )
 
-    result, sent = _via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
+    result, sent = await _await_via_requests(
+        call, [{"id": 7, "html_url": "https://gh/c"}]
+    )
     assert result == (7, "https://gh/c")
     assert [(method, url) for method, url, _ in sent] == [("PATCH", patches)]
+
+
+@pytest.mark.parametrize(
+    "comment_url",
+    [
+        "https://github.com/owner/repo/issues/42",
+        "https://github.com/owner/repo/pull/7",
+        "https://github.com/owner/repo/pull/7#pullrequestreview-5",
+        "https://api.github.com/repos/owner/repo/issues/42",
+        # Pass-through is decided by host, so the converter has to read the host
+        # the client will connect to, not a second parse of the caller's string.
+        _URL_THE_PARSERS_DISAGREE_ON,
+    ],
+)
+async def test_update_comment_sends_nothing_for_a_url_that_is_not_a_comment(
+    comment_url,
+):
+    """An issue or PR endpoint takes the same PATCH, and overwrites its description."""
+
+    async def call():
+        with pytest.raises(
+            ValueError, match="comment_url must be a link to a GitHub comment"
+        ):
+            await GithubUpdateCommentBlock.update_comment(
+                TEST_CREDENTIALS, comment_url, "body"
+            )
+
+    _, sent = await _await_via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
+    assert sent == []
+
+
+@pytest.mark.parametrize("comment_id", ["../42", "12a", "\u0661\u0662"])
+async def test_update_comment_by_id_rejects_an_id_that_is_not_a_number(comment_id):
+    """`comment_id` goes into the API path, where `../42` would name issue 42."""
+    input_data = {
+        "issue_url": "https://github.com/owner/repo/issues/42",
+        "comment_id": comment_id,
+        "comment": "body",
+        "credentials": TEST_CREDENTIALS_INPUT,
+    }
+
+    async def call():
+        with pytest.raises(BlockExecutionError, match="comment_id must be a number"):
+            async for _ in GithubUpdateCommentBlock().execute(
+                input_data,
+                credentials=TEST_CREDENTIALS,
+                execution_context=ExecutionContext(),
+            ):
+                pass
+
+    _, sent = await _await_via_requests(call, [{"id": 7, "html_url": "https://gh/c"}])
+    assert sent == []
 
 
 class TestListDiscussionsRequests:

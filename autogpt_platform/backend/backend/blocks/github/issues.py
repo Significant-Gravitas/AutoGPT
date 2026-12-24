@@ -193,6 +193,9 @@ class GithubUpdateCommentBlock(Block):
             and input_data.comment_id
             and input_data.issue_url
         ):
+            comment_id = input_data.comment_id
+            if not (comment_id.isascii() and comment_id.isdigit()):
+                raise ValueError("comment_id must be a number")
             parsed_url = urlparse(input_data.issue_url)
             path_parts = parsed_url.path.strip("/").split("/")
             owner, repo = path_parts[0], path_parts[1]
