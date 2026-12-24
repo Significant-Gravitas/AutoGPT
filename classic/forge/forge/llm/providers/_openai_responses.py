@@ -22,6 +22,18 @@ REASONING_ALLOWANCE = 25_000
 OpenAI advises to reserve."""
 
 
+def needs_responses_api(model: str, kwargs: Mapping[str, Any]) -> bool:
+    """Whether OpenAI would refuse this Chat Completions request.
+
+    GPT-6 models reason unless told otherwise. GPT-5.4 models only do when asked.
+    """
+    return model.startswith("gpt-6") or (
+        model.startswith("gpt-5.4")
+        and "tools" in kwargs
+        and "reasoning_effort" in kwargs
+    )
+
+
 def to_responses_args(kwargs: Mapping[str, Any]) -> dict[str, Any]:
     """Convert the arguments of a Chat Completions request.
 
@@ -44,10 +56,11 @@ def to_responses_args(kwargs: Mapping[str, Any]) -> dict[str, Any]:
             {"type": "function", "strict": False, **tool["function"]} for tool in tools
         ]
     if tool_choice := kwargs.get("tool_choice"):
-        args["tool_choice"] = {
-            "type": "function",
-            "name": tool_choice["function"]["name"],
-        }
+        args["tool_choice"] = (
+            tool_choice  # "auto", "required" or "none"
+            if isinstance(tool_choice, str)
+            else {"type": "function", "name": tool_choice["function"]["name"]}
+        )
     if extra_headers := kwargs.get("extra_headers"):
         args["extra_headers"] = extra_headers
     return args

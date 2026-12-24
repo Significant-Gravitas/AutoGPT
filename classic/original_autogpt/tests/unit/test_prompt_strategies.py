@@ -185,13 +185,13 @@ async def test_plan_execute_stays_on_a_step_until_it_succeeds(
 ) -> None:
     agent = agent_using("plan_execute", monkeypatch, request)
     await give_default_permissions(agent, tmp_path)
-    plan = tool_call_without_text("read_file", filename="source.txt")
+    plan = tool_call_without_text("read_file", filename="missing.txt")  # fails
     plan.content = PLAN_EXECUTE_PLAN
     script_replies(
         agent,
         monkeypatch,
         plan,
-        tool_call_without_text("read_file", filename="missing.txt"),  # fails
+        tool_call_without_text("read_file", filename="missing.txt"),  # fails again
         tool_call_without_text("get_file_info", filename="source.txt"),  # not allowed
         tool_call_without_text("read_file", filename="source.txt"),
         tool_call_without_text("finish", reason="done"),

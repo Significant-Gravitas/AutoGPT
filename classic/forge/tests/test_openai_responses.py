@@ -34,6 +34,9 @@ READ_FILE = CompletionModelFunction(
 )
 FINISH = CompletionModelFunction(name="finish", description="Finish", parameters={})
 
+TOOLS = {"functions": [READ_FILE, FINISH]}
+EFFORT = {"reasoning_effort": "high"}
+
 REASONING = {"type": "reasoning", "id": "rs_1", "summary": []}
 TOOL_CALL = {
     "type": "function_call",
@@ -111,23 +114,28 @@ def provider(monkeypatch: pytest.MonkeyPatch, client: MagicMock) -> OpenAIProvid
 
 
 @pytest.mark.parametrize(
-    "model, uses_responses",
+    "model, options, uses_responses",
     [
-        (OpenAIModelName.GPT6_3_ASTRA, True),
-        (OpenAIModelName.GPT6_2_SOL, True),
-        (OpenAIModelName.GPT6_LUNA, True),
-        (OpenAIModelName.GPT5_4_MINI, True),
-        (OpenAIModelName.GPT5_2, False),
-        (OpenAIModelName.GPT4_1, False),
+        (OpenAIModelName.GPT6_3_ASTRA, {}, True),
+        (OpenAIModelName.GPT6_2_SOL, {}, True),
+        (OpenAIModelName.GPT6_LUNA, {}, True),
+        (OpenAIModelName.GPT5_4, TOOLS | EFFORT, True),
+        (OpenAIModelName.GPT5_4, TOOLS, False),
+        (OpenAIModelName.GPT5_4, EFFORT, False),
+        (OpenAIModelName.GPT5_2, TOOLS | EFFORT, False),
+        (OpenAIModelName.GPT4_1, TOOLS, False),
     ],
 )
-async def test_each_model_uses_the_api_that_supports_it(
+async def test_each_request_uses_the_api_that_supports_it(
     provider: OpenAIProvider,
     client: MagicMock,
     model: OpenAIModelName,
+    options: dict[str, Any],
     uses_responses: bool,
 ) -> None:
-    result = await provider.create_chat_completion([ChatMessage.user("Hello")], model)
+    result = await provider.create_chat_completion(
+        [ChatMessage.user("Hello")], model, **options
+    )
 
     assert result.response.content == "Hi"
     assert client.responses.create.call_count == uses_responses
@@ -232,6 +240,19 @@ async def test_a_single_tool_is_forced(
 
     tool_choice = client.responses.create.call_args.kwargs["tool_choice"]
     assert tool_choice == {"type": "function", "name": "read_file"}
+
+
+async def test_a_general_tool_choice_is_kept(
+    provider: OpenAIProvider, client: MagicMock
+) -> None:
+    await provider.create_chat_completion(
+        [ChatMessage.user("Go on")],
+        OpenAIModelName.GPT6_LUNA,
+        functions=[READ_FILE, FINISH],
+        tool_choice="required",
+    )
+
+    assert client.responses.create.call_args.kwargs["tool_choice"] == "required"
 
 
 async def test_the_model_can_correct_an_unusable_reply(

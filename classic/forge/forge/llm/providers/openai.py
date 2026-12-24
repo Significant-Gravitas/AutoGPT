@@ -32,7 +32,11 @@ from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 
 from ._openai_base import BaseOpenAIChatProvider, BaseOpenAIEmbeddingProvider
-from ._openai_responses import to_chat_completion, to_responses_args
+from ._openai_responses import (
+    needs_responses_api,
+    to_chat_completion,
+    to_responses_args,
+)
 from .schema import (
     AssistantToolCall,
     AssistantToolCallDict,
@@ -165,9 +169,6 @@ class OpenAIModelName(str, enum.Enum):
     GPT6_1_TERRA = "gpt-6.1-terra"
     GPT6_LUNA = "gpt-6-luna"
 
-
-RESPONSES_API_MODELS = ("gpt-5.4", "gpt-6")
-"""Prefixes of the models that need the Responses API to use tools while reasoning"""
 
 OPEN_AI_EMBEDDING_MODELS = {
     info.name: info
@@ -870,7 +871,7 @@ class OpenAIProvider(
     async def _request_chat_completion(
         self, model: OpenAIModelName, completion_kwargs: CompletionCreateParams
     ) -> ChatCompletion:
-        if not model.startswith(RESPONSES_API_MODELS):
+        if not needs_responses_api(model, completion_kwargs):
             return await super()._request_chat_completion(model, completion_kwargs)
 
         return to_chat_completion(

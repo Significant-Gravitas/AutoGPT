@@ -125,8 +125,8 @@ the relevant `azure_endpoint`, `azure_api_version` and deployment IDs for the mo
 that you want to use. To keep the file somewhere else, set `AZURE_CONFIG_FILE` in
 `.env` to its path.
 
-GPT-5.4 and GPT-6 models need `azure_api_version` `2025-03-01-preview` or later, because
-AutoGPT calls them through the Responses API.
+GPT-6 models need `azure_api_version` `2025-03-01-preview` or later, because AutoGPT
+calls them through the Responses API.
 
 E.g. if you want to use `gpt-6-luna` and `gpt-6.2-sol`:
 
