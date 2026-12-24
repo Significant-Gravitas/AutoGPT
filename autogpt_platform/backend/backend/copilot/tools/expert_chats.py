@@ -121,6 +121,7 @@ class ListExpertChatsTool(BaseTool):
                 page_size + 1,
                 start,
                 organization_id=session.organization_id,
+                team_id=session.team_id,
                 expert_id=one_expert,
                 # Mutually exclusive with expert_id, which already implies it.
                 experts_only=one_expert is None,
@@ -273,9 +274,10 @@ class ReadExpertChatTool(BaseTool):
                 _clamp(limit, _DEFAULT_LIMIT),
                 before_sequence,
                 # The ownership check: a chat owned by anyone else, or one
-                # outside the caller's org scope, comes back as None.
+                # outside the caller's organization and team, comes back as None.
                 user_id=user_id,
                 organization_id=session.organization_id,
+                team_id=session.team_id,
             )
         except Exception as e:
             logger.warning(f"read_expert_chat lookup failed for {chat_id}: {e}")
