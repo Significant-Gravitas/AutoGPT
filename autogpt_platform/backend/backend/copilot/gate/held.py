@@ -132,6 +132,11 @@ def answered_review_id(message: "ChatMessage") -> str | None:
     return ((message.metadata or {}).get(_RESULT_KEY) or {}).get("review_id")
 
 
+def answered_tool(message: "ChatMessage") -> str | None:
+    """The tool whose call a result row is of."""
+    return ((message.metadata or {}).get(_RESULT_KEY) or {}).get("tool_name")
+
+
 def late_output(message: "ChatMessage") -> str:
     """What the call of a result row gave back, out of the tag around it."""
     return (message.content or "").partition("\n")[2].removesuffix(_RESULT_END)
@@ -474,6 +479,8 @@ async def wake(
             return True
         message = _wake_message(waiting)
         refusal_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{wake_id}:refused"))
+        # The turn runs with the latest one's details, so a refusal is about that
+        # one, and its note names that one's tree only.
         latest = max(calls, key=lambda c: c.held_at)
         envelope = latest.envelope
         if envelope is None and not is_users_own_chat(info):
