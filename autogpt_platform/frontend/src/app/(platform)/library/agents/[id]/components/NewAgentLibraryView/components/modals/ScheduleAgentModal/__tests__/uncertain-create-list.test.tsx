@@ -8,7 +8,7 @@ import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { ScheduleAgentModal } from "../ScheduleAgentModal";
 
 const PERSONAL = "org-personal";
@@ -178,11 +178,9 @@ test.each([
 );
 
 test("a create that fails after switching organization refreshes the open organization's list, and shows it nothing of the other's", async () => {
-  let answer = () => {};
-  const answered = new Promise<void>((resolve) => {
-    answer = resolve;
-  });
-  const listed = serveSchedules(503, answered);
+  const answered = Promise.withResolvers<void>();
+  onTestFinished(() => answered.resolve());
+  const listed = serveSchedules(503, answered.promise);
   const user = userEvent.setup();
   openOrganization(ACME);
   render(
@@ -203,7 +201,7 @@ test("a create that fails after switching organization refreshes the open organi
   expect(new Set(listed)).toEqual(new Set([OTHER]));
 
   listed.length = 0;
-  answer();
+  answered.resolve();
   expect(
     await screen.findByRole("link", { name: "View schedules", hidden: true }),
   ).toBeDefined();
