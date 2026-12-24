@@ -297,8 +297,9 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
         return ANTHROPIC_CHAT_MODELS[model_name].max_tokens
 
     def get_tokenizer(self, model_name: AnthropicModelName) -> ModelTokenizer[Any]:
-        # HACK: No official tokenizer is available for Claude 3
-        return tiktoken.encoding_for_model(model_name)
+        # No official tokenizer is available for Claude 3 and later, and tiktoken only
+        # knows OpenAI's model names. Use the same approximation as count_tokens.
+        return tiktoken.get_encoding("cl100k_base")
 
     def count_tokens(self, text: str, model_name: AnthropicModelName) -> int:
         # Approximate using tiktoken's cl100k_base (~90% accuracy for Claude)
