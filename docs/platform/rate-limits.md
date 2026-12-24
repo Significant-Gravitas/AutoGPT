@@ -125,6 +125,14 @@ A workflow can run other workflows as its steps, and those can run others again,
 - **What you see:** saving a workflow whose tree would pass the limit is refused with `400` and "This workflow's sub-workflows are too large to load together: at most 200 sub-workflows, 10,000 blocks and connections, and 10 MB of block settings and connection names." Nothing is saved, so you keep the version you had. A workflow stored before this limit existed, or whose sub-workflows have grown past it since, fails to open with the same `400`, because opening one reads its sub-workflows, and starting a run, a schedule or a trigger on it fails the same way; it is left out of a card grid, and of its own version history, rather than emptying either.
 - Not configurable.
 
+### Rows a File Read block sends on
+
+With a delimiter set, a **File Read** block sends each row of the file on as an output of its own, and the steps after it run once per output. One run of the block gives at most 10,000 outputs. A row cut by the block's size limit counts once for each piece.
+
+- **Counted per:** run of the block. Without a delimiter there is no such limit.
+- **What you see:** the block fails before it sends anything on, with "The file would give 12,000 outputs, over the limit of 10,000. Set a row limit to read it in parts." If a size limit is set, the message also suggests raising it.
+- Not configurable.
+
 ### Schedules
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
