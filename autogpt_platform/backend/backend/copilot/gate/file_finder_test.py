@@ -100,6 +100,9 @@ _ON_PATH = [
         # What one of them sets is its own, as is what is set for one program.
         ("sudo bash -c 'HOME=/srv; cd a'; ~/x.sh", [f"{_HOME}/x.sh"]),
         ("sudo bash ~/x.sh", [f"{_HOME}/x.sh"]),
+        # A path that only begins as a descriptor's does is a file's.
+        ("cd /dev/fd.d && bash /process/x.sh", ["/process/x.sh"]),
+        ("cd /dev/fd.d && bash ./x.sh", ["/dev/fd.d/x.sh"]),
     ],
 )
 def test_a_direct_run_names_the_file(command, paths):
@@ -501,6 +504,13 @@ def test_other_commands_name_nothing(command):
         "bash 3< x.sh 0>&3",
         "bash /dev/stdin < x.sh",
         "bash /dev/fd/3 3< x.sh",
+        # Nor by another way to write such a path.
+        "bash //dev/stdin < x.sh",
+        "bash ../../dev/./fd/3 3< x.sh",
+        "cd /dev; bash stdin < x.sh",
+        "cd /proc && bash self/fd/0 < x.sh",
+        # What a substitution runs is no heredoc's body.
+        "cat <<EOF; echo $(\n./x.sh\nEOF\n)\nhello\nEOF",
         # Tests the command does name, but not by names that can be read off it.
         'node --test "$FILE"',
         'node --test "${FILE}"',

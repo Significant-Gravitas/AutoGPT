@@ -369,11 +369,15 @@ class _Reader:
 
     def _subshell(self, mark: Mark = "subshell") -> None:
         """Commands in a shell of their own, up to its ``)``."""
-        pending = len(self.heredocs)
+        opened, before = self.heredocs, len(self.heredocs)
         self._mark(mark)
         self.read(closer=")")
         self._mark("end")
-        if mark == "substitution" and len(self.heredocs) > pending:
+        if mark != "substitution":
+            return
+        if before and self.heredocs is not opened:
+            raise _Unfinished  # Its lines were taken for a body, and bash runs them.
+        if len(self.heredocs) > before:
             raise _Unfinished  # Bash 5.1 runs the next lines, and 5.2 has them in it.
 
     def _redirect(self, level: _Level, match: re.Match[str]) -> None:
