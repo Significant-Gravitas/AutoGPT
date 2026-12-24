@@ -525,6 +525,20 @@ class ScopeLocksBusyError(DatabaseError):
     lock: str = "unknown"
 
 
+NEW_CHAT_UNAVAILABLE_MESSAGE = (
+    "Your chat couldn't be started just now. Try again in a moment."
+)
+
+
+class NewChatUnavailableError(DatabaseError):
+    """A chat wasn't created because Redis, which holds what waits for a chat's
+    next turn, failed or didn't answer in time. The create is rolled back, so
+    asking again is safe (HTTP 503). Its message is written for the person."""
+
+    def __init__(self, message: str = NEW_CHAT_UNAVAILABLE_MESSAGE):
+        super().__init__(message)
+
+
 class ExpertRunPausedError(ValueError):
     """An expert-attributed run (schedule, trigger, or ``run_agent`` from her
     chat) was refused because the expert's schedules are paused (weekly credit
@@ -545,6 +559,11 @@ class ExpertRunPausedError(ValueError):
 class ConflictError(Exception):
     """The request conflicts with the resource's current state (HTTP 409): a name
     already taken, or a lost race with a concurrent change, which a retry may win."""
+
+
+class PrivateConflictError(ConflictError):
+    """A `ConflictError` whose message names a person or their organization:
+    shown to the caller, never logged."""
 
 
 class ScheduleLimitError(ValueError):

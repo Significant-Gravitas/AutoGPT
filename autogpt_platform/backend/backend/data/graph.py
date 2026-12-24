@@ -27,6 +27,7 @@ from prisma.models import (
     AgentNodeExecutionInputOutput,
     AgentNodeLink,
     AgentPreset,
+    ExpertWorkflow,
     LibraryAgent,
     Organization,
     OrgMember,
@@ -3060,8 +3061,8 @@ async def owned_graph_scopes(
 
 
 # Whether anything outside the owner's own rows still points at the graph:
-# another user's library entry, preset or run, or any store listing version
-# (the StoreListingVersion → AgentGraph FK is RESTRICT whoever owns the
+# another user's or a team's library entry, another user's preset or run, or
+# any store listing version (the StoreListingVersion → AgentGraph FK is RESTRICT whoever owns the
 # listing, and expert workflows hang off listing versions). Mirrors the
 # shared-agent predicate used for account deletion (#15487), minus its
 # sub-agent recursion: deleting this graph doesn't touch its sub-agents. A
@@ -3070,7 +3071,9 @@ async def owned_graph_scopes(
 _GRAPH_SHARED_QUERY = """
     SELECT
       EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
-               WHERE la."agentGraphId" = $1 AND la."userId" <> $2)
+               WHERE la."agentGraphId" = $1
+                 AND (la."userId" <> $2
+                      OR (la."userId" IS NULL AND la."ownerType" = 'TEAM')))
       OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentPreset" p
                   WHERE p."agentGraphId" = $1 AND p."userId" <> $2)
       OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphExecution" e
@@ -3220,6 +3223,10 @@ async def delete_shared_graph_permanently(
                 where={"AgentPreset": {"is": version_filter}}
             )
             await AgentPreset.prisma(tx).delete_many(where=version_filter)
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": version_filter}}
+            )
             await LibraryAgent.prisma(tx).delete_many(where=version_filter)
             return await AgentGraph.prisma(tx).delete_many(where=where)
     except ForeignKeyViolationError as e:
@@ -3277,6 +3284,10 @@ async def delete_graph_permanently(
                 where={"AgentPreset": {"is": version_filter}}
             )
             await AgentPreset.prisma(tx).delete_many(where=version_filter)
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": version_filter}}
+            )
             await LibraryAgent.prisma(tx).delete_many(where=version_filter)
             return await delete_graph(
                 graph_id, user_id, organization_id, team_id_restriction, tx=tx

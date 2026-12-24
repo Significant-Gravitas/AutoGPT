@@ -526,7 +526,7 @@ async def _new_session(
     if not await _has_live_access(owner_user_id, org_id, team_id, "create"):
         raise NotFoundError("The selected workspace is no longer available.")
     llm_auth_provider, llm_credential_id = await resolve_default_chat_route(
-        owner_user_id
+        owner_user_id, organization_id=org_id
     )
     session = await create_chat_session(
         owner_user_id,

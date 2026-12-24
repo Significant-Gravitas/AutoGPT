@@ -83,13 +83,14 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     iterate_with_credential_lease_guard,
 )
-from backend.integrations.credential_scope import credential_scope
+from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
     retired_system_credential_message,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import team_expert_actor
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.monitoring.instrumentation import record_graph_run_completion
 from backend.util import json, product_analytics, tracing
@@ -728,7 +729,9 @@ async def execute_node(
     nodes_input_masks: Optional[NodesInputMasks] = None,
     nodes_to_skip: Optional[set[str]] = None,
 ) -> BlockOutput:
-    with credential_scope(data.execution_context.organization_id):
+    context = data.execution_context
+    actor = await team_expert_actor(data.user_id, context.expert_id)
+    with credential_scope(context.organization_id), acting_only_as(actor):
         iterator = _execute_node_authorized(
             node,
             data,
@@ -1768,6 +1771,7 @@ class ExecutionProcessor:
                 db_client=db_client,
                 exec_id=node_exec.node_exec_id,
                 status=ExecutionStatus.RUNNING,
+                execution_data=node_exec.input_to_store,
             )
 
             # Per-block wall-clock cap on `run`. Leaf compute blocks inherit

@@ -2,11 +2,12 @@
 membership the caller has now. Someone whose role was taken away meanwhile is
 told their role doesn't allow it, since they are still a member; someone
 removed from the organization meanwhile is told their access is gone; and
-someone whose role changed but still allows the request gets their answer.
+someone whose role changed but still allows the request gets their answer,
+with only what the role they have now may see.
 End to end through the real app and Postgres, for each kind of check a role
 reaches under the locks: the organization's own (renaming it, inviting,
-listing its invitations, its avatar), a team's manager's (renaming the team),
-and a member's, in a team or at the organization's home, where only the
+listing its invitations, its avatar), a team's manager's (renaming the team,
+raising an expert for it, hiding a workflow its expert has), and a member's, in a team or at the organization's home, where only the
 organization's role counts (deleting a run, listing workflows).
 
 The role change, or the removal, is a membership change: its trigger takes
@@ -16,13 +17,20 @@ the locks, what it has now.
 """
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import httpx
 import pytest
-from prisma.enums import OrgMemberStatus
+from prisma.enums import OrgMemberStatus, OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
+from backend.api.features.experts.team_expert_writes import (
+    JOIN_FIRST,
+    ROLE_REFUSES,
+    TEAM_NOT_FOUND,
+)
+from backend.api.features.library.shared_entries import EXPERT_HAS_IT
 from backend.api.request_path.conftest import (
     LOCK_HOLD,
     LOCK_WAIT,
@@ -33,6 +41,7 @@ from backend.api.request_path.conftest import (
 from backend.data import execution as execution_db
 from backend.data.db import prisma
 from backend.data.tenancy import ORG_ROLE_REFUSAL, TEAM_ROLE_REFUSAL
+from backend.util import platform_payment
 from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -79,6 +88,17 @@ RENAME_SQUAD = Request(
     method="PATCH",
     path="/api/orgs/{org_id}/workspaces/{squad}",
     body={"name": "Renamed squad"},
+)
+RAISE_EXPERT = Request(
+    method="POST",
+    path="/api/orgs/{org_id}/workspaces/{squad}/experts/raise",
+    body={"name": "Ada"},
+)
+HIDE_WORKFLOW = Request(
+    method="PATCH",
+    path="/api/library/agents/{entry_id}",
+    where="squad",
+    body={"is_hidden": True},
 )
 DELETE_RUN = Request(method="DELETE", path="/api/executions/{run_id}", where="squad")
 LIST_WORKFLOWS = Request(method="GET", path="/api/graphs", where="home")
@@ -190,6 +210,46 @@ CASES: dict[str, Case] = {
         status=403,
         detail=ORG_ROLE_REFUSAL,
     ),
+    "raising an expert for Squad, demoted in Squad": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", DEMOTED),
+        status=403,
+        detail=ROLE_REFUSES,
+    ),
+    "raising an expert for Squad, out of Squad": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", GONE),
+        status=403,
+        detail=JOIN_FIRST,
+    ),
+    "raising an expert for Squad, removed": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("org", GONE),
+        status=404,
+        detail=TEAM_NOT_FOUND,
+    ),
+    "raising an expert for Squad, still Squad's admin": Case(
+        caller="squad admin",
+        request=RAISE_EXPERT,
+        meanwhile=("squad", STILL_ADMIN),
+        status=200,
+    ),
+    "hiding a workflow Squad's expert has, demoted in Squad": Case(
+        caller="squad admin",
+        request=HIDE_WORKFLOW,
+        meanwhile=("squad", DEMOTED),
+        status=403,
+        detail=EXPERT_HAS_IT,
+    ),
+    "hiding a workflow Squad's expert has, still Squad's admin": Case(
+        caller="squad admin",
+        request=HIDE_WORKFLOW,
+        meanwhile=("squad", STILL_ADMIN),
+        status=200,
+    ),
     "deleting their run in Squad, demoted in Squad": Case(
         caller="squad admin",
         request=DELETE_RUN,
@@ -237,6 +297,7 @@ class Scene(BaseModel):
     general: str
     squad: str
     run_id: str = ""
+    entry_id: str = ""
 
 
 @pytest.mark.parametrize("case", list(CASES))
@@ -249,7 +310,72 @@ async def test_a_request_that_waited_for_the_locks_is_answered_by_the_membership
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     expected = CASES[case]
     scene = await _scene(accounts, expected)
-    kind, data = expected.meanwhile
+
+    response = await _answer_after(api, scene, expected.request, expected.meanwhile)
+
+    assert response.status_code == expected.status, response.text
+    if expected.detail is not None:
+        assert response.json()["detail"] == expected.detail, response.text
+    raised = await prisma.expert.count(where={"teamId": scene.squad, "name": "Ada"})
+    assert raised == (expected.request == RAISE_EXPERT and expected.status == 200)
+
+
+@pytest.mark.parametrize("meanwhile", ["demoted", "still an admin"])
+async def test_the_plan_shows_what_the_role_the_caller_has_now_may_see(
+    api: httpx.AsyncClient,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: Literal["demoted", "still an admin"],
+) -> None:
+    """An admin made a plain member while their request waited still reads the
+    plan, as members do, without the seats and coming last day an admin sees."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    monkeypatch.setattr(
+        platform_payment.settings.config, "enable_platform_payment", True
+    )
+    request = Request(method="GET", path="/api/orgs/{org_id}/plan")
+    case = Case(
+        caller="org admin",
+        request=request,
+        meanwhile=("org", DEMOTED if meanwhile == "demoted" else STILL_ADMIN),
+        status=200,
+    )
+    scene = await _scene(accounts, case)
+    ends_at = datetime.now(timezone.utc) + timedelta(days=60)
+    await prisma.organizationsubscription.create(
+        data={
+            "organizationId": scene.org_id,
+            "planTier": "BUSINESS",
+            "status": "active",
+            "seats": 6,
+            "endsAt": ends_at,
+        }
+    )
+
+    response = await _answer_after(api, scene, request, case.meanwhile)
+
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert (plan["state"], plan["tier"]) == ("active", "BUSINESS")
+    # The owner and the caller.
+    seats = (plan["can_renew"], plan["seats"], plan["seats_in_use"])
+    dates = (plan["ends_at"] is None, plan["full_access_until"] is None)
+    if meanwhile == "demoted":
+        assert (seats, dates) == ((False, None, None), (True, True))
+    else:
+        assert (seats, dates) == ((True, 6, 2), (False, False))
+
+
+async def _answer_after(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    request: Request,
+    meanwhile: tuple[Membership, dict],
+) -> httpx.Response:
+    """The answer to *request*, whose caller's membership is changed as
+    *meanwhile* says after their old role let it in and before its check under
+    the locks."""
+    kind, data = meanwhile
     changed, commit = asyncio.Event(), asyncio.Event()
 
     async def change_the_membership() -> None:
@@ -278,28 +404,24 @@ async def test_a_request_that_waited_for_the_locks_is_answered_by_the_membership
             await commit.wait()
 
     changing = asyncio.create_task(change_the_membership())
-    request: asyncio.Task[httpx.Response] | None = None
+    sent: asyncio.Task[httpx.Response] | None = None
     try:
         async with asyncio.timeout(LOCK_WAIT):
             await changed.wait()
-        request = asyncio.create_task(_send(api, scene, expected.request))
+        sent = asyncio.create_task(_send(api, scene, request))
         await waiting_on([f"tenancy:org-user:{scene.org_id}:{scene.caller.user_id}"])
         commit.set()
         await changing
         async with asyncio.timeout(LOCK_WAIT):
-            response = await request
+            return await sent
     finally:
         commit.set()
         try:
             await changing
         finally:
             # A request the test stopped waiting for ends with the test.
-            if request is not None:
-                await cancel_left_running(request)
-
-    assert response.status_code == expected.status, response.text
-    if expected.detail is not None:
-        assert response.json()["detail"] == expected.detail, response.text
+            if sent is not None:
+                await cancel_left_running(sent)
 
 
 async def _scene(accounts: Accounts, case: Case) -> Scene:
@@ -324,7 +446,37 @@ async def _scene(accounts: Accounts, case: Case) -> Scene:
     scene = Scene(caller=caller, org_id=org_id, general=general, squad=squad)
     if "{run_id}" in case.request.path:
         scene.run_id = await _run(accounts, caller, org_id, squad)
+    if "{entry_id}" in case.request.path:
+        scene.entry_id = await _experts_workflow(accounts, owner, org_id, squad)
     return scene
+
+
+async def _experts_workflow(
+    accounts: Accounts, maker: Account, org_id: str, team_id: str
+) -> str:
+    """The team's library entry for a workflow one of its experts has."""
+    workflow = await accounts.workflow(maker, org_id, team_id)
+    place = {"organizationId": org_id, "teamId": team_id}
+    entry = await prisma.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": workflow.graph_id,
+            "agentGraphVersion": 1,
+            **place,
+        }
+    )
+    await prisma.expert.create(
+        data={
+            "name": "Bo",
+            "role": "",
+            "identity": "You are Bo.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "Workflows": {"create": [{"libraryAgentId": entry.id}]},
+            **place,
+        }
+    )
+    return entry.id
 
 
 async def _run(accounts: Accounts, caller: Account, org_id: str, team_id: str) -> str:
@@ -352,7 +504,10 @@ async def _send(
         "home": {**caller.signed_in(), "X-Org-Id": scene.org_id},
     }[request.where]
     path = request.path.format(
-        org_id=scene.org_id, squad=scene.squad, run_id=scene.run_id
+        org_id=scene.org_id,
+        squad=scene.squad,
+        run_id=scene.run_id,
+        entry_id=scene.entry_id,
     )
     if request.image:
         return await api.request(

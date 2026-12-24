@@ -1,28 +1,48 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
+import { useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 
-import { usePostV2CreateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
+import {
+  getGetV2GetPersonalOrganizationContextQueryKey,
+  usePostV2CreateOrganization,
+} from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useOrganizationNavigation } from "@/services/org-team/useOrganizationNavigation";
 import { normalizeOrg } from "@/services/org-team/normalize";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
-import { createOrgSchema, slugify, type CreateOrgFormValues } from "./schema";
+import {
+  createOrgSchema,
+  slugForRequiredName,
+  slugify,
+  type CreateOrgFormValues,
+} from "./schema";
 
 interface Args {
   onClose: () => void;
+  forTeamPlan: boolean;
+  requiredName: string;
 }
 
-export function useCreateOrgDialog({ onClose }: Args) {
+export function useCreateOrgDialog({
+  onClose,
+  forTeamPlan,
+  requiredName,
+}: Args) {
+  const queryClient = useQueryClient();
   const { setOrgs } = useOrgTeamStore();
   const { openOrganization } = useOrganizationNavigation();
 
   const form = useForm<CreateOrgFormValues>({
     resolver: zodResolver(createOrgSchema),
-    defaultValues: { name: "", slug: "", description: "" },
+    defaultValues: {
+      name: requiredName,
+      slug: slugForRequiredName(requiredName),
+      description: "",
+    },
     mode: "onChange",
   });
 
@@ -34,6 +54,11 @@ export function useCreateOrgDialog({ onClose }: Args) {
           description:
             error instanceof Error ? error.message : "Please try again.",
           variant: "destructive",
+        });
+        if (!forTeamPlan) return;
+        // The plan may not wait any more, or for another name.
+        void queryClient.invalidateQueries({
+          queryKey: getGetV2GetPersonalOrganizationContextQueryKey(),
         });
       },
     },
@@ -54,6 +79,7 @@ export function useCreateOrgDialog({ onClose }: Args) {
           name: values.name,
           slug: values.slug,
           description: values.description || null,
+          for_team_plan: forTeamPlan,
         },
       });
     } catch {

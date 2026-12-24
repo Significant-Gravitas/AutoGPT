@@ -42,14 +42,11 @@ def test_the_identity_goes_right_before_the_account_and_its_sole_orgs_after():
     assert labels.index("auth_identity") + 1 == labels.index("user")
     # The account's workflows in a sole org's teams would block the teams'
     # delete, and the account's delete takes them. What the org or its teams
-    # own goes with the org, ahead of it, its entries and presets first, then
-    # the org's own library entries, whatever workflow they name (one others
-    # use has left with the account, `shared_agents`).
+    # own goes with the org, ahead of it, its entries and presets first.
     assert labels[labels.index("user") + 1 :] == [
         "org_shared_library_agents",
         "org_shared_preset_inputs",
         "org_shared_presets",
-        "org_library_agents",
         "org_shared_graph_grants",
         "org_shared_graphs",
         "org_credit_transactions",
@@ -61,7 +58,15 @@ def test_the_identity_goes_right_before_the_account_and_its_sole_orgs_after():
 
 def test_everything_that_blocks_the_account_delete_goes_before_it():
     labels = _labels(SUBJECT)
-    for blocker in ("webhooks", "library_agents", "presets", "graph_grants"):
+    for blocker in (
+        "webhooks",
+        "library_agents",
+        "presets",
+        "graph_grants",
+        # A sole org's own, which may name the account's workflows.
+        "org_team_experts",
+        "org_library_agents",
+    ):
         assert labels.index(blocker) < labels.index("user")
     # An org's ledger and transfers would block the org's own delete.
     assert labels.index("org_credit_transactions") < labels.index("organizations")
@@ -137,6 +142,7 @@ def db(monkeypatch):
     invalidate = AsyncMock()
     clear_skills = AsyncMock(return_value=3)
     monkeypatch.setattr(database, "transaction", transaction)
+    monkeypatch.setattr(database, "lock_account_orgs", AsyncMock())
     monkeypatch.setattr(database, "execute_raw_with_schema", execute)
     monkeypatch.setattr(database, "query_raw_with_schema", query)
     monkeypatch.setattr(database, "_invalidate_user_caches", invalidate)
@@ -144,8 +150,11 @@ def db(monkeypatch):
     scrub = AsyncMock(return_value=5)
     monkeypatch.setattr(database, "scrub_ledger", scrub)
     monkeypatch.setattr(database, "count_unscrubbed", AsyncMock(return_value=6))
+    hold = AsyncMock()
+    monkeypatch.setattr(database, "hold_sole_orgs", hold)
     return MagicMock(
         tx=tx,
+        hold=hold,
         execute=execute,
         query=query,
         invalidate=invalidate,
@@ -252,6 +261,8 @@ async def test_erasure_removes_only_its_skill_metadata_and_rebuild_claims(
 async def test_the_identity_and_the_account_go_in_the_same_transaction(db):
     report = await database.delete_rows(SUBJECT, dry_run=False)
 
+    # Its sole orgs go only while they are still its alone (`sole_orgs`).
+    db.hold.assert_awaited_once_with(db.tx, SUBJECT)
     in_tx = [
         call.args[0]
         for call in db.execute.await_args_list
@@ -278,7 +289,18 @@ async def test_the_identity_and_the_account_go_in_the_same_transaction(db):
     assert in_tx[user + 1 :] and all(
         any(f'"{table}"' in sql for table in org_tables) for sql in in_tx[user + 1 :]
     )
-    assert all(sql.startswith("DELETE FROM") for sql in in_tx)
+    # First, in the same transaction, another org's runs and chats leave the
+    # sole orgs' teams, whose delete they would refuse; the rest are deletes.
+    unteamed = [sql for sql in in_tx if sql.startswith("UPDATE")]
+    assert [sql.split('"')[1] for sql in unteamed] == [
+        "AgentGraphExecution",
+        "ChatSession",
+    ]
+    assert all(
+        'SET "teamId" = NULL, "visibility" = \'PRIVATE\'' in sql for sql in unteamed
+    )
+    assert in_tx[: len(unteamed)] == unteamed
+    assert all(sql.startswith("DELETE FROM") for sql in in_tx[len(unteamed) :])
     assert report.status == StepStatus.DONE
     db.invalidate.assert_awaited_once_with(USER_ID, "sam@example.com")
     db.clear_skills.assert_awaited_once_with(USER_ID)
@@ -314,7 +336,7 @@ async def test_executions_go_in_batches_outside_the_transaction(db):
     batches = [
         call
         for call in db.execute.await_args_list
-        if '"AgentGraphExecution"' in call.args[0]
+        if call.args[0].startswith('DELETE FROM {schema_prefix}"AgentGraphExecution"')
     ]
     assert len(batches) == 3
     assert all("client" not in call.kwargs for call in batches)
