@@ -11,13 +11,14 @@ name: AutoGPT Platform - PostHog Flag Snapshot
 # jobs in the feature-flag-check environment: it trades that token for one
 # that reads flags in one project for minutes. The environment allows
 # branches dev and master only, and the job's `if` says the same. The `drift`
-# job then checks this branch's code against the new snapshot, so a flag
-# deleted in PostHog turns dev or master red.
+# job then checks this branch's code against the snapshot, so a flag deleted
+# in PostHog turns dev or master red.
 #
-# The schedule and the manual run work once this file is on master, the
-# default branch; until then every push to dev refreshes the snapshot. While
-# PostHog trusts the job in neither project, it writes nothing and passes;
-# trusted in only one, it fails.
+# The schedule and manual runs always read PostHog. A push reuses the newest
+# earlier snapshot when PostHog was read for it in the last 30 minutes, and
+# reads PostHog only when it wasn't; either way it publishes the snapshot it
+# checks against. While PostHog trusts the job in neither project, it writes
+# nothing and passes; trusted in only one, it fails.
 
 on:
   push:
@@ -41,6 +42,7 @@ jobs:
     environment: feature-flag-check
     permissions:
       contents: read
+      actions: read # find and download the newest earlier snapshot
       id-token: write # traded with PostHog for a token that reads flags for minutes
     outputs:
       written: ${{ steps.read.outputs.written }}
@@ -51,11 +53,36 @@ jobs:
           sparse-checkout: .github/workflows/scripts/feature_flag_check.py
           sparse-checkout-cone-mode: false
 
-      - name: Read the flag lists
+      - name: Download the newest earlier snapshot
+        # Only a push looks for one to reuse. The same runs count as for the
+        # pull request check: on dev or master, by a push, the schedule or a
+        # manual run. The next step reuses it only if PostHog was read for it
+        # in the last 30 minutes.
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_DIR: ${{ runner.temp }}/flag-snapshot-previous
+        run: |
+          run_ids=$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow platform-feature-flags-snapshot.yml --status completed --limit 20 \
+            --json databaseId,headBranch,event \
+            --jq '.[] | select((.headBranch == "dev" or .headBranch == "master") and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch")) | .databaseId') \
+            || run_ids=""
+          for run_id in $run_ids; do
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+              --name posthog-flag-keys --dir "$PREVIOUS_DIR"; then
+              echo "Found the snapshot from run $run_id."
+              exit 0
+            fi
+          done
+          echo "No earlier snapshot could be downloaded."
+
+      - name: Read the flag lists, or reuse a recent snapshot
         id: read
         env:
           FLAG_CHECK_MODE: snapshot
           FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
+          FLAG_SNAPSHOT_PREVIOUS_PATH: ${{ runner.temp }}/flag-snapshot-previous/posthog-flag-keys.json
         run: python3 -I .github/workflows/scripts/feature_flag_check.py
 
       - name: Publish the snapshot

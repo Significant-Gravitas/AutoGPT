@@ -157,15 +157,17 @@ decides what to retire.
 **Where it reads PostHog.** The check holds no secret, so a pull request from
 a fork gets the same answer as any other.
 `.github/workflows/platform-feature-flags-snapshot.yml` reads both projects'
-flag lists on every push to `dev` and `master` and every 30 minutes, and
-publishes the `posthog-flag-keys` artifact: SHA-256 digests of the keys and
-nothing else. The pull request check uses the newest one written on `dev` or
-`master`. A maintainer can run the snapshot workflow by hand right after
-creating a flag. With no snapshot, or one more than 24 hours old, the
-comparison with PostHog warns and passes; a declaration the check can't read,
-or a string literal passed to a flag reader, still fails. The snapshot
-workflow also checks its own branch against
-what it read, so a flag deleted in PostHog turns `dev` red.
+flag lists every 30 minutes and publishes the `posthog-flag-keys` artifact:
+SHA-256 digests of the keys and nothing else. The pull request check uses the
+newest one written on `dev` or `master`. A push to `dev` or `master` reuses
+the newest snapshot when PostHog was read for it in the last 30 minutes, and
+reads PostHog only when it wasn't, so the merges of a busy day don't each ask
+PostHog again. A maintainer can run the snapshot workflow by hand right after
+creating a flag; that always reads PostHog. With no snapshot, or one more than
+24 hours old, the comparison with PostHog warns and passes; a declaration the
+check can't read, or a string literal passed to a flag reader, still fails.
+The snapshot workflow also checks its own branch against the snapshot it
+publishes, so a flag deleted in PostHog turns `dev` red.
 
 **No key.** No PostHog key is stored anywhere. The snapshot job asks GitHub
 for an OIDC token and trades it with PostHog for a token that reads one

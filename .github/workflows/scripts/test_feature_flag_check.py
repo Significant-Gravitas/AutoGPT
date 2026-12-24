@@ -425,8 +425,8 @@ class TestCheck(TempTree):
                 "State: default off or a payload flag -> disabled, 0% rollout, no payload. "
                 "Default on -> enabled, 100%, saved in one step.",
                 "No PostHog access? Ask a maintainer on the PR. Not your flag? It was removed from PostHog; tell the team.",
-                "The snapshot refreshes on every push to dev and every 30 minutes; a maintainer can run "
-                '"AutoGPT Platform - PostHog Flag Snapshot". Then re-run this check.',
+                "The snapshot refreshes every 30 minutes; a maintainer can run "
+                '"AutoGPT Platform - PostHog Flag Snapshot" to refresh it now. Then re-run this check.',
                 "See docs/engineering/feature-flags.md#adding-a-flag",
                 "PostHog flags the code doesn't declare: Prod 0, Dev 0. Not a failure; the flag audit decides what to retire.",
             ],
@@ -954,6 +954,175 @@ class TestSnapshot(unittest.TestCase):
         self.assertEqual(why, "")
         self.assertIn(ffc.digest("a-flag"), projects["dev"]["defined"])
 
+    def previous(self, document) -> None:
+        """An earlier run's snapshot, where a push's download step puts it."""
+        path = self.dir / "previous" / "posthog-flag-keys.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = document if isinstance(document, str) else json.dumps(document)
+        path.write_text(text, encoding="utf-8")
+        self.env["FLAG_SNAPSHOT_PREVIOUS_PATH"] = str(path)
+
+    def test_a_snapshot_read_in_the_last_30_minutes_is_reused(self):
+        earlier = snapshot_doc(
+            {"a-flag", "b-flag"},
+            {"a-flag"},
+            read_at=NOW - datetime.timedelta(minutes=30),
+            not_local={"prod": {"b-flag"}},
+        )
+        self.previous(earlier)
+
+        run = Run(self.env, transport=self.posthog)
+
+        self.assertEqual(run.code, 0)
+        # Neither GitHub nor PostHog was asked for anything.
+        self.assertEqual(self.posthog.oidc_tokens, [])
+        self.assertEqual(self.posthog.trades, [])
+        self.assertEqual(self.posthog.requests, [])
+        # Published as it was, read time included.
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), earlier)
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "written=true\n")
+        self.assertEqual(
+            run.lines,
+            [
+                "Reusing the snapshot read at 2026-12-07T11:30:00Z, 30 minutes ago, "
+                "so PostHog was not asked.",
+                "Prod: 2 flags defined, 1 outside local evaluation.",
+                "Dev: 1 flags defined, 0 outside local evaluation.",
+                "Snapshot written.",
+            ],
+        )
+
+    def test_an_older_snapshot_is_read_again(self):
+        self.previous(
+            snapshot_doc(
+                {"a-flag"},
+                {"a-flag"},
+                read_at=NOW - datetime.timedelta(minutes=30, seconds=1),
+            )
+        )
+
+        run = Run(self.env, transport=self.posthog)
+        document = json.loads(self.path.read_text(encoding="utf-8"))
+
+        self.assertEqual(run.code, 0)
+        self.assertEqual(len(self.posthog.trades), 2)
+        self.assertEqual(document["read_at"], "2026-12-07T12:00:00Z")
+        self.assertEqual(
+            run.lines[0],
+            (
+                "The newest earlier snapshot was read at 2026-12-07T11:29:59Z, not in "
+                "the last 30 minutes, so PostHog is read again."
+            ),
+        )
+
+    def test_a_chain_of_pushes_still_reads_posthog_every_30_minutes(self):
+        # Push one reuses a snapshot read 20 minutes earlier. Push two comes 15
+        # minutes later and finds push one's copy: 35 minutes since PostHog
+        # was read, however recently it was published.
+        self.previous(
+            snapshot_doc(
+                {"a-flag"}, {"a-flag"}, read_at=NOW - datetime.timedelta(minutes=20)
+            )
+        )
+        Run(self.env, transport=self.posthog)
+        self.assertEqual(self.posthog.trades, [])
+        self.previous(self.path.read_text(encoding="utf-8"))
+
+        later = NOW + datetime.timedelta(minutes=15)
+        code = ffc.run(
+            self.env, now=later, out=lambda line: None, transport=self.posthog
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.posthog.trades), 2)
+        self.assertEqual(
+            json.loads(self.path.read_text(encoding="utf-8"))["read_at"],
+            "2026-12-07T12:15:00Z",
+        )
+
+    def test_a_snapshot_it_cannot_use_is_read_again(self):
+        good = snapshot_doc(
+            {"a-flag"}, {"a-flag"}, read_at=NOW - datetime.timedelta(minutes=5)
+        )
+        unreadable = (
+            "The newest earlier snapshot is unreadable, so PostHog is read again."
+        )
+        cases = {
+            "not JSON": ("{", unreadable),
+            "another version": ({**good, "version": 2}, unreadable),
+            "a key where a digest goes": (
+                {
+                    **good,
+                    "projects": {
+                        **good["projects"],
+                        "dev": {"defined": ["a-flag"], "not_local": []},
+                    },
+                },
+                unreadable,
+            ),
+            "a project missing": (
+                {**good, "projects": {"prod": good["projects"]["prod"]}},
+                unreadable,
+            ),
+            "dated after now": (
+                snapshot_doc(
+                    {"a-flag"}, {"a-flag"}, read_at=NOW + datetime.timedelta(minutes=1)
+                ),
+                "The newest earlier snapshot was read at 2026-12-07T12:01:00Z, not in "
+                "the last 30 minutes, so PostHog is read again.",
+            ),
+        }
+        for name, (document, why) in cases.items():
+            with self.subTest(name):
+                self.previous(document)
+                posthog = FakePostHog(self.posthog.pages)
+
+                run = Run(self.env, transport=posthog)
+                written = json.loads(self.path.read_text(encoding="utf-8"))
+
+                self.assertEqual(run.code, 0)
+                self.assertEqual(run.lines[0], why)
+                self.assertEqual(len(posthog.trades), 2)
+                self.assertEqual(written["read_at"], "2026-12-07T12:00:00Z")
+
+    def test_with_no_earlier_snapshot_it_reads_posthog_and_says_nothing_of_one(self):
+        # A push whose download step found nothing, and every scheduled run.
+        self.env["FLAG_SNAPSHOT_PREVIOUS_PATH"] = str(
+            self.dir / "previous" / "posthog-flag-keys.json"
+        )
+
+        run = Run(self.env, transport=self.posthog)
+
+        self.assertEqual(run.code, 0)
+        self.assertEqual(len(self.posthog.trades), 2)
+        self.assertEqual(
+            [line for line in run.lines if not line.startswith("::add-mask::")],
+            [
+                "Prod: 4 flags defined, 3 outside local evaluation.",
+                "Dev: 1 flags defined, 0 outside local evaluation.",
+                "Snapshot written.",
+            ],
+        )
+
+    def test_a_reused_snapshot_carries_only_what_the_check_reads(self):
+        earlier = snapshot_doc(
+            {"a-flag"}, {"a-flag"}, read_at=NOW - datetime.timedelta(minutes=1)
+        )
+        self.previous(
+            {
+                **earlier,
+                "note": "someone@example.com",
+                "projects": {
+                    **earlier["projects"],
+                    "staging": {"defined": [], "not_local": []},
+                },
+            }
+        )
+
+        Run(self.env, transport=self.posthog)
+
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), earlier)
+
 
 class TestTransport(unittest.TestCase):
     def test_a_failed_request_names_nothing(self):
@@ -1041,6 +1210,11 @@ def load(path: pathlib.Path) -> dict:
 PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
 
 
+def run_filter(script: str) -> str:
+    """The jq filter that picks which snapshot runs a download trusts."""
+    return re.search(r"--jq '([^']*)'", script).group(1)
+
+
 class TestWorkflows(unittest.TestCase):
     def test_the_pull_request_check_holds_no_secret(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
@@ -1095,16 +1269,35 @@ class TestWorkflows(unittest.TestCase):
         self.assertIn("refs/heads/dev", snapshot["if"])
         self.assertIn("refs/heads/master", snapshot["if"])
         self.assertEqual(
-            snapshot["permissions"], {"contents": "read", "id-token": "write"}
+            snapshot["permissions"],
+            {"contents": "read", "actions": "read", "id-token": "write"},
         )
-        reader = next(
-            step
-            for step in snapshot["steps"]
-            if step.get("env", {}).get("FLAG_CHECK_MODE") == "snapshot"
-        )
-        self.assertEqual(snapshot["steps"].index(reader), 1)
         self.assertEqual(drift["permissions"], {"contents": "read"})
         self.assertNotIn("environment", drift)
+
+    def test_only_a_push_looks_for_a_snapshot_to_reuse(self):
+        steps = load(SNAPSHOT_WORKFLOW)["jobs"]["snapshot"]["steps"]
+        (checkout, download, reader, publish) = steps
+        (pr_check,) = load(CI_WORKFLOW)["jobs"].values()
+        pr_download = next(
+            step
+            for step in pr_check["steps"]
+            if "gh run download" in step.get("run", "")
+        )
+
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertIn("gh run download", download["run"])
+        self.assertEqual(download["if"], "github.event_name == 'push'")
+        self.assertEqual(reader["env"]["FLAG_CHECK_MODE"], "snapshot")
+        self.assertEqual(
+            reader["env"]["FLAG_SNAPSHOT_PREVIOUS_PATH"],
+            download["env"]["PREVIOUS_DIR"] + "/posthog-flag-keys.json",
+        )
+        self.assertTrue(publish["uses"].startswith("actions/upload-artifact@"))
+        # The same runs count as for the pull request check.
+        self.assertEqual(run_filter(download["run"]), run_filter(pr_download["run"]))
+        self.assertIn("--workflow platform-feature-flags-snapshot.yml", download["run"])
+        self.assertIn("--name posthog-flag-keys", download["run"])
 
     def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
         for path in (CI_WORKFLOW, SNAPSHOT_WORKFLOW):
