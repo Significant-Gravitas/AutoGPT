@@ -394,10 +394,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 if not perm_result.allowed:
                     # Permission denied - register as feedback so the agent
                     # knows to try a different approach instead of looping
+                    allowed = ", ".join(self.permission_manager.get_allowed_commands())
                     feedback = (
                         perm_result.feedback
                         or f"Permission denied for command '{tool.name}'. "
-                        "Try a different approach."
+                        "Try a different approach. These commands are on the allow "
+                        f"list: {allowed or 'none'}."
                     )
                     return await self.do_not_execute(proposal, feedback)
                 # Permission granted - save feedback if any
