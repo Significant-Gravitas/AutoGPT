@@ -37,6 +37,7 @@ const grant: CreditTransactionItem = {
   transaction_type: "GRANT",
   transaction_time: new Date("2026-11-20T09:00:00Z"),
   amount: 300,
+  user_id: "buyer",
 };
 
 const charge: CreditTransactionItem = {
@@ -45,6 +46,7 @@ const charge: CreditTransactionItem = {
   transaction_type: "TOP_UP",
   transaction_time: new Date("2026-11-22T15:00:00Z"),
   amount: 500,
+  user_id: "buyer",
 };
 
 beforeEach(() => {

@@ -739,7 +739,7 @@ def test_configure_auto_top_up_maps_an_unavailable_backend_to_501(
 def test_configure_auto_top_up_with_a_declined_card_says_why(
     mocker: pytest_mock.MockFixture, balance: int, threshold: int
 ) -> None:
-    """A decline is the card's answer, not a server fault: 402 with Stripe's
+    """A decline is the card's answer, not a server fault: 402 with the
     reason, nothing saved, whether it was a charge or the card check."""
     set_auto_top_up = mocker.patch(
         "backend.api.features.billing.credits.routes.set_auto_top_up"
@@ -769,6 +769,14 @@ def test_configure_auto_top_up_with_a_declined_card_says_why(
         None,
         "card_declined",
         http_status=402,
+        json_body={
+            "error": {
+                "type": "card_error",
+                "code": "card_declined",
+                "decline_code": "insufficient_funds",
+                "message": "Your card has insufficient funds.",
+            }
+        },
         headers={"request-id": "req_secret123"},
     )
     mocker.patch(
