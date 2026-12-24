@@ -74,12 +74,6 @@ export async function queueFollowUpMessage(
     throw new QueueFollowUpNotActiveError();
   }
 
-  // Kept as a 402, so the send's notice offers a plan.
-  if (res.status === 402) {
-    const refusal: unknown = await res.json().catch(() => null);
-    throw new ApiError("Payment Required", res.status, refusal);
-  }
-
   if (res.status === 401 || res.status === 403) {
     const refusal: unknown = await res.json().catch(() => null);
     signOutIfRefused(res.status, refusal);

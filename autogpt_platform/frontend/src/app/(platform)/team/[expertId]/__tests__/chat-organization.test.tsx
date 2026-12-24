@@ -69,10 +69,6 @@ vi.mock("@/app/(platform)/copilot/helpers", async (importActual) => {
   };
 });
 
-vi.mock("@/hooks/useIsBillingEnabled", () => ({
-  useIsBillingEnabled: () => true,
-}));
-
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
     push: vi.fn(),
@@ -100,16 +96,15 @@ const MARIA = getGetExpertResponseMock200({
   skills: [],
 });
 
-/** The chat's server: it knows the chat only in a request that names the
- *  chat's own organization, Acme unless the test says otherwise. */
-function serveAcmeChat(cards: PendingHumanReviewModel[], org = ACME) {
+/** Acme's server: it knows the chat only in a request that names Acme. */
+function serveAcmeChat(cards: PendingHumanReviewModel[]) {
   const waiting = new Map(
     cards.map((card) => [
       card.node_exec_id,
       {
         ...card,
         session_id: CHAT,
-        organization_id: org.id,
+        organization_id: ACME.id,
         team_id: null,
       },
     ]),
@@ -125,7 +120,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[], org = ACME) {
 
   function inAcme(request: Request, answer: () => Response) {
     if (
-      request.headers.get("X-Org-Id") === org.id &&
+      request.headers.get("X-Org-Id") === ACME.id &&
       !request.headers.get("X-Team-Id")
     )
       return answer();
@@ -138,7 +133,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[], org = ACME) {
 
   const chat = serveChatAwaitingApproval({
     id: CHAT,
-    organizationId: org.id,
+    organizationId: ACME.id,
     isNew: true,
     answer: inAcme,
   });
@@ -150,7 +145,7 @@ function serveAcmeChat(cards: PendingHumanReviewModel[], org = ACME) {
       HttpResponse.json(
         getPostV2CreateSessionResponseMock200({
           id: CHAT,
-          organization_id: org.id,
+          organization_id: ACME.id,
           team_id: null,
         }),
       ),
@@ -280,8 +275,8 @@ const GMAIL_REVIEW = {
 
 /** Approves a review while another reply streams, so its follow-up has to be
  *  queued behind that reply, which `refuse` answers. */
-async function approveWhileReplying(refuse: () => Response, org = ACME) {
-  const seen = serveAcmeChat([GMAIL_REVIEW], org);
+async function approveWhileReplying(refuse: () => Response) {
+  const seen = serveAcmeChat([GMAIL_REVIEW]);
   const notices = watchErrorNotices();
   render(<Toaster />);
   const { user, panel } = await askMaria();
@@ -356,50 +351,18 @@ function watchErrorNotices() {
     );
 }
 
-test("a review's follow-up that can't be queued behind a reply is reported once", async () => {
-  workIn(ACME);
-  const { queued, notices, carryOn } = await approveWhileReplying(
-    () => new HttpResponse(null, { status: 503 }),
-  );
-
-  expect(await screen.findByText("Could not start the chat")).toBeDefined();
-  await carryOn();
-  expect(queued.refusals).toBe(1);
-  expect(notices()).toEqual(["Could not start the chat"]);
-});
-
-test.each([
-  {
-    chat: "an organization's chat",
-    org: ACME,
-    open: PERSONAL,
-    says: /^Acme has no plan[.] Saved review decisions still apply/,
-    offersPlans: false,
-  },
-  {
-    chat: "a personal chat",
-    org: PERSONAL,
-    open: ACME,
-    says: /^Choose one to keep chatting — saved review decisions still apply/,
-    offersPlans: true,
-  },
-])(
-  "a review's follow-up refused for want of a plan in $chat shows that chat's plan notice once",
-  async ({ org, open, says, offersPlans }) => {
-    workIn(open);
-    server.use(getGetExpertMockHandler({ ...MARIA, organization_id: org.id }));
-    const { queued, notices, carryOn } = await approveWhileReplying(
-      () => HttpResponse.json({ detail: "Acme has no plan." }, { status: 402 }),
-      org,
+test.each([503, 402])(
+  "a review's follow-up that can't be queued behind a reply (%i) is reported once",
+  async (status) => {
+    workIn(ACME);
+    const { queued, notices, carryOn } = await approveWhileReplying(() =>
+      HttpResponse.json({ detail: "Refused" }, { status }),
     );
 
-    expect(await screen.findByText(says)).toBeDefined();
+    expect(await screen.findByText("Could not start the chat")).toBeDefined();
     await carryOn();
     expect(queued.refusals).toBe(1);
-    expect(notices()).toEqual(["Sending needs an active plan"]);
-    expect(screen.queryAllByText("See plans")).toHaveLength(
-      offersPlans ? 1 : 0,
-    );
+    expect(notices()).toEqual(["Could not start the chat"]);
   },
 );
 

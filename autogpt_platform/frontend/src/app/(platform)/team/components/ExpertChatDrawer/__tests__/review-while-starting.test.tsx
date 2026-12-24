@@ -12,10 +12,20 @@ import {
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { expect, onTestFinished, test } from "vitest";
+import { http, HttpResponse } from "msw";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { useExpertChatDrawer } from "../useExpertChatDrawer";
+
+vi.mock("@/hooks/useIsBillingEnabled", () => ({
+  useIsBillingEnabled: () => true,
+}));
+
+const orgTeamState = useOrgTeamStore.getState();
+afterEach(() => useOrgTeamStore.setState(orgTeamState, true));
 
 const REVIEW: PendingHumanReviewModel = {
   node_exec_id: "copilot-node-gmail:ab12",
@@ -33,9 +43,19 @@ const REVIEW: PendingHumanReviewModel = {
 };
 
 // The drawer's own chat, with a review card in it while it has no session.
-function StartingChat() {
+function StartingChat({
+  organizationId = null,
+}: {
+  organizationId?: string | null;
+}) {
   const chat = useExpertChatDrawer({
-    target: { expertId: null, name: "Otto", role: "", avatarUrl: null },
+    target: {
+      expertId: null,
+      name: "Otto",
+      role: "",
+      avatarUrl: null,
+      organizationId,
+    },
     isOpen: true,
     threadKey: 0,
     resumeLatest: false,
@@ -48,41 +68,51 @@ function StartingChat() {
       </button>
       <CopilotPendingReviews
         chatSessionId="chat-1"
-        organizationId={null}
+        organizationId={organizationId}
         teamId={null}
       />
+      <Toaster />
     </CopilotChatActionsProvider>
   );
 }
 
-test("a review approved while its chat is still starting is reported once", async () => {
+function serveOneReview() {
   let waiting = [REVIEW];
-  let isCreating = false;
-  let start = () => {};
-  const started = new Promise<void>((resolve) => {
-    start = resolve;
-  });
-  onTestFinished(() => start());
   server.use(
     getGetV2ListSessionsMockHandler200({ sessions: [], total: 0 }),
-    getPostV2CreateSessionMockHandler200(async () => {
-      isCreating = true;
-      await started;
-      return getPostV2CreateSessionResponseMock200({ id: "chat-2" });
-    }),
     getGetV2GetPendingReviewsForChatSessionMockHandler(() => waiting),
     getPostV2ProcessReviewActionMockHandler200(() => {
       waiting = [];
       return { approved_count: 1, rejected_count: 0, failed_count: 0 };
     }),
   );
-  const user = userEvent.setup();
-  render(
-    <>
-      <StartingChat />
-      <Toaster />
-    </>,
+}
+
+/** The titles of the error notices on screen. */
+function errorNotices() {
+  return Array.from(
+    document.querySelectorAll("[data-sonner-toast][data-type='error']"),
+    (notice) => notice.querySelector("[data-title]")?.textContent,
   );
+}
+
+test("a review approved while its chat is still starting is reported once", async () => {
+  let isCreating = false;
+  let start = () => {};
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  onTestFinished(() => start());
+  serveOneReview();
+  server.use(
+    getPostV2CreateSessionMockHandler200(async () => {
+      isCreating = true;
+      await started;
+      return getPostV2CreateSessionResponseMock200({ id: "chat-2" });
+    }),
+  );
+  const user = userEvent.setup();
+  render(<StartingChat />);
   const [approve] = await screen.findAllByRole("button", { name: /^Approve/ });
   await user.click(screen.getByRole("button", { name: "Send a prompt" }));
   await waitFor(() => expect(isCreating).toBe(true));
@@ -92,10 +122,51 @@ test("a review approved while its chat is still starting is reported once", asyn
   expect(
     await screen.findByText(/^Saved review decisions still apply/),
   ).toBeDefined();
-  expect(
-    Array.from(
-      document.querySelectorAll("[data-sonner-toast][data-type='error']"),
-      (notice) => notice.querySelector("[data-title]")?.textContent,
-    ),
-  ).toEqual(["Couldn't send the review follow-up"]);
+  expect(errorNotices()).toEqual(["Couldn't send the review follow-up"]);
 });
+
+test.each([
+  {
+    chat: "an organization's chat",
+    org: ACME,
+    open: PERSONAL,
+    says: /^Acme has no plan[.] Saved review decisions still apply/,
+    offersPlans: false,
+  },
+  {
+    chat: "a personal chat",
+    org: PERSONAL,
+    open: ACME,
+    says: /^Choose one to keep chatting — saved review decisions still apply/,
+    offersPlans: true,
+  },
+])(
+  "a review's follow-up that can't start $chat for want of a plan shows that chat's plan notice once",
+  async ({ org, open, says, offersPlans }) => {
+    useOrgTeamStore.setState({
+      activeOrgID: open.id,
+      personalOrgID: PERSONAL.id,
+      orgs: [PERSONAL, ACME],
+      isLoaded: true,
+    });
+    serveOneReview();
+    server.use(
+      http.post("*/api/chat/sessions", () =>
+        HttpResponse.json({ detail: "Acme has no plan." }, { status: 402 }),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<StartingChat organizationId={org.id} />);
+
+    const [approve] = await screen.findAllByRole("button", {
+      name: /^Approve/,
+    });
+    await user.click(approve);
+
+    expect(await screen.findByText(says)).toBeDefined();
+    expect(errorNotices()).toEqual(["Sending needs an active plan"]);
+    expect(screen.queryAllByText("See plans")).toHaveLength(
+      offersPlans ? 1 : 0,
+    );
+  },
+);
