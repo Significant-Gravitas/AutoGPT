@@ -62,7 +62,6 @@ from backend.data.execution import (
 from backend.data.graph import GraphModel, Node
 from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
-    USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
     CredentialsFieldInfo,
     CredentialsMetaInput,
@@ -485,9 +484,11 @@ class InputMismatchError(ValueError):
     """A value the node can't use; unlike missing input, waiting won't fix it.
     ``data`` is the resolved input the node is queued with to fail."""
 
-    def __init__(self, message: str, data: BlockInput):
+    def __init__(self, message: str, data: BlockInput, log_message: str | None = None):
         super().__init__(message)
         self.data = data
+        # The message quotes the value; a log line shouldn't.
+        self.log_message = log_message or message
 
 
 def validate_exec(
@@ -562,11 +563,11 @@ def validate_exec(
     # Coerce first: some blocks' missing-input checks read the converted values.
     # A value that can't be converted is reported after that check, so a node
     # still missing input keeps waiting.
-    conversion_error: str | None = None
+    conversion_error: ConversionError | None = None
     try:
         coerce_inputs_to_schema(data, schema)
     except ConversionError as e:
-        conversion_error = str(e)
+        conversion_error = e
 
     unchecked_fields: set[str] = set()
     if trigger_setup:
@@ -588,6 +589,7 @@ def validate_exec(
     # A required input that arrived as None is skipped, as before, not failed:
     # None is sometimes sent on purpose. A dry run's credential placeholders
     # didn't arrive, so they don't count.
+    asked_to_raise = raise_on_mismatch
     raise_on_mismatch = raise_on_mismatch and not any(
         data.get(name, "") is None
         for name in schema.get_required_fields()
@@ -598,10 +600,12 @@ def validate_exec(
     # the wiring is wrong.
     if conversion_error:
         error_message = f"{error_prefix} {conversion_error}"
+        log_message = f"{error_prefix} `{conversion_error.field}` can't be converted"
         if raise_on_mismatch:
-            raise InputMismatchError(error_message, data)
-        logger.warning(error_message)
-        return None, error_message
+            raise InputMismatchError(error_message, data, log_message)
+        logger.warning(log_message)
+        # The executor, which asks for a raise, logs the message it gets here.
+        return None, log_message if asked_to_raise else error_message
 
     # Last validation: Validate the input values against the schema.
     # Skip for dry runs — simulate_block doesn't use real inputs, and sentinel
@@ -1419,7 +1423,7 @@ def _run_input_sizes(
     mask_sizes: dict[str, int] = {}
 
     def graph_input_size(input_name: str, value: Any) -> int:
-        input_sizes[input_name] = _json_size(value)
+        input_sizes[input_name] = _json_size(value, input_name)
         return input_sizes[input_name]
 
     def node_input_mask_size(node_id: str, node_input_mask: Any) -> int:
@@ -1461,8 +1465,23 @@ def _json_mapping_sizes(
         yield (1 if i else 0) + _json_size(key) + 1 + value_size(key, value)
 
 
-def _json_size(value: Any) -> int:
-    return len(json_dumps(value).encode("utf-8"))
+def _json_size(value: Any, input_name: str | None = None) -> int:
+    try:
+        return len(json_dumps(value).encode("utf-8"))
+    except (TypeError, OverflowError) as e:
+        if input_name is None:
+            # Overrides and credentials are partly built here, so this could be
+            # a fault of ours. The error names a type or a limit, not the value.
+            logger.warning(f"Could not measure part of a run's input: {e}")
+        named = (
+            "One of the inputs for this run"
+            if input_name is None
+            else f"Input {input_name[:100]!r}"
+        )
+        raise InvalidInputError(
+            f"{named} holds a value that cannot be stored. Whole numbers must be "
+            f"between {-(2**63)} and {2**64 - 1}."
+        ) from e
 
 
 def _merge_nodes_input_masks(
@@ -2448,9 +2467,7 @@ async def _add_graph_execution(
             human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
             dry_run=dry_run,
             # User settings
-            user_timezone=(
-                user.timezone if user.timezone != USER_TIMEZONE_NOT_SET else "UTC"
-            ),
+            user_timezone=user.timezone,
             # Execution hierarchy
             root_execution_id=root_exec_id,
             parent_execution_id=parent_exec_id,

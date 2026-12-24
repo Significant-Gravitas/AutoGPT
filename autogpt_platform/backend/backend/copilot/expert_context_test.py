@@ -40,10 +40,9 @@ _EC = "backend.copilot.expert_context"
 
 # SHA-256 of _CACHEABLE_SYSTEM_PROMPT. The prompt cache contract requires this
 # constant to stay byte-identical; re-pin it only for a deliberate prompt edit.
-# Last re-pinned for the seen-capabilities rule allowing an expand=true
-# describe of a listed id (SECRT-2682).
+# Last re-pinned for treating <session_context> follow-ups as a snapshot (#18335).
 _PRE_CHANGE_PROMPT_SHA256 = (
-    "c1d92ddf6c428f1557a927d23eb2f17fca3a00dc5dd25b84fb07269e657d213e"
+    "f2e23617f32a8e80fcb16e64c8a9ca882d3721a1e4192a5005b08d668a62c8c3"
 )
 
 
@@ -1000,6 +999,18 @@ class TestInjectUserContextExpertWiring:
 
         digest = hashlib.sha256(_CACHEABLE_SYSTEM_PROMPT.encode()).hexdigest()
         assert digest == _PRE_CHANGE_PROMPT_SHA256
+        assert (
+            "without running `tool:list_schedules` first"
+            not in _CACHEABLE_SYSTEM_PROMPT
+        )
+        assert (
+            "Its follow-up count and list are a snapshot from when the block was built"
+            in _CACHEABLE_SYSTEM_PROMPT
+        )
+        assert (
+            "pass the row's `schedule_id` to `tool:delete_schedule`"
+            in _CACHEABLE_SYSTEM_PROMPT
+        )
 
     @pytest.mark.asyncio
     async def test_expert_block_injected_for_expert_session(self):
