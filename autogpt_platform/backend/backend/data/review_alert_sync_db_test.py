@@ -9,7 +9,7 @@ from prisma._base_client import AsyncBasePrisma
 from prisma.models import PendingHumanReview, User
 
 from backend.notifications import review_alerts
-from backend.notifications.push import triggers
+from backend.notifications.push import delivery, triggers
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
@@ -45,7 +45,8 @@ def sent(mocker):
         return 1
 
     mocker.patch.object(triggers, "claim_once", side_effect=_claim_once)
-    mocker.patch.object(triggers, "send_to_user", side_effect=_send)
+    mocker.patch.object(delivery, "send_to_user", side_effect=_send)
+    mocker.patch.object(delivery, "is_active_on_web", return_value=False)
     return messages
 
 
@@ -82,6 +83,7 @@ async def test_each_review_committed_during_a_sync_rings_with_the_queue_size(
 async def _add_review(user_id: str, session_id: str, name: str) -> None:
     await PendingHumanReview.prisma().create(
         data={
+            "organizationId": "org-test",
             "nodeExecId": f"{session_id}-{name}",
             "userId": user_id,
             "chatSessionId": session_id,

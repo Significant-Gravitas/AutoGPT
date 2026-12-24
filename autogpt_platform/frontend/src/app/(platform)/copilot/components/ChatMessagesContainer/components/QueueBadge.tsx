@@ -9,11 +9,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
+import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import * as Sentry from "@sentry/nextjs";
 import { useQueryClient } from "@tanstack/react-query";
 import { CancelCircleIcon, HourglassIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useCopilotTenantScope } from "../../../CopilotTenantScopeContext";
 
 interface Props {
   sessionID: string | null;
@@ -24,8 +26,10 @@ const QUEUED_TOOLTIP =
 
 export function QueueBadge({ sessionID }: Props) {
   const queryClient = useQueryClient();
+  const scope = useCopilotTenantScope();
   const { mutate: cancelTask, isPending: isCancelling } =
     usePostV2CancelSessionTask({
+      request: getTenantRequestInit(scope.organizationId, scope.teamId),
       mutation: {
         onSuccess: () => {
           if (sessionID) {

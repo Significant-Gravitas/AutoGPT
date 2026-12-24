@@ -5,6 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { TeamHeaderActions } from "../TeamHeaderActions";
 
 interface Props {
@@ -26,6 +27,7 @@ const POSITIONS = [
  *  what the team is for. */
 export function TeamPageHeader({ experts }: Props) {
   const flank = experts.slice(0, 2);
+  const labels = useExpertsLabels();
 
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -54,7 +56,7 @@ export function TeamPageHeader({ experts }: Props) {
         </div>
         <div className="flex min-w-0 flex-col gap-0.5">
           <Text variant="h4" as="h1" tone="primary">
-            Team
+            {labels.name}
           </Text>
           <Text variant="body" tone="muted">
             Otto and your hired experts, ready to work.

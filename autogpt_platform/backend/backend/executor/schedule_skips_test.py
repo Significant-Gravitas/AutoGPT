@@ -13,12 +13,13 @@ import logging
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 
 import pytest
 from prisma.enums import AlertCause, AlertConditionStatus
 from pytest_mock import MockerFixture
 
+from backend.api.features.library import db as library_db
 from backend.blocks.basic import StoreValueBlock
 from backend.data.alerts import AlertConditionDTO
 from backend.data.graph import Graph, GraphModel, Node
@@ -66,6 +67,8 @@ def _args(**update) -> GraphExecutionJobArgs:
         graph_version=3,
         agent_name="Morning run",
         cron="* * * * *",
+        organization_id="org-1",
+        team_id="team-1",
         input_data={},
         input_credentials={
             "unreal_speech_credentials": CredentialsMetaInput.model_validate(
@@ -102,7 +105,10 @@ class _Alerts:
         self.resolve_alert_condition = AsyncMock(side_effect=self._resolve)
         self.get_schedules_run_since = AsyncMock(side_effect=self._run_since)
         self.get_graph_metadata = AsyncMock(return_value=SimpleNamespace(name="Digest"))
-        self.get_library_agent_id_by_graph_id = AsyncMock(return_value="lib-1")
+        # Specced from the real lookup, so a call missing its scope fails.
+        self.get_library_agent_id_by_graph_id = create_autospec(
+            library_db.get_library_agent_id_by_graph_id, return_value="lib-1"
+        )
 
     def live(self) -> list[str]:
         return sorted(key for key, status in self.status.items() if status == "live")
@@ -383,6 +389,18 @@ async def test_a_run_on_a_removed_key_tells_the_owner_which_key_and_where(
         "step": None,
         "for_expert": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_the_alert_links_the_library_entry_in_the_schedules_workspace(
+    alerts, scheduler
+):
+    await skip_invalid_run(_fired(scheduler), REMOVED)
+
+    alerts.get_library_agent_id_by_graph_id.assert_awaited_once_with(
+        USER, "graph-1", "org-1", "team-1"
+    )
+    assert alerts.live()
 
 
 @pytest.mark.asyncio
@@ -1240,7 +1258,7 @@ async def test_the_job_keeps_a_schedule_whose_run_fails_the_checks(
         f"{_SCHEDULER}.execution_utils.add_graph_execution",
         new=AsyncMock(side_effect=error),
     )
-    db = MagicMock(increment_onboarding_runs=AsyncMock())
+    db = _job_db()
     mocker.patch(f"{_SCHEDULER}.get_database_manager_async_client", return_value=db)
     unschedule = MagicMock(delete_schedule=AsyncMock())
     mocker.patch(f"{_SCHEDULER}.get_scheduler_client", return_value=unschedule)
@@ -1262,7 +1280,7 @@ async def test_the_job_clears_the_notice_once_a_run_starts(mocker: MockerFixture
     )
     mocker.patch(
         f"{_SCHEDULER}.get_database_manager_async_client",
-        return_value=MagicMock(increment_onboarding_runs=AsyncMock()),
+        return_value=_job_db(),
     )
     started = mocker.patch.object(
         scheduler_module.schedule_skips, "note_run_started", AsyncMock()
@@ -1280,6 +1298,15 @@ async def test_the_job_clears_the_notice_once_a_run_starts(mocker: MockerFixture
     await _execute_graph(**args.model_dump(mode="json"))
 
     started.assert_awaited_once_with(args)
+
+
+def _job_db() -> MagicMock:
+    """The database manager as the job calls it: the workspace it runs in is
+    live, and a started run counts toward onboarding."""
+    return MagicMock(
+        increment_onboarding_runs=AsyncMock(),
+        has_live_resource_access=AsyncMock(return_value=True),
+    )
 
 
 async def _never_answers(*_: object, **__: object) -> None:
@@ -1304,7 +1331,7 @@ def _the_jobs_run(
         f"{_SCHEDULER}.execution_utils.add_graph_execution",
         new=AsyncMock(side_effect=fails, return_value=MagicMock(id="exec-1")),
     )
-    db = MagicMock(increment_onboarding_runs=AsyncMock())
+    db = _job_db()
     mocker.patch(f"{_SCHEDULER}.get_database_manager_async_client", return_value=db)
     return add, db
 

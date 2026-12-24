@@ -1,6 +1,7 @@
 """Direct Marketplace moderation and fallback selection against PostgreSQL."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -67,14 +68,20 @@ async def test_rejection_of_a_submission_deleted_during_review(server, monkeypat
         live, pending = await seed_listing(graph_id, owner, [APPROVED, PENDING])
         versions = prisma.models.StoreListingVersion.prisma()
         read = type(versions).find_unique
+        # Once: the delete reads the version the same way, and must not
+        # re-enter the hook.
+        deleted = False
 
         async def delete_after_read(actions, **kwargs):
+            nonlocal deleted
             version = await read(actions, **kwargs)
             if (
-                version
+                not deleted
+                and version
                 and version.id == pending
                 and "AgentGraph" in kwargs.get("include", {})
             ):
+                deleted = True
                 await store_db.delete_store_submission_or_raise(owner, pending)
             return version
 
@@ -243,18 +250,27 @@ async def test_approval_refuses_a_submission_replaced_during_review(
     try:
         live, pending = await seed_listing(graph_id, owner, [APPROVED, PENDING])
         get_sub_graphs = store_db.get_sub_graphs
+        # Once: the replacement's own submission reads sub-graphs too, and
+        # must not re-enter the hook.
+        replaced = False
 
         async def replace_after_review_read(graph):
-            await submit(owner, graph_id)
-            if delete_replaced:
-                await store_db.delete_store_submission_or_raise(owner, pending)
+            nonlocal replaced
+            if not replaced:
+                replaced = True
+                await submit(owner, graph_id)
+                if delete_replaced:
+                    await store_db.delete_store_submission_or_raise(owner, pending)
             return await get_sub_graphs(graph)
 
         embedding = AsyncMock()
         monkeypatch.setattr(store_db, "ensure_embedding", embedding)
+        # A replaced submission is a conflict; a removed one is no longer
+        # there to approve when the review reads it again.
+        refused = NotFoundError if delete_replaced else ConflictError
         with monkeypatch.context() as overlap:
             overlap.setattr(store_db, "get_sub_graphs", replace_after_review_read)
-            with pytest.raises(ConflictError):
+            with pytest.raises(refused):
                 await approve(pending, owner)
 
         versions = prisma.models.StoreListingVersion.prisma()
@@ -328,6 +344,93 @@ async def test_approval_refuses_a_submission_edited_during_review(
         await approve(pending, owner)
         page = await store_db.get_store_agent_details(owner, graph_id)
         assert (page.active_version_id, page.agent_name) == (pending, edited.name)
+    finally:
+        await clean_up(owner, [graph_id])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_approval_refuses_an_edit_made_while_the_review_starts_again(
+    server, monkeypatch
+):
+    """A sub-workflow change sends the review back to read the listing again.
+    An edit that lands before that read is still one made after the review
+    arrived, so the approval is refused, as for an edit within one attempt."""
+    tag = uuid4().hex[:12]
+    owner = await seed_creator(tag, avatar_url="")
+    graph_id = f"graph-{tag}"
+    try:
+        live, pending = await seed_listing(graph_id, owner, [APPROVED, PENDING])
+        versions = prisma.models.StoreListingVersion.prisma()
+        read = type(versions).find_unique
+        get_sub_graphs = store_db.get_sub_graphs
+        attachment_barriers = store_db.agent_graph_attachment_barriers
+        # Keyed on what the review is doing, not on how many reads it makes:
+        # whether an attempt holds its locks, whether one was told the
+        # sub-workflows changed, and whether the creator has edited since.
+        locked = swapped = edited = False
+
+        @asynccontextmanager
+        async def held_by_an_attempt(graph_ids):
+            nonlocal locked
+            async with attachment_barriers(graph_ids):
+                locked = True
+                try:
+                    yield
+                finally:
+                    locked = False
+
+        async def composition_changes_under_the_first_lock(graph):
+            nonlocal swapped
+            sub_graphs = await get_sub_graphs(graph)
+            if not locked or swapped:
+                return sub_graphs
+            # The first attempt's locked read: the creator swapped in a
+            # sub-workflow since its first read, so the review starts again.
+            swapped = True
+            return [
+                *sub_graphs,
+                graph.model_copy(update={"version": graph.version + 1}),
+            ]
+
+        async def edit_before_the_next_attempt_reads(actions, **kwargs):
+            nonlocal edited
+            if (
+                swapped
+                and not locked
+                and not edited
+                and kwargs.get("where") == {"id": pending}
+                and "AgentGraph" in kwargs.get("include", {})
+            ):
+                # The first attempt has let go of its locks; the next one is
+                # about to read the listing again.
+                edited = True
+                await store_db.edit_store_submission(
+                    owner, pending, name="Edited", sub_heading="Edited"
+                )
+            return await read(actions, **kwargs)
+
+        monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
+        with monkeypatch.context() as overlap:
+            overlap.setattr(
+                store_db, "agent_graph_attachment_barriers", held_by_an_attempt
+            )
+            overlap.setattr(
+                store_db, "get_sub_graphs", composition_changes_under_the_first_lock
+            )
+            overlap.setattr(
+                type(versions), "find_unique", edit_before_the_next_attempt_reads
+            )
+            with pytest.raises(ConflictError, match="changed during review"):
+                await approve(pending, owner)
+
+        assert swapped and edited, "the review never started again"
+        edited_version = await versions.find_unique_or_raise(where={"id": pending})
+        assert (edited_version.submissionStatus, edited_version.name) == (
+            PENDING,
+            "Edited",
+        )
+        page = await store_db.get_store_agent_details(owner, graph_id)
+        assert page.active_version_id == live
     finally:
         await clean_up(owner, [graph_id])
 

@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from . import token_tracking
+from . import rate_limit, token_tracking
 from .model import ChatSession, Usage
 from .token_tracking import drain_pending_cost_logs, persist_and_record_usage
 
@@ -465,6 +465,7 @@ class TestPlatformCostLogging:
     async def test_the_expert_the_spend_ran_for_reaches_the_row(self, expert_id):
         mock_log = AsyncMock()
         with (
+            patch("backend.copilot.token_tracking.add_weekly_spend", AsyncMock()),
             patch(
                 "backend.copilot.token_tracking.record_cost_usage",
                 new_callable=AsyncMock,
@@ -802,6 +803,125 @@ async def test_usage_charges_the_tree_ledger(monkeypatch):
         set_execution_context(None, None, envelope=None)
 
     assert charged == [("tree-9", 250_000)]
+
+
+class TestExpertSpendMetering:
+    """Issue #18292: a chat turn is the expert's spend whatever the limits are."""
+
+    @staticmethod
+    def _expert_session(expert_id: str | None = "expert-1") -> ChatSession:
+        session = _make_session()
+        session.expert_id = expert_id
+        return session
+
+    @pytest.mark.asyncio
+    async def test_expert_session_turn_adds_credits_to_the_expert(self, monkeypatch):
+        added = AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+
+        await persist_and_record_usage(
+            session=self._expert_session(),
+            user_id="user-abc",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.0123,
+        )
+
+        # $0.0123 is 1.23 credits at 100 credits = $1.
+        added.assert_awaited_once_with("expert-1", pytest.approx(1.23))
+
+    @pytest.mark.asyncio
+    async def test_unlimited_global_limits_still_record_expert_spend(self, monkeypatch):
+        """Global limits of -1 turn enforcement off for the plan windows; the
+        expert's counter is a separate ledger and must still move."""
+        plan_limits = rate_limit._chat_config
+        monkeypatch.setattr(plan_limits, "daily_cost_limit_microdollars", -1)
+        monkeypatch.setattr(plan_limits, "weekly_cost_limit_microdollars", -1)
+        added = AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+        monkeypatch.setattr(
+            token_tracking, "record_credit_billed_cost", AsyncMock(return_value=False)
+        )
+        # The plan recorder is the ledger the -1 limits switch off; it can do
+        # nothing at all and the expert's counter still moves.
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+
+        await persist_and_record_usage(
+            session=self._expert_session(),
+            user_id="user-abc",
+            prompt_tokens=10,
+            completion_tokens=5,
+            cost_usd=0.05,
+        )
+
+        added.assert_awaited_once_with("expert-1", pytest.approx(5.0))
+
+    @pytest.mark.asyncio
+    async def test_explicit_expert_id_wins_over_the_session(self, monkeypatch):
+        added = AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+
+        await persist_and_record_usage(
+            session=self._expert_session("from-session"),
+            user_id="user-abc",
+            prompt_tokens=1,
+            completion_tokens=1,
+            cost_usd=0.01,
+            expert_id="explicit",
+        )
+
+        added.assert_awaited_once_with("explicit", pytest.approx(1.0))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("expert_id", "cost_usd", "charge_plan"),
+        [
+            (None, 0.05, True),  # the account's own chat
+            ("expert-1", None, True),  # provider reported no cost
+            ("expert-1", 0.0, True),
+            ("expert-1", 0.05, False),  # the platform paid for it
+        ],
+    )
+    async def test_nothing_is_metered_without_an_expert_cost_or_user_spend(
+        self, monkeypatch, expert_id, cost_usd, charge_plan
+    ):
+        added = AsyncMock()
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", added)
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", lambda entry: None)
+
+        await persist_and_record_usage(
+            session=self._expert_session(expert_id),
+            user_id="user-abc",
+            prompt_tokens=10,
+            completion_tokens=5,
+            cost_usd=cost_usd,
+            charge_plan=charge_plan,
+        )
+
+        added.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_cost_log_row_names_the_session_expert(self, monkeypatch):
+        entries = []
+        monkeypatch.setattr(token_tracking, "add_weekly_spend", AsyncMock())
+        monkeypatch.setattr(token_tracking, "record_cost_usage", AsyncMock())
+        monkeypatch.setattr(token_tracking, "_schedule_cost_log", entries.append)
+
+        await persist_and_record_usage(
+            session=self._expert_session(),
+            user_id="user-abc",
+            prompt_tokens=10,
+            completion_tokens=5,
+            cost_usd=0.05,
+        )
+
+        assert [e.expert_id for e in entries] == ["expert-1"]
 
 
 # ---------------------------------------------------------------------------

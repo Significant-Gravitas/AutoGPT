@@ -1,0 +1,213 @@
+"""Hiring or raising an expert for a team, which then owns it.
+
+The team hires each roster template once: hiring it again brings the same
+expert back, or finishes a setup that failed. It counts against the team's
+own caps, the same numbers as a person's. Setup installs the template's
+workflows only: its skills, routines and schedules need the team to own
+those too.
+"""
+
+import logging
+
+import prisma.models
+from prisma.enums import ExpertSetupStatus, OwnerType, ResourceVisibility
+from prisma.types import ExpertCreateInput
+
+from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
+from backend.api.features.experts.errors import (
+    ACTIVE_EXPERT_LIMIT,
+    LIFETIME_RAISED_EXPERT_LIMIT,
+    ExpertLimitExceededError,
+    ExpertTemplateNotFoundError,
+    RaisedExpertLifetimeLimitExceededError,
+)
+from backend.api.features.experts.experts_db import (
+    WORKFLOW_INCLUDE,
+    claim_setup,
+    raised_identity,
+    template_copy,
+    template_row,
+)
+from backend.api.features.experts.team_expert_models import RaiseForTeamRequest
+from backend.api.features.experts.team_expert_workflows import add_marketplace_workflow
+from backend.api.features.experts.team_expert_writes import (
+    TeamExpertChange,
+    changing_team_experts,
+)
+from backend.api.features.experts.visibility import template_visible
+from backend.data.expert_access import TeamExpertStanding, team_experts_where
+
+logger = logging.getLogger(__name__)
+
+
+async def hire_for_team(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    template_id: str,
+    name: str | None = None,
+) -> str:
+    """Hire *template_id* for the team and install its workflows; the id of
+    the expert.
+
+    Raises:
+        NotFoundError: no such team, or *user_id* may not see it.
+        NotAuthorizedError: they may not manage the team's experts.
+        ExpertTemplateNotFoundError: no such template that they may see.
+        ExpertLimitExceededError: the team has as many experts as it may.
+    """
+    template = await template_row(template_id, WORKFLOW_INCLUDE)
+    visible = template is not None and await template_visible(
+        template.isDraft, template.accessFlag, user_id
+    )
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        if template is None or not visible:
+            raise ExpertTemplateNotFoundError(template_id)
+        await change.lock_team()
+        expert, created = await _hired_once(change, template, name)
+    if created or await claim_setup(expert.id):
+        await _set_up(user_id, organization_id, team_id, expert.id, template)
+    return expert.id
+
+
+async def raise_for_team(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    profile: RaiseForTeamRequest,
+) -> str:
+    """Raise a blank expert for the team from *profile*; its id.
+
+    Raises:
+        NotFoundError: no such team, or *user_id* may not see it.
+        NotAuthorizedError: they may not manage the team's experts.
+        ExpertLimitExceededError: the team has as many experts as it may.
+        RaisedExpertLifetimeLimitExceededError: it has raised as many as it
+            may, archived ones included.
+    """
+    async with changing_team_experts(user_id, organization_id, team_id) as change:
+        await change.lock_team()
+        await _check_room(change)
+        raised = await change.tx.expert.count(
+            where={**team_experts_where(change.standing), "sourceTemplateId": None}
+        )
+        if raised >= LIFETIME_RAISED_EXPERT_LIMIT:
+            raise RaisedExpertLifetimeLimitExceededError(LIFETIME_RAISED_EXPERT_LIMIT)
+        expert = await change.tx.expert.create(
+            data={
+                "name": profile.name,
+                "avatarUrl": profile.avatar_url,
+                "color": profile.color or "",
+                "role": profile.role or "",
+                "jobTitle": profile.job_title,
+                "identity": profile.about or raised_identity(profile.name),
+                "voicePreferences": profile.voice_preferences or "",
+                "weeklyBudget": profile.weekly_budget,
+                **_owned_by_team(change.standing, user_id),
+            }
+        )
+        await change.record("TEAM_EXPERT_HIRED", expert.id)
+    return expert.id
+
+
+async def _hired_once(
+    change: TeamExpertChange, template: prisma.models.Expert, name: str | None
+) -> tuple[prisma.models.Expert, bool]:
+    """The team's hire of *template*, brought back if it was archived or
+    created if there is none, and whether it was created. The caller holds the
+    team's expert lock."""
+    existing = await change.tx.expert.find_first(
+        where={
+            **team_experts_where(change.standing),
+            "sourceTemplateId": template.id,
+        }
+    )
+    if existing is not None and not existing.isArchived:
+        return existing, False
+    await _check_room(change)
+    if existing is None:
+        copied = template_copy(template, name)
+        picture = copied.get("avatarUrl")
+        created = await change.tx.expert.create(
+            data={
+                **copied,
+                "avatarUrl": picture if is_builtin_avatar_url(picture or "") else None,
+                **_owned_by_team(change.standing, change.user_id),
+            }
+        )
+        await change.record(
+            "TEAM_EXPERT_HIRED", created.id, sourceTemplateId=template.id
+        )
+        return created, True
+    await change.tx.expert.update_many(
+        where={"id": existing.id, **team_experts_where(change.standing)},
+        data={"isArchived": False},
+    )
+    # It starts with no connections, whatever its archived row still holds.
+    await change.tx.expertcredential.delete_many(where={"expertId": existing.id})
+    # It comes back at work, whatever paused it before it was archived.
+    revived = await change.clear_pause(existing.id)
+    await change.record("TEAM_EXPERT_HIRED", existing.id, sourceTemplateId=template.id)
+    return revived, False
+
+
+async def _check_room(change: TeamExpertChange) -> None:
+    active = await change.tx.expert.count(
+        where={**team_experts_where(change.standing), "isArchived": False}
+    )
+    if active >= ACTIVE_EXPERT_LIMIT:
+        raise ExpertLimitExceededError(ACTIVE_EXPERT_LIMIT)
+
+
+async def _set_up(
+    user_id: str,
+    organization_id: str,
+    team_id: str,
+    expert_id: str,
+    template: prisma.models.Expert,
+) -> None:
+    """Install the template's workflows, each in a write of its own, so one
+    that fails, which the expert then names, leaves the rest."""
+    failures: list[str] = []
+    for preload in template.Workflows or []:
+        if preload.storeListingVersionId is None:
+            continue
+        try:
+            await add_marketplace_workflow(
+                user_id,
+                organization_id,
+                team_id,
+                expert_id,
+                preload.storeListingVersionId,
+                schedule_cron=preload.scheduleCron,
+            )
+        except Exception:
+            logger.exception(
+                f"Failed to install preload {preload.storeListingVersionId} "
+                f"on team expert #{expert_id}"
+            )
+            listing = preload.StoreListingVersion
+            failures.append(listing.name if listing else preload.storeListingVersionId)
+    # By id alone: the setup is finished, or failed, whoever hired it may
+    # manage the team's experts by now or not.
+    await prisma.models.Expert.prisma().update_many(
+        where={"id": expert_id, "ownerType": OwnerType.TEAM},
+        data={
+            "setupStatus": (
+                ExpertSetupStatus.FAILED if failures else ExpertSetupStatus.READY
+            ),
+            "setupFailures": {"set": failures},
+        },
+    )
+
+
+def _owned_by_team(standing: TeamExpertStanding, user_id: str) -> ExpertCreateInput:
+    """What makes a new expert the team's, hired by *user_id*, who doesn't
+    own it."""
+    return {
+        "ownerType": OwnerType.TEAM,
+        "visibility": ResourceVisibility.TEAM,
+        "organizationId": standing.organization_id,
+        "teamId": standing.team_id,
+        "createdByUserId": user_id,
+    }

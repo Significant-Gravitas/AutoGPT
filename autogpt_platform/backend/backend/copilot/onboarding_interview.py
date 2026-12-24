@@ -16,8 +16,9 @@ module holds what that kind changes:
   way (``ChatSessionMetadata.onboarding_interview_stage``), and the end
   signal's seam (:func:`close_on_end_signal`), which the ``end_interview``
   tool calls with the first task the person agreed their team starts on;
-- the session itself, one per user, and the hidden kickoff message the server
-  writes so that Otto speaks first.
+- the session itself, one per user, and its first two rows, which the server
+  writes so that Otto speaks first: the hidden kickoff and his opening
+  question.
 
 The tool allowlist lives with the other session-derived permissions
 (``session_permissions.ONBOARDING_INTERVIEW_ALLOWED_TOOLS``), and the model
@@ -35,17 +36,21 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot.constants import (
     COMPACTION_TOOL_NAME,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
     COPILOT_SYSTEM_PREFIX,
 )
+from backend.copilot.context_blocks import render_context_blocks
 from backend.copilot.model import (
     INTERVIEW_STAGE_CLOSED,
     INTERVIEW_STAGE_HANDED_OFF,
     ONBOARDING_INTERVIEW_KIND,
+    ChatMessage,
     ChatSessionMetadata,
+    append_and_save_message,
     get_chat_session,
     update_session_interview_stage,
 )
@@ -58,7 +63,7 @@ from backend.data.onboarding import (
 )
 
 if TYPE_CHECKING:
-    from backend.copilot.model import ChatMessage, ChatSession, ChatSessionInfo
+    from backend.copilot.model import ChatSession, ChatSessionInfo
 
 INTERVIEW_STATE_TAG = "interview_state"
 
@@ -88,11 +93,20 @@ ONBOARDING_INTERVIEW_KICKOFF_MESSAGE = (
     "The user has opened the onboarding interview. Start it now."
 )
 
+# Otto's first words in every interview, after the kickoff. The onboarding step
+# shows the same words while the chat loads (the frontend's
+# ``InterviewStep/helpers.ts``), so a change here is made there too.
+ONBOARDING_INTERVIEW_OPENING = (
+    "Hi, I'm Otto, an AI assistant here to help set up your team. What do you "
+    "do, and what does your business or project look like?"
+)
+
 # Set when the session is created, so no title is ever generated from the
-# hidden kickoff, the interview's only user row on its first turn.
+# hidden kickoff, the interview's first user row.
 ONBOARDING_INTERVIEW_TITLE = "Onboarding interview"
 
 _KICKOFF_MESSAGE_NAMESPACE = uuid.UUID("45c93a9f-6dbc-4e94-8167-93d7a5b6abdf")
+_OPENING_MESSAGE_NAMESPACE = uuid.UUID("b1f6b7a4-3c0e-4b7e-9d53-2a6f0c8e7d15")
 
 # Why a turn is refused. A route answers the first with 409 (the interview is
 # over) and the rest with 422 (the request can never be an interview turn).
@@ -101,7 +115,6 @@ INTERVIEW_CLOSED = "onboarding_interview_closed"
 # scheduler fired, one that is not a user message, or a message sent from
 # another session.
 INTERVIEW_PLAIN_USER_TURNS_ONLY = "onboarding_interview_plain_user_turns_only"
-INTERVIEW_ALREADY_STARTED = "onboarding_interview_already_started"
 INTERVIEW_USER_MESSAGES_ONLY = "onboarding_interview_user_messages_only"
 INTERVIEW_NO_EXPERT_KICKOFF = "onboarding_interview_no_expert_kickoff"
 INTERVIEW_NO_ATTACHMENTS = "onboarding_interview_no_attachments"
@@ -481,9 +494,10 @@ async def get_or_create_onboarding_interview_session(user_id: str) -> "ChatSessi
     interview. Deleting the interview's session forgets the id, so the next
     start is a new interview; an id whose session is gone all the same is
     created again at it, and one that names a chat of another kind is
-    replaced by a new id. Created on the platform route and naming no
-    organization or team, so it lands in the owner's personal one: someone
-    who just signed up has no other connection.
+    replaced by a new id. Created in the user's personal organization and its
+    default team, where the chat routes look for it (the personal organization
+    is made on first use for a brand-new account), and on the platform route:
+    someone who just signed up has no other connection.
     """
     session_id = await claim_onboarding_interview_session_id(user_id, str(uuid.uuid4()))
     existing = await get_chat_session(session_id, user_id)
@@ -494,12 +508,18 @@ async def get_or_create_onboarding_interview_session(user_id: str) -> "ChatSessi
         existing = await get_chat_session(session_id, user_id)
     if existing is not None:
         return _as_interview(existing)
+    organization_id, team_id = await get_user_default_team(user_id)
+    if organization_id is None or team_id is None:
+        raise RuntimeError(
+            f"User {user_id} has no personal organization and default team "
+            "to hold the interview"
+        )
     try:
         await chat_db().create_chat_session(
             session_id=session_id,
             user_id=user_id,
-            organization_id=None,
-            team_id=None,
+            organization_id=organization_id,
+            team_id=team_id,
             metadata=ChatSessionMetadata(
                 kind=ONBOARDING_INTERVIEW_KIND,
                 origin="interactive",
@@ -544,14 +564,10 @@ def onboarding_interview_kickoff_message_id(user_id: str, session_id: str) -> st
     return str(uuid.uuid5(_KICKOFF_MESSAGE_NAMESPACE, f"{user_id}:{session_id}"))
 
 
-async def _stored_messages(session: "ChatSession") -> Sequence["ChatMessage"]:
-    """The interview's rows as the database holds them."""
-    from backend.copilot.db import MAX_LOADED_CHAT_MESSAGES
-
-    page = await chat_db().get_chat_messages_paginated(
-        session.session_id, limit=MAX_LOADED_CHAT_MESSAGES
-    )
-    return page.messages if page is not None else session.messages
+def onboarding_interview_opening_message_id(user_id: str, session_id: str) -> str:
+    """The opening question's message PK, one per interview like the
+    kickoff's."""
+    return str(uuid.uuid5(_OPENING_MESSAGE_NAMESPACE, f"{user_id}:{session_id}"))
 
 
 def onboarding_interview_kickoff_metadata() -> dict[str, Any]:
@@ -568,65 +584,62 @@ def user_has_spoken(session: "ChatSession") -> bool:
     return any(m.role == "user" and m.id != kickoff_id for m in session.messages)
 
 
-async def kick_off_onboarding_interview(session: "ChatSession") -> str | None:
-    """Write the hidden kickoff into an interview and start Otto's first turn.
+async def open_onboarding_interview(session: "ChatSession") -> "ChatSession":
+    """Write the hidden kickoff and Otto's opening question into an interview,
+    and return it as saved.
 
-    The server writes all of it (text, id, metadata), so a client can open an
-    interview but never phrase its first prompt. Safe to call again: a kickoff
-    that was answered is left alone, and one whose turn died before it replied,
-    or wrote only an error, is dispatched again without a second row. Returns
-    the new turn id, or ``None`` when there is nothing to start (already
-    answered, or another turn holds the session).
+    The server writes both, so the question is there as soon as the chat is:
+    no model call stands between the person and it. The kickoff's row carries
+    what is already known about them (``<user_context>``). In any other chat
+    the engine writes that block on the first turn it runs; the first turn it
+    runs here is the person's answer, which reads it from the kickoff.
 
-    Who may start one, and on whose allowance, is the caller's decision
-    (``onboarding_dump.interview.start_onboarding_interview``).
-
-    Raises:
-        InterviewTurnRefused: the user has already spoken in this interview;
-            a kickoff then would land in the middle of the conversation.
-        ConcurrentTurnLimitError: the user is at the cap on turns running at
-            once (raised by ``schedule_chat_turn``); a route answers it with
-            429.
+    Safe to call again: each row has one id per interview, so a second start
+    adds nothing, and a kickoff left without a reply gets the opening after
+    it.
     """
-    from backend.copilot.db import chat_message_has_assistant_reply
-    from backend.copilot.executor.utils import schedule_chat_turn
-    from backend.copilot.session_permissions import resolve_session_permissions
-
     if not is_onboarding_interview(session):
         raise ValueError(f"Session {session.session_id} is not an onboarding interview")
-    if user_has_spoken(session):
-        raise InterviewTurnRefused(
-            INTERVIEW_ALREADY_STARTED,
-            "The user has already spoken in this interview.",
+    kickoff = ChatMessage(
+        id=onboarding_interview_kickoff_message_id(session.user_id, session.session_id),
+        role="user",
+        content=await _known_about_the_person(session)
+        + ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
+        metadata=onboarding_interview_kickoff_metadata(),
+    )
+    opening = ChatMessage(
+        id=onboarding_interview_opening_message_id(session.user_id, session.session_id),
+        role="assistant",
+        content=ONBOARDING_INTERVIEW_OPENING,
+    )
+    for message in (kickoff, opening):
+        await append_and_save_message(session.session_id, message, dedupe_content=False)
+    opened = await get_chat_session(session.session_id, session.user_id)
+    if opened is None:
+        raise RuntimeError(f"Onboarding interview {session.session_id} vanished")
+    return opened
+
+
+async def _known_about_the_person(session: "ChatSession") -> str:
+    """The ``<user_context>`` block for the kickoff's row, as the engine
+    writes it on another chat's first message; ``""`` with nothing known or
+    nothing readable, which costs the interview a repeated question at most."""
+    from backend.copilot.service import (
+        fetch_business_understanding,
+        first_turn_context_blocks,
+    )
+
+    try:
+        blocks = await first_turn_context_blocks(
+            await fetch_business_understanding(session.user_id),
+            kickoff_turn=False,
+            user_id=session.user_id,
+            organization_id=session.organization_id,
+            expert_blocks=[],
         )
-    message_id = onboarding_interview_kickoff_message_id(
-        session.user_id, session.session_id
-    )
-    # None when the kickoff was never written. An assistant row after it can
-    # be an error the turn wrote instead of a greeting, so only a reply
-    # counts as an answer, read from the database rather than a cached copy.
-    followed = await chat_message_has_assistant_reply(message_id, session.session_id)
-    if followed and count_answered_turns(await _stored_messages(session)) > 0:
-        return None
-    return await schedule_chat_turn(
-        session_id=session.session_id,
-        user_id=session.user_id,
-        message=ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
-        message_id=message_id,
-        message_metadata=onboarding_interview_kickoff_metadata(),
-        # Written but never answered: the turn that should have answered it
-        # died, or wrote only an error, so dispatch it again without a
-        # second row.
-        message_already_persisted=followed is not None,
-        # Never queued behind another turn: a kickoff answered late would
-        # greet someone mid-conversation.
-        require_fresh_slot=True,
-        dedupe_content=False,
-        session_origin=session.metadata.origin,
-        session_surface=INTERVIEW_ANALYTICS_SURFACE,
-        organization_id=session.organization_id,
-        team_id=session.team_id,
-        llm_auth_provider=session.metadata.llm_auth_provider,
-        llm_credential_id=session.metadata.llm_credential_id,
-        permissions=resolve_session_permissions(session),
-    )
+    except Exception as exc:
+        _logger.warning(
+            f"Onboarding interview: opened without context: {type(exc).__name__}"
+        )
+        return ""
+    return render_context_blocks(blocks)
