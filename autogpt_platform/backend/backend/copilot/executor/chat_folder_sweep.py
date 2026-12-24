@@ -6,6 +6,12 @@ or with its account, so each executor asks the database every few minutes which
 of the chats it holds a folder for still exist, and removes the others'.
 
 Without a complete answer it removes nothing.
+
+It reads the folders from the disk rather than remember its own, because they can
+outlive the process: the single-container image keeps them on its data volume.
+So two backends that share a home folder but not a database need a different
+``COPILOT_WORKSPACE_PREFIX`` each (see ``.env.default``); a sweep leaves folders
+with another prefix alone.
 """
 
 import logging

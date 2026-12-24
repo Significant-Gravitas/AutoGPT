@@ -96,17 +96,19 @@ def test_only_the_folders_of_chats_that_are_gone_go(
     gone, kept, running = (str(uuid.uuid4()) for _ in range(3))
     service.chats = {kept}
     folders = {chat_id: _folder(projects, chat_id) for chat_id in (gone, kept, running)}
-    not_a_chats = [
+    not_this_backends = [
         projects / encode_cwd_for_cli(make_session_path("default")),
+        # Another backend's chat, one with its own COPILOT_WORKSPACE_PREFIX.
+        projects / encode_cwd_for_cli(f"/tmp/worktree2/copilot-{uuid.uuid4()}"),
         projects / f"-home-me-{uuid.uuid4()}",
         projects / "-home-me.cleared-out",
     ]
-    for folder in not_a_chats:
+    for folder in not_this_backends:
         folder.mkdir()
 
     assert remove_folders_of_gone_chats(lambda: [running]) == 1
 
-    left = {folders[kept], folders[running], *not_a_chats}
+    left = {folders[kept], folders[running], *not_this_backends}
     assert set(projects.iterdir()) == left
     assert (folders[kept] / f"{kept}.jsonl").exists()
 
