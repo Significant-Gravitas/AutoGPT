@@ -1,30 +1,60 @@
 """A chat's folder on the executors goes with the chat, however the chat went:
-the chat routes and the database are real."""
+the chat routes, the database and the database service it asks are real."""
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import httpx
 import pytest
+import pytest_asyncio
+import uvicorn
 
 from backend.api.request_path.conftest import Accounts
-from backend.copilot import db as chat_db
 from backend.copilot import transports
 from backend.copilot.context import encode_cwd_for_cli
-from backend.copilot.executor import chat_folder_sweep
+from backend.copilot.executor.chat_folder_sweep import remove_folders_of_gone_chats
 from backend.copilot.tools.sandbox import make_session_path
 from backend.data.db import prisma
+from backend.data.db_manager import DatabaseManager
+from backend.util import clients
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 SESSIONS = "/api/chat/sessions"
 
 
+@pytest_asyncio.fixture(loop_scope="session")
+async def database_service(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """The database service's own app on a port of its own, in this process."""
+    server = uvicorn.Server(
+        uvicorn.Config(
+            DatabaseManager().build_fastapi_app(),
+            host="127.0.0.1",
+            port=0,
+            lifespan="off",
+            log_config=None,
+        )
+    )
+    serving = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(30):
+            while not server.started:
+                await asyncio.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        monkeypatch.setattr(DatabaseManager, "get_host", lambda: "127.0.0.1")
+        monkeypatch.setattr(DatabaseManager, "get_port", lambda: port)
+        yield
+    finally:
+        server.should_exit = True
+        await asyncio.wait({serving}, timeout=30)
+
+
 async def test_a_chats_folder_goes_with_it(
     api: httpx.AsyncClient,
     accounts: Accounts,
+    database_service: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -48,22 +78,16 @@ async def test_a_chats_folder_goes_with_it(
             # As an erasure does, which deletes the rows and calls no route.
             await prisma.chatsession.delete_many(where={"id": chat_id})
 
-    loop = asyncio.get_running_loop()
-
-    def existing_chat_ids(chat_ids: list[str]) -> list[str]:
-        asked = asyncio.run_coroutine_threadsafe(
-            chat_db.existing_chat_ids(chat_ids), loop
-        )
-        try:
-            return asked.result(timeout=30)
-        finally:
-            asked.cancel()
-
-    monkeypatch.setattr(
-        chat_folder_sweep,
-        "get_database_manager_client",
-        lambda should_retry: MagicMock(existing_chat_ids=existing_chat_ids),
-    )
-    await asyncio.to_thread(chat_folder_sweep.remove_folders_of_gone_chats, list)
+    assert await asyncio.to_thread(_sweep) == 2
 
     assert {name for name, folder in folders.items() if folder.exists()} == {"kept"}
+
+
+def _sweep() -> int:
+    """One sweep with a client of its own, made and closed in this thread."""
+    clients.get_database_manager_client.clear_cache()
+    try:
+        return remove_folders_of_gone_chats(list)
+    finally:
+        clients.get_database_manager_client(should_retry=False).close()
+        clients.get_database_manager_client.clear_cache()

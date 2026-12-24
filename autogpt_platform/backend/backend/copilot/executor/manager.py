@@ -172,7 +172,7 @@ class CoPilotExecutor(AppProcess):
 
         self.cancel_thread.start()
         self.run_thread.start()
-        start_chat_folder_sweep(lambda: list(self.active_tasks))
+        start_chat_folder_sweep(self._running_chats)
 
         while True:
             sleep(1e5)
@@ -572,6 +572,11 @@ class CoPilotExecutor(AppProcess):
         future.add_done_callback(on_run_done)
 
     # ============ Helper Methods ============ #
+
+    def _running_chats(self) -> list[str]:
+        """The chats with a turn on this executor."""
+        with self._active_tasks_lock:
+            return list(self.active_tasks)
 
     def _cleanup_completed_tasks(self) -> list[str]:
         """Remove completed futures from active_tasks and update metrics."""

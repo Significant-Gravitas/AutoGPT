@@ -109,7 +109,9 @@ def _chat_folders() -> dict[str, tuple[int, int] | None]:
 
 
 def _state_of(name: str) -> tuple[int, int] | None:
-    """Differs once a folder is replaced or something is added to it."""
+    """Differs once a folder is replaced, or a file or folder is added right in
+    it. Not when one in it grows: only a turn writes there, and the sweep leaves
+    out the chats with a turn running."""
     try:
         stat = os.lstat(os.path.join(projects_base(), name))
     except FileNotFoundError:
