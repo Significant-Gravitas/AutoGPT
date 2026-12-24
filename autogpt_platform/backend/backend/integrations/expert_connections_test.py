@@ -1,4 +1,3 @@
-import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -39,15 +38,19 @@ async def test_whose_an_expert_is_is_asked_again_when_the_answer_is_lost(
 
 @pytest.mark.asyncio
 async def test_a_person_waits_a_moment_at_most_for_whose_an_expert_is(
-    asked: AsyncMock,
+    asked: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every tool call and step of a person's own expert asks it too."""
     asked.side_effect = httpx.ConnectError("gone")
+    waited = AsyncMock()
+    retrying = expert_connections._is_team_expert.__wrapped__.retry
+    monkeypatch.setattr(retrying, "sleep", waited)
 
-    async with asyncio.timeout(2):
-        with pytest.raises(httpx.ConnectError):
-            await expert_connections.team_expert_actor("user", "no-answer")
+    with pytest.raises(httpx.ConnectError):
+        await expert_connections.team_expert_actor("user", "no-answer")
     assert asked.await_count == 2
+    [wait] = waited.await_args_list
+    assert wait.args[0] <= 0.5
 
 
 @pytest.mark.asyncio

@@ -134,19 +134,40 @@ def test_only_the_store_layer_reads_connection_rows():
 def _opened_by_itself(tree: ast.AST) -> int:
     """How many calls open a person's store other than to hand it to
     `turn_connections`."""
+    named = {
+        alias.asname: alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.asname
+    }
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    called = {id(call): _called(call, named) for call in calls}
     handed = {
-        id(arg) for call in calls if _called(call) == _ASKS_WHOSE for arg in call.args
+        id(arg)
+        for call in calls
+        if called[id(call)] == _ASKS_WHOSE
+        for arg in call.args
     }
     return sum(
-        _called(call) in _OPENS_A_STORE and id(call) not in handed for call in calls
+        called[id(call)] in _OPENS_A_STORE and id(call) not in handed for call in calls
     )
 
 
-def _called(call: ast.Call) -> str | None:
+def _called(call: ast.Call, named: dict[str, str]) -> str | None:
     if isinstance(call.func, ast.Name):
-        return call.func.id
+        return named.get(call.func.id, call.func.id)
     return call.func.attr if isinstance(call.func, ast.Attribute) else None
+
+
+def test_a_store_is_seen_whatever_the_module_calls_it():
+    for opening in (
+        "from m import IntegrationCredentialsManager\nIntegrationCredentialsManager()",
+        "from m import IntegrationCredentialsManager as M\nM()",
+        "import m\nm.IntegrationCredentialsManager()",
+    ):
+        assert _names(ast.parse(opening)) & _OPENS_A_STORE, opening
+        assert _opened_by_itself(ast.parse(opening)) == 1, opening
 
 
 def _modules():
@@ -157,4 +178,14 @@ def _modules():
 
 
 def _names(tree: ast.Module) -> set[str]:
-    return {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    """What the module names, by itself, as a module's attribute or in an import,
+    whatever it calls it there."""
+    names = set[str]()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.ImportFrom):
+            names.update(alias.name for alias in node.names)
+    return names
