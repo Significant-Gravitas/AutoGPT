@@ -233,6 +233,7 @@ from backend.copilot.transports import (
     get_chat_transports,
     save_default_chat_route,
 )
+from backend.copilot.tree import without_trees
 from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db_accessors import (
     ChatSessionAccessGuard,
@@ -432,19 +433,22 @@ router = APIRouter(
 
 
 def _strip_injected_context(message: dict) -> dict:
-    """Hide server-injected context blocks from the API response.
+    """Hide what only the server reads from the API response.
 
-    Returns a **shallow copy** of *message* with all server-injected XML
-    blocks removed from ``content`` (if applicable).  The original dict is
+    Returns a **shallow copy** of *message* without the trees in its
+    ``metadata``, and with all server-injected XML blocks removed from
+    ``content`` (if applicable).  The original dict is
     never mutated, so callers can safely pass live session dicts without
     risking side-effects.
 
     Handles all three injected block types — ``<memory_context>``,
     ``<env_context>``, and ``<user_context>`` — regardless of the order they
     appear at the start of the message.  Only ``user``-role messages with
-    string content are touched; assistant / multimodal blocks pass through
-    unchanged.
+    string content have them removed; assistant / multimodal content passes
+    through unchanged.
     """
+    if message.get("metadata"):
+        message = {**message, "metadata": without_trees(message["metadata"])}
     if message.get("role") == "user" and isinstance(message.get("content"), str):
         result = message.copy()
         result["content"] = strip_injected_context_for_display(message["content"])
