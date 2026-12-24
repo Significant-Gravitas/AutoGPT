@@ -19,6 +19,8 @@ from prisma.enums import SubscriptionTier
 
 from backend.api.features.chat import continuation as continuation_routes
 from backend.api.features.chat import routes as chat_routes
+from backend.copilot.chats import start as chat_start
+from backend.copilot.chats.models import ChatRoute
 from backend.data import entitlement
 from backend.data.entitlement import paywall_message
 from backend.data.pro_activation import UsageActivationState
@@ -55,12 +57,14 @@ def _context(user_id: str, org_id: str) -> RequestContext:
 
 async def _start_a_chat(mocker: pytest_mock.MockerFixture, user_id: str, org_id: str):
     mocker.patch.object(
-        chat_routes,
-        "_resolve_new_session_llm_route",
-        AsyncMock(return_value=("codex", "cred-1")),
+        chat_start,
+        "resolve_chat_route",
+        AsyncMock(
+            return_value=ChatRoute(auth_provider="codex", credential_id="cred-1")
+        ),
     )
     mocker.patch.object(
-        chat_routes, "create_chat_session", AsyncMock(side_effect=_PastTheGate)
+        chat_start, "create_chat_session", AsyncMock(side_effect=_PastTheGate)
     )
     return await chat_routes.create_session(
         user_id=user_id,
@@ -76,7 +80,7 @@ async def _queue_a_message(
 ):
     mocker.patch.object(
         chat_routes,
-        "_validate_and_get_writable_session",
+        "get_writable_chat",
         AsyncMock(return_value=_session(org_id)),
     )
     mocker.patch.object(
@@ -205,19 +209,17 @@ async def test_an_experts_new_chat_answers_for_the_experts_organization(
         ),
     )
     mocker.patch.object(
-        chat_routes,
-        "_new_session_expert",
+        chat_start,
+        "_new_chat_expert",
         AsyncMock(
             return_value=MagicMock(organization_id=experts_org, is_archived=False)
         ),
     )
     mocker.patch.object(
-        chat_routes,
-        "_resolve_new_session_llm_route",
-        AsyncMock(return_value=("platform", None)),
+        chat_start, "resolve_chat_route", AsyncMock(return_value=ChatRoute())
     )
     mocker.patch.object(
-        chat_routes, "create_chat_session", AsyncMock(side_effect=_PastTheGate)
+        chat_start, "create_chat_session", AsyncMock(side_effect=_PastTheGate)
     )
     request = chat_routes.CreateSessionRequest(
         expert_id="3f8b0f7e-9f30-4a3b-a6a1-000000000001"

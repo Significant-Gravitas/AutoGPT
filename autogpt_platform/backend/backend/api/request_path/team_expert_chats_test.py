@@ -15,7 +15,6 @@ from fastapi import HTTPException
 from prisma.enums import OwnerType, ResourceVisibility
 from pydantic import BaseModel
 
-from backend.api.features.chat import routes as chat_routes
 from backend.api.features.chat import share as chat_share
 from backend.api.features.experts import team_expert_chats
 from backend.api.features.graph_executions.review import service as review_service
@@ -34,6 +33,8 @@ from backend.blocks.system.library_operations import (
 )
 from backend.copilot import db as chat_db
 from backend.copilot import gate, skill_invocation, tools
+from backend.copilot.chats import start, team_expert
+from backend.copilot.chats.admission import apply_autopilot_mode
 from backend.copilot.executor import processor
 from backend.copilot.expert_check import remember_expert_check, sharing_expert_checks
 from backend.copilot.expert_context import (
@@ -108,7 +109,7 @@ def chats_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> None:
     monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "true")
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     # As where the platform has a model of its own.
-    monkeypatch.setattr(chat_routes, "is_deployment_chat_available", lambda: True)
+    monkeypatch.setattr(team_expert, "is_deployment_chat_available", lambda: True)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -234,9 +235,9 @@ async def test_a_member_chooses_a_stricter_mode_and_never_a_looser_one(
     chat = await _chat(api, scene)
     assert await turn(chat) == "auto"
     with pytest.raises(HTTPException) as refused:
-        await chat_routes._apply_autopilot_mode(chat, person, "unsupervised")
+        await apply_autopilot_mode(chat, person, "unsupervised")
     assert refused.value.status_code == 409
-    await chat_routes._apply_autopilot_mode(chat, person, "ask_first")
+    await apply_autopilot_mode(chat, person, "ask_first")
     assert await turn(chat) == "ask_first"
 
     # The managers' word holds in a chat that is open already.
@@ -246,13 +247,13 @@ async def test_a_member_chooses_a_stricter_mode_and_never_a_looser_one(
     kept = await get_chat_session(another.session_id)
     assert kept and kept.metadata.autopilot_mode == "ask_first"
     # A page still open names the old one with each message, which goes through.
-    await chat_routes._apply_autopilot_mode(kept, person, "auto")
+    await apply_autopilot_mode(kept, person, "auto")
     with pytest.raises(HTTPException):
-        await chat_routes._apply_autopilot_mode(kept, person, "unsupervised")
+        await apply_autopilot_mode(kept, person, "unsupervised")
     assert await turn(another) == "ask_first"
     # Allowed again, it is a choice like any other.
     await allow("auto")
-    await chat_routes._apply_autopilot_mode(kept, person, "auto")
+    await apply_autopilot_mode(kept, person, "auto")
     assert await turn(another) == "auto"
 
 
@@ -534,7 +535,7 @@ async def test_nothing_of_the_persons_own_runs_it(
     asked: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(chat_routes, "enforce_codex_access_http", _allowed)
+    monkeypatch.setattr(start, "enforce_codex_access_http", _allowed)
     refused = await _start(api, scene, scene.member, **asked)
     assert refused.status_code == 409, refused.text
     assert not await prisma.chatsession.count(where={"expertId": scene.expert_id})
