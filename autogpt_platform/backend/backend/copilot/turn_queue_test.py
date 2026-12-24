@@ -1380,6 +1380,53 @@ async def test_a_typed_message_behind_sub_work_that_does_not_fit_still_starts() 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "metadata",
+    [
+        {"envelope": _CHILD},
+        {"envelope": {"depth": "deep"}},
+        {"background_task_id": "b1", "turn_id": "turn-b1"},
+        {held._WAKE_KEY: True},
+    ],
+    ids=["tree-refusal", "child-unreadable", "background-unreadable", "wake"],
+)
+async def test_the_note_of_a_queued_turn_that_may_not_start_names_its_tree(
+    metadata: dict,
+) -> None:
+    """Whoever gave the task tells by it that the note is about the task."""
+    head = _queued_row()
+    head.metadata.delegated_by_session_id = "parent"
+    head.metadata.llm_auth_provider = "codex"
+    pending = _pyd_message(metadata={**metadata, TREE_KEY: "t1"})
+    db = MagicMock()
+    db.update_chat_session_status = AsyncMock(return_value=True)
+    db.get_queued_chat_message = AsyncMock(return_value=pending)
+    saved = AsyncMock()
+    with (
+        patch.object(
+            turn_queue, "list_queued_sessions", new=AsyncMock(side_effect=[[head], []])
+        ),
+        patch.object(turn_queue, "chat_db", return_value=db),
+        patch.object(turn_queue, "has_codex_access", new=AsyncMock(return_value=True)),
+        patch.object(
+            turn_queue, "claim_queued_session", new=AsyncMock(return_value="admitted")
+        ),
+        patch.object(turn_queue, "invalidate_session_cache", new=AsyncMock()),
+        patch.object(turn_queue, "append_and_save_message", new=saved),
+        patch.object(turn_queue, "release_turn", new=AsyncMock()),
+        patch(
+            "backend.copilot.executor.utils.dispatch_turn",
+            new=AsyncMock(side_effect=TreeRefusal("This tree has closed.")),
+        ),
+    ):
+        await turn_queue.dispatch_next_for_user("u1")
+
+    note = saved.await_args.args[1]
+    assert turn_queue.is_refusal_note(note)
+    assert note.metadata[TREE_KEY] == "t1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "stored_envelope",
     [None, {"tree_id": "t1", "depth": 1}],
     ids=["unrecorded-wake", "tree-refusal"],

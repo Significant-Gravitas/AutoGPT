@@ -14,6 +14,9 @@ from backend.copilot.tree import TREE_KEY, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
 
 BACKGROUND_TASK_KEY = "background_task_id"
+# On what a finished subtask leaves in the chat that started it: the follow-up, or a
+# note that there is none.
+BACKGROUND_NOTICE_KEY = "background_task_notice"
 BACKGROUND_STAGE_KEY = "background_task_stage"
 BACKGROUND_TIMEOUT_MESSAGE = "Background work reached its deadline."
 

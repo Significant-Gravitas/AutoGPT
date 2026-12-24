@@ -1,27 +1,22 @@
 """The turns of a delegated task, in a thread its user can go on in.
 
-A task given to another expert runs in that expert's own chat. A message the user
-types there starts a turn of their own, and so can an approval card or a background
-subtask of theirs. None of that is the delegator's to read.
-
-Each row that starts a turn, or tells of one, names the tree of that turn
-(``TREE_KEY``), which is the task's for all the task opens. A turn for cards of the
-task and of the user runs in the tree of one of them, so what it opens is told by the
-ids in the results of the task's calls, as are rows from before trees were kept.
+A task given to another expert runs in that expert's own chat, where the user writes
+too. The delegator gets the rows from its task up to the first one that isn't
+provably the task's own, and nothing after that: what the user types, and an approval
+card or a background subtask of theirs, start turns that aren't the delegator's to
+read, and later rows can be about both.
 """
-
-from itertools import groupby, takewhile
-from typing import Literal
 
 from pydantic import BaseModel
 
-from backend.copilot.background_task import BACKGROUND_TASK_KEY
+from backend.copilot.background_task import BACKGROUND_NOTICE_KEY, BACKGROUND_TASK_KEY
 from backend.copilot.gate.held import (
     answered_review_id,
     is_answer_row,
     is_result_row,
     late_output,
 )
+from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
 from backend.copilot.turn_queue import is_refusal_note
@@ -30,183 +25,105 @@ from backend.util import json
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
 from .models import ResponseType
 
-Owner = Literal["task", "other", "unclear"]
-
 
 class DelegatedTurn(BaseModel):
-    """The delegator's last task, in a thread that has turns of others after it."""
+    """The rows of the delegator's last task, once its thread went on without it."""
 
-    # The rows of the task's own turns.
     messages: list[ChatMessage]
-    # False without an answer: the task broke off, or can have gone on in a turn
-    # that may be the user's.
+    # False when the task had no answer by then, or still waited for something.
     ended: bool
-    # The thread's latest turn is the task's, so it can be running still.
-    is_last: bool = False
-    # Each stretch of its rows: the first, and the one it went on with, if any.
-    stretches: list[tuple[ChatMessage, ChatMessage | None]] = []
+    # The first row that isn't the task's, when it is known.
+    went_on: ChatMessage | None
 
     def thread_then(self, thread: ChatSession) -> ChatSession:
-        """*thread* with the task's rows only."""
+        """*thread* as it was when the task's rows ended."""
         return thread.model_copy(
             update={"messages": self.messages, "chat_status": CHAT_STATUS_IDLE}
         )
 
 
-def delegated_turn(
-    thread: ChatSession, delegator_id: str, *, runs_last: bool
-) -> DelegatedTurn | None:
-    """The delegator's task in *thread*, or None when nobody went on after it.
-    Without messages, and not ended, when it is not among those loaded.
-
-    *runs_last*: the turn registered last there is the delegator's, so a message
-    the user typed before its answer was read by that turn.
-    """
+def delegated_turn(thread: ChatSession, delegator_id: str) -> DelegatedTurn | None:
+    """The delegator's task in *thread*, or None when all that follows is its own.
+    Without messages, and not ended, when its task is not among those loaded."""
     rows = thread.messages
+    if not rows:
+        return None
     start = _asked_at(rows, delegator_id)
     if start is None:
-        if not rows:
-            return None
-        if not runs_last:
-            return DelegatedTurn(messages=[], ended=False)
-    owners = _owners(rows, start, delegator_id, runs_last)
-    if all(owner == "task" for owner in owners):
-        return None
-    rows = rows[start or 0 :]
-    own = [row for row, owner in zip(rows, owners) if owner == "task"]
-    latest = next(owner for owner in reversed(owners) if owner != "other")
-    stretches = []
-    for owner, group in groupby(range(len(rows)), key=owners.__getitem__):
-        indexes = list(group)
-        if owner == "task":
-            stretches.append(
-                (rows[indexes[0]], next(iter(rows[indexes[-1] + 1 :]), None))
-            )
-    return DelegatedTurn(
-        messages=own,
-        ended=latest == "task" and _is_an_ending(own[-1]),
-        is_last=owners[-1] == "task",
-        stretches=stretches,
-    )
-
-
-def _owners(
-    rows: list[ChatMessage], start: int | None, delegator_id: str, runs_last: bool
-) -> list[Owner]:
-    """Whose each row from the task on is. *start* is None when the task is
-    further back than what is loaded, and its turn the last one."""
-    first = start or 0
-    tree = (rows[first].metadata or {}).get(TREE_KEY) if start is not None else None
-    owners: list[Owner] = ["task"]
-    turn: Owner = "task"
-    for index in range(first + 1, len(rows)):
+        return DelegatedTurn(messages=[], ended=False, went_on=None)
+    task = _Task(tree=(rows[start].metadata or {}).get(TREE_KEY))
+    for index in range(start + 1, len(rows)):
         row = rows[index]
-        if is_refusal_note(row) and tree and _trees_of(row) == [tree]:
-            # It can come after a message the user sent meanwhile.
-            owners.append("task")
+        if _is_from(row, delegator_id) or task.goes_on_with(row):
             continue
-        if row.role == "user" and not _is_from(row, delegator_id):
-            before = rows[index - 1]
-            if is_result_row(row):
-                # Taken up by the turn that runs, whoever started that.
-                about = _whose(rows, [row], owners, first, tree)
-                turn = "unclear" if (turn, about) == ("other", "task") else turn
-            elif is_answer_row(row):
-                rest = takewhile(lambda row: row.role == "user", rows[index + 1 :])
-                brought = [row, *filter(is_result_row, rest)]
-                if start is not None:
-                    turn = _whose(rows, brought, owners, first, tree)
-            elif _is_an_ending(before) or not runs_last:
-                turn = "other"
-        owners.append(turn)
-    return owners
+        last = rows[index - 1]
+        return DelegatedTurn(
+            messages=rows[start:index],
+            ended=is_refusal_note(last)
+            or is_failure_marker(last)
+            or (_is_an_ending(last) and not task.waits_for_something),
+            went_on=row,
+        )
+    return None
 
 
-def _whose(
-    rows: list[ChatMessage],
-    about: list[ChatMessage],
-    owners: list[Owner],
-    first: int,
-    tree: str | None,
-) -> Owner:
-    """Whose are the cards and the background work the rows *about* bring back."""
-    mixed = "unclear" in owners
-    opened = _opened_by(rows[first:], owners, tree, mixed)
-    own: list[bool] = []
-    # Cards a wake is for whose tree does not tell. Each needs a result that does.
-    untold = 0
-    for row in about:
-        if task_id := _background(row):
-            own.append(task_id in opened)
-        elif is_result_row(row):
-            by_tree = _is_by_tree(row, tree, mixed)
-            untold -= by_tree is None
-            own.append(
-                answered_review_id(row) in opened if by_tree is None else by_tree
-            )
-        else:
-            by_trees = [_is_the_tasks(each, tree, mixed) for each in _trees_of(row)]
-            untold += by_trees.count(None)
-            own += [each for each in by_trees if each is not None]
-    if not own or untold > 0:
-        return "unclear"
-    return "task" if all(own) else "unclear" if any(own) else "other"
+class _Task(BaseModel):
+    """What the task's rows so far opened, as the results of its calls name it."""
 
+    tree: str | None
+    # Approval cards whose call has not given its late result yet.
+    cards: set[str] = set()
+    # Background subtasks, and those that came back.
+    subtasks: set[str] = set()
+    came_back: set[str] = set()
 
-def _is_the_tasks(tree_id: str | None, tree: str | None, mixed: bool) -> bool | None:
-    """Whether what was opened in *tree_id* is the task's, or None when that does not
-    tell. Another tree always tells. The task's own does not once a turn was *mixed*,
-    for cards of the user's too: it can have run in the task's tree."""
-    if not tree_id or not tree:
-        return None
-    if tree_id != tree:
-        return False
-    return None if mixed else True
+    @property
+    def waits_for_something(self) -> bool:
+        return bool(self.cards or self.subtasks - self.came_back)
 
+    def goes_on_with(self, row: ChatMessage) -> bool:
+        """Whether *row*, the next one, is provably the task's too."""
+        metadata = row.metadata or {}
+        if row.role == "tool":
+            self._note_opened(row.content or "")
+            return True
+        if is_refusal_note(row):
+            return metadata.get(TREE_KEY) == self.tree
+        # A follow-up has both, a note that there is none only the first.
+        if subtask := metadata.get(BACKGROUND_NOTICE_KEY) or metadata.get(
+            BACKGROUND_TASK_KEY
+        ):
+            self.came_back.add(subtask)
+            return subtask in self.subtasks
+        if not is_answer_row(row):
+            return row.role != "user"
+        held_in = metadata.get(HELD_IN_TREES_KEY) or []
+        # Two tasks of one delegating turn share a tree, so it has to be waiting for
+        # that many cards as well.
+        if not self.tree or not 0 < len(held_in) <= len(self.cards):
+            return False
+        if any(tree != self.tree for tree in held_in):
+            return False
+        return not is_result_row(row) or self._takes_result(row)
 
-def _is_by_tree(row: ChatMessage, tree: str | None, mixed: bool) -> bool | None:
-    """``_is_the_tasks`` for the one card a late result is of."""
-    return _is_the_tasks(next(iter(_trees_of(row)), None), tree, mixed)
+    def _takes_result(self, row: ChatMessage) -> bool:
+        card = answered_review_id(row)
+        if card not in self.cards:
+            return False
+        self.cards.remove(card)
+        self._note_opened(late_output(row))
+        return True
 
-
-def _trees_of(row: ChatMessage) -> list[str | None]:
-    metadata = row.metadata or {}
-    if is_answer_row(row) and not _background(row):
-        # A wake that waited in the queue also has the tree it starts in, which is
-        # that of one of its cards only.
-        return metadata.get(HELD_IN_TREES_KEY) or []
-    return [metadata[TREE_KEY]] if metadata.get(TREE_KEY) else []
-
-
-def _background(row: ChatMessage) -> str | None:
-    return (row.metadata or {}).get(BACKGROUND_TASK_KEY)
-
-
-def _opened_by(
-    rows: list[ChatMessage], owners: list[Owner], tree: str | None, mixed: bool
-) -> set[str]:
-    """The approval cards and the background subtasks the task's calls opened, as
-    their results name them. The late result of an approved call is a user row,
-    which only the gate marks as one. It counts when the card is the task's,
-    whichever turn took it up."""
-    opened: set[str] = set()
-    for row, owner in zip(rows, owners):
-        if row.role == "tool" and owner == "task":
-            output = row.content or ""
-        elif is_result_row(row) and _is_by_tree(row, tree, mixed) is not False:
-            if answered_review_id(row) not in opened:
-                continue
-            output = late_output(row)
-        else:
-            continue
+    def _note_opened(self, output: str) -> None:
         result = json.loads(output, fallback=None)
         if not isinstance(result, dict):
-            continue
-        if result.get("type") == ResponseType.APPROVAL_REQUIRED.value:
-            opened.add(str(result.get("review_id")))
-        elif result.get(BACKGROUND_TASK_KEY):
-            opened.add(str(result[BACKGROUND_TASK_KEY]))
-    return opened
+            return
+        # A call refused outright has the type of a held one, without a card.
+        is_held = result.get("type") == ResponseType.APPROVAL_REQUIRED.value
+        if is_held and (card := result.get("review_id")):
+            self.cards.add(card)
+        elif subtask := result.get(BACKGROUND_TASK_KEY):
+            self.subtasks.add(subtask)
 
 
 def _asked_at(rows: list[ChatMessage], delegator_id: str) -> int | None:
