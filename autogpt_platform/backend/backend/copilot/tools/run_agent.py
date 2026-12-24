@@ -83,6 +83,7 @@ from .expert_scope import (
     provider_slug,
     require_installed_workflow,
     resolve_credential_scope,
+    session_workflow_scope,
     ungranted_credential_hint,
 )
 from .external_scope import in_tenant
@@ -1724,10 +1725,29 @@ def _provider_refusal(graph: GraphModel, session_id: str) -> ErrorResponse | Non
 async def _agent_graph(
     user_id: str, session: ChatSession, params: RunAgentInput
 ) -> tuple[GraphModel | None, LibraryAgent | None]:
-    """The workflow the call names, as the org the run belongs to sees it.
+    """The workflow the call names, as the org the run belongs to sees it. For a
+    team's expert it is the entry its team gave it, so at that entry's version:
+    the call may name the listing, or the member's own entry for another one.
 
     Raises InAnotherOrganizationError for one in another of the user's orgs.
     """
+    graph, library_agent = await _named_graph(user_id, session, params)
+    if graph is None or acting_team_expert() is None:
+        return graph, library_agent
+    scope = await session_workflow_scope(user_id, session)
+    given = scope.entry_of_graph.get(graph.id) if scope else None
+    if given is None or (
+        library_agent and scope and library_agent.id in scope.library_agent_ids
+    ):
+        return graph, library_agent
+    return await _named_graph(
+        user_id, session, params.model_copy(update={"library_agent_id": given})
+    )
+
+
+async def _named_graph(
+    user_id: str, session: ChatSession, params: RunAgentInput
+) -> tuple[GraphModel | None, LibraryAgent | None]:
     org_id, _ = await chat_tenancy(user_id, session)
     if params.library_agent_id:
         try:

@@ -2038,7 +2038,8 @@ async def _team_expert_of_run(
     Raises:
         ExpertNotFoundError: *user_id* may not work with it, or a team's expert
             is starting a run for somebody else: without its name on it, the run
-            would be the person's own.
+            would be the person's own. An admin's requeue is refused as well: a
+            member who left has no more work with the expert.
     """
     acting = acting_team_expert()
     if acting is not None and acting.expert_id != expert_id:

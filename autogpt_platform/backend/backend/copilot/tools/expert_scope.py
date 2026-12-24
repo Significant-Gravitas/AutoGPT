@@ -49,6 +49,7 @@ class ExpertWorkflowScope(BaseModel):
     expert_id: str
     library_agent_ids: list[str] = Field(default_factory=list)
     graph_ids: list[str] = Field(default_factory=list)
+    entry_of_graph: dict[str, str] = Field(default_factory=dict)
 
     def allows_graph(self, graph_id: str) -> bool:
         return graph_id in self.graph_ids
@@ -107,6 +108,11 @@ async def expert_workflow_scope(
             w.library_agent_id for w in expert.workflows if w.library_agent_id
         ],
         graph_ids=[w.graph_id for w in expert.workflows if w.graph_id],
+        entry_of_graph={
+            w.graph_id: w.library_agent_id
+            for w in expert.workflows
+            if w.graph_id and w.library_agent_id
+        },
     )
 
 

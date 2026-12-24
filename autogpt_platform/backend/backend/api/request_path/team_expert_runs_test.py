@@ -3,6 +3,7 @@ app: whose the run is, what it works with, and what its team's limits stop."""
 
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -17,11 +18,13 @@ from prisma.enums import (
     ResourceVisibility,
     SubmissionStatus,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 from pytest_mock import MockerFixture
 
+from backend.api.features.experts import experts_db, scheduling, spend_approval
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks._base import BlockEffect
+from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.io import AgentInputBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import db as chat_db
@@ -32,15 +35,18 @@ from backend.copilot.gate.effects import Resolved
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools import helpers, run_agent, run_block
 from backend.copilot.tools.models import ErrorResponse
+from backend.data import expert_spend
 from backend.data import graph as graph_db
 from backend.data import workspace as workspace_db
 from backend.data.db import prisma as db
 from backend.data.execution import ExecutionContext, GraphExecutionEntry
-from backend.data.expert_spend import add_weekly_spend, spend_now, window_end
+from backend.data.expert_spend import add_weekly_spend, window_end
+from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
 from backend.data.profile import ensure_profile
 from backend.executor import utils as execution_utils
 from backend.integrations.credential_scope import acting_as, acting_team_expert
+from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.expert_connections import team_expert_actor
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.file import store_media_file
@@ -55,6 +61,9 @@ MIGRATION = (
     Path(__file__).parents[3]
     / "migrations/20261223140000_show_team_experts_workflows/migration.sql"
 )
+
+# In the middle of its day, its week and its 5-hour window.
+MID_WINDOW = datetime(2026, 12, 23, 12, 30, tzinfo=timezone.utc)
 
 
 class Scene(BaseModel):
@@ -97,6 +106,12 @@ def chats_on(
     # The balance isn't what this is about, nor is a chat's public link.
     mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
     mocker.patch.object(run_agent, "_safe_link_to_chat_share", AsyncMock())
+
+
+@pytest.fixture(autouse=True)
+def clock_mid_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    for module in (expert_spend, experts_db, scheduling):
+        monkeypatch.setattr(module, "spend_now", lambda: MID_WINDOW)
 
 
 @pytest.fixture(autouse=True)
@@ -172,7 +187,7 @@ async def scene(accounts: Accounts, api: httpx.AsyncClient) -> AsyncIterator[Sce
 async def test_a_run_from_the_chat_is_the_members_with_the_expert_on_it(
     api: httpx.AsyncClient, scene: Scene, queue: Queue
 ) -> None:
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
 
     answer = await _run(scene, chat)
 
@@ -233,9 +248,9 @@ async def test_the_teams_library_shows_the_workflow_to_its_members(
 
 
 async def test_someone_who_left_the_team_neither_opens_nor_runs_it(
-    api: httpx.AsyncClient, scene: Scene
+    scene: Scene,
 ) -> None:
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
     assert await _readable(scene, scene.member)
     await db.teammember.delete_many(
         where={"teamId": scene.squad, "userId": scene.member.user_id}
@@ -257,11 +272,11 @@ async def test_someone_who_left_the_team_neither_opens_nor_runs_it(
     ],
 )
 async def test_it_only_runs_now(
-    api: httpx.AsyncClient, scene: Scene, asked: dict[str, Any], queue: Queue
+    scene: Scene, asked: dict[str, Any], queue: Queue
 ) -> None:
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
     if "preset_id" in asked:
-        answer = await _tool(scene, chat, "run_agent", **asked)
+        answer = await _tool(chat, "run_agent", **asked)
     else:
         answer = await _run(scene, chat, **asked)
     assert answer["error"] == "not_for_team_experts"
@@ -269,7 +284,7 @@ async def test_it_only_runs_now(
 
 
 async def test_a_workflow_the_team_didnt_give_it_isnt_run(
-    api: httpx.AsyncClient, scene: Scene, queue: Queue
+    scene: Scene, queue: Queue
 ) -> None:
     """The member has it in the team's library, as their own."""
     graph_id, _ = await _published(scene.publisher)
@@ -282,17 +297,98 @@ async def test_a_workflow_the_team_didnt_give_it_isnt_run(
             "teamId": scene.squad,
         }
     )
-    chat = await _chat(api, scene, scene.member)
-    answer = await _tool(scene, chat, "run_agent", library_agent_id=entry.id)
+    chat = await _chat(scene, scene.member)
+    answer = await _tool(chat, "run_agent", library_agent_id=entry.id)
     assert answer["error"] == "workflow_not_installed"
     assert "expert's page" in answer["message"]
     assert not queue.entries
 
 
-async def test_the_chat_names_the_workflows_the_team_gave_it(
-    api: httpx.AsyncClient, scene: Scene
+@pytest.mark.parametrize("named_by", ["listing", "own entry"])
+async def test_it_runs_the_version_the_team_gave_it(
+    scene: Scene, queue: Queue, named_by: str
 ) -> None:
-    await _chat(api, scene, scene.member)
+    """A newer one is in the marketplace, and the member keeps it."""
+    slug = await _newer_version(scene)
+    own = await db.libraryagent.create(
+        data={
+            "userId": scene.member.user_id,
+            "agentGraphId": scene.graph_id,
+            "agentGraphVersion": 2,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+        }
+    )
+    named = {
+        "listing": {"username_agent_slug": slug},
+        "own entry": {"library_agent_id": own.id},
+    }[named_by]
+    chat = await _chat(scene, scene.member)
+
+    answer = await _tool(chat, "run_agent", use_defaults=True, **named)
+
+    assert answer["type"] == "execution_started", answer
+    assert (await _only_run(scene)).agentGraphVersion == 1
+    assert queue.entries[0].graph_version == 1
+
+
+async def test_a_version_a_member_saves_is_checked_as_the_one_before(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    """Whoever may edit the team's workflow changes what its expert runs, and
+    the run says which version it was. A step on the editor's own login fails:
+    the expert wasn't given it."""
+    made = await api.post(
+        "/api/graphs",
+        json={"graph": _steps(), "source": "builder"},
+        headers=scene.headers(scene.admin),
+    )
+    assert made.status_code == 200, made.text
+    graph_id = made.json()["id"]
+    entry = await db.libraryagent.find_first_or_raise(where={"agentGraphId": graph_id})
+    given = await api.post(
+        scene.path("/workflows"),
+        json={"library_agent_id": entry.id},
+        headers=scene.headers(scene.admin),
+    )
+    assert given.status_code == 200, given.text
+    login = APIKeyCredentials(
+        provider="github", title="Their own", api_key=SecretStr("own")
+    )
+    await (
+        IntegrationCredentialsManager()
+        .scoped(scene.org_id)
+        .create(scene.other.user_id, login)
+    )
+    chat = await _chat(scene, scene.member)
+
+    async def save_and_run(version: int, **step: Any) -> dict[str, Any]:
+        saved = await api.put(
+            f"/api/graphs/{graph_id}",
+            json={**_steps(**step), "id": graph_id, "version": version},
+            headers=scene.headers(scene.other),
+        )
+        assert saved.status_code == 200, saved.text
+        return await _tool(
+            chat, "run_agent", library_agent_id=graph_id, use_defaults=True
+        )
+
+    answer = await save_and_run(2)
+    assert answer["type"] == "execution_started", answer
+    run = await db.agentgraphexecution.find_first_or_raise(
+        where={"agentGraphId": graph_id}, include={"AgentGraph": True}
+    )
+    assert run.agentGraphVersion == 2
+    assert run.AgentGraph and run.AgentGraph.createdByUserId == scene.other.user_id
+
+    own = {"id": login.id, "provider": "github", "type": "api_key", "title": "Own"}
+    refused = await save_and_run(3, credentials=own)
+    assert refused["type"] != "execution_started", refused
+    assert len(queue.entries) == 1
+
+
+async def test_the_chat_names_the_workflows_the_team_gave_it(scene: Scene) -> None:
+    await _chat(scene, scene.member)
     actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
     with acting_as(actor):
         blocks = await build_expert_context(
@@ -308,10 +404,12 @@ async def test_the_chat_names_the_workflows_the_team_gave_it(
 async def test_the_weekly_limit_is_shared_and_stops_everybody(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_spend_settings(), "expert_spend_approval_threshold_default", 0)
+    monkeypatch.setattr(
+        spend_approval.settings.config, "expert_spend_approval_threshold_default", 0
+    )
     await db.expert.update(where={"id": scene.expert_id}, data={"weeklyBudget": 100})
-    mine = await _chat(api, scene, scene.member)
-    theirs = await _chat(api, scene, scene.other)
+    mine = await _chat(scene, scene.member)
+    theirs = await _chat(scene, scene.other)
     await add_weekly_spend(scene.expert_id, 100)
 
     refused = await _run(scene, mine)
@@ -351,9 +449,11 @@ async def test_the_weekly_limit_is_shared_and_stops_everybody(
 async def test_resuming_counts_the_limits_from_zero(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_spend_settings(), "expert_spend_approval_threshold_default", 0)
+    monkeypatch.setattr(
+        spend_approval.settings.config, "expert_spend_approval_threshold_default", 0
+    )
     await db.expert.update(where={"id": scene.expert_id}, data={"weeklyBudget": 100})
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
     await add_weekly_spend(scene.expert_id, 100)
     assert (await _run(scene, chat))["error"] == "expert_paused"
 
@@ -363,17 +463,19 @@ async def test_resuming_counts_the_limits_from_zero(
 
 
 async def test_a_daily_limit_stops_new_runs_and_pauses_nothing(
-    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_spend_settings(), "expert_spend_approval_threshold_default", 0)
+    monkeypatch.setattr(
+        spend_approval.settings.config, "expert_spend_approval_threshold_default", 0
+    )
     await db.expert.update(where={"id": scene.expert_id}, data={"dailyBudget": 10})
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
     await add_weekly_spend(scene.expert_id, 10)
 
     refused = await _run(scene, chat)
     assert refused["error"] == "expert_paused"
     assert "daily credits (10/10)" in refused["message"]
-    assert f"{window_end('day', spend_now()):%H:%M} UTC" in refused["message"]
+    assert f"{window_end('day', MID_WINDOW):%H:%M} UTC" in refused["message"]
     expert = await db.expert.find_unique_or_raise(where={"id": scene.expert_id})
     assert expert.schedulesPausedAt is None
 
@@ -381,11 +483,11 @@ async def test_a_daily_limit_stops_new_runs_and_pauses_nothing(
 async def test_one_approval_by_a_manager_lets_every_member_spend_on(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_spend_settings(), "enable_credit", True)
+    monkeypatch.setattr(spend_approval.settings.config, "enable_credit", True)
     monkeypatch.setattr(
-        _spend_settings(), "expert_spend_approval_threshold_default", 50
+        spend_approval.settings.config, "expert_spend_approval_threshold_default", 50
     )
-    chats = [await _chat(api, scene, p) for p in (scene.member, scene.other)]
+    chats = [await _chat(scene, p) for p in (scene.member, scene.other)]
     await add_weekly_spend(scene.expert_id, 50)
 
     for chat in chats:
@@ -413,14 +515,14 @@ async def test_one_approval_by_a_manager_lets_every_member_spend_on(
 async def test_a_paid_step_in_the_chat_waits_for_the_managers_too(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_spend_settings(), "enable_credit", True)
+    monkeypatch.setattr(spend_approval.settings.config, "enable_credit", True)
     monkeypatch.setattr(
-        _spend_settings(), "expert_spend_approval_threshold_default", 50
+        spend_approval.settings.config, "expert_spend_approval_threshold_default", 50
     )
     monkeypatch.setattr(helpers, "_pre_run_charge", lambda *_: (10, {}))
     ran = AsyncMock(return_value=ErrorResponse(message="ran", error="ran"))
     monkeypatch.setattr(run_block, "execute_block", ran)
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
     step = {"id": f"block:{GetCurrentTimeBlock().id}", "input": {"trigger": "now"}}
 
     async def paid() -> dict[str, Any]:
@@ -442,7 +544,7 @@ async def test_a_paid_step_in_the_chat_waits_for_the_managers_too(
 
 
 async def test_a_run_waits_for_the_members_yes_when_the_managers_said_to_ask(
-    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     # The workflow here only takes an input, which nobody is asked about.
@@ -451,7 +553,7 @@ async def test_a_run_waits_for_the_members_yes_when_the_managers_said_to_ask(
     await db.expert.update(
         where={"id": scene.expert_id}, data={"autopilotMode": "ask_first"}
     )
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
 
     held = await _run(scene, chat)
 
@@ -464,10 +566,10 @@ async def test_a_run_waits_for_the_members_yes_when_the_managers_said_to_ask(
 
 
 async def test_a_resumed_run_is_the_experts_though_the_call_doesnt_say(
-    api: httpx.AsyncClient, scene: Scene, queue: Queue
+    scene: Scene, queue: Queue
 ) -> None:
     """As an answered review resumes one: with a context of its own."""
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
     await _run(scene, chat)
     run = await _only_run(scene)
     await db.agentgraphexecution.update(
@@ -501,9 +603,9 @@ async def test_a_resumed_run_is_the_experts_though_the_call_doesnt_say(
 
 
 async def test_a_workflow_inside_the_workflow_keeps_the_expert(
-    api: httpx.AsyncClient, scene: Scene, queue: Queue
+    scene: Scene, queue: Queue
 ) -> None:
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
     await _run(scene, chat)
     parent = queue.entries[0]
     inner, _ = await _published(scene.publisher)
@@ -543,12 +645,12 @@ async def test_a_workflow_inside_the_workflow_keeps_the_expert(
 
 
 async def test_a_run_opens_the_files_of_its_chat_and_no_others(
-    api: httpx.AsyncClient, scene: Scene, queue: Queue, mocker: MockerFixture
+    scene: Scene, queue: Queue, mocker: MockerFixture
 ) -> None:
     for module in ("backend.util.file", "backend.util.workspace"):
         mocker.patch(f"{module}.scan_content_safe", AsyncMock())
-    chat = await _chat(api, scene, scene.member)
-    another = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
+    another = await _chat(scene, scene.member)
     here = await _file(scene, chat.session_id, "here.txt")
     kept = {
         "of another chat with it": await _file(scene, another.session_id, "b.txt"),
@@ -588,12 +690,12 @@ async def test_a_run_opens_the_files_of_its_chat_and_no_others(
 
 
 async def test_the_result_lands_in_the_chat_the_run_was_started_from(
-    api: httpx.AsyncClient, scene: Scene, queue: Queue
+    scene: Scene, queue: Queue
 ) -> None:
-    chat = await _chat(api, scene, scene.member)
+    chat = await _chat(scene, scene.member)
     await _run(scene, chat)
-    newer = await _chat(api, scene, scene.member)
-    others = await _chat(api, scene, scene.other)
+    newer = await _chat(scene, scene.member)
+    others = await _chat(scene, scene.other)
     started_from = queue.entries[0].execution_context.files_session_id
 
     async def posted(session_id: str | None) -> str | None:
@@ -644,24 +746,7 @@ async def test_entries_made_hidden_before_are_shown(
 
 async def _published(publisher: Account) -> tuple[str, str]:
     """A workflow of *publisher*'s in the marketplace: its id and its listing's."""
-    graph = await graph_db.create_graph(
-        graph_db.make_graph_model(
-            graph_db.Graph(
-                name="Weekly brief",
-                description="",
-                nodes=[
-                    graph_db.Node(
-                        block_id=AgentInputBlock().id,
-                        input_default={"name": "brief", "value": "This week"},
-                    )
-                ],
-            ),
-            publisher.user_id,
-        ),
-        publisher.user_id,
-        organization_id=publisher.org_id,
-        team_id=publisher.team_id,
-    )
+    graph = await _brief(publisher)
     listing = await db.storelisting.create(
         data={
             "slug": f"brief-{uuid.uuid4().hex[:8]}",
@@ -689,15 +774,79 @@ async def _published(publisher: Account) -> tuple[str, str]:
     return graph.id, version.id
 
 
-async def _chat(api: httpx.AsyncClient, scene: Scene, person: Account) -> ChatSession:
+def _steps(**github_step: Any) -> dict[str, Any]:
+    """A workflow that says the time, with a step on GitHub if one is given."""
+    nodes = [
+        graph_db.Node(
+            block_id=GetCurrentTimeBlock().id, input_default={"trigger": "now"}
+        )
+    ]
+    if github_step:
+        asked = {"repo_url": "https://github.com/acme/site", **github_step}
+        nodes.append(
+            graph_db.Node(block_id=GithubListIssuesBlock().id, input_default=asked)
+        )
+    graph = graph_db.Graph(name="Our brief", description="", nodes=nodes)
+    return graph.model_dump(mode="json")
+
+
+async def _brief(publisher: Account, **named: Any) -> graph_db.GraphModel:
+    brief = graph_db.Graph(
+        name="Weekly brief",
+        description="",
+        nodes=[
+            graph_db.Node(
+                block_id=AgentInputBlock().id,
+                input_default={"name": "brief", "value": "This week"},
+            )
+        ],
+        **named,
+    )
+    return await graph_db.create_graph(
+        graph_db.make_graph_model(brief, publisher.user_id),
+        publisher.user_id,
+        organization_id=publisher.org_id,
+        team_id=publisher.team_id,
+    )
+
+
+async def _newer_version(scene: Scene) -> str:
+    """Version 2 of the workflow, approved in the marketplace; its slug there."""
+    publisher = scene.publisher
+    await _brief(publisher, id=scene.graph_id, version=2)
+    listing = await db.storelisting.find_first_or_raise(
+        where={"agentGraphId": scene.graph_id}
+    )
+    newer = await db.storelistingversion.create(
+        data={
+            "storeListingId": listing.id,
+            "version": 2,
+            "agentGraphId": scene.graph_id,
+            "agentGraphVersion": 2,
+            "name": "Weekly brief",
+            "subHeading": "",
+            "description": "",
+            "imageUrls": [],
+            "categories": [],
+            "submissionStatus": SubmissionStatus.APPROVED,
+            "organizationId": publisher.org_id,
+            "teamId": publisher.team_id,
+        }
+    )
+    await db.storelisting.update(
+        where={"id": listing.id}, data={"activeVersionId": newer.id}
+    )
+    profile = await db.profile.find_first_or_raise(where={"userId": publisher.user_id})
+    return f"{profile.username}/{listing.slug}"
+
+
+async def _chat(scene: Scene, person: Account) -> ChatSession:
     return await create_chat_session(
         person.user_id, dry_run=False, expert_id=scene.expert_id
     )
 
 
-async def _tool(
-    scene: Scene, chat: ChatSession, name: str, **asked: Any
-) -> dict[str, Any]:
+async def _tool(chat: ChatSession, name: str, **asked: Any) -> dict[str, Any]:
     return await _capability(chat, {"id": f"tool:{name}", "input": asked})
 
 
@@ -716,7 +865,6 @@ async def _capability(chat: ChatSession, asked: dict[str, Any]) -> dict[str, Any
 
 async def _run(scene: Scene, chat: ChatSession, **asked: Any) -> dict[str, Any]:
     return await _tool(
-        scene,
         chat,
         "run_agent",
         library_agent_id=scene.graph_id,
@@ -765,9 +913,3 @@ async def _file(scene: Scene, session_id: str | None, name: str) -> str:
         team_id=scene.squad,
     )
     return (await manager.write_file(b"hello", name)).id
-
-
-def _spend_settings() -> Any:
-    from backend.api.features.experts import spend_approval
-
-    return spend_approval.settings.config
