@@ -615,8 +615,10 @@ async def test_the_result_lands_in_the_chat_the_run_was_started_from(
     assert await db.chatsession.count(where={"expertId": scene.expert_id}) == 3
 
 
-async def test_entries_made_hidden_before_are_shown(scene: Scene) -> None:
-    another, _ = await _published(scene.publisher)
+async def test_entries_made_hidden_before_are_shown(
+    accounts: Accounts, scene: Scene
+) -> None:
+    another = await accounts.workflow(scene.admin, scene.org_id, scene.squad)
     theirs = {"teamId": scene.squad}
     await db.libraryagent.update_many(where=theirs, data={"isHidden": True})
     made_by_the_team = await db.libraryagent.create(
@@ -624,7 +626,7 @@ async def test_entries_made_hidden_before_are_shown(scene: Scene) -> None:
             "ownerType": OwnerType.TEAM,
             "isCreatedByUser": True,
             "isHidden": True,
-            "agentGraphId": another,
+            "agentGraphId": another.graph_id,
             "agentGraphVersion": 1,
             "organizationId": scene.org_id,
             "teamId": scene.squad,
