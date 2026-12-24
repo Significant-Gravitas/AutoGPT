@@ -623,6 +623,15 @@ async def _short_window_spends(
     return dict(await asyncio.gather(*(read(row) for row in wanted)))
 
 
+async def expert_team_names(user_id: str, expert_ids: list[str]) -> dict[str, str]:
+    """The name of the team each of these experts of *user_id*'s is in."""
+    rows = await prisma.models.Expert.prisma().find_many(
+        where={**owner_access_where(user_id), "id": {"in": expert_ids}},
+        include={"Team": True},
+    )
+    return {row.id: row.Team.name for row in rows if row.Team}
+
+
 async def list_experts(
     user_id: str,
     *,

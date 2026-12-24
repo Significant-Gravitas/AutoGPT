@@ -113,12 +113,14 @@ function MemorySettings() {
         isStarting={chatPanel.isStarting}
         startError={chatPanel.startError}
         sessionId={chatPanel.sessionId}
+        organizationId={chatPanel.organizationId}
         messages={chatPanel.messages}
         status={chatPanel.status}
         error={chatPanel.error}
         queuedMessages={chatPanel.queuedMessages}
         isTurnSettling={chatPanel.isTurnSettling}
         onSend={chatPanel.onSend}
+        onBackendTurn={chatPanel.followBackendTurn}
         onStop={chatPanel.stop}
         onRetry={chatPanel.retryStart}
         onClose={chatPanel.close}

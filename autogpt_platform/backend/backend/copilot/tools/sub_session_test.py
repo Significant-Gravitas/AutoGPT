@@ -68,7 +68,20 @@ def _session(
     sess.metadata.delegated_by_session_id = None
     sess.metadata.handed_off_from_expert_id = None
     sess.expert_id = expert_id
+    sess.is_multiplayer = False
+    sess.external_team_id_restriction = None
+    sess.messages = []
     return sess
+
+
+@pytest.fixture(autouse=True)
+def still_in_reach(monkeypatch):
+    """Asked again after a wait. `otto_works_with_own_experts_test.py` has it say no."""
+    for module in ("get_sub_session_result",):
+        monkeypatch.setattr(
+            f"backend.copilot.tools.{module}.still_reaches",
+            AsyncMock(return_value=True),
+        )
 
 
 # ---------------------------------------------------------------------------
