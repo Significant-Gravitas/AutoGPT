@@ -146,7 +146,9 @@ async def _ask_from_now_on(user_id: str, card: PendingHumanReviewModel) -> None:
     if not key or not card.session_id:
         return
     try:
-        chat = await get_chat_session_metadata(card.session_id, user_id)
+        chat = await get_chat_session_metadata(
+            card.session_id, user_id, participants=True
+        )
         await chat_rules.set_ask(
             card.session_id, key, user_id, chat.expert_id if chat else None
         )

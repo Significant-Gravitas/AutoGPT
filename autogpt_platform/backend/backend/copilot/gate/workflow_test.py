@@ -22,6 +22,7 @@ from backend.copilot.gate.chat_rules_test import _Redis
 from backend.copilot.gate.subject import block_subject
 
 _WORKFLOW = "backend.copilot.gate.workflow"
+_MODEL = "backend.copilot.model"
 # The tool name the gate's step cards were opened under.
 _STEP_TOOL = "workflow_step"
 _BLOCK = SendDiscordMessageBlock()
@@ -115,6 +116,32 @@ async def test_an_answered_card_answers_its_steps_row_and_is_consumed(
     )
     asked = await chat_rules.rule_for("chat-1", f"block:{_BLOCK.id}", "user-1", None)
     assert (asked is not None) is (status == ReviewStatus.REJECTED)
+
+
+async def test_a_decline_by_someone_else_in_the_chat_takes_back_their_wider_rule(
+    rows, redis
+):
+    """The chat is found for anyone in it, so the rule is its expert's."""
+    key = f"block:{_BLOCK.id}"
+    for person in ("user-1", "creator"):
+        await chat_rules.set_scoped_rule("expert", person, "frankie", key, "allow")
+    chat = SimpleNamespace(
+        session_id="chat-1", user_id="creator", expert_id="frankie", is_multiplayer=True
+    )
+    with (
+        patch(f"{_MODEL}.chat_db") as chats,
+        patch(f"{_MODEL}.chat_participants_db") as people,
+    ):
+        chats.return_value.get_chat_session_metadata = AsyncMock(return_value=chat)
+        people.return_value.is_chat_participant = AsyncMock(return_value=True)
+        await workflow.finish_step_cards("user-1", [_card(ReviewStatus.REJECTED)])
+
+    async def in_another_chat(person: str) -> str | None:
+        hit = await chat_rules.rule_for("chat-2", key, person, "frankie")
+        return hit.rule if hit else None
+
+    assert await in_another_chat("user-1") == "ask"
+    assert await in_another_chat("creator") == "allow"
 
 
 async def test_a_step_answered_on_the_run_page_first_keeps_that_answer(rows, redis):

@@ -143,7 +143,9 @@ async def set_answer_rules(
         if scope == "team":
             await set_scoped_rule("team", user_id, None, key, rule)
         elif scope == "expert":
-            chat = chat or await get_chat_session_metadata(session_id, user_id)
+            chat = chat or await get_chat_session_metadata(
+                session_id, user_id, participants=True
+            )
             # An unknown chat must not rule for Otto's chats instead.
             if chat is not None:
                 await set_scoped_rule("expert", user_id, chat.expert_id, key, rule)

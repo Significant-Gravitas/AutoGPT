@@ -151,11 +151,12 @@ async def test_a_decline_asks_only_who_declined_from_then_on(
     assert (await _propose(other, people.chat_id)).allowed
 
 
+@pytest.mark.parametrize("giver_is", ["creator", "guest"])
 @pytest.mark.parametrize("scope", ["expert", "team"])
 async def test_a_rule_for_every_chat_counts_for_who_gave_it(
-    api: httpx.AsyncClient, people: People, scope: str
+    api: httpx.AsyncClient, people: People, scope: str, giver_is: str
 ) -> None:
-    giver, other = people.creator, people.guest
+    giver, other = people.giver_and_other(giver_is)
     await people.set_mode("ask_first")
     card = await _propose(giver, people.chat_id)
     await _answer(api, card, people.headers(giver), rule="allow", scope=scope)
@@ -164,6 +165,27 @@ async def test_a_rule_for_every_chat_counts_for_who_gave_it(
         chat_id = await _own_chat(api, person)
         assert (await _propose(person, chat_id)).allowed is runs
     assert not (await _propose(other, people.chat_id)).allowed
+
+
+@pytest.mark.parametrize("decliner_is", ["creator", "guest"])
+async def test_a_decline_takes_back_only_the_decliners_rule_for_every_chat(
+    api: httpx.AsyncClient, people: People, decliner_is: str
+) -> None:
+    decliner, other = people.giver_and_other(decliner_is)
+    await people.set_mode("ask_first")
+    declined = await _propose(decliner, people.chat_id, "a post")
+    for person in (decliner, other):
+        card = await _propose(person, people.chat_id)
+        headers = people.headers(person)
+        await _answer(api, card, headers, rule="allow", scope="expert")
+
+    await _answer(api, declined, people.headers(decliner), rule=None)
+    refused = await _propose(decliner, people.chat_id, "a post")
+    assert not refused.allowed
+
+    for person, runs in ((decliner, False), (other, True)):
+        chat_id = await _own_chat(api, person)
+        assert (await _propose(person, chat_id)).allowed is runs
 
 
 async def test_a_deleted_chats_rule_is_not_the_next_persons_under_its_id(
