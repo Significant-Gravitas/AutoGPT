@@ -429,9 +429,11 @@ class TestTheUserGoesOnInTheThread:
             "The answer you asked for",
         )
         files.assert_awaited_once()
-        assert files.await_args and files.await_args.kwargs == (
-            {"written_from": _ASKED_AT, "written_until": later} if went_on else {}
-        )
+        # Never those from before the task.
+        assert files.await_args and files.await_args.kwargs == {
+            "written_from": _ASKED_AT,
+            "written_until": later if went_on else None,
+        }
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("how", ["delegated", "waited for", "asked later"])
@@ -710,6 +712,7 @@ class TestTheUserGoesOnInTheThread:
         assert isinstance(polled, SubSessionStatusResponse)
         assert (polled.status, polled.response) == (
             "completed",
+            "Waiting for your approval\n\nStarted it in the background\n\n"
             "The answer you asked for",
         )
 

@@ -1239,6 +1239,7 @@ async def _get_session_from_cache(session_id: str) -> ChatSession | None:
         raise RedisError(f"Corrupted session data for {session_id}") from e
 
 
+# Each try for the lock waits up to two seconds (``_get_session_lock``).
 _SAVE_WAIT_TRIES = 5
 _SAVE_WAIT_SECONDS = 10
 

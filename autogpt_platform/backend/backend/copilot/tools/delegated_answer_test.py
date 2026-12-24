@@ -4,10 +4,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from backend.copilot import model
+from backend.copilot.gate.held import _WAKE_KEY, HeldCall, _result_row
 from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
-from backend.copilot.tree import TREE_KEY
+from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY, root_envelope
 from backend.copilot.turn_queue import _refusal
 
 from . import delegated_answer
@@ -88,7 +89,8 @@ async def test_the_answer_is_all_the_turn_wrote(
 
     assert (got.outcome, got.result.response_text) == ("completed", answer)
     assert len(got.result.tool_calls) == calls
-    assert (got.asked is not None) is went_on
+    assert got.task is not None and got.task.content == "do it"
+    assert (got.went_on and got.went_on.content) == ("between us" if went_on else None)
 
 
 @pytest.mark.asyncio
@@ -160,6 +162,68 @@ async def test_a_turn_that_ends_on_what_it_waits_for_says_so(
 
     assert got.outcome == "completed"
     assert got.result.response_text == (f"{text}\n\n{told}" if text else told)
+
+
+def _woken(tree: str) -> ChatMessage:
+    metadata = {_WAKE_KEY: True, HELD_IN_TREES_KEY: [tree]}
+    return ChatMessage(role="user", content="I answered", metadata=metadata)
+
+
+def _ran(review_id: str, tree: str) -> ChatMessage:
+    call = HeldCall(
+        review_id=review_id,
+        tool_name="send_email",
+        tool_call_id="sdk-1",
+        args={},
+        envelope=root_envelope(tree),
+    )
+    late = _result_row(call, "Sent", "approved")
+    return ChatMessage(role="user", content=late.content, metadata=late.metadata)
+
+
+_REPORTED = [
+    ChatMessage(role="user", content="mine"),
+    _said("Private, from before the task"),
+    _TASK,
+    _said("The report", _CALL),
+    _found(_CARD.model_dump_json()),
+    _said("Shall I send it?"),
+]
+
+
+@pytest.mark.asyncio
+async def test_a_report_from_before_the_tasks_card_stays_in_the_answer(monkeypatch):
+    rows = [*_REPORTED, _woken(_TREE), _ran("r1", _TREE), _said("Sent.")]
+
+    got = await _answer(monkeypatch, rows)
+
+    assert (got.outcome, got.result.response_text) == (
+        "completed",
+        "The report\n\nShall I send it?\n\nSent.",
+    )
+    assert len(got.result.tool_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_card_that_was_answered_and_nothing_after_it_is_no_answer(monkeypatch):
+    got = await _answer(monkeypatch, [*_REPORTED, _woken(_TREE), _ran("r1", _TREE)])
+
+    assert got.outcome == "refused" and "couldn't be read" in got.result.refusal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported", [_REPORTED, _REPORTED[:3] + [_said("The report")]])
+async def test_a_card_of_the_users_bridges_nothing(monkeypatch, reported):
+    rows = [*reported, _woken("users-tree"), _ran("r0", "users-tree"), _said("Private")]
+
+    got = await _answer(monkeypatch, rows)
+
+    assert "Private" not in repr(got.result)
+    if len(reported) == len(_REPORTED):
+        # It still waited for its own card.
+        assert got.outcome == "refused"
+    else:
+        assert got.result.response_text == "The report"
 
 
 @pytest.mark.asyncio
@@ -250,3 +314,16 @@ async def test_a_redis_that_does_not_answer_is_not_waited_for_again(monkeypatch)
 
     assert await model.get_saved_chat_session("thread") is None
     assert tries == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task", [None, _TASK])
+async def test_files_are_not_listed_when_the_task_has_no_known_time(monkeypatch, task):
+    """The whole thread's would be listed, those from before the task too."""
+    listed = AsyncMock(return_value=[])
+    monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", listed)
+
+    files = await delegated_answer.files_of_the_task("user-1", "thread", task, None)
+
+    assert files is None
+    listed.assert_not_awaited()

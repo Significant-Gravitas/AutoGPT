@@ -74,6 +74,14 @@ def delegated_turn(
     return None
 
 
+def task_message(
+    thread: ChatSession, delegator_id: str, task_id: str | None = None
+) -> ChatMessage | None:
+    """The message that gave the task ``delegated_turn`` is about."""
+    start = _asked_at(thread.messages, delegator_id, task_id)
+    return thread.messages[start] if start is not None else None
+
+
 class _Task(BaseModel):
     """What the task's rows so far opened, as the results of its calls name it."""
 

@@ -395,7 +395,7 @@ async def run_delegated_turn(
             session,
         )
     workspace_files = (
-        await files_of_the_task(user_id, inner_session_id, answer.asked)
+        await files_of_the_task(user_id, inner_session_id, answer.task, answer.went_on)
         if answer.outcome == "completed"
         else None
     )

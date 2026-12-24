@@ -64,7 +64,7 @@ from .delegated_answer import (
     tool_call_entries,
     waits_for_the_user,
 )
-from .delegated_turn import DelegatedTurn, delegated_turn
+from .delegated_turn import delegated_turn, task_message
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -264,6 +264,8 @@ class GetSubSessionResultTool(BaseTool):
         waited = False
         # In a teammate's own chat, only the task this chat gave it.
         asked = delegated_turn(sub, session.session_id) if borrowed else None
+        task = task_message(sub, session.session_id) if borrowed else None
+        went_on = asked.went_on if asked is not None else None
         # The queue holds a turn whose message isn't in the chat yet. It may be
         # this chat's next task, so an earlier answer is not the one to give.
         unseen = asked is not None and queued and sub.messages[-1].role != "user"
@@ -338,7 +340,7 @@ class GetSubSessionResultTool(BaseTool):
                 outcome, result, inner_session_id, session.session_id, actor
             )
             outcome, result, stopped = answer.outcome, answer.result, answer.stopped
-            asked = answer.asked
+            task, went_on = answer.task, answer.went_on
 
         if waited and not await still_reaches(user_id, inner_session_id, session):
             return _no_sub_session(inner_session_id, session)
@@ -398,11 +400,15 @@ class GetSubSessionResultTool(BaseTool):
         # turn's tool calls name only what ``write_workspace_file`` wrote, not
         # a file another tool saved for the sub, such as a browser screenshot,
         # while a later turn's files stay out of its result.
-        workspace_files = (
-            await _sub_workspace_files(user_id, inner_session_id, recorded, asked)
-            if outcome == "completed"
-            else None
-        )
+        workspace_files = None
+        if outcome == "completed" and borrowed:
+            workspace_files = await files_of_the_task(
+                user_id, inner_session_id, task, went_on
+            )
+        elif outcome == "completed":
+            workspace_files = await _sub_workspace_files(
+                user_id, inner_session_id, recorded
+            )
         return apply_delegated_expert(
             response_from_outcome(
                 outcome=outcome,
@@ -423,15 +429,11 @@ async def _sub_workspace_files(
     user_id: str,
     inner_session_id: str,
     recorded: BackgroundChildResult | None,
-    asked: DelegatedTurn | None,
 ) -> list[WorkspaceFileInfoData] | None:
     """The manifest a completed sub reports: the whole workspace listing for
     a foreground sub, and for a recorded background result the files written
     in its turn's window. A record without a window (its launch row gone)
-    lists nothing rather than everything. In a thread the user went on in, the
-    files written from the task until then."""
-    if asked is not None:
-        return await files_of_the_task(user_id, inner_session_id, asked)
+    lists nothing rather than everything."""
     if recorded is None:
         return await list_sub_workspace_files(user_id, inner_session_id)
     if recorded.written_from is None:
