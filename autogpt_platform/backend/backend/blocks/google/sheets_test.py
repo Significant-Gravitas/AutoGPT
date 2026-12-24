@@ -13,6 +13,8 @@ import pytest
 from backend.blocks.google.sheets import (
     GoogleSheetsReadBlock,
     GoogleSheetsUpdateRowBlock,
+    format_sheet_name,
+    parse_a1_notation,
 )
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
@@ -162,3 +164,30 @@ def test_update_row_by_header_preserves_formula_in_other_column(mocker):
     )
     cells.update.return_value.execute.assert_called_once_with()
     assert result == {"success": True, "updatedCells": 1}
+
+
+@pytest.mark.parametrize(
+    ("sheet_name", "expected"),
+    [
+        ("Sheet1", "Sheet1"),
+        ("Bob's Sheet", "'Bob''s Sheet'"),
+        ("It's", "'It''s'"),
+        ("Q1!Plan", "'Q1!Plan'"),
+        ("Non-matching Leads", "'Non-matching Leads'"),
+    ],
+)
+def test_format_sheet_name_escapes_apostrophes(sheet_name, expected):
+    assert format_sheet_name(sheet_name) == expected
+
+
+@pytest.mark.parametrize(
+    ("a1", "expected"),
+    [
+        ("Sheet1!A1:B2", ("Sheet1", "A1:B2")),
+        ("A1:B2", (None, "A1:B2")),
+        ("'Q1!Plan'!A1:B2", ("'Q1!Plan'", "A1:B2")),
+        ("'Bob''s!Sheet'!A1:B2", ("'Bob''s!Sheet'", "A1:B2")),
+    ],
+)
+def test_parse_a1_notation_respects_quoted_sheet_names(a1, expected):
+    assert parse_a1_notation(a1) == expected

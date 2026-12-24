@@ -39,10 +39,25 @@ def parse_a1_notation(a1: str) -> tuple[str | None, str]:
     --------
     >>> parse_a1_notation("Sheet1!A1:B2")
     ("Sheet1", "A1:B2")
+    >>> parse_a1_notation("'Q1!Plan'!A1:B2")
+    ("'Q1!Plan'", "A1:B2")
     >>> parse_a1_notation("A1:B2")
     (None, "A1:B2")
     """
 
+    if a1.startswith("'"):
+        i = 1
+        n = len(a1)
+        while i < n:
+            if a1[i] == "'":
+                if i + 1 < n and a1[i + 1] == "'":
+                    i += 2
+                    continue
+                if i + 1 < n and a1[i + 1] == "!":
+                    return a1[: i + 1], a1[i + 2 :]
+                break
+            i += 1
+        return None, a1
     if "!" in a1:
         sheet, cell_range = a1.split("!", 1)
         return sheet, cell_range
@@ -75,14 +90,18 @@ def format_sheet_name(sheet_name: str) -> str:
     "Sheet1"
     >>> format_sheet_name("Non-matching Leads")
     "'Non-matching Leads'"
+    >>> format_sheet_name("Bob's Sheet")
+    "'Bob''s Sheet'"
     """
-    # If sheet name contains spaces, special characters, or starts with a digit, wrap in quotes
+    # If sheet name contains spaces, apostrophes, special characters, or starts with a digit, wrap in quotes
     if (
         " " in sheet_name
+        or "'" in sheet_name
         or any(char in sheet_name for char in "!@#$%^&*()+-=[]{}|;:,.<>?")
         or (sheet_name and sheet_name[0].isdigit())
     ):
-        return f"'{sheet_name}'"
+        escaped = sheet_name.replace("'", "''")
+        return f"'{escaped}'"
     return sheet_name
 
 
@@ -359,7 +378,15 @@ class GoogleSheetsReadBlock(Block):
         range_to_use = range or "A:Z"
         sheet_name, cell_range = parse_a1_notation(range_to_use)
         if sheet_name:
-            cleaned_sheet = sheet_name.strip().strip("'\"")
+            stripped_sheet = sheet_name.strip()
+            if (
+                len(stripped_sheet) >= 2
+                and stripped_sheet.startswith("'")
+                and stripped_sheet.endswith("'")
+            ):
+                cleaned_sheet = stripped_sheet[1:-1].replace("''", "'")
+            else:
+                cleaned_sheet = stripped_sheet.strip("'\"")
             formatted_sheet = format_sheet_name(cleaned_sheet)
             cell_part = cell_range.strip() if cell_range else ""
             if cell_part:
