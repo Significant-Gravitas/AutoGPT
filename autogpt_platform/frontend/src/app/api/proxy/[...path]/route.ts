@@ -24,6 +24,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import {
   fetchWorkspaceDownloadWithRetry,
+  getReceivedQueryString,
   getResponseStartTimeoutMs,
   getSafePrivateMediaRange,
   shouldBufferPrivateMedia,
@@ -237,8 +238,7 @@ async function handler(
   { params }: { params: Promise<{ path: string[] }> },
 ) {
   const { path } = await params;
-  const url = new URL(req.url);
-  const queryString = url.search;
+  const queryString = getReceivedQueryString(req);
   const backendUrl = buildBackendUrl(path, queryString);
   const method = req.method;
   const isPrivateMedia = isPrivateStoreMediaRequest(path);

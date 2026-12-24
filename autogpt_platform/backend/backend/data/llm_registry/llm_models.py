@@ -320,6 +320,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     # Tencent models
     TENCENT_HY4_PREVIEW = "tencent/hy4-preview"
     TENCENT_HY4 = "tencent/hy4"
+    TENCENT_HY4_1_FLASH = "tencent/hy4.1-flash"
     # Unbiased models
     UNBIASED_PARETO = "unbiased/pareto"
     # Llama API models

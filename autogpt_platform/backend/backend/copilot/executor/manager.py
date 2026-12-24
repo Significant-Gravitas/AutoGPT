@@ -38,6 +38,7 @@ from backend.util.process import AppProcess, freeze_startup_heap, trim_glibc_hea
 from backend.util.retry import continuous_retry
 from backend.util.settings import Settings
 
+from .chat_folder_sweep import start_chat_folder_sweep
 from .cli_warmup import start_cli_warmup
 from .processor import execute_copilot_turn, init_worker
 from .utils import (
@@ -171,6 +172,7 @@ class CoPilotExecutor(AppProcess):
 
         self.cancel_thread.start()
         self.run_thread.start()
+        start_chat_folder_sweep(self._running_chats)
 
         while True:
             sleep(1e5)
@@ -573,6 +575,11 @@ class CoPilotExecutor(AppProcess):
         future.add_done_callback(on_run_done)
 
     # ============ Helper Methods ============ #
+
+    def _running_chats(self) -> list[str]:
+        """The chats with a turn on this executor."""
+        with self._active_tasks_lock:
+            return list(self.active_tasks)
 
     def _cleanup_completed_tasks(self) -> list[str]:
         """Remove completed futures from active_tasks and update metrics."""
