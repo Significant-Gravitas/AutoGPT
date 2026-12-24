@@ -533,6 +533,52 @@ class RaiseAttachmentFailure(BaseModel):
     reason: RaiseAttachmentFailureReason
 
 
+def strip_expert_name(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Name must not be blank")
+    return stripped
+
+
+class RaisedExpertProfile(BaseModel):
+    """What someone types to raise a blank expert."""
+
+    name: str = Field(min_length=1, max_length=100)
+    role: str | None = Field(default=None, max_length=100)
+    job_title: str | None = Field(default=None, max_length=100)
+    avatar_url: str | None = Field(
+        default=None, max_length=EXPERT_AVATAR_URL_MAX_LENGTH
+    )
+    # Opaque design token (e.g. "sky-300"); the client maps it to a palette.
+    color: str | None = Field(default=None, max_length=EXPERT_COLOR_MAX_LENGTH)
+    voice_preferences: str | None = Field(default=None, max_length=4_000)
+    # Free-text "about them" answer from the raise flow; becomes the identity.
+    about: str | None = Field(default=None, max_length=EXPERT_IDENTITY_MAX_LENGTH)
+    # Credits (100 = $1). Omitted/null keeps the platform default at read time.
+    weekly_budget: int | None = Field(default=None, ge=0, le=WEEKLY_BUDGET_MAX_CREDITS)
+
+    # "before" so the length bounds apply to the trimmed name and a blank one
+    # fails with the message below rather than the generic min_length error.
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, value: object) -> object:
+        return strip_expert_name(value)
+
+    @field_validator("avatar_url")
+    @classmethod
+    def check_avatar_url(cls, value: str | None) -> str | None:
+        return validate_avatar_url(value)
+
+    @field_validator("job_title", "color", "about", mode="before")
+    @classmethod
+    def strip_optional_text(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        return value.strip() or None
+
+
 class RaiseResult(BaseModel):
     """Result of raising a blank expert.
 

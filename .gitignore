@@ -193,6 +193,8 @@ ig*
 !autogpt_platform/backend/backend/copilot/price_card*.py
 # And the privacy objections runbook, which `pri*` would hide.
 !docs/engineering/privacy-objections.md
+# And the Reddit app's privacy policy.
+!.github/community/reddit-app/PRIVACY.md
 .github_access_token
 LICENSE.rtf
 autogpt_platform/backend/settings.py

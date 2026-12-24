@@ -101,7 +101,7 @@ Use skip_rows and skip_size to skip header content or initial bytes. When delimi
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
 | file_input | The file to read from (URL, data URI, or local path) | str (file) | Yes |
-| delimiter | Delimiter to split the content into rows/chunks (e.g., '\n' for lines) | str | No |
+| delimiter | Delimiter to split the content into rows (e.g., '\n' for lines). Each row is a separate output, up to 10,000 in all | str | No |
 | size_limit | Maximum size in bytes per chunk to yield (0 for no limit) | int | No |
 | row_limit | Maximum number of rows to process (0 for no limit, requires delimiter) | int | No |
 | skip_size | Number of characters to skip from the beginning of the file | int | No |
