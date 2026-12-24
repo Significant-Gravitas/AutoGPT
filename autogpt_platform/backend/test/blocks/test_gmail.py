@@ -1,4 +1,5 @@
 import base64
+import codecs
 from email import message_from_bytes
 from types import SimpleNamespace
 from typing import cast
@@ -353,7 +354,7 @@ class TestGmailReadBlock:
             ("undefined", "Grüße".encode(), "Grüße"),
             ("idna", "Grüße".encode(), "Grüße"),
             ("bad\x00name", "Grüße".encode(), "Grüße"),
-            # These two decode, to half of a surrogate pair
+            # With their codecs, these two give half of a surrogate pair
             ("unicode_escape", b"Hello \\ud800", "Hello \\ud800"),
             ("utf-7", b"Hello +2AA-", "Hello +2AA-"),
         ],
@@ -409,6 +410,123 @@ class TestGmailReadBlock:
 
         result = await self.gmail_block._get_email_body(msg, self.mock_service)
         assert result == "Grüße"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored_as_attachment", [False, True])
+    @pytest.mark.parametrize("parameter", ['charset="{}"', "charset*={}''utf-8"])
+    @pytest.mark.parametrize(
+        "label",
+        ["punycode", "idna", "unicode_escape", "utf-7", "x-unknown-label"],
+    )
+    async def test_only_email_charsets_are_decoded_with(
+        self, monkeypatch, label, parameter, stored_as_attachment
+    ):
+        looked_up: list[str] = []
+        decoded_with: list[str] = []
+
+        class Raw(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                decoded_with.append(encoding)
+                return super().decode(encoding, errors)
+
+        def search(name: str) -> None:
+            looked_up.append(name)
+
+        b64decode = base64.b64decode
+        monkeypatch.setattr(
+            "backend.blocks.google.gmail.base64.b64decode",
+            lambda *args, **kwargs: Raw(b64decode(*args, **kwargs)),
+        )
+        # windows-1252 bytes, so that UTF-8 can't read them and the label counts
+        part = self._part(
+            "text/plain",
+            "It’s due Friday.".encode("cp1252"),
+            "text/plain; " + parameter.format(label),
+        )
+        if stored_as_attachment:
+            attachment = self.mock_service.users().messages().attachments().get()
+            attachment.execute.return_value = part["body"]
+            part["body"] = {"attachmentId": "attachment_label"}
+
+        codecs.register(search)
+        try:
+            result = await self.gmail_block._get_email_body(
+                {"id": "test_msg_label", "payload": part}, self.mock_service
+            )
+        finally:
+            codecs.unregister(search)
+
+        assert result == "It\ufffds due Friday."
+        assert set(decoded_with) == {"utf_8"}
+        assert looked_up == []
+
+    @pytest.mark.parametrize(
+        "label, codec",
+        [
+            ("windows-1252", "cp1252"),
+            ("ISO-8859-1", "latin_1"),
+            ("UTF8", "utf_8"),
+            ("KS_C_5601-1987", "euc_kr"),
+            ("Shift_JIS", "shift_jis"),
+            ("GB18030", "gb18030"),
+            ("punycode", None),
+            ("", None),
+        ],
+    )
+    def test_charset_label_names_an_email_codec(self, label, codec):
+        part = self._part("text/plain", b"", f'text/plain; charset="{label}"')
+        assert self.gmail_block._part_codec(part) == codec
+
+    @pytest.mark.asyncio
+    async def test_html_that_reads_cleanly_comes_before_damaged_plain_text(self):
+        damaged = self._part(
+            "text/plain", "It’s due Friday.".encode("cp1252"), "text/plain"
+        )
+        html = self._part("text/html", "<p>It’s due Friday.</p>".encode(), "text/html")
+        msg = {
+            "id": "test_msg_damaged_sibling",
+            "payload": {"mimeType": "multipart/alternative", "parts": [damaged, html]},
+        }
+
+        result = await self.gmail_block._get_email_body(msg, self.mock_service)
+        assert result.strip() == "It’s due Friday."
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "attached",
+        [
+            {"mimeType": "text/csv", "filename": "notes.csv"},
+            {"mimeType": "message/rfc822", "filename": ""},
+        ],
+    )
+    async def test_attached_file_does_not_replace_a_damaged_body(self, attached):
+        text = {"mimeType": "text/plain", "body": {"data": self._encode_base64("a,b")}}
+        msg = {
+            "id": "test_msg_damaged_with_file",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "parts": [
+                    self._part(
+                        "text/plain", "It’s due.".encode("cp1252"), "text/plain"
+                    ),
+                    {**attached, "body": {"attachmentId": "file"}, "parts": [text]},
+                ],
+            },
+        }
+        self.mock_service.users().messages().attachments().get().execute.return_value = {
+            "data": self._encode_base64("a,b")
+        }
+
+        result = await self.gmail_block._get_email_body(msg, self.mock_service)
+        assert result == "It\ufffds due."
+
+    @pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+    def test_wrapped_base64_is_decoded(self, line_end):
+        text = "The meeting moved to Friday, same room as last week. " * 4
+        encoded = self._encode_base64(text).rstrip("=")
+        lines = [encoded[i : i + 76] for i in range(0, len(encoded), 76)]
+
+        assert self.gmail_block._decode_base64(line_end.join(lines) + line_end) == text
 
     @pytest.mark.asyncio
     async def test_overlong_content_type_is_not_parsed(self):
