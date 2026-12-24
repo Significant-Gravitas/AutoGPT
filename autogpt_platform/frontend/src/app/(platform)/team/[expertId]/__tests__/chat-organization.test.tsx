@@ -20,8 +20,14 @@ import {
 import { getListMyExpertMemoryFactsMockHandler200 } from "@/app/api/__generated__/endpoints/memory/memory.msw";
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
+import {
+  assistantTextChunks,
+  createStreamHold,
+  streamSseResponse,
+} from "@/tests/integrations/copilot-sse";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import {
   act,
@@ -32,7 +38,14 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import ExpertDetailPage from "../page";
 
 vi.mock("@/services/environment", async (importActual) => {
@@ -245,6 +258,55 @@ test.each([
     expect(seen.lost).toEqual([]);
   },
 );
+
+test("a review's follow-up that can't be queued behind a reply is reported once", async () => {
+  workIn(ACME);
+  const seen = serveAcmeChat([
+    {
+      ...folder("a", "Q3 reports"),
+      node_exec_id: "copilot-node-gmail:ab12",
+      node_id: "copilot-node-gmail",
+      instructions: "Gmail Send",
+      payload: { to: "ada@example.com" },
+    },
+  ]);
+  render(<Toaster />);
+  const { user, panel } = await askMaria();
+  await within(panel).findAllByText("Gmail Send");
+  await seen.whenSettled();
+
+  const { hold, release } = createStreamHold(4);
+  onTestFinished(release);
+  let refusals = 0;
+  server.use(
+    http.post(`*/api/chat/sessions/${CHAT}/stream`, ({ request }) =>
+      streamSseResponse(
+        assistantTextChunks("Checking", { messageId: "turn-2" }),
+        {
+          abortSignal: request.signal,
+          hold,
+        },
+      ),
+    ),
+    http.post(`*/api/chat/sessions/${CHAT}/messages/pending`, () => {
+      refusals += 1;
+      return new HttpResponse(null, { status: 503 });
+    }),
+  );
+  await user.type(
+    within(panel).getByPlaceholderText(/Message Maria|Queue/),
+    "Any news?{enter}",
+  );
+  await within(panel).findByRole("button", { name: "Stop" });
+  await user.click(
+    within(panel).getAllByRole("button", { name: /^Approve/ })[0],
+  );
+
+  expect(await screen.findByText("Could not start the chat")).toBeDefined();
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(refusals).toBe(1);
+  expect(screen.queryByText("Couldn't send the review follow-up")).toBeNull();
+});
 
 test("Open in Chat opens the chat in its own organization", async () => {
   workIn(PERSONAL);

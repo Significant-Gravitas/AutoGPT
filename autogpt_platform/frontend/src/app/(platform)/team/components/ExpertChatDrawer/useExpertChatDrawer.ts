@@ -10,6 +10,7 @@ import {
 import { describeChatError } from "@/app/(platform)/copilot/chatErrorGuidance";
 import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
+import { ReportedSendError } from "@/app/(platform)/copilot/helpers/reportedSendError";
 import {
   hasAttachments,
   validateAttachments,
@@ -598,14 +599,16 @@ export function useExpertChatDrawer({
     await startSession(message);
   }
 
-  // Cards fail quietly and keep their form, so this path owns the toast; the
-  // composer shows its own and restores the draft.
+  // Cards fail quietly and keep their form, so this path owns the toast, and
+  // says so to a card that would add one of its own; the composer shows its
+  // own and restores the draft.
   async function onActionSend(message: string) {
     try {
       await onSend(message);
     } catch (err) {
-      if (!(err instanceof SessionStartingError)) notifyStartFailed(err);
-      throw err;
+      if (err instanceof SessionStartingError) throw err;
+      notifyStartFailed(err);
+      throw new ReportedSendError("Could not start the chat", { cause: err });
     }
   }
 
