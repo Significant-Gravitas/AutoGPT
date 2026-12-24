@@ -2,6 +2,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { PromptInput, PromptInputTextarea } from "../PromptInput";
 
+const IPHONE =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1";
+const TABLET =
+  "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+
 function renderComposer({ submitOnTouchEnter = false } = {}) {
   const onSubmit = vi.fn();
   render(
@@ -80,10 +85,18 @@ describe("PromptInputTextarea Enter handling", () => {
     }
   });
 
-  // An iPhone's on-screen Return arrives as Shift+Enter.
-  it.each([false, true])(
-    "submits on a touch device's Enter where the host asked for it (Shift %s)",
-    (shiftKey) => {
+  // An iPhone's keyboard turns Shift on by itself after a full stop and a space,
+  // and a tablet's Shift+Enter is typed on purpose at a real keyboard.
+  it.each([
+    { device: "a phone", userAgent: IPHONE, shiftKey: false, sent: 1 },
+    { device: "a phone", userAgent: IPHONE, shiftKey: true, sent: 1 },
+    { device: "a tablet", userAgent: TABLET, shiftKey: false, sent: 1 },
+    { device: "a tablet", userAgent: TABLET, shiftKey: true, sent: 0 },
+  ])(
+    "sends $sent on the Enter of $device where the host asked for it (Shift $shiftKey)",
+    ({ userAgent, shiftKey, sent }) => {
+      const agent = vi.spyOn(navigator, "userAgent", "get");
+      agent.mockReturnValue(userAgent);
       window.matchMedia = vi.fn().mockReturnValue({ matches: true });
       try {
         const { textarea, onSubmit } = renderComposer({
@@ -92,9 +105,10 @@ describe("PromptInputTextarea Enter handling", () => {
 
         fireEvent.keyDown(textarea, { key: "Enter", shiftKey });
 
-        expect(onSubmit).toHaveBeenCalledTimes(1);
+        expect(onSubmit).toHaveBeenCalledTimes(sent);
         expect(textarea.getAttribute("enterkeyhint")).toBe("send");
       } finally {
+        agent.mockRestore();
         // @ts-expect-error jsdom has no matchMedia by default
         delete window.matchMedia;
       }

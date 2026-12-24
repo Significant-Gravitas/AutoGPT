@@ -10,6 +10,8 @@ import { useChatInput } from "../../ChatInput/useChatInput";
 import { CredentialMentionEditor } from "../CredentialMentionEditor";
 
 const MESSAGE = "Check [Work Gmail](credential://google/work-credential-id)";
+const IPHONE =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1";
 
 interface Props {
   onSend: (message: string) => void;
@@ -80,10 +82,11 @@ describe("mobile composer focus", () => {
     },
   );
 
-  // An iPhone's on-screen Return arrives as Shift+Enter.
+  // An iPhone's keyboard turns Shift on by itself after a full stop and a space.
   it.each([false, true])(
-    "sends a badge on the keyboard's Return where the host asked for it (Shift %s)",
+    "sends a badge on a phone's Return where the host asked for it (Shift %s)",
     async (shiftKey) => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(IPHONE);
       vi.spyOn(window, "matchMedia").mockReturnValue({
         matches: true,
         addEventListener: vi.fn(),

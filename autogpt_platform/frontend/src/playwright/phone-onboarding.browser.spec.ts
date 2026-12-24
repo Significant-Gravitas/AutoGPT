@@ -14,6 +14,8 @@ const PHONES = [
   { name: "an iPhone SE", width: 375, height: 553 },
   { name: "an iPhone 17", width: 402, height: 714 },
 ];
+const IPHONE =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1";
 
 test.use({ isMobile: true, hasTouch: true });
 
@@ -134,23 +136,27 @@ test("Otto's question holds still while the server's copy of the chat takes over
   expect(dimmest).toBe(1);
 });
 
-// An iPhone's on-screen Return arrives as Shift+Enter.
-for (const key of ["Enter", "Shift+Enter"]) {
-  test(`the keyboard's Return key sends the answer when it arrives as ${key}`, async ({
-    page,
-  }) => {
-    await page.setViewportSize(ABOVE_KEYBOARD);
-    await open(page, "interview");
-    await answerBox(page).fill("I run a small online shop.");
-    await answerBox(page).press(key);
+test.describe("on an iPhone", () => {
+  test.use({ userAgent: IPHONE });
 
-    await expect(page.getByLabel("Answers sent")).toHaveText(
-      JSON.stringify([["I run a small online shop."]]),
-    );
-    await expect(answerBox(page)).toHaveValue("");
-    await expect(answerBox(page)).toHaveAttribute("enterkeyhint", "send");
-  });
-}
+  // Its keyboard turns Shift on by itself after a full stop and a space.
+  for (const key of ["Enter", "Shift+Enter"]) {
+    test(`the keyboard's Return key sends the answer when it arrives as ${key}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(ABOVE_KEYBOARD);
+      await open(page, "interview");
+      await answerBox(page).fill("I run a small online shop.");
+      await answerBox(page).press(key);
+
+      await expect(page.getByLabel("Answers sent")).toHaveText(
+        JSON.stringify([["I run a small online shop."]]),
+      );
+      await expect(answerBox(page)).toHaveValue("");
+      await expect(answerBox(page)).toHaveAttribute("enterkeyhint", "send");
+    });
+  }
+});
 
 for (const { name, width, height } of PHONES) {
   test(`the welcome screen's button is on screen from the start on ${name}`, async ({

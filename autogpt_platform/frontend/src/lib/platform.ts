@@ -18,6 +18,13 @@ export function isAndroidPhone(): boolean {
   return /Android.*Mobile/.test(navigator.userAgent);
 }
 
+/** True on a phone, where people type on the screen's own keyboard. A tablet
+ *  often has a real one. */
+export function isPhone(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return isAndroidPhone() || /iPhone/.test(navigator.userAgent);
+}
+
 export const COARSE_POINTER_QUERY = "(pointer: coarse)";
 
 /** True when the primary input is a finger (phones, tablets). */

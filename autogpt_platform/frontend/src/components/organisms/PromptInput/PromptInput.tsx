@@ -35,7 +35,7 @@ import { cn } from "@/lib/utils";
 import { Children, useInsertionEffect, useLayoutEffect, useRef } from "react";
 import { ArrowUp02Icon, StopIcon } from "@hugeicons/core-free-icons";
 import { Icon as UIIcon } from "@/components/atoms/Icon/Icon";
-import { isKey } from "@/lib/keyboard";
+import { isSubmitKey } from "@/lib/keyboard";
 import { isTouchDevice } from "@/lib/platform";
 
 // ============================================================================
@@ -249,12 +249,10 @@ export function PromptInputTextarea({
 
     if (e.defaultPrevented) return;
 
-    if (isKey(e, "Enter")) {
+    if (isSubmitKey(e)) {
       // On touch-first devices (phones/tablets) Enter inserts a newline;
       // users send with the submit button instead, unless the host asked.
-      // Shift says nothing there: an iPhone's own Return arrives with it.
-      const addsLine = isTouchDevice() ? !submitOnTouchEnter : e.shiftKey;
-      if (addsLine) return;
+      if (isTouchDevice() && !submitOnTouchEnter) return;
       e.preventDefault();
 
       e.currentTarget.form?.requestSubmit();
