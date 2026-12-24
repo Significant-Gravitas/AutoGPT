@@ -45,6 +45,7 @@ from backend.data.redis_helpers import (
 )
 from backend.util.background import spawn_background_task
 from backend.util.dropped_cancel import raise_a_dropped_cancel
+from backend.util.exceptions import NewChatUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -640,8 +641,8 @@ async def empty_for_new_chat(session_id: str) -> None:
     An id is free again once its chat is gone, and what waited for that chat
     must not reach this one. Called inside the transaction that inserts the
     row, so the old chat is gone by now and nobody can open the new one yet.
-    Raises if it fails or takes too long, so that the chat isn't created: the
-    caller holds a database connection meanwhile.
+    Raises `NewChatUnavailableError` if it fails or takes too long, so that the
+    chat isn't created: the caller holds a database connection meanwhile.
     """
     emptying = spawn_background_task(
         _empty_queues(session_id), name=f"empty-queues-{session_id[:12]}"
@@ -653,6 +654,9 @@ async def empty_for_new_chat(session_id: str) -> None:
         if not done:
             raise TimeoutError("Redis did not empty the chat's queues in time")
         emptying.result()
+    except Exception as e:
+        logger.warning(f"No chat {session_id} created: {type(e).__name__}: {e}")
+        raise NewChatUnavailableError() from e
     finally:
         emptying.cancel()
 

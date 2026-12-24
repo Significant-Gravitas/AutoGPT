@@ -10,7 +10,7 @@ from pydantic.alias_generators import to_camel
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.permissions import CopilotPermissions
-from backend.copilot.tree import TREE_KEY, TurnEnvelope
+from backend.copilot.tree import ENVELOPE_KEY, TREE_KEY, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
 
 BACKGROUND_TASK_KEY = "background_task_id"
@@ -95,7 +95,7 @@ def task_metadata(
         BACKGROUND_TASK_KEY: task.id,
         BACKGROUND_STAGE_KEY: stage,
         "turn_id": task.child_turn_id if stage == "child" else task.wake_id,
-        "envelope": envelope.model_dump(mode="json"),
+        ENVELOPE_KEY: envelope.model_dump(mode="json"),
         TREE_KEY: envelope.tree_id,
         "permissions": (
             permissions.model_dump(mode="json")

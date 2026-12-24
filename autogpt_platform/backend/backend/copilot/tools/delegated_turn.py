@@ -7,11 +7,15 @@ card or a background subtask of theirs, start turns that aren't the delegator's 
 read, and later rows can be about both.
 """
 
+from typing import Any
+
 from pydantic import BaseModel
 
 from backend.copilot.background_task import BACKGROUND_NOTICE_KEY, BACKGROUND_TASK_KEY
+from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
 from backend.copilot.gate.held import (
     answered_review_id,
+    answered_tool,
     is_answer_row,
     is_result_row,
     late_output,
@@ -24,6 +28,10 @@ from backend.util import json
 
 from .expert_delegation import DELEGATED_TASK_KEY, SESSION_MESSAGE_OPENING
 from .models import ResponseType
+from .seen_capabilities import call_name_and_args
+
+# The only tool that starts a background subtask.
+_LAUNCHER = "run_sub_session"
 
 
 class DelegatedTurn(BaseModel):
@@ -71,6 +79,9 @@ class _Task(BaseModel):
     """What the task's rows so far opened, as the results of its calls name it."""
 
     tree: str | None
+    # Calls that can start a background subtask. Another tool's output can look like
+    # one that did.
+    launches: set[str] = set()
     # Approval cards whose call has not given its late result yet.
     cards: set[str] = set()
     # Background subtasks, and those that came back.
@@ -82,10 +93,13 @@ class _Task(BaseModel):
         return bool(self.cards or self.subtasks - self.came_back)
 
     def goes_on_with(self, row: ChatMessage) -> bool:
-        """Whether *row*, the next one, is provably the task's too."""
+        """Whether *row* is provably the task's too. Asked once for each row, in
+        order, as it notes what the row opened and closed. A row nobody typed counts
+        as the task's, so a new kind of server note has to be told apart here."""
         metadata = row.metadata or {}
         if row.role == "tool":
-            self._note_opened(row.content or "")
+            launches = row.tool_call_id in self.launches
+            self._note_opened(row.content or "", launches=launches)
             return True
         if is_refusal_note(row):
             # The gate can't name the tree of a card whose envelope was lost.
@@ -98,6 +112,9 @@ class _Task(BaseModel):
             self.came_back.add(subtask)
             return subtask in self.subtasks
         if not is_answer_row(row):
+            self.launches |= {
+                call.get("id", "") for call in row.tool_calls or [] if _is_launch(call)
+            }
             return row.role != "user"
         held_in = metadata.get(HELD_IN_TREES_KEY) or []
         # Two tasks of one delegating turn share a tree, so it has to be waiting for
@@ -113,10 +130,10 @@ class _Task(BaseModel):
         if card not in self.cards:
             return False
         self.cards.remove(card)
-        self._note_opened(late_output(row))
+        self._note_opened(late_output(row), launches=answered_tool(row) == _LAUNCHER)
         return True
 
-    def _note_opened(self, output: str) -> None:
+    def _note_opened(self, output: str, *, launches: bool) -> None:
         result = json.loads(output, fallback=None)
         if not isinstance(result, dict):
             return
@@ -124,8 +141,15 @@ class _Task(BaseModel):
         is_held = result.get("type") == ResponseType.APPROVAL_REQUIRED.value
         if is_held and (card := result.get("review_id")):
             self.cards.add(card)
-        elif subtask := result.get(BACKGROUND_TASK_KEY):
+        elif launches and (subtask := result.get(BACKGROUND_TASK_KEY)):
             self.subtasks.add(subtask)
+
+
+def _is_launch(call: dict[str, Any]) -> bool:
+    """A saved call names the tool, or how it was reached."""
+    name, args = call_name_and_args(call)
+    dispatched = resolve_tool_dispatch(name, args)
+    return (dispatched.name if dispatched else name) == _LAUNCHER
 
 
 def _asked_at(rows: list[ChatMessage], delegator_id: str) -> int | None:

@@ -69,7 +69,7 @@ from backend.copilot.tools.local_pc_machine import (
 )
 from backend.copilot.tools.local_pc_shim import ShimHello
 from backend.copilot.tools.models import ExpertSoulUpdatedResponse
-from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
+from backend.copilot.tree import ENVELOPE_KEY, HELD_IN_TREES_KEY, TREE_KEY
 from backend.data import db_accessors
 from backend.data.entitlement import paywall_message
 from backend.data.model import HostScopedCredentials, OAuth2Credentials
@@ -3934,8 +3934,16 @@ def _make_expert(expert_id: str = "expert-1", *, is_archived: bool = False):
     )
 
 
-def _mock_get_expert(mocker: pytest_mock.MockerFixture, return_value):
-    """Mock experts_db.get_expert at the chat routes import site."""
+def _mock_get_expert(
+    mocker: pytest_mock.MockerFixture, return_value, refusal: str | None = None
+):
+    """Mock experts_db.get_expert at the chat routes import site, and what a
+    team's expert answers to an id it doesn't find."""
+    mocker.patch(
+        "backend.api.features.chat.routes.team_experts.chat_refusal",
+        new_callable=AsyncMock,
+        return_value=refusal,
+    )
     return mocker.patch(
         "backend.api.features.chat.routes.experts_db.get_expert",
         new_callable=AsyncMock,
@@ -4012,6 +4020,21 @@ def test_create_session_with_other_users_expert_returns_404(
     response = client.post("/sessions", json={"expert_id": "expert-other"})
 
     assert response.status_code == 404
+    mock_create.assert_not_called()
+
+
+def test_create_session_with_a_teams_expert_says_why_it_cannot(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mock_create = _mock_create_chat_session(mocker)
+    _mock_get_expert(mocker, None, refusal="Ada belongs to a team.")
+
+    response = client.post("/sessions", json={"expert_id": "expert-1"})
+
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "Ada belongs to a team.",
+    )
     mock_create.assert_not_called()
 
 
@@ -4713,13 +4736,14 @@ class TestStripInjectedContext:
             "held_call": {"outcome": "approved"},
             HELD_IN_TREES_KEY: ["task-tree"],
             TREE_KEY: "task-tree",
+            ENVELOPE_KEY: {"tree_id": "task-tree", "tools": ["web_fetch"]},
         }
         message = {**self._msg(role, "Done"), "metadata": metadata}
 
         result = _strip_injected_context(message)
 
         assert result["metadata"] == {"held_call": {"outcome": "approved"}}
-        assert message["metadata"] is metadata and len(metadata) == 3
+        assert message["metadata"] is metadata and len(metadata) == 4
 
     def test_strips_well_formed_prefix(self) -> None:
 

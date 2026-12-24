@@ -4,7 +4,7 @@ import prisma.errors
 import pytest
 import pytest_asyncio
 
-from ._add_to_library import _marketplace_metadata, add_graph_to_library
+from ._add_to_library import add_graph_to_library, marketplace_metadata
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
@@ -253,7 +253,7 @@ def test_marketplace_metadata_returns_first_image() -> None:
         ]
     )
 
-    assert _marketplace_metadata(slv) == {
+    assert marketplace_metadata(slv) == {
         "name": "Marketplace Title",
         "description": "Marketplace description",
         "imageUrl": "https://cdn.example.com/a.png",
@@ -264,7 +264,7 @@ def test_marketplace_metadata_without_images_yields_null_image() -> None:
     """A listing with no images snapshots a null imageUrl (graph image wins)."""
     slv = _make_slv(image_urls=[])
 
-    assert _marketplace_metadata(slv) == {
+    assert marketplace_metadata(slv) == {
         "name": "Marketplace Title",
         "description": "Marketplace description",
         "imageUrl": None,
