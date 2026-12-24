@@ -62,6 +62,17 @@ AUDIT_ENTITY = "OrgCustomerSetup"
 ACCESS_NOTE = "Set up as a customer"
 
 
+class SetupColumns(TypedDict):
+    planTier: str
+    seats: int
+    endsAt: datetime | None
+    note: str | None
+    credits: int | None
+    creditReference: str | None
+    organizationName: str | None
+    organizationId: str | None
+
+
 class CustomerSetupTerms(OrgPlanTerms):
     """What a setup gives the customer's team organization."""
 
@@ -106,7 +117,7 @@ class CustomerSetupTerms(OrgPlanTerms):
             raise ValueError("Give an organization's id or a new one's name, not both")
         return self
 
-    def columns(self) -> "SetupColumns":
+    def columns(self) -> SetupColumns:
         return {
             "planTier": self.tier.value,
             "seats": self.seats,
@@ -117,17 +128,6 @@ class CustomerSetupTerms(OrgPlanTerms):
             "organizationName": self.organization_name,
             "organizationId": self.organization_id,
         }
-
-
-class SetupColumns(TypedDict):
-    planTier: str
-    seats: int
-    endsAt: datetime | None
-    note: str | None
-    credits: int | None
-    creditReference: str | None
-    organizationName: str | None
-    organizationId: str | None
 
 
 class AppliedSetup(BaseModel):
