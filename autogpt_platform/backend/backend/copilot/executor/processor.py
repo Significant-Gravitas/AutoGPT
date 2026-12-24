@@ -102,8 +102,9 @@ from backend.data.db_accessors import (
 from backend.data.user import account_refusal
 from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import CodexCredentialIntegrityError
-from backend.integrations.credential_scope import credential_scope
+from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import team_expert_actor
 from backend.integrations.microsoft_365_copilot.service import (
     stream_chat_completion_microsoft_365,
 )
@@ -1015,6 +1016,11 @@ class CoPilotProcessor:
             ):
                 raise RuntimeError("workspace_access_revoked")
             cost_context_stack.enter_context(credential_scope(session.organization_id))
+            cost_context_stack.enter_context(
+                acting_only_as(
+                    await team_expert_actor(session.user_id, session.expert_id)
+                )
+            )
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.

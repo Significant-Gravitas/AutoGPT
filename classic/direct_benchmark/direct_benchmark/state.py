@@ -3,11 +3,11 @@
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from pydantic import BaseModel, Field
 
-from .models import ChallengeResult
+from .models import ChallengeResult, ModelConfig
 
 
 class CompletedRun(BaseModel):
@@ -35,6 +35,9 @@ class BenchmarkState(BaseModel):
     strategies: list[str] = Field(default_factory=list)
     models: list[str] = Field(default_factory=list)
     attempts: int = 1
+
+    # What each model preset stood for, because that can change between versions
+    presets: dict[str, str] = Field(default_factory=dict)
 
 
 class StateManager:
@@ -224,6 +227,21 @@ class StateManager:
             self.save()
 
         return len(keys_to_remove)
+
+    def reset_changed_presets(self, presets: Iterable[ModelConfig]) -> int:
+        """Reset runs of presets that now stand for other models or settings.
+
+        Returns:
+            Number of runs reset.
+        """
+        state = self.load()
+        count = 0
+        for preset in presets:
+            if state.presets.get(preset.name) != str(preset):
+                count += self.reset_matching(model=preset.name)
+                state.presets[preset.name] = str(preset)
+                self.save()
+        return count
 
     def list_configs(self) -> set[str]:
         """List all unique config names in the state."""

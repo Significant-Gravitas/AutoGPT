@@ -65,8 +65,8 @@ Key environment variables:
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-4o                    # Model for complex reasoning
-FAST_LLM=gpt-4o-mini                # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 
 # Optional search providers
 TAVILY_API_KEY=tvly-...

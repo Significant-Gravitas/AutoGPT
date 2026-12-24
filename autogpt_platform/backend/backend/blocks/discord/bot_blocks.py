@@ -1,10 +1,9 @@
-import base64
 import io
 import mimetypes
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
-from urllib.parse import unquote_to_bytes, urlparse
+from urllib.parse import urlparse
 
 from pydantic import SecretStr
 
@@ -18,11 +17,17 @@ from backend.blocks._base import (
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import APIKeyCredentials, SchemaField
-from backend.util.file import get_exec_file_path, store_media_file
+from backend.util.file import (
+    MAX_FILE_SIZE_BYTES,
+    decode_data_uri,
+    get_exec_file_path,
+    store_media_file,
+)
 from backend.util.filename import sanitize_filename
 from backend.util.lazy_module import LazyModule
 from backend.util.request import Requests
 from backend.util.type import MediaFileType
+from backend.util.virus_scanner import scan_content_safe
 
 from ._auth import (
     TEST_BOT_CREDENTIALS,
@@ -347,9 +352,13 @@ class SendDiscordMessageBlock(Block):
             await client.start(token)
         return result
 
-    def chunk_message(self, message: str, limit: int = 2000) -> list:
-        """Splits a message into chunks not exceeding the Discord limit."""
-        return [message[i : i + limit] for i in range(0, len(message), limit)]
+    def chunk_message(self, message: str, limit: int = 2000) -> list[str]:
+        """Splits a message into non-whitespace chunks not exceeding the Discord limit."""
+        return [
+            chunk
+            for i in range(0, len(message), limit)
+            if (chunk := message[i : i + limit]).strip()
+        ]
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -761,9 +770,16 @@ class SendDiscordFileBlock(Block):
                 # Handle MediaFileType - could be data URI, URL, or local path
                 file_bytes = None
                 detected_filename = filename
+                scanned = False
 
                 if file.startswith("data:"):
-                    mime_type, file_bytes = _decode_data_uri(file)
+                    decoded = decode_data_uri(file)
+                    if decoded is None:
+                        raise ValueError(
+                            "Invalid data URI format. "
+                            "Expected data:<mime>[;base64],<data>"
+                        )
+                    mime_type, file_bytes = decoded
 
                     # Suggest a filename from the MIME type if not provided
                     if not filename:
@@ -799,6 +815,7 @@ class SendDiscordFileBlock(Block):
                     # node sending a file of the same name could replace this
                     # copy while this one waited.
                     file_bytes = stored.read_bytes()
+                    scanned = True  # And size-checked, by store_media_file.
 
                     if not filename:
                         detected_filename = stored.name
@@ -808,11 +825,19 @@ class SendDiscordFileBlock(Block):
                     await client.close()
                     return
 
+                # Discord file names are kept short.
+                safe_filename = sanitize_filename(detected_filename or "file")
+                if not scanned:
+                    if len(file_bytes) > MAX_FILE_SIZE_BYTES:
+                        raise ValueError(
+                            f"File too large: {len(file_bytes)} bytes > "
+                            f"{MAX_FILE_SIZE_BYTES} bytes"
+                        )
+                    await scan_content_safe(file_bytes, filename=safe_filename)
+
                 # Create Discord file object
                 discord_file = discord.File(
-                    io.BytesIO(file_bytes),
-                    # Discord file names are kept short.
-                    filename=sanitize_filename(detected_filename or "file"),
+                    io.BytesIO(file_bytes), filename=safe_filename
                 )
 
                 # Type check - ensure it's a text channel that can send messages
@@ -866,20 +891,6 @@ class SendDiscordFileBlock(Block):
             raise ValueError(f"Login error occurred: {login_err}")
         except Exception as e:
             raise ValueError(f"An error occurred: {e}")
-
-
-def _decode_data_uri(data_uri: str) -> tuple[str, bytes]:
-    """The MIME type and the bytes of a ``data:`` URI.
-
-    Per RFC 2397 the data is percent-encoded, and base64 under that when
-    ``;base64`` ends the header; a URI that names no MIME type holds text/plain.
-    """
-    header, _, data = data_uri.removeprefix("data:").partition(",")
-    mime_type, *parameters = header.split(";")
-    content = unquote_to_bytes(data)
-    if parameters and parameters[-1].strip().lower() == "base64":
-        content = base64.b64decode(content)
-    return mime_type.strip().lower() or "text/plain", content
 
 
 class ReplyToDiscordMessageBlock(Block):

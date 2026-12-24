@@ -18,6 +18,7 @@ import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { WebhookTriggerCard } from "../SelectedTemplateView/components/WebhookTriggerCard";
 import { SelectedViewLayout } from "../SelectedViewLayout";
 import { SelectedTriggerActions } from "./components/SelectedTriggerActions";
+import { StoppedTriggerCard } from "./components/StoppedTriggerCard";
 import { useSelectedTriggerView } from "./useSelectedTriggerView";
 
 interface Props {
@@ -49,6 +50,7 @@ export function SelectedTriggerView({
     setCredentialValue,
     handleSaveChanges,
     isSaving,
+    lostLogin,
   } = useSelectedTriggerView({
     triggerId,
     agent,
@@ -141,6 +143,9 @@ export function SelectedTriggerView({
                 triggerSetupInfo={agent.trigger_setup_info}
               />
             )}
+            {!trigger.webhook_id && (
+              <StoppedTriggerCard lostLogin={lostLogin} />
+            )}
 
             {triggerConfigFields.length > 0 && (
               <RunDetailCard title="Trigger Configuration">
@@ -192,6 +197,9 @@ export function SelectedTriggerView({
                         setCredentialValue(key, value!)
                       }
                       siblingInputs={{ ...inputs, ...triggerConfig }}
+                      // A trigger that is set up takes only a login the person
+                      // picks, not the only one left: a new name would save it.
+                      autoSelect={false}
                     />
                   ))}
                 </div>
