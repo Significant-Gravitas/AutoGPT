@@ -1622,7 +1622,8 @@ async def delete_and_revoke_credentials(
     a webhook of theirs reaches, and none can keep the login connected. The
     triggers those webhooks fired are the user's too: they stop. Access limited to
     *only_team* reaches no further here either: it is refused while a trigger
-    elsewhere uses the login. Removing the webhooks takes *webhook_seconds* at
+    elsewhere uses the login. Access to the whole organization, given by the user
+    with the right to delete logins, reaches what they do. Removing the webhooks takes *webhook_seconds* at
     most, so a caller with a limit of its own keeps time for the revocation.
 
     Holds the workflows' attachment locks and a lease on the credentials, so a

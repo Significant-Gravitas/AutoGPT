@@ -183,12 +183,19 @@ async def test_a_webhook_attached_meanwhile_refuses_and_nothing_is_revoked():
 @pytest.mark.asyncio
 async def test_a_provider_that_hangs_holds_the_login_only_so_long():
     """All webhooks share the time, and every trigger is detached."""
+    asked, removed = [], []
 
-    async def hang(*_args: object) -> bool:
-        return await asyncio.Event().wait()
+    async def hang_once(_user: str, webhook_id: str, _creds: Credentials) -> bool:
+        asked.append(webhook_id)
+        if len(asked) == 1:
+            await asyncio.Event().wait()
+        # Done at once, if there were any time left for it.
+        await asyncio.sleep(0)
+        removed.append(webhook_id)
+        return True
 
     hooks = [_hook(in_use=True) for _ in range(3)]
-    prune = AsyncMock(side_effect=hang)
+    prune = AsyncMock(side_effect=hang_once)
     creds = _oauth2_cred()
     handler = MagicMock(revoke_tokens=AsyncMock(return_value=True))
     with (
@@ -210,6 +217,7 @@ async def test_a_provider_that_hangs_holds_the_login_only_so_long():
         )
 
     assert (done.revoked, done.webhooks_left) == (True, True)
+    assert (len(asked), removed) == (3, [])
     assert unlink.await_count == 3
     lease.delete.assert_awaited_once()
 
