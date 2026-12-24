@@ -624,6 +624,21 @@ async def test_a_step_takes_files_of_this_chat_only(
         False,
     ]
 
+    # Nor a temporary upload, whose address names the person.
+    storage = MagicMock(is_cloud_path=MagicMock(return_value=True))
+    monkeypatch.setattr(
+        file_util, "get_cloud_storage_handler", AsyncMock(return_value=storage)
+    )
+    upload = MediaFileType(f"gcs://bucket/uploads/users/{person}/id/words.txt")
+    context = execution_db.ExecutionContext(user_id=person, graph_exec_id="test-upload")
+    with (
+        acting_as(await team_expert_actor(person, scene.expert_id)),
+        file_util.separate_exec_files("test-upload"),
+        pytest.raises(ValueError, match="files of its chat only"),
+    ):
+        await SendWebRequestBlock._prepare_files(context, "file", [upload])
+    storage.retrieve_file.assert_not_called()
+
 
 async def test_no_account_of_the_persons_own_is_picked_for_it(
     api: httpx.AsyncClient, scene: Scene
@@ -674,6 +689,11 @@ async def test_nobody_starts_one_or_goes_on_with_one_while_it_is_off(
     assert "can't chat with a team's experts yet" in refused.json()["detail"]
     assert not await offered()
     assert (await _go_on(api, scene, chat)).status_code == 409
+    # Nor does anything below the route make one.
+    with pytest.raises(ExpertNotFoundError):
+        await create_chat_session(
+            scene.member.user_id, dry_run=False, expert_id=scene.expert_id
+        )
     # A message sent before, still waiting for its turn, doesn't get one.
     with pytest.raises(ExpertSessionUnavailableError):
         await processor._read_expert_check(chat, scene.expert_id)

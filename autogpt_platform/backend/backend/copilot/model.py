@@ -34,6 +34,7 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.data import ownership
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
@@ -1928,6 +1929,8 @@ async def create_chat_session(
     # None too for an expert of the person's own, which the next lines look for.
     team_expert = await team_expert_actor(user_id, expert_id)
     if team_expert is not None:
+        if not await team_expert_chats_enabled(user_id):
+            raise ExpertNotFoundError(team_expert.expert_id)
         organization_id, team_id = team_expert.organization_id, team_expert.team_id
         # The platform's model, never a sign-in of the person's own, whoever
         # makes the chat: a subtask passes its parent's on.

@@ -43,7 +43,7 @@ class DesktopPreview(BaseModel):
     stream_key: Optional[str] = None
     stream_password: Optional[str] = None
     # The chat, where it is with an expert a team owns: whoever redeems the link
-    # has to be in the team still.
+    # has to be able to go on with it still.
     team_chat: Optional[str] = None
 
 

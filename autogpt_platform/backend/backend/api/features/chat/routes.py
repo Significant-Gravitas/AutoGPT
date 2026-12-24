@@ -66,7 +66,11 @@ from backend.copilot.chats.models import (
     OutgoingMessage,
 )
 from backend.copilot.chats.send import send_message
-from backend.copilot.chats.sessions import get_owned_chat, get_writable_chat
+from backend.copilot.chats.sessions import (
+    get_chat_for_its_computer,
+    get_owned_chat,
+    get_writable_chat,
+)
 from backend.copilot.chats.start import create_cloud_chat, prepare_new_chat
 from backend.copilot.chats.team_expert import CONNECTIONS_ONLY, MODEL_IS_FIXED
 from backend.copilot.computer import (
@@ -1429,7 +1433,7 @@ async def get_session_computer(
     the expert's persistent computer instead. Listing never wakes a paused box.
     """
     # Metadata only: the panel polls this, and the history is not needed.
-    session = await get_owned_chat(session_id, user_id)
+    session = await get_chat_for_its_computer(session_id, user_id)
     return await describe_computer(
         SandboxOwner.for_chat(session),
         mounts_for(

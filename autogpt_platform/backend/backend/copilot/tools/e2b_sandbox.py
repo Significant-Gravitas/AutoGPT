@@ -357,7 +357,11 @@ class SandboxOwner(BaseModel):
         """Who the egress proxy sees this box as (``backend.util.e2b_network``),
         and which of the user's providers it may use (``None``: every one)."""
         return EgressOwner(
-            kind=self.kind, id=self.id, user_id=user_id, providers=providers
+            kind=self.kind,
+            id=self.id,
+            user_id=user_id,
+            providers=providers,
+            teams_expert=self.teams_expert,
         )
 
     def display_lock_key(self) -> str:

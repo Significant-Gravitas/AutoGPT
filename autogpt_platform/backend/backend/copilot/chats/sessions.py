@@ -43,6 +43,22 @@ async def get_owned_chat(
     return session
 
 
+async def get_chat_for_its_computer(session_id: str, user_id: str) -> ChatSessionInfo:
+    """The user's chat, for what shows its computer or the screen.
+
+    A chat with a team's expert stays readable for its person while they are in
+    the team, but its computer is the expert's at work: it's shown only while they
+    may go on with the chat. Raises :class:`NotFoundError` otherwise.
+    """
+    session = await get_owned_chat(session_id, user_id)
+    if session.metadata.team_expert:
+        try:
+            await _refuse_unwritable_expert(session, user_id)
+        except HTTPException as refusal:
+            raise NotFoundError(f"Session {session_id} not found.") from refusal
+    return session
+
+
 async def get_writable_chat(
     session_id: str,
     user_id: str,

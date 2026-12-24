@@ -366,9 +366,23 @@ async def test_a_deleted_chats_computer_is_ended_with_a_teams_expert_too(
     assert e2b.boxes == {}
 
 
-async def test_a_link_to_its_screen_ends_with_the_persons_place_in_the_team(
-    api: httpx.AsyncClient, teams: "Teams", e2b: FakeE2B
+@pytest.mark.parametrize("since", ["left the team", "archived", "switched off"])
+async def test_its_computer_is_shown_only_while_the_person_may_go_on(
+    api: httpx.AsyncClient,
+    teams: "Teams",
+    e2b: FakeE2B,
+    monkeypatch: pytest.MonkeyPatch,
+    since: str,
 ) -> None:
+    """The page's panel and earlier links alike. What the chat holds stays readable
+    for whoever is in the team."""
+
+    async def panel(chat: str) -> int:
+        shown = await api.get(
+            f"{SESSIONS}/{chat}/computer", headers=teams.member.headers()
+        )
+        return shown.status_code
+
     async def opens(link: str) -> int:
         token = httpx.URL(link).params["token"]
         shown = await api.get(
@@ -386,11 +400,25 @@ async def test_a_link_to_its_screen_ends_with_the_persons_place_in_the_team(
         (await _open_screen(api, teams.member, chat))["url"] for chat in chats
     ]
     assert (await opens(of_team), await opens(of_theirs)) == (200, 200)
+    assert [await panel(chat) for chat in chats] == [200, 200]
 
-    await prisma.teammember.delete_many(
-        where={"teamId": teams.team_id, "userId": teams.member.user_id}
-    )
+    if since == "left the team":
+        await prisma.teammember.delete_many(
+            where={"teamId": teams.team_id, "userId": teams.member.user_id}
+        )
+    elif since == "archived":
+        await prisma.expert.update(
+            where={"id": teams.expert_id}, data={"isArchived": True}
+        )
+    else:
+        monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "false")
     assert (await opens(of_team), await opens(of_theirs)) == (404, 200)
+    assert [await panel(chat) for chat in chats] == [404, 200]
+    read = await api.get(
+        f"{SESSIONS}/{chats[0]}",
+        headers=teams.member.headers(teams.org_id, teams.team_id),
+    )
+    assert read.status_code == (403 if since == "left the team" else 200)
 
 
 class Teams(BaseModel):

@@ -251,7 +251,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   organization and team (`team_expert_chats.py`). Whether they may still work
   with it is asked for every turn, so leaving the team or archiving the expert
   ends the chat at the next message. Someone who only looks at the team is told
-  to join it.
+  to join it. What such a chat holds stays readable for its person while they are
+  in the team, also once the expert is archived or the flag is off, as with their
+  own expert's.
   - `ChatSessionMetadata.team_expert` marks the chat. The server sets it, and it
     decides what the chat is given; it is never the permission.
   - It calls only the tools in `TEAM_EXPERT_ALLOWED_TOOLS`
@@ -262,8 +264,8 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     never goes on with it, one that reuses the chat's id included. The same
     person's new chat with the same expert and that id still can, until the
     clean-up of the deleted chat has forgotten or ended it.
-  - A link to its screen, good for a day, opens only while the person is in the
-    team. Closing one that is open already when they leave comes with SECRT-4360.
+  - The page shows it, and a link to its screen, good for a day, opens, only while
+    the person may go on with the chat. Closing one that is open already when they leave comes with SECRT-4360.
   - The swap proxy and the box's set-up learn the expert from the chat
     (`chat_actor`).
   - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
@@ -288,7 +290,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     If approvals are switched off, or can't be read, while a turn runs, every
     call an approval could have been asked for is refused (`copilot/gate`). Only
     one whose card the person has already approved still runs, once.
-  - The person's own Otto neither finds the chat nor writes into it.
+  - The person's own Otto neither finds the chat nor writes into it. The files the
+    chat saves are the person's, in the team, so their Otto there can read and
+    change them. The expert takes no temporary upload, only files of its chat.
   - `POST /api/chat/sessions` refuses it (409) unless `llm_auth_provider` is
     `platform`, so the page has to send that, whatever sign-in the person uses
     by default.

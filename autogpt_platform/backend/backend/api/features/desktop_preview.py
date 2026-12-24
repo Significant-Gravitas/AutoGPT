@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query, Response, Security
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from backend.copilot.chats.sessions import get_owned_chat
+from backend.copilot.chats.sessions import get_chat_for_its_computer
 from backend.util.desktop_preview import (
     DesktopPreview,
     resolve_preview_link,
@@ -80,7 +80,7 @@ async def _owned_preview(user_id: str, token: str) -> DesktopPreview:
         raise HTTPException(status_code=404, detail="Preview unavailable")
     if preview.team_chat:
         try:
-            await get_owned_chat(preview.team_chat, user_id)
+            await get_chat_for_its_computer(preview.team_chat, user_id)
         except NotFoundError as gone:
             raise HTTPException(status_code=404, detail="Preview unavailable") from gone
     return preview

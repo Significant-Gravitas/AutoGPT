@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.cloud_storage import get_cloud_storage_handler
 from backend.util.filename import MAX_FILENAME_BYTES as MAX_FILENAME_BYTES
 from backend.util.filename import MAX_FILENAME_LENGTH as MAX_FILENAME_LENGTH
@@ -359,6 +360,11 @@ async def store_media_file(
 
     # Check if this is a cloud storage path
     elif cloud_storage.is_cloud_path(file):
+        if acting_team_expert() is not None:
+            raise ValueError(
+                "A team's expert works with the files of its chat only. Attach the "
+                "file to the chat instead."
+            )
         # Download from cloud storage and store locally
         cloud_content = await cloud_storage.retrieve_file(
             file, user_id=user_id, graph_exec_id=graph_exec_id

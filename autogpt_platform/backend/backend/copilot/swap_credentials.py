@@ -159,6 +159,10 @@ async def resolve_swap_credential(
         # A chat with a team's expert has a box of its own, which acts as it.
         actor = await chat_actor(user_id, owner_id, box=sandbox_id)
         expert_id = actor.expert_id if actor else None
+        made_for = record.get("teams_expert")
+        if made_for is not None and made_for != expert_id:
+            # Its chat is gone, or another one has the id by now.
+            raise NoLiveBox("the chat this box was made for is gone")
     else:
         actor = await team_expert_actor(user_id, expert_id)
     organization_id = record.get("organization_id") or None
