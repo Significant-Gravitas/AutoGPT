@@ -11,6 +11,7 @@ import pytest
 from aiohttp import web
 from pydantic import SecretStr
 
+from backend.api.features.store.exceptions import VirusDetectedError
 from backend.blocks.discord.bot_blocks import (
     MAX_TEXT_ATTACHMENT_BYTES,
     TEST_CREDENTIALS,
@@ -309,63 +310,106 @@ async def _read_message_with_attachment(
     return dict(outputs)["message_content"]
 
 
-@pytest.mark.asyncio
-async def test_send_discord_file_scans_data_uri_and_url_and_caps_data_uri(mocker):
+async def _attach(mocker, file: str, filename: str = "", scan=None):
+    """Send *file* and return the block's result, the scan and the channel."""
     channel = MagicMock()
     channel.send = AsyncMock(return_value=SimpleNamespace(id=99))
-    mocker.patch(
-        "backend.blocks.discord.bot_blocks.discord.Client",
-        side_effect=lambda **kw: _FakeClient(channel=channel, **kw),
+    _patch_client(mocker, channel)
+    scan = mocker.patch(
+        "backend.blocks.discord.bot_blocks.scan_content_safe", scan or AsyncMock()
     )
-    scan_mock = mocker.patch(
-        "backend.blocks.discord.bot_blocks.scan_content_safe",
-        new_callable=AsyncMock,
+    result = await SendDiscordFileBlock().send_file(
+        token="tok",
+        channel_identifier="123",
+        server_name=None,
+        file=MediaFileType(file),
+        filename=filename,
+        message_content="",
+        execution_context=ExecutionContext(user_id="u1", graph_exec_id="g1"),
     )
-    req_instance = MagicMock()
-    req_instance.get = AsyncMock(return_value=SimpleNamespace(content=b"url-bytes"))
+    _FakeClient.instances[-1].close.assert_awaited()
+    return result, scan, channel.send
+
+
+def _patch_download(mocker, content: bytes):
     mocker.patch(
         "backend.blocks.discord.bot_blocks.Requests",
-        return_value=req_instance,
+        return_value=MagicMock(
+            get=AsyncMock(return_value=SimpleNamespace(content=content))
+        ),
     )
 
-    block = SendDiscordFileBlock()
-    ctx = ExecutionContext(user_id="u1", graph_exec_id="g1")
 
-    res_data = await block.send_file(
-        token="tok",
-        channel_identifier="123",
-        server_name=None,
-        file="data:text/plain;charset=utf-8;base64,SGVsbG8=",
-        filename="",
-        message_content="",
-        execution_context=ctx,
-    )
-    assert res_data["status"] == "File sent successfully"
-    scan_mock.assert_awaited_with(b"Hello", filename="file.txt")
+_DATA_URI = "data:text/plain;charset=utf-8;base64,SGVsbG8="
+_LINK = "https://example.com/report.csv"
 
-    res_url = await block.send_file(
-        token="tok",
-        channel_identifier="123",
-        server_name=None,
-        file="https://example.com/report.csv",
-        filename="",
-        message_content="",
-        execution_context=ctx,
-    )
-    assert res_url["status"] == "File sent successfully"
-    scan_mock.assert_awaited_with(b"url-bytes", filename="report.csv")
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file, filename, scanned_as",
+    [
+        (_DATA_URI, "", "file.txt"),
+        (_LINK, "", "report.csv"),
+        # The name goes into the scanner's log lines.
+        (_DATA_URI, "a\nb.txt", "a_b.txt"),
+    ],
+)
+async def test_an_attachment_is_scanned_and_sent(
+    mocker, file: str, filename: str, scanned_as: str
+):
+    _patch_download(mocker, b"Hello")
+
+    result, scan, send = await _attach(mocker, file, filename)
+
+    assert result["status"] == "File sent successfully"
+    scan.assert_awaited_once_with(b"Hello", filename=scanned_as)
+    assert send.await_args.kwargs["file"].filename == scanned_as
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file", [_DATA_URI, _LINK], ids=["data-uri", "link"])
+async def test_an_attachment_the_scan_refuses_is_not_sent(mocker, file: str):
+    _patch_download(mocker, b"Hello")
+    refuses = AsyncMock(side_effect=VirusDetectedError("Eicar"))
+
+    result, _, send = await _attach(mocker, file, scan=refuses)
+
+    assert result["status"].startswith("Error sending file: ")
+    assert "message_id" not in result
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file", [_DATA_URI, _LINK], ids=["data-uri", "link"])
+async def test_an_attachment_over_the_size_limit_is_not_sent(mocker, file: str):
+    _patch_download(mocker, b"Hello")
     mocker.patch("backend.blocks.discord.bot_blocks.MAX_FILE_SIZE_BYTES", 4)
-    res_big = await block.send_file(
-        token="tok",
-        channel_identifier="123",
-        server_name=None,
-        file="data:text/plain,hello",
-        filename="",
-        message_content="",
-        execution_context=ctx,
-    )
-    assert "File too large" in res_big["status"]
+
+    result, scan, send = await _attach(mocker, file)
+
+    assert "File too large" in result["status"]
+    scan.assert_not_awaited()
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://127.0.0.1/secret",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/secret",
+        "http://10.0.0.1/secret",
+    ],
+)
+async def test_a_link_to_an_internal_address_is_refused(mocker, link: str):
+    connect = mocker.patch("backend.util.request.aiohttp.ClientSession")
+
+    result, _, send = await _attach(mocker, link)
+
+    assert result["status"].startswith("Error sending file: ")
+    connect.assert_not_called()
+    send.assert_not_awaited()
 
 
 _TOKEN = "refused-token"

@@ -761,6 +761,7 @@ class SendDiscordFileBlock(Block):
                 # Handle MediaFileType - could be data URI, URL, or local path
                 file_bytes = None
                 detected_filename = filename
+                scanned = False
 
                 if file.startswith("data:"):
                     decoded = decode_data_uri(file)
@@ -773,14 +774,6 @@ class SendDiscordFileBlock(Block):
                         ext = mimetypes.guess_extension(mime_type) or ".bin"
                         detected_filename = f"file{ext}"
 
-                    if len(file_bytes) > MAX_FILE_SIZE_BYTES:
-                        raise ValueError(
-                            f"File too large: {len(file_bytes)} bytes > {MAX_FILE_SIZE_BYTES} bytes"
-                        )
-                    await scan_content_safe(
-                        file_bytes, filename=detected_filename or "file"
-                    )
-
                 elif file.startswith(("http://", "https://")):
                     # URL - download the file
                     response = await Requests().get(file)
@@ -790,14 +783,6 @@ class SendDiscordFileBlock(Block):
                     if not filename:
                         path = urlparse(file).path
                         detected_filename = Path(path).name or "download"
-
-                    if len(file_bytes) > MAX_FILE_SIZE_BYTES:
-                        raise ValueError(
-                            f"File too large: {len(file_bytes)} bytes > {MAX_FILE_SIZE_BYTES} bytes"
-                        )
-                    await scan_content_safe(
-                        file_bytes, filename=detected_filename or "download"
-                    )
                 else:
                     # A workspace://, cloud or local file. store_media_file
                     # names its local copy after the file itself, which a
@@ -818,6 +803,7 @@ class SendDiscordFileBlock(Block):
                     # node sending a file of the same name could replace this
                     # copy while this one waited.
                     file_bytes = stored.read_bytes()
+                    scanned = True  # And size-checked, by store_media_file.
 
                     if not filename:
                         detected_filename = stored.name
@@ -827,11 +813,19 @@ class SendDiscordFileBlock(Block):
                     await client.close()
                     return
 
+                # Discord file names are kept short.
+                safe_filename = sanitize_filename(detected_filename or "file")
+                if not scanned:
+                    if len(file_bytes) > MAX_FILE_SIZE_BYTES:
+                        raise ValueError(
+                            f"File too large: {len(file_bytes)} bytes > "
+                            f"{MAX_FILE_SIZE_BYTES} bytes"
+                        )
+                    await scan_content_safe(file_bytes, filename=safe_filename)
+
                 # Create Discord file object
                 discord_file = discord.File(
-                    io.BytesIO(file_bytes),
-                    # Discord file names are kept short.
-                    filename=sanitize_filename(detected_filename or "file"),
+                    io.BytesIO(file_bytes), filename=safe_filename
                 )
 
                 # Type check - ensure it's a text channel that can send messages

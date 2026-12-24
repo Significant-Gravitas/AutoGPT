@@ -13,6 +13,7 @@ from backend.util import file as file_module
 from backend.util.file import (
     decode_data_uri,
     get_exec_file_path,
+    get_mime_type,
     is_media_file_ref,
     parse_data_uri,
     resolve_media_content,
@@ -398,6 +399,43 @@ class TestDecodeDataUri:
     def test_invalid_returns_none(self):
         assert decode_data_uri("https://example.com") is None
         assert decode_data_uri("data:text/plain") is None
+
+    @pytest.mark.parametrize(
+        "text", ["data:\n  names: a,b", "data: one, two", "data:x;y,z"]
+    )
+    def test_other_text_that_starts_with_data_is_not_a_uri(self, text: str):
+        assert decode_data_uri(text) is None
+        assert get_mime_type(text) == "application/octet-stream"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri, stored, extension",
+        [
+            ("data:text/csv,a%2Cb", b"a,b", ".csv"),
+            ("data:text/plain;charset=utf-8;base64,SGVsbG8=", b"Hello", ".txt"),
+            ("data:;base64,SGVsbG8=", b"Hello", ".txt"),
+        ],
+    )
+    async def test_each_form_is_scanned_and_stored(
+        self, exec_files: Path, uri: str, stored: bytes, extension: str
+    ):
+        handler = MagicMock(is_cloud_path=MagicMock(return_value=False))
+        with (
+            patch(
+                "backend.util.file.get_cloud_storage_handler",
+                AsyncMock(return_value=handler),
+            ),
+            patch("backend.util.file.scan_content_safe", AsyncMock()) as scan,
+        ):
+            result = await store_media_file(
+                MediaFileType(uri),
+                ExecutionContext(user_id="user-1", graph_exec_id="exec-1"),
+                return_format="for_local_processing",
+            )
+
+        assert scan.await_args.args == (stored,)
+        path = Path(get_exec_file_path("exec-1", result))
+        assert (path.suffix, path.read_bytes()) == (extension, stored)
 
 
 # ---------------------------------------------------------------------------

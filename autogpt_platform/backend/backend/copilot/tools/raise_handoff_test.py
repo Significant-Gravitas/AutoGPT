@@ -134,6 +134,7 @@ def _env(
             AsyncMock(return_value=make_session(_USER)),
         ),
         patch("backend.copilot.tools.expert_delegation.experts_db", return_value=db),
+        patch("backend.copilot.expert_context.experts_db", return_value=db),
         patch("backend.copilot.tools.expert_handoff_proposal.get_redis_async", redis),
         patch("backend.copilot.tools.confirm_expert_change.get_redis_async", redis),
         patch(f"{delegate}.create_chat_session", create_session),
