@@ -34,6 +34,11 @@ class Member(BaseModel):
     email: str
 
 
+class Workflow(BaseModel):
+    id: str
+    version: int
+
+
 class Shared(BaseModel):
     """Alice's run in an organization Bob is in too, and its public link."""
 
@@ -41,8 +46,8 @@ class Shared(BaseModel):
     bob: Member
     org_id: str
     personal_org_id: str
-    workflow: str
-    other_workflow: str
+    workflow: Workflow
+    other_workflow: Workflow
     run: str
     token: str
 
@@ -58,10 +63,12 @@ async def client(server: SpinTestServer) -> AsyncIterator[httpx.AsyncClient]:
     # get_user_id override on this app.
     previous = dict(app.dependency_overrides)
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
-        yield c
-    app.dependency_overrides.clear()
-    app.dependency_overrides.update(previous)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            yield c
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -84,9 +91,9 @@ async def test_a_link_already_sent_out_survives_a_request_at_a_wrong_address(
     client: httpx.AsyncClient, shared: Shared, method: str, address: str
 ):
     workflow = {
-        "another workflow": shared.other_workflow,
+        "another workflow": shared.other_workflow.id,
         "no workflow": str(uuid.uuid4()),
-    }.get(address, shared.workflow)
+    }.get(address, shared.workflow.id)
     refused = await _as(
         client,
         shared.bob if address == "colleague" else shared.alice,
@@ -99,8 +106,8 @@ async def test_a_link_already_sent_out_survives_a_request_at_a_wrong_address(
         ),
     )
 
-    assert await _served(client, shared.token) == [NOTES]
     assert refused.status_code == 404, refused.text
+    assert await _served(client, shared.token) == [NOTES]
     stored = await prisma.models.AgentGraphExecution.prisma().find_unique_or_raise(
         where={"id": shared.run}
     )
@@ -108,10 +115,32 @@ async def test_a_link_already_sent_out_survives_a_request_at_a_wrong_address(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_organizations_owner_cannot_share_a_members_run(
+    client: httpx.AsyncClient, shared: Shared
+):
+    """A run is private to whoever started it, and the organization's owner is
+    no exception (`backend/data/run_visibility.py`)."""
+    run, token = await _run_and_share(
+        client, shared.bob, shared.org_id, shared.workflow
+    )
+
+    refused = await _as(
+        client,
+        shared.alice,
+        "POST",
+        f"/api/graphs/{shared.workflow.id}/executions/{run}/share",
+        org_id=shared.org_id,
+    )
+
+    assert refused.status_code == 404, refused.text
+    assert await _served(client, token) == [NOTES]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_its_own_address_replaces_the_link_and_ends_it(
     client: httpx.AsyncClient, shared: Shared
 ):
-    own = f"/api/graphs/{shared.workflow}/executions/{shared.run}/share"
+    own = f"/api/graphs/{shared.workflow.id}/executions/{shared.run}/share"
 
     again = await _as(client, shared.alice, "POST", own, org_id=shared.org_id)
     assert again.status_code == 200, again.text
@@ -160,27 +189,7 @@ async def _shared_run(client: httpx.AsyncClient, alice: Member, bob: Member) -> 
     )
     workflow = await _save_workflow(client, alice, org_id)
     other_workflow = await _save_workflow(client, alice, org_id)
-    started = await _as(
-        client,
-        alice,
-        "POST",
-        f"/api/graphs/{workflow}/execute/1",
-        org_id=org_id,
-        json={"inputs": {"brief": NOTES}, "credentials_inputs": {}},
-    )
-    assert started.status_code == 200, started.text
-    run = started.json()["id"]
-    await wait_execution(alice.user_id, run, 60)
-    link = await _as(
-        client,
-        alice,
-        "POST",
-        f"/api/graphs/{workflow}/executions/{run}/share",
-        org_id=org_id,
-    )
-    assert link.status_code == 200, link.text
-    token = link.json()["share_token"]
-    assert await _served(client, token) == [NOTES]
+    run, token = await _run_and_share(client, alice, org_id, workflow)
     personal = await prisma.models.Organization.prisma().find_first_or_raise(
         where={"bootstrapUserId": alice.user_id, "isPersonal": True}
     )
@@ -196,7 +205,37 @@ async def _shared_run(client: httpx.AsyncClient, alice: Member, bob: Member) -> 
     )
 
 
-async def _save_workflow(client: httpx.AsyncClient, member: Member, org_id: str) -> str:
+async def _run_and_share(
+    client: httpx.AsyncClient, member: Member, org_id: str, workflow: Workflow
+) -> tuple[str, str]:
+    """A finished run of *member*'s and the token of its public link."""
+    started = await _as(
+        client,
+        member,
+        "POST",
+        f"/api/graphs/{workflow.id}/execute/{workflow.version}",
+        org_id=org_id,
+        json={"inputs": {"brief": NOTES}, "credentials_inputs": {}},
+    )
+    assert started.status_code == 200, started.text
+    run = started.json()["id"]
+    await wait_execution(member.user_id, run, 60)
+    link = await _as(
+        client,
+        member,
+        "POST",
+        f"/api/graphs/{workflow.id}/executions/{run}/share",
+        org_id=org_id,
+    )
+    assert link.status_code == 200, link.text
+    token = link.json()["share_token"]
+    assert await _served(client, token) == [NOTES]
+    return run, token
+
+
+async def _save_workflow(
+    client: httpx.AsyncClient, member: Member, org_id: str
+) -> Workflow:
     """Its input straight to its output, at the organization's home."""
     nodes = [
         graph_db.Node(block_id=AgentInputBlock().id, input_default={"name": "brief"}),
@@ -220,7 +259,7 @@ async def _save_workflow(client: httpx.AsyncClient, member: Member, org_id: str)
         json=CreateGraph(graph=workflow).model_dump(mode="json"),
     )
     assert saved.status_code == 200, saved.text
-    return saved.json()["id"]
+    return Workflow(id=saved.json()["id"], version=saved.json()["version"])
 
 
 async def _as(
