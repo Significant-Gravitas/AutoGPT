@@ -1,8 +1,8 @@
 """A person's library in several places, end to end: whichever is open shows its own.
 
 Through the real app and its sign-in, organization and team checks. Dana adds
-one marketplace workflow to their personal library and to two teams of an
-organization, and favorites each. Those are three entries, each Dana's own, so
+one marketplace workflow to their personal library, to an organization's home
+and to teams of it, and favorites each. Those are separate entries, each Dana's own, so
 nothing but the place tells them apart, and Dana runs it in each. With one
 place open, no way of reading the library may show an entry of another, or a
 run made there: the list, Favorites, one entry by
@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from autogpt_libs.auth import get_optional_user_id, get_user_id
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
-from prisma.enums import SubmissionStatus
+from prisma.enums import OrgMemberStatus, SubmissionStatus
 from pydantic import BaseModel
 
 from backend.api.model import CreateGraph
@@ -132,17 +132,27 @@ async def test_the_open_place_shows_its_own_entry_and_no_other(
 async def test_an_organization_open_with_no_team_shows_only_that_organizations(
     client: httpx.AsyncClient, world: World
 ):
-    """Both of Dana's teams there, and nothing personal."""
-    sales, research = world.places["sales"], world.places["research"]
-    acme = Place(org_id=sales.org_id)
+    """Its home's entry and those of the teams Dana is in. Nothing personal,
+    and nothing of the team Dana is being taken out of, where their entry is
+    still to be cleared. Favorites keeps to the home's."""
+    home, leaving = world.places["home"], world.places["leaving"]
+    left_behind = await prisma.models.LibraryAgent.prisma().find_unique_or_raise(
+        where={"id": leaving.entry_id}
+    )
+    assert (left_behind.userId, left_behind.isDeleted) == (world.dana.user_id, False)
 
-    shown = await _shown(client, world.dana, acme, world.entry_ids())
+    shown = await _shown(client, world.dana, home, world.entry_ids())
 
-    theirs = {p.entry_id: p.runs for p in (sales, research)}
-    assert (shown.opened, shown.together) == (theirs, theirs)
-    assert shown.listed == theirs.keys()
-    assert shown.listed_total == 2
-    assert world.places["personal"].entry_id not in shown.favorites
+    here = [home, world.places["sales"], world.places["research"]]
+    theirs = {place.entry_id: place.runs for place in here}
+    assert shown == Shown(
+        listed=set(theirs),
+        listed_total=3,
+        favorites={home.entry_id},
+        favorites_total=1,
+        opened=theirs,
+        together=theirs,
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -197,7 +207,7 @@ async def _shown(
             f"/api/library/agents/{entry_id}",
             headers=place.headers(),
         )
-        assert answer.status_code in (200, 404), answer.text
+        assert answer.status_code in (200, 403, 404), answer.text
         if answer.is_success:
             opened |= _runs_on_cards([answer.json()])
     listed, listed_total = await page("/api/library/agents")
@@ -257,13 +267,14 @@ async def _dana_everywhere(
         },
     )
     places = {"personal": Place(org_id=await _personal_org(dana))}
-    for name in ("sales", "research"):
+    for name in ("sales", "research", "leaving"):
         teams = f"/api/orgs/{org_id}/workspaces"
         team_id = await _made(client, owner, teams, {"name": name}, acme)
         await _made(
             client, owner, f"{teams}/{team_id}/members", {"user_id": dana.user_id}, acme
         )
         places[name] = Place(org_id=org_id, team_id=team_id)
+    places["home"] = acme
     # The personal one first, so with it open the others are the newest.
     for runs, place in enumerate(places.values(), start=1):
         added = {"store_listing_version_id": listing_version_id}
@@ -281,6 +292,12 @@ async def _dana_everywhere(
         place.runs = runs
         for _ in range(place.runs):
             await _run(client, dana, place, favorited.json())
+    # How a removal starts: the membership is suspended first, and what the
+    # person has in the team is cleared after.
+    await prisma.models.TeamMember.prisma().update_many(
+        where={"teamId": places["leaving"].team_id, "userId": dana.user_id},
+        data={"status": OrgMemberStatus.SUSPENDED},
+    )
     world = World(
         dana=dana,
         owner=owner,
@@ -288,7 +305,7 @@ async def _dana_everywhere(
         in_no_team=in_no_team,
         places=places,
     )
-    assert len(world.entry_ids()) == 3
+    assert len(world.entry_ids()) == len(places)
     return world
 
 

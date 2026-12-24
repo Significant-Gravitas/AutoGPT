@@ -29,8 +29,11 @@ async def get_library_agents_by_ids(
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
 ) -> list[library_model.LibraryAgent]:
-    """What ``get_library_agent`` returns, for several of the user's own agents
-    in one read. Entries a team or organization owns are not among them.
+    """What ``get_library_agent`` returns, for several of the entries the user
+    added to their own library, in one read. With ``organization_id``, only
+    those in that organization, at its home or in a team the user is in there;
+    with ``team_id_restriction`` too, only those in that team. Never an entry a
+    colleague added, or one a team or organization owns itself.
 
     Workflow card grids need the full view (credentials and trigger info for
     the run button). Fetching it card by card multiplied every scheduler read
@@ -42,9 +45,7 @@ async def get_library_agents_by_ids(
 
     Results keep the order of ``ids``. Unknown, deleted, foreign or unparseable
     agents are left out rather than failing the batch, so one bad card can't
-    blank the grid. With ``organization_id``, so are entries of any other
-    organization, of a team the user isn't in and, with
-    ``team_id_restriction``, of any other team.
+    blank the grid.
     """
     unique_ids = list(dict.fromkeys(ids))
     if not unique_ids:
@@ -114,6 +115,8 @@ async def _read_with_own_runs(
     """The entries, each with the latest runs made in its own organization and
     team, as `get_library_agent` includes them: a card draws its status and
     results from those. One read for each place the entries are in."""
+    # First only where each entry is; then each place's, still under *where*,
+    # whose ids alone are narrowed.
     found = await prisma.models.LibraryAgent.prisma().find_many(where=where)
     ids_by_place: dict[tuple[str | None, str | None], list[str]] = {}
     for entry in found:
