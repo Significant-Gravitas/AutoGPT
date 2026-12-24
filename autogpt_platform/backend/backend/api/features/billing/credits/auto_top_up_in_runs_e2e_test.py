@@ -16,7 +16,7 @@ database. They say nothing of how the platform keeps to this:
 - a team organization's wallet, which has no card, charges nobody."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -43,6 +43,7 @@ from backend.api.features.billing.credits.auto_top_up_in_runs_e2e_test_support i
     DatabaseManagerServer,
     Executor,
     Run,
+    stopped_after_a_debit,
 )
 from backend.api.features.billing.credits.fake_stripe_test_support import (
     HANG_SECONDS,
@@ -54,9 +55,13 @@ from backend.data.credit import AutoTopUpConfig, set_auto_top_up
 
 REFILL = 1000
 SETTINGS = {"amount": REFILL, "threshold": REFILL}
-# For a spend to get as far as it can while another is held up. One that should
-# wait for the other uses this up, and nothing depends on it; one that wrongly
-# doesn't is done in a fraction of it, which is what shows.
+# How long a save may take here: a test may hold its charge on a slow machine,
+# and the 25 s it has in production is for auto_top_up_time_test.
+PATIENT = {"AUTO_TOP_UP_SAVE_SECONDS": str(HANG_SECONDS)}
+# For what waits behind a held charge to wrongly get past it. Nothing tells a
+# test that it is waiting as it should, so this is used up when all is well. On
+# a machine too slow for it a test may miss a bug; it can't fail for it, as
+# what it then checks is true whether the other got as far as waiting or not.
 AS_FAR_AS_IT_GETS_SECONDS = 4.0
 
 
@@ -75,7 +80,7 @@ def logs(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope="module")
 async def api(stripe: FakeStripe, logs: Path) -> AsyncIterator[ApiWorker]:
-    worker = ApiWorker(stripe, logs / "api.log")
+    worker = ApiWorker(stripe, logs / "api.log", PATIENT)
     try:
         await worker.ready()
         yield worker
@@ -148,7 +153,9 @@ async def test_two_runs_that_cross_the_threshold_together_charge_the_card_once(
     await stripe.until_asked(person.id)
 
     second = _spend(executors[1], Run(person, org, own=own_org))
-    await _as_far_as_it_gets(second, person, spends=2)
+    await _until_one_goes_on(
+        [second], unless=lambda: stripe.charges_asked(person.id) > 1
+    )
     stripe.stop_charging_late(person.id)
     spent = await first + await second
 
@@ -165,7 +172,9 @@ async def test_two_runs_that_look_at_earlier_payments_together_charge_once(
     await _some_minutes_pass(person)
     stripe.stall_lists(person.id)
     first, second = [_spend(executor, Run(person)) for executor in executors]
-    await _as_far_as_it_gets(first, person, spends=3)
+    await _until_one_goes_on(
+        [first, second], unless=lambda: stripe.lists_asked(person.id) > 1
+    )
     stripe.stop_stalling(person.id)
     spent += await first + await second
 
@@ -182,12 +191,65 @@ async def test_two_runs_that_leave_a_debt_one_refill_does_not_cover_charge_once(
     first = _spend(executors[0], Run(person))
     await stripe.until_asked(person.id)
     second = _spend(executors[1], Run(person))
-    await _as_far_as_it_gets(second, person, spends=2)
+    await _until_debited(person, spends=2)
+    await _as_far_as_it_gets(stripe, person, second)
     await _has(person, -300)
     stripe.stop_charging_late(person.id)
     await asyncio.gather(first, second)
 
     await _paid_and_credited(stripe, api, person, [REFILL], -300)
+
+
+async def test_a_refill_credited_right_after_a_debit_answers_it(
+    stripe: FakeStripe, api: ApiWorker, executors: list[Executor], person: Person
+):
+    """The second run is debited, and the first run's refill is credited before
+    the second looks at whether to top up. One refill doesn't clear the debt,
+    so the balance alone doesn't show that the card has just paid."""
+    stripe.charge_late(person.id)
+    first = _spend(executors[0], Run(person))
+    await stripe.until_asked(person.id)
+    async with stopped_after_a_debit(person):
+        second = _spend(executors[1], Run(person))
+        await _until_debited(person, spends=2)
+        await _has(person, -300)
+        stripe.stop_charging_late(person.id)
+        await first
+    await second
+
+    await _paid_and_credited(stripe, api, person, [REFILL], -300)
+
+
+async def test_a_refill_credited_before_a_debit_does_not_answer_it(
+    stripe: FakeStripe, api: ApiWorker, executors: list[Executor], person: Person
+):
+    """The first run's refill leaves the balance under the threshold. What the
+    second run spends after it calls for a refill of its own."""
+    await set_auto_top_up(
+        person.id, AutoTopUpConfig(amount=REFILL, threshold=5 * REFILL)
+    )
+    spent = await _spend(executors[0], Run(person))
+    assert await _credited(person) == [REFILL]
+
+    spent += await _spend(executors[1], Run(person))
+
+    await _paid_and_credited(stripe, api, person, [REFILL] * 2, REFILL - spent)
+
+
+async def test_a_run_whose_card_was_declined_tries_it_once(
+    stripe: FakeStripe, api: ApiWorker, executors: list[Executor], person: Person
+):
+    """Whichever server its next steps are charged on. Another run may try."""
+    run = Run(person)
+    stripe.decline_the_next(person.id)
+    spent = await _spend(executors[0], run)
+    spent += await _spend(executors[0], run)
+    spent += await _spend(executors[1], run)
+    assert (stripe.charges_asked(person.id), stripe.paid(person.id)) == (1, [])
+
+    spent += await _spend(executors[1], Run(person))
+
+    await _paid_and_credited(stripe, api, person, [REFILL], REFILL - spent)
 
 
 async def test_a_run_and_a_save_of_the_settings_together_charge_the_card_once(
@@ -199,10 +261,11 @@ async def test_a_run_and_a_save_of_the_settings_together_charge_the_card_once(
     await stripe.until_asked(person.id)
 
     save = asyncio.create_task(_save_settings(person, api))
-    await asyncio.wait([save], timeout=AS_FAR_AS_IT_GETS_SECONDS)
+    await _as_far_as_it_gets(stripe, person, save)
     stripe.stop_charging_late(person.id)
     spent = await run
 
+    # 503 for one that waited as long as it may, before anything was charged.
     assert await save in (200, 503)
     await _paid_and_credited(stripe, api, person, [REFILL], REFILL - spent)
 
@@ -216,10 +279,13 @@ async def test_a_run_that_spends_during_a_save_adds_no_charge(
     await stripe.until_asked(person.id)
 
     run = _spend(executors[0], Run(person))
-    await _as_far_as_it_gets(run, person, spends=1)
+    await _until_one_goes_on([run], unless=lambda: stripe.charges_asked(person.id) > 1)
     stripe.stop_charging_late(person.id)
 
-    assert await save == 200
+    # A save that ran out of time for its answer is pressed again, and finds
+    # the payment.
+    if await save != 200:
+        await _save_until_accepted(person, api)
     await _paid_and_credited(stripe, api, person, [REFILL], REFILL - 1 - await run)
 
 
@@ -233,7 +299,8 @@ async def test_a_run_that_waited_for_auto_top_up_to_be_turned_off_charges_nothin
     first = _spend(executors[0], Run(person))
     await stripe.until_asked(person.id)
     second = _spend(executors[1], Run(person))
-    await _as_far_as_it_gets(second, person, spends=2)
+    await _until_debited(person, spends=2)
+    await _as_far_as_it_gets(stripe, person, second)
     await _turned_off(person)
     stripe.decline_the_next(person.id)
     stripe.stop_charging_late(person.id)
@@ -270,12 +337,13 @@ async def test_a_refusal_that_follows_a_lost_answer_is_not_taken_for_no_charge(
     await _paid_and_credited(stripe, api, person, [REFILL], REFILL - spent)
 
 
-async def test_a_charge_stripe_is_slow_with_is_not_joined_by_another(
+async def test_a_charge_stripe_still_works_on_is_not_joined_by_another(
     stripe: FakeStripe, api: ApiWorker, executors: list[Executor], person: Person
 ):
-    """Two people whose first run gives up on Stripe's answer, with no money
-    taken yet. One card pays after all, once another run has spent. The other
-    never does, and minutes later a run tops that wallet up."""
+    """Two people whose first run loses its connection to Stripe, which is
+    still working on the charge: no money is taken yet. One card pays after
+    all, once another run has spent. The other never does, and minutes later a
+    run tops that wallet up."""
     async with _signed_up(stripe, api) as unpaid:
         both = {person: executors[0], unpaid: executors[1]}
         spent = dict.fromkeys(both, 0)
@@ -287,6 +355,7 @@ async def test_a_charge_stripe_is_slow_with_is_not_joined_by_another(
 
         for who in both:
             stripe.charge_late(who.id)
+            stripe.hang_up_on_the_next(who.id)
         await each_spends()
         await each_spends()
         assert (stripe.paid(person.id), stripe.paid(unpaid.id)) == ([], [])
@@ -310,7 +379,7 @@ async def test_a_payment_whose_server_died_is_credited_not_taken_again(
 ):
     """The database manager is killed between the card paying and Stripe's
     answer. The runs after it go on spending."""
-    server = DatabaseManagerServer(stripe, tmp_path / "db.log")
+    server = DatabaseManagerServer(stripe, tmp_path / "db.log", lock_seconds=3)
     executor = Executor(server, tmp_path / "exec.log")
     try:
         await asyncio.gather(server.ready(), executor.ready())
@@ -397,8 +466,18 @@ def _spend(executor: Executor, run: Run) -> asyncio.Task[int]:
     return asyncio.create_task(executor.step(run, within=HANG_SECONDS))
 
 
-async def _as_far_as_it_gets(spend: asyncio.Task[int], person: Person, spends: int):
-    """Until the ledger has it, then for as long as a top-up would take."""
+async def _until_one_goes_on(
+    spends: list[asyncio.Task[int]], unless: Callable[[], bool]
+) -> None:
+    """Until one of *spends* has given up its top-up, as one does that finds
+    another under way for longer than it may wait, or until *unless*: the sign
+    at Stripe that it wrongly didn't wait."""
+    async with asyncio.timeout(HANG_SECONDS):
+        while not any(spend.done() for spend in spends) and not unless():
+            await asyncio.sleep(0.05)
+
+
+async def _until_debited(person: Person, spends: int) -> None:
     async with asyncio.timeout(HANG_SECONDS):
         while (
             await CreditTransaction.prisma().count(
@@ -407,7 +486,26 @@ async def _as_far_as_it_gets(spend: asyncio.Task[int], person: Person, spends: i
             < spends
         ):
             await asyncio.sleep(0.05)
-    await asyncio.wait([spend], timeout=AS_FAR_AS_IT_GETS_SECONDS)
+
+
+async def _as_far_as_it_gets(
+    stripe: FakeStripe, person: Person, waiting: asyncio.Task[int]
+) -> None:
+    """Until *waiting* ended or asked for a second charge, or for long enough
+    that it would have (`AS_FAR_AS_IT_GETS_SECONDS`)."""
+    until = asyncio.get_running_loop().time() + AS_FAR_AS_IT_GETS_SECONDS
+    while (
+        asyncio.get_running_loop().time() < until
+        and not waiting.done()
+        and stripe.charges_asked(person.id) < 2
+    ):
+        await asyncio.sleep(0.05)
+
+
+async def _save_until_accepted(person: Person, api: ApiWorker) -> None:
+    async with asyncio.timeout(HANG_SECONDS):
+        while await _save_settings(person, api) != 200:
+            await asyncio.sleep(0.5)
 
 
 async def _save_settings(person: Person, api: ApiWorker) -> int:

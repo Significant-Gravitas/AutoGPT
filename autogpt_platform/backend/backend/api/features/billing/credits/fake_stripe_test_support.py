@@ -14,7 +14,7 @@ import json
 import socket
 import threading
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -52,7 +52,9 @@ class FakeStripe:
         self._failing_after: set[str] = set()
         self._stalling: set[str] = set()
         self._in_progress: set[str] = set()
-        self._asked: set[str] = set()
+        self._hanging_up: set[str] = set()
+        self._asked: Counter[str] = Counter()
+        self._lists_asked: Counter[str] = Counter()
         self._changed = threading.Condition()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
         self._server.daemon_threads = True
@@ -88,6 +90,12 @@ class FakeStripe:
         not whoever asked is still waiting. A card added since isn't held up."""
         with self._changed:
             self._charging_late.add(user_id)
+
+    def hang_up_on_the_next(self, user_id: str) -> None:
+        """Drop the connection as a charge comes in, and work on it all the
+        same: whoever asked is left not knowing. For use with `charge_late`."""
+        with self._changed:
+            self._hanging_up.add(user_id)
 
     def drop_late_charges(self, user_id: str) -> None:
         """The charges held up by `charge_late` come to nothing: no money is
@@ -170,6 +178,16 @@ class FakeStripe:
 
         assert await asyncio.to_thread(wait), f"Stripe never saw charge {count}"
 
+    def charges_asked(self, user_id: str) -> int:
+        """How often a charge of this person's card was asked for."""
+        with self._changed:
+            return self._asked[user_id]
+
+    def lists_asked(self, user_id: str) -> int:
+        """How often Stripe was asked what this person paid."""
+        with self._changed:
+            return self._lists_asked[user_id]
+
     async def until_asked(self, user_id: str) -> None:
         """Until a charge of this person's card was asked for."""
 
@@ -215,6 +233,12 @@ class FakeStripe:
                     return None
                 return first[1], first[2]
         if path == "/v1/payment_intents" and method == "POST":
+            if self._hangs_up(self._user_of(fields)):
+                work = threading.Thread(
+                    target=self._charge, args=(request, fields, key), daemon=True
+                )
+                work.start()
+                return None
             return self._charge(request, fields, key)
         status, body = self._other(method, path, fields)
         if method == "POST" and key:
@@ -227,7 +251,7 @@ class FakeStripe:
     ) -> tuple[int, Any] | None:
         user_id = self._user_of(fields)
         with self._changed:
-            self._asked.add(user_id)
+            self._asked[user_id] += 1
             self._changed.notify_all()
             if user_id in self._refusing:
                 return self._refusing.pop(user_id)
@@ -298,6 +322,7 @@ class FakeStripe:
             since = int(fields.get("created[gte]", "0"))
             user_id = self._user_of(fields)
             with self._changed:
+                self._lists_asked[user_id] += 1
                 self._changed.wait_for(
                     lambda: user_id not in self._stalling, HANG_SECONDS
                 )
@@ -326,6 +351,13 @@ class FakeStripe:
             for p in self._payments.values()
             if self._customers.get(p["customer"]) == user_id
         ]
+
+    def _hangs_up(self, user_id: str) -> bool:
+        with self._changed:
+            if user_id not in self._hanging_up:
+                return False
+            self._hanging_up.discard(user_id)
+            return True
 
     def _user_of(self, fields: dict[str, str]) -> str:
         return self._customers.get(fields.get("customer", ""), "")

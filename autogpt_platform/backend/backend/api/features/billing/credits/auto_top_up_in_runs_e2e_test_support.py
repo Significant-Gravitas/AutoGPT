@@ -5,7 +5,9 @@ top-up during a run charges.
   its own. It debits the wallet and tops it up, so a test can run two and kill
   one.
 - `Executor`: a process that charges a run's steps as the executor does, over
-  the network to one of those servers. Run as a program, this file is it."""
+  the network to one of those servers.
+
+Run as a program, this file is either of them."""
 
 import asyncio
 import os
@@ -14,20 +16,31 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 
+from backend.api.features.billing.credits import auto_top_up_lock
 from backend.api.features.billing.credits.auto_top_up_charges_e2e_test_support import (
     BACKEND,
     START_SECONDS,
     STRIPE_KEY,
     Person,
 )
-from backend.api.features.billing.credits.fake_stripe_test_support import FakeStripe
+from backend.api.features.billing.credits.fake_stripe_test_support import (
+    HANG_SECONDS,
+    FakeStripe,
+)
+from backend.app import run_processes
 from backend.blocks.baas.bots import BaasBotJoinMeetingBlock
+from backend.data import credit, stripe_client
+from backend.data.db_manager import DatabaseManager
 from backend.data.execution import ExecutionContext, NodeExecutionEntry
+from backend.data.model import AutoTopUpConfig
+from backend.data.redis_client import get_redis_async
 from backend.executor.billing import charge_usage
 
 _READY = "executor ready"
@@ -68,17 +81,17 @@ class _Process:
 
 
 class DatabaseManagerServer(_Process):
-    def __init__(self, stripe: FakeStripe, log: Path) -> None:
+    """*lock_seconds*: how long a user's lock outlives this server when it is
+    killed, which a test then has to wait for."""
+
+    def __init__(
+        self, stripe: FakeStripe, log: Path, lock_seconds: float | None = None
+    ) -> None:
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             self.port = free.getsockname()[1]
         super().__init__(
-            [
-                "-c",
-                "from backend.app import run_processes;"
-                "from backend.data.db_manager import DatabaseManager;"
-                "run_processes(DatabaseManager())",
-            ],
+            ["-m", __name__, "database-manager", str(lock_seconds or "")],
             {
                 "DATABASE_API_PORT": str(self.port),
                 "STRIPE_API_KEY": STRIPE_KEY,
@@ -105,7 +118,9 @@ class Executor(_Process):
     """It charges one step at a time; two runs side by side need two."""
 
     def __init__(self, server: DatabaseManagerServer, log: Path) -> None:
-        super().__init__(["-m", __name__], {"DATABASE_API_PORT": str(server.port)}, log)
+        super().__init__(
+            ["-m", __name__, "executor"], {"DATABASE_API_PORT": str(server.port)}, log
+        )
         self._asked = 0
 
     async def ready(self) -> None:
@@ -159,5 +174,47 @@ def _charge_steps() -> None:
         print(f"{_CHARGED}{cost}", flush=True)
 
 
+@asynccontextmanager
+async def stopped_after_a_debit(person: Person) -> AsyncIterator[None]:
+    """What *person* spends meanwhile is debited and gets no further: their
+    database manager stops before it looks at whether to top them up."""
+    redis = await get_redis_async()
+    await redis.set(_stop_sign(person.id), "1", ex=int(HANG_SECONDS))
+    try:
+        yield
+    finally:
+        await redis.delete(_stop_sign(person.id))
+
+
+def _stop_sign(user_id: str) -> str:
+    return f"test:stopped-after-a-debit:{user_id}"
+
+
+def _stopping_after_a_debit(
+    read_settings: Callable[[str], Awaitable[AutoTopUpConfig]],
+) -> Callable[[str], Awaitable[AutoTopUpConfig]]:
+    """The first thing a server reads once a debit is made."""
+
+    async def read(user_id: str) -> AutoTopUpConfig:
+        redis = await get_redis_async()
+        while await redis.exists(_stop_sign(user_id)):
+            await asyncio.sleep(0.05)
+        return await read_settings(user_id)
+
+    return read
+
+
+def _serve_the_database() -> None:
+    # Tests hold a charge's answer for as long as they need. How long the
+    # platform waits for one is no part of what they check, so here it waits
+    # for as long as the Stripe library lets it.
+    stripe_client.DEFAULT_TIMEOUT_SECONDS = HANG_SECONDS
+    credit.get_auto_top_up = _stopping_after_a_debit(credit.get_auto_top_up)
+    if lock_seconds := sys.argv[2]:
+        auto_top_up_lock._LOCK_TTL_SECONDS = float(lock_seconds)
+        auto_top_up_lock._LOCK_RENEW_EVERY_SECONDS = float(lock_seconds) / 4
+    run_processes(DatabaseManager())
+
+
 if __name__ == "__main__":
-    _charge_steps()
+    {"executor": _charge_steps, "database-manager": _serve_the_database}[sys.argv[1]]()
