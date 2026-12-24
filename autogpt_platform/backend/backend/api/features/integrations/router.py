@@ -16,7 +16,6 @@ from typing import (
     get_args,
 )
 
-import aiohttp
 from autogpt_libs.auth import (
     RequestContext,
     get_optional_user_id,
@@ -1503,6 +1502,11 @@ class CredentialsDeletionResponse(BaseModel):
     )
 
 
+# What the provider gets to remove a login's webhooks, as most of its calls have no
+# limit of their own.
+WEBHOOK_REMOVAL_SECONDS = 15.0
+
+
 class Disconnected(BaseModel):
     """What the provider did as credentials were deleted."""
 
@@ -1602,6 +1606,7 @@ async def delete_and_revoke_credentials(
     *,
     force: bool,
     only_team: str | None = None,
+    webhook_seconds: float = WEBHOOK_REMOVAL_SECONDS,
 ) -> Disconnected:
     """Delete the user's credentials, then revoke their tokens at the provider.
 
@@ -1617,7 +1622,8 @@ async def delete_and_revoke_credentials(
     a webhook of theirs reaches, and none can keep the login connected. The
     triggers those webhooks fired are the user's too: they stop. Access limited to
     *only_team* reaches no further here either: it is refused while a trigger
-    elsewhere uses the login.
+    elsewhere uses the login. Removing the webhooks takes *webhook_seconds* at
+    most, so a caller with a limit of its own keeps time for the revocation.
 
     Holds the workflows' attachment locks and a lease on the credentials, so a
     webhook attached meanwhile refuses the deletion instead.
@@ -1677,7 +1683,7 @@ async def delete_and_revoke_credentials(
 
             async def cleanup_revoke_and_delete() -> Disconnected:
                 webhooks_left = await remove_all_webhooks_for_credentials(
-                    user_id, current, force
+                    user_id, current, force, webhook_seconds
                 )
                 if provider == ProviderName.CODEX:
                     try:
@@ -2520,15 +2526,11 @@ def _refuse_another_microsoft_account(
 # --------------------------- UTILITIES ---------------------------- #
 
 
-# Per attempt, as most providers' calls have no limit of their own.
-WEBHOOK_REMOVAL_TIMEOUT = 10.0
-WEBHOOK_REMOVAL_RETRY_DELAY = 0.5
-
-
 async def remove_all_webhooks_for_credentials(
     user_id: str,
     credentials: Credentials,
     force: bool = False,
+    seconds: float = WEBHOOK_REMOVAL_SECONDS,
 ) -> bool:
     """
     Remove and deregister all webhooks that were registered using the given credentials.
@@ -2537,6 +2539,8 @@ async def remove_all_webhooks_for_credentials(
         user_id: The ID of the user who owns the credentials and webhooks.
         credentials: The credentials for which to remove the associated webhooks.
         force: Whether to proceed if any of the webhooks are still in use.
+        seconds: How long the provider gets for all of them together. Their
+            triggers are detached all the same.
 
     Returns:
         bool: Whether any could not be deregistered, refused or not reached. Such a
@@ -2552,36 +2556,23 @@ async def remove_all_webhooks_for_credentials(
             "Some webhooks linked to these credentials are still in use by a workflow"
         )
     any_left = False
-    # Once for all of them: a provider that is down is down for the next one too.
-    may_retry = True
+    deadline = asyncio.get_running_loop().time() + seconds
     for webhook in webhooks:
         await unlink_webhook_triggers(webhook.id, user_id)
 
         # Prune the webhook
         webhook_manager = get_webhook_manager(ProviderName(credentials.provider))
 
-        async def prune() -> bool:
-            return await asyncio.wait_for(
-                webhook_manager.prune_webhook_if_dangling(
-                    user_id, webhook.id, credentials
-                ),
-                timeout=WEBHOOK_REMOVAL_TIMEOUT,
-            )
-
         try:
-            try:
-                success = await prune()
-            except Exception as e:
-                if not (may_retry and _may_pass(e)):
-                    raise
-                may_retry = False
-                await asyncio.sleep(WEBHOOK_REMOVAL_RETRY_DELAY)
-                success = await prune()
+            async with asyncio.timeout_at(deadline):
+                success = await webhook_manager.prune_webhook_if_dangling(
+                    user_id, webhook.id, credentials
+                )
         except Exception as e:
-            # A hook the provider won't delete (repo gone, admin lost, token
-            # revoked) answers the same on every retry, and one that is down can
-            # stay down, so neither keeps the credentials alive. The error type
-            # only: its message can echo the request.
+            # Whether the provider refuses (repo gone, admin lost, token revoked),
+            # is down or hangs, it must not keep the credentials alive. Not tried
+            # again: Telegram's call clears whatever webhook the bot has by then.
+            # The error type only: its message can echo the request.
             logger.warning(
                 f"Webhook #{mask_credential(webhook.id)} failed to prune: {type(e).__name__}"
             )
@@ -2591,14 +2582,6 @@ async def remove_all_webhooks_for_credentials(
             # Attached to a trigger again meanwhile, so it isn't a leftover.
             logger.warning(f"Webhook #{mask_credential(webhook.id)} failed to prune")
     return any_left
-
-
-def _may_pass(error: Exception) -> bool:
-    """Whether a provider's *error* can be gone a moment later, unlike a refusal."""
-    if isinstance(error, (TimeoutError, ConnectionError, aiohttp.ClientError)):
-        return True
-    answered = getattr(error, "status_code", None) or getattr(error, "status", None)
-    return isinstance(answered, int) and (answered >= 500 or answered in (408, 429))
 
 
 async def _cleanup_orphaned_webhook_for_graph(

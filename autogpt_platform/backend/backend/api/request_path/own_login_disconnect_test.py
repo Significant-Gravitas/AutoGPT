@@ -2,6 +2,7 @@
 trigger uses it, from Settings and by closing their account.
 """
 
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -217,6 +218,25 @@ async def test_a_webhook_its_provider_wont_remove_doesnt_hold_the_login(
         r.getMessage() for r in caplog.records if r.name.startswith(about_webhooks)
     ] == []
     published.assert_not_awaited()
+
+
+async def test_closing_the_account_revokes_the_login_though_the_webhook_call_hangs(
+    scene: Scene, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the real limits in proportion: the webhooks get part of the time."""
+    assert connected_apps.WEBHOOK_SECONDS * 2 < connected_apps.REVOKE_TIMEOUT_SECONDS
+    monkeypatch.setattr(connected_apps, "WEBHOOK_SECONDS", 0.2)
+
+    async def hang(*_args: object) -> None:
+        await asyncio.Event().wait()
+
+    provider.deregister.side_effect = hang
+
+    await connected_apps.revoke_connected_apps(scene.person.user_id)
+
+    assert provider.revoked() == [scene.login] and not await _connected(scene)
+    trigger = await prisma.agentpreset.find_unique_or_raise(where={"id": scene.trigger})
+    assert trigger.webhookId is None
 
 
 async def test_nobody_else_disconnects_it(

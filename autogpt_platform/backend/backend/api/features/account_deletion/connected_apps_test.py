@@ -111,12 +111,13 @@ async def test_each_user_owned_credential_is_revoked_once_with_force(
 
     get_all_creds.assert_awaited_once_with(USER_ID)
     assert revoke.await_args_list == [
-        call(USER_ID, github, ProviderName.GITHUB, force=True),
+        call(USER_ID, github, ProviderName.GITHUB, force=True, webhook_seconds=4.0),
         call(
             USER_ID,
             openai_key,
             ProviderName.OPENAI,
             force=True,
+            webhook_seconds=4.0,
         ),
     ]
 
@@ -198,7 +199,9 @@ async def test_a_legacy_stored_provider_is_revoked_under_its_canonical_name(
 
     await revoke_connected_apps(USER_ID)
 
-    revoke.assert_awaited_once_with(USER_ID, legacy, ProviderName.GITHUB, force=True)
+    revoke.assert_awaited_once_with(
+        USER_ID, legacy, ProviderName.GITHUB, force=True, webhook_seconds=4.0
+    )
 
 
 @pytest.mark.asyncio
@@ -215,12 +218,14 @@ async def test_managed_cleanup_runs_after_every_revoke(
             get_all_creds.return_value[0],
             ProviderName.GITHUB,
             force=True,
+            webhook_seconds=4.0,
         ),
         call.revoke(
             USER_ID,
             get_all_creds.return_value[1],
             ProviderName.OPENAI,
             force=True,
+            webhook_seconds=4.0,
         ),
         call.cleanup(USER_ID),
     ]
@@ -302,7 +307,7 @@ async def test_a_stalled_provider_is_given_up_on_and_the_rest_still_run(
     github, openai_key = _github(), _openai_key()
     get_all_creds.return_value = [github, openai_key]
 
-    async def stall_on_github(user_id, creds, provider, *, force):
+    async def stall_on_github(user_id, creds, provider, *, force, webhook_seconds):
         if creds is github:
             await asyncio.Event().wait()
         return _KEY_GONE
@@ -334,7 +339,7 @@ async def test_providers_are_waited_on_together(
     started: list[str] = []
     both_started = asyncio.Event()
 
-    async def wait_for_the_other(user_id, creds, provider, *, force):
+    async def wait_for_the_other(user_id, creds, provider, *, force, webhook_seconds):
         started.append(creds.id)
         if len(started) == 2:
             both_started.set()

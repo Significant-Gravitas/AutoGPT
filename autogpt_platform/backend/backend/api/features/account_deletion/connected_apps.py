@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 # Per credential: the provider calls have no timeout of their own, and the
 # deletion request must answer before the frontend proxy gives up on it.
 REVOKE_TIMEOUT_SECONDS = 10.0
+# Of those, for the login's webhooks: revoking the login matters more than a
+# webhook that is left and starts nothing.
+WEBHOOK_SECONDS = 4.0
 MAX_CONCURRENT_REVOKES = 10
 
 
@@ -79,7 +82,9 @@ async def _revoke_one(user_id: str, creds: Credentials) -> None:
     provider = ProviderName(canonical_provider(creds.provider))
     try:
         done = await asyncio.wait_for(
-            delete_and_revoke_credentials(user_id, creds, provider, force=True),
+            delete_and_revoke_credentials(
+                user_id, creds, provider, force=True, webhook_seconds=WEBHOOK_SECONDS
+            ),
             timeout=REVOKE_TIMEOUT_SECONDS,
         )
     except Exception as e:

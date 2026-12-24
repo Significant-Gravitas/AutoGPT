@@ -395,8 +395,8 @@ async def test_each_connected_app_is_revoked_even_when_one_fails(
         for call in edges.revoke.await_args_list
     ]
     assert revoked == [
-        (account.user_id, "cred-github", {"force": True}),
-        (account.user_id, "cred-openai", {"force": True}),
+        (account.user_id, "cred-github", {"force": True, "webhook_seconds": 4.0}),
+        (account.user_id, "cred-openai", {"force": True, "webhook_seconds": 4.0}),
     ]
 
 
