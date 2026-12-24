@@ -410,13 +410,14 @@ async def test_files_are_not_listed_when_the_task_has_no_known_time(monkeypatch,
 
 @pytest.mark.asyncio
 async def test_only_files_the_tasks_own_calls_wrote_are_named(monkeypatch):
-    """The user can write one after the rows were read. A screenshot is named by the
+    """The user can write one after the rows were read, and its id can be the start of
+    one of the task's. A screenshot is named by the
     output of another tool than a write is."""
     listed = [
         WorkspaceFileInfoData(
             file_id=name, name=name, path=name, mime_type="", size_bytes=1
         )
-        for name in ("id-report", "id-screenshot", "id-users")
+        for name in ("id-report", "id-screenshot", "id-users", "id-rep", "id-old")
     ]
     monkeypatch.setattr(
         delegated_answer, "list_sub_workspace_files", AsyncMock(return_value=listed)
@@ -426,7 +427,7 @@ async def test_only_files_the_tasks_own_calls_wrote_are_named(monkeypatch):
             tool_call_id=name, tool_name=name, input={}, output=output, success=None
         )
         for name, output in {
-            "write_workspace_file": '{"file_id": "id-report"}',
+            "write_workspace_file": '{"file_id": "id-report", "replaced_file_id": "id-old"}',
             "desktop_browser": '{"result": {"file_id": "id-screenshot"}}',
             "web_search": None,
         }.items()
@@ -438,3 +439,15 @@ async def test_only_files_the_tasks_own_calls_wrote_are_named(monkeypatch):
     )
 
     assert [file.name for file in files or []] == ["id-report", "id-screenshot"]
+
+
+@pytest.mark.asyncio
+async def test_a_redis_that_cannot_be_reached_is_tried_once(monkeypatch, caplog):
+    unreachable = AsyncMock(side_effect=ConnectionError("no redis"))
+    monkeypatch.setattr(model, "get_redis_async", unreachable)
+    monkeypatch.setattr(model, "_get_session_from_db", AsyncMock(return_value=None))
+
+    assert await model.get_saved_chat_session("thread") is None
+
+    unreachable.assert_awaited_once()
+    assert caplog.text.count("Redis unavailable for session lock") == 1

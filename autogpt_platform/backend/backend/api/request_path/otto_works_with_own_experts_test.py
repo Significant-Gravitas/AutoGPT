@@ -764,6 +764,53 @@ async def test_a_waiting_chat_gets_what_was_saved_not_what_was_streamed(
         assert (waited["status"], waited["response"]) == ("completed", "Quiet, mostly.")
 
 
+async def test_each_task_of_a_thread_is_read_by_its_own_name(company: Company) -> None:
+    """Two in the same thread, one after the other, as Otto hands them over and asks."""
+    named: list[str] = []
+    thread_id = ""
+    for turn, answer in enumerate(("The week was quiet.", "The month was loud.")):
+        handed = await _tool(
+            company.otto,
+            "delegate_to_expert",
+            envelope=_a_turn_of(company.otto),
+            expert_id=company.noor,
+            prompt="Sum it up.",
+            delegated_session_id=thread_id,
+        )
+        named.append(handed["task_id"])
+        thread_id = handed["sub_session_id"]
+        sent = company.turns.await_args
+        assert sent is not None
+        await chat_db.add_chat_message(
+            session_id=thread_id,
+            role="user",
+            sequence=2 * turn,
+            content=sent.kwargs["message"],
+            metadata=sent.kwargs["message_metadata"],
+        )
+        await chat_db.add_chat_message(
+            session_id=thread_id,
+            role="assistant",
+            sequence=2 * turn + 1,
+            content=answer,
+        )
+        await invalidate_session_cache(thread_id)
+
+    async def ask(**name: str) -> dict[str, Any]:
+        return await _tool(
+            company.otto, "get_sub_session_result", sub_session_id=thread_id, **name
+        )
+
+    first, second = [await ask(task_id=name) for name in named]
+    assert (first["response"], first["task_id"]) == ("The week was quiet.", named[0])
+    assert (second["response"], second["task_id"]) == ("The month was loud.", named[1])
+    # Without a name, the last one, and which one that was.
+    last = await ask()
+    assert (last["response"], last["task_id"]) == ("The month was loud.", named[1])
+    unknown = await ask(task_id=str(uuid.uuid4()))
+    assert unknown["status"] == "error" and "response" not in unknown
+
+
 async def test_an_expert_answers_from_a_long_chat(
     company: Company, monkeypatch: pytest.MonkeyPatch
 ) -> None:

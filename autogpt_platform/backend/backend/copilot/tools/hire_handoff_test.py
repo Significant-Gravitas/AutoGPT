@@ -26,6 +26,7 @@ from backend.util.tenancy_urls import copilot_path
 
 from ._test_data import make_session
 from .confirm_expert_change import ConfirmExpertChangeTool
+from .expert_delegation import DELEGATED_TASK_KEY
 from .expert_proposal import ExpertChangeProposal, proposal_key
 from .hire_expert import HireExpertTool
 from .models import (
@@ -295,9 +296,11 @@ class TestHireAndHandOffInOneApproval:
         # with get_sub_session_result, and must not wait for it (Pwuts).
         assert "comes back here" not in resp.message
         assert "Nothing sends their result back to this chat" in resp.message
-        assert "tool:get_sub_session_result (sub_session_id: thread-1)" in (
-            resp.message
-        )
+        named = turn["message_metadata"][DELEGATED_TASK_KEY]
+        assert (
+            "tool:get_sub_session_result "
+            f"(sub_session_id: thread-1, task_id: {named})"
+        ) in resp.message
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_hire_with_no_task_points_at_the_chat_button(self):

@@ -605,6 +605,13 @@ class SubSessionStatusResponse(ToolResponseBase):
 
     type: ResponseType = ResponseType.MCP_TOOL_OUTPUT
     background_task_id: str | None = None
+    task_id: str | None = Field(
+        default=None,
+        description=(
+            "Names a task given to a teammate. Pass it to ``get_sub_session_result`` "
+            "to ask for this one, whatever else was given in the same chat."
+        ),
+    )
     status: Literal[
         "running",
         "completed",

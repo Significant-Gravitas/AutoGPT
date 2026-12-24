@@ -106,7 +106,7 @@ class DelegateToExpertTool(BaseTool):
             "budget. Use run_sub_session instead for isolating your own "
             f"work. Waits up to wait_for_result sec (max "
             f"{MAX_SUB_SESSION_WAIT_SECONDS}); if not done, returns "
-            "status=running + sub_session_id — poll via "
+            "status=running + sub_session_id + task_id — poll via "
             "tool:get_sub_session_result."
         )
 
@@ -315,8 +315,10 @@ async def run_delegated_turn(
     opened_here: bool,
     wait_for_result: int,
     first_task: bool = False,
+    task_id: str | None = None,
 ) -> ToolResponseBase:
-    """Queue *prompt* on a delegation thread and report what happened.
+    """Queue *prompt* on a delegation thread and report what happened. *task_id* names
+    the task for whoever asks for it later, also when this raises.
 
     Shared with ``hire_handoff``, which opens the thread itself first
     (``open_delegation_thread``) so it always knows where a task went, so a
@@ -329,7 +331,7 @@ async def run_delegated_turn(
     caller = await _caller_name(user_id, session.expert_id, session)
     # The task's turn joins this turn's tree.
     envelope = get_current_envelope()
-    task_id = str(uuid.uuid4())
+    task_id = task_id or str(uuid.uuid4())
     started_at = time.monotonic()
     try:
         outcome, result = await run_copilot_turn_via_queue(
@@ -426,6 +428,7 @@ async def run_delegated_turn(
             team_id=target.team_id,
         )
     )
+    delegated.task_id = task_id
     delegated.message += await _spawn_note()
     return apply_delegated_expert(
         delegated,
