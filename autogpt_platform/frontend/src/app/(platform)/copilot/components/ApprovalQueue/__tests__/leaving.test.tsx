@@ -3,7 +3,13 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { server } from "@/mocks/mock-server";
-import { act, render, screen, within } from "@/tests/integrations/test-utils";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import { CopilotChatActionsProvider } from "../../CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { CopilotPendingReviews } from "../../CopilotPendingReviews/CopilotPendingReviews";
 import { useHeldAnswersStore } from "../heldAnswersStore";
@@ -84,32 +90,32 @@ test("a new held call brings the box back without the earlier receipt", async ()
 });
 
 test.each([
-  ["answered here", true],
-  ["answered elsewhere", false],
+  ["answered here", true, "· Approved"],
+  ["answered elsewhere", false, "· Answered elsewhere"],
 ])(
   "a call %s that Otto asks again under the same id waits again",
-  async (_, answerHere) => {
+  async (_, answerHere, receipt) => {
+    const name = "Create library folder Q3 reports";
     const asked = folder("a", "Q3 reports");
     const other = folder("b", "Invoices");
     waiting = [asked, other];
     const user = renderQueue();
-    await screen.findByRole("heading", {
-      name: "Create library folder Q3 reports",
-    });
-    if (answerHere) await approve(user, "Create library folder Q3 reports");
+    await screen.findByRole("heading", { name });
+    if (answerHere) await approve(user, name);
     waiting = [other];
     await advance(2500);
-    expect(screen.getByText(/^· (Approved|Answered elsewhere)$/)).toBeDefined();
+    expect(await screen.findByText(receipt)).toBeDefined();
+    expect(screen.queryByRole("heading", { name })).toBeNull();
 
     // The gate deletes a decided card, so the same call gets its old id back.
     waiting = [other, asked];
     await advance(2500);
-    expect(approveButton("Create library folder Q3 reports")).toBeDefined();
-    expect(screen.queryByText(/^· (Approved|Answered elsewhere)$/)).toBeNull();
+    expect(await findApproveButton(name)).toBeDefined();
+    expect(screen.queryByText(receipt)).toBeNull();
 
     waiting = [other];
     await advance(2500);
-    expect(screen.getByText("· Answered elsewhere")).toBeDefined();
+    expect(await screen.findByText("· Answered elsewhere")).toBeDefined();
   },
 );
 
@@ -146,20 +152,24 @@ test("an answer to a call asked again can be continued with, as the first was", 
   waiting = [asked, other];
   const user = renderQueue();
   await approve(user, "Create library folder Q3 reports");
-  await user.click(screen.getByRole("button", { name: "Close and continue" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Close and continue" }),
+  );
+  await waitFor(() => expect(continues).toBe(1));
   await advance(2500);
-  expect(continues).toBe(1);
 
   waiting = [other, asked];
   await advance(2500);
-  await user.click(approveButton("Create library folder Q3 reports"));
+  await user.click(await findApproveButton("Create library folder Q3 reports"));
   // Only the card left waiting before is left, so the box folds over it again.
   await user.click(
     await screen.findByRole("button", { name: "Show waiting cards" }),
   );
-  await user.click(screen.getByRole("button", { name: "Close and continue" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Close and continue" }),
+  );
 
-  await vi.waitFor(() => expect(continues).toBe(2));
+  await waitFor(() => expect(continues).toBe(2));
 });
 
 test("an open review dialog keeps its answers past the linger, and the box leaves once it closes", async () => {
@@ -203,14 +213,13 @@ function box() {
 }
 
 async function approve(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await screen.findByRole("heading", { name });
-  await user.click(approveButton(name));
+  await user.click(await findApproveButton(name));
   await screen.findByText("· Approved");
 }
 
-function approveButton(name: string) {
-  const card = screen.getByRole("heading", { name }).closest("li")!;
-  return within(card).getByRole("button", { name: "Approve" });
+async function findApproveButton(name: string) {
+  const card = (await screen.findByRole("heading", { name })).closest("li")!;
+  return within(card).findByRole("button", { name: "Approve" });
 }
 
 async function advance(ms: number) {

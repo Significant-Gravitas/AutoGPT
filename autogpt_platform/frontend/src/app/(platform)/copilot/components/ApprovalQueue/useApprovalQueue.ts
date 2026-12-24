@@ -62,6 +62,7 @@ export function useApprovalQueue({
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [confirmRejectAll, setConfirmRejectAll] = useState(false);
+  // The receipts themselves, since an id can come back with a new answer.
   const [continued, setContinued] = useState<Set<Receipt>>(new Set());
   // The cards waiting when the box collapsed; a new one opens it again.
   const [collapsedOver, setCollapsedOver] = useState<Set<string> | null>(null);
