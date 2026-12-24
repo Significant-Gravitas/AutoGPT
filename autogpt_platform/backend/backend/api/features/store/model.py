@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Annotated, List, Self
 import prisma.enums
 import pydantic
 
-from backend.util.models import GraphVersion, Pagination
+from backend.util.models import MAX_GRAPH_VERSION, Pagination
 from backend.util.text_limits import (
     MAX_CRON_LENGTH,
     MAX_DESCRIPTION_LENGTH,
@@ -387,8 +387,11 @@ class StoreSubmissionRequest(pydantic.BaseModel):
         max_length=MAX_ID_LENGTH,
         description="Graph ID cannot be empty",
     )
-    graph_version: GraphVersion = pydantic.Field(
-        ..., description="Graph version must be greater than 0"
+    graph_version: int = pydantic.Field(
+        ...,
+        gt=0,
+        le=MAX_GRAPH_VERSION,
+        description="Graph version must be greater than 0",
     )
     slug: str = pydantic.Field(..., max_length=MAX_NAME_LENGTH)
     name: str = pydantic.Field(..., max_length=MAX_NAME_LENGTH)

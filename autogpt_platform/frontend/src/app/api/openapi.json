@@ -11171,7 +11171,11 @@
             "required": false,
             "schema": {
               "anyOf": [
-                { "type": "integer", "maximum": 2147483647, "minimum": 1 },
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
                 { "type": "null" }
               ],
               "title": "Version"
@@ -11284,7 +11288,11 @@
             "required": true,
             "schema": {
               "anyOf": [
-                { "type": "integer", "maximum": 2147483647, "minimum": 1 },
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
                 { "type": "null" }
               ],
               "title": "Graph Version"
@@ -11878,7 +11886,11 @@
             "required": true,
             "schema": {
               "anyOf": [
-                { "type": "integer", "maximum": 2147483647, "minimum": 1 },
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
                 { "type": "null" }
               ],
               "title": "Version"
@@ -13563,7 +13575,11 @@
             "required": false,
             "schema": {
               "anyOf": [
-                { "type": "integer", "maximum": 2147483647, "minimum": 1 },
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
                 { "type": "null" }
               ],
               "title": "Version"
@@ -27988,7 +28004,11 @@
           },
           "graph_version": {
             "anyOf": [
-              { "type": "integer", "maximum": 2147483647.0, "minimum": 1.0 },
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
               { "type": "null" }
             ],
             "title": "Graph Version"
@@ -30530,7 +30550,11 @@
           },
           "graph_version": {
             "anyOf": [
-              { "type": "integer", "maximum": 2147483647.0, "minimum": 1.0 },
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
               { "type": "null" }
             ],
             "title": "Graph Version",
@@ -35687,7 +35711,12 @@
       "LibraryAgentPreset": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -35765,7 +35794,7 @@
           "graph_version": {
             "type": "integer",
             "maximum": 2147483647.0,
-            "minimum": 1.0,
+            "minimum": -2147483648.0,
             "title": "Graph Version"
           },
           "inputs": {
@@ -35916,7 +35945,11 @@
           },
           "graph_version": {
             "anyOf": [
-              { "type": "integer", "maximum": 2147483647.0, "minimum": 1.0 },
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
               { "type": "null" }
             ],
             "title": "Graph Version",
@@ -42085,7 +42118,11 @@
         "properties": {
           "graph_version": {
             "anyOf": [
-              { "type": "integer", "maximum": 2147483647.0, "minimum": 1.0 },
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
               { "type": "null" }
             ],
             "title": "Graph Version"
@@ -42774,7 +42811,7 @@
           "active_graph_version": {
             "type": "integer",
             "maximum": 2147483647.0,
-            "minimum": 1.0,
+            "minimum": -2147483648.0,
             "title": "Active Graph Version"
           }
         },
@@ -44516,7 +44553,7 @@
           "graph_version": {
             "type": "integer",
             "maximum": 2147483647.0,
-            "minimum": 1.0,
+            "exclusiveMinimum": 0.0,
             "title": "Graph Version",
             "description": "Graph version must be greater than 0"
           },
@@ -46515,7 +46552,7 @@
           "graph_version": {
             "type": "integer",
             "maximum": 2147483647.0,
-            "minimum": 1.0,
+            "minimum": -2147483648.0,
             "title": "Graph Version"
           },
           "trigger_config": {

@@ -712,8 +712,6 @@ class LibraryAgentPreset(LibraryAgentPresetCreatable):
     """Represents a preset configuration for a library agent."""
 
     id: str
-    # As stored, whatever a request may name now.
-    graph_version: int
     user_id: str
     created_at: datetime.datetime
     updated_at: datetime.datetime

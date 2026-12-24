@@ -85,7 +85,7 @@ from backend.util.exceptions import (
     SubGraphsTooLargeError,
 )
 from backend.util.json import SafeJson, dumps
-from backend.util.models import MAX_GRAPH_VERSION, Pagination, StoredGraphVersion
+from backend.util.models import GraphVersion, Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
 from backend.util.text_limits import (
@@ -352,14 +352,14 @@ class GraphBaseMeta(BaseDbModel):
     Shared base for `GraphMeta` and `BaseGraph`, with core graph metadata fields.
     """
 
-    version: StoredGraphVersion = 1
+    version: GraphVersion = 1
     is_active: bool = True
     name: str
     description: str
     instructions: str | None = None
     recommended_schedule_cron: str | None = None
     forked_from_id: str | None = None
-    forked_from_version: StoredGraphVersion | None = None
+    forked_from_version: GraphVersion | None = None
 
 
 class _SharedSubGraphMemo(BaseModel):
@@ -2725,13 +2725,14 @@ def _sub_graph_ref(node_input: dict[str, Any]) -> tuple[str, int] | None:
         return None
     # A version the version column cannot hold names no row, and reaches the
     # size query as an int4, so it is left out rather than failing the read.
-    if not graph_id or not 1 <= graph_version <= MAX_GRAPH_VERSION:
+    if not graph_id or not 1 <= graph_version <= _INT4_MAX:
         return None
     return graph_id, graph_version
 
 
 # The Agent Executor block's own `graph_id: str` and `graph_version: int`.
 _SUB_GRAPH_REF = TypeAdapter(tuple[str, int])
+_INT4_MAX: Final = 2**31 - 1
 
 
 async def get_connected_output_nodes(node_id: str) -> list[tuple[Link, Node]]:
