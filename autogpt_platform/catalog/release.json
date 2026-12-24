@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "release_key": "catalogue-coding-cad-experts-2026-11-09",
+  "release_key": "catalogue-sales-pipeline-review-wording-2026-12-24",
   "provenance": {
     "catalogue_repository": "Significant-Gravitas/skills-catalog",
     "baseline_revision": "c0237abc5a3503b1bb62d3422704132176305847",
@@ -5192,11 +5192,11 @@
     },
     {
       "slug": "sales-pipeline-review",
-      "tree_sha256": "fc0c65d040141b07b4a7677cd103869157e3a1f7be4ef40b3167274188415255",
+      "tree_sha256": "aa4238addcc759567dc6610ab4416ef9c9ad591ad28a52674cb8c1b41ed72361",
       "files": [
         {
           "path": "ATTRIBUTION.md",
-          "sha256": "f188972ef7c0402c5faf068e0e7864ef0a05a137c4c032d7e42099b145f7fc48",
+          "sha256": "14b4aad3bb2c4da20d2038b30bdf5499ddcc4695039f72e52f3fa5ae4960c236",
           "executable": false
         },
         {
