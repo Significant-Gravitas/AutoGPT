@@ -32,6 +32,9 @@ _LEAVES_THEM_OUT = {
     "copilot/tools/message_session.py",
     "platform_linking/chat.py",
 }
+# Brings what the person's other chats say into the one it is called in, so it also
+# asks whether others read that one.
+_TELLS_WHAT_CHATS_SAY = {"copilot/tools/expert_chats.py"}
 # Gets to none, or may read them, and why.
 _NEEDS_NO_LOOK = {
     # The person's own page, search and phone.
@@ -81,6 +84,8 @@ def test_every_reader_of_a_persons_chats_says_what_it_does_with_a_teams_expert()
             reads.add(path)
             if path in _LEAVES_THEM_OUT:
                 assert "team_expert" in names, f"{path} no longer looks at the mark"
+            if path in _TELLS_WHAT_CHATS_SAY:
+                assert "is_multiplayer" in names, f"{path} tells it to others"
     known = _LEAVES_THEM_OUT | _NEEDS_NO_LOOK
     assert reads == known, (
         "Code that reads a person's chats changed. A chat with an expert a team "
