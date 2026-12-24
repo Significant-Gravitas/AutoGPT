@@ -196,6 +196,25 @@ def test_a_new_chat_with_the_id_keeps_its_folder(
     assert all(folder.exists() for folder in folders)
 
 
+def test_a_folder_made_right_before_the_rename_is_put_back(
+    projects: Path, service: DatabaseService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reused, gone = str(uuid.uuid4()), str(uuid.uuid4())
+    folders = {chat_id: _folder(projects, chat_id) for chat_id in (reused, gone)}
+
+    def renamed_too_late(name: str, whose: str) -> str | None:
+        if name == folders[reused].name:
+            clear_project_dir(name, "for a new chat")
+            (_folder(projects, reused) / "new").touch()
+        return clear_project_dir(name, whose)
+
+    monkeypatch.setattr(chat_folder_sweep, "clear_project_dir", renamed_too_late)
+
+    assert remove_folders_of_gone_chats(_nobody) == 1
+    assert (folders[reused] / "new").exists()
+    assert not folders[gone].exists()
+
+
 def test_renamed_leftovers_go_without_asking(
     projects: Path, service: DatabaseService, monkeypatch: pytest.MonkeyPatch
 ) -> None:

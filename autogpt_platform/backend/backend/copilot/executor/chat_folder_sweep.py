@@ -81,9 +81,17 @@ def remove_folders_of_gone_chats(running_chats: Callable[[], Collection[str]]) -
         name = f"{encoded_workspace_prefix()}{chat_id}"
         if _state_of(name) != folders[chat_id]:
             continue
-        if cleared := clear_project_dir(name, "of a chat that is gone"):
-            shutil.rmtree(cleared, ignore_errors=True)
-            removed += 1
+        cleared = clear_project_dir(name, "of a chat that is gone")
+        if not cleared:
+            continue
+        # Again, now that nothing can take its place any more: a new chat's folder
+        # may have, right before the rename.
+        if _state_of(os.path.basename(cleared)) != folders[chat_id]:
+            logger.info(f"Put back {name}: another chat has the id now")
+            os.rename(cleared, os.path.join(projects_base(), name))
+            continue
+        shutil.rmtree(cleared, ignore_errors=True)
+        removed += 1
     return removed
 
 
