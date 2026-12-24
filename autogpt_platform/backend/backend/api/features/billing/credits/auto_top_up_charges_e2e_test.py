@@ -1,0 +1,318 @@
+"""What saving auto top-up settings may charge, end to end.
+
+Saving auto top-up with a balance under the threshold charges the card at
+once. These tests save as people do, over HTTP to two API processes that share
+one database and Redis, and read what the card paid from Stripe's own ledger
+(`FakeStripe`), what the person has from the API, and what was written from the
+database. They say nothing of how the platform keeps to this:
+
+- one intent to top up is one charge: a double click, two tabs, a retry after
+  a lost answer, with another card too, a retry after the server handling it
+  died;
+- whatever the card paid is credited, once;
+- the platform still charges when it should: a decline can be tried again, and
+  a balance that ran down again is topped up again;
+- a team organization's wallet, which has no card, charges nobody."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from uuid import uuid4
+
+import httpx
+import pytest
+from prisma.enums import CreditTransactionType
+from prisma.models import (
+    CreditTransaction,
+    OrgAccessGrant,
+    Organization,
+    OrgMember,
+    User,
+    UserBalance,
+)
+
+from backend.api.features.billing.credits.auto_top_up_charges_e2e_test_support import (
+    ApiWorker,
+    Person,
+)
+from backend.api.features.billing.credits.fake_stripe_test_support import (
+    HANG_SECONDS,
+    FakeStripe,
+)
+from backend.api.features.orgs.db import create_org
+from backend.data import db
+
+REFILL = 1000
+SAVE = {"amount": REFILL, "threshold": REFILL}
+
+pytestmark = pytest.mark.timeout(600)
+
+
+@pytest.fixture(scope="module")
+async def stripe() -> AsyncIterator[FakeStripe]:
+    fake = FakeStripe()
+    fake.open()
+    yield fake
+    fake.close()
+
+
+@pytest.fixture(scope="module")
+async def workers(
+    stripe: FakeStripe, tmp_path_factory: pytest.TempPathFactory
+) -> AsyncIterator[list[ApiWorker]]:
+    logs = tmp_path_factory.mktemp("api")
+    started = [ApiWorker(stripe, logs / f"{n}.log") for n in range(2)]
+    try:
+        await asyncio.gather(*(worker.ready() for worker in started))
+        yield started
+    finally:
+        for worker in started:
+            worker.stop()
+
+
+@pytest.fixture
+async def person(stripe: FakeStripe, workers: list[ApiWorker]) -> AsyncIterator[Person]:
+    connected_here = not db.is_connected()
+    if connected_here:
+        await db.connect()
+    someone = Person(stripe)
+    try:
+        await someone.sign_in()
+        signed_up = await someone.call(workers[0], "POST", "/api/auth/user")
+        assert signed_up.status_code == 200, signed_up.text
+        yield someone
+    finally:
+        await CreditTransaction.prisma().delete_many(where={"userId": someone.id})
+        await UserBalance.prisma().delete_many(where={"userId": someone.id})
+        await OrgMember.prisma().delete_many(where={"userId": someone.id})
+        await Organization.prisma().delete_many(where={"bootstrapUserId": someone.id})
+        await User.prisma().delete_many(where={"id": someone.id})
+        await someone.sign_out()
+        if connected_here:
+            await db.disconnect()
+
+
+# A new account has nothing. One in debt (a refund or a reconciled run took
+# more than it had) is still under its threshold after one refill.
+BALANCES = pytest.mark.parametrize("had", [0, -300], ids=["empty", "in debt"])
+
+
+@BALANCES
+async def test_two_tabs_saving_at_once_charge_the_card_once(
+    stripe: FakeStripe, workers: list[ApiWorker], person: Person, had: int
+):
+    await _has(person, had)
+    stripe.hold_first_charge_for_a_second(person.id)
+
+    answers = await asyncio.gather(
+        *(_save(person, worker, key=str(uuid4())) for worker in workers)
+    )
+
+    assert [a.status_code for a in answers] == [200, 200]
+    await _paid_and_credited_once(stripe, workers[0], person, had)
+
+
+@BALANCES
+async def test_a_double_click_charges_the_card_once(
+    stripe: FakeStripe, workers: list[ApiWorker], person: Person, had: int
+):
+    await _has(person, had)
+    stripe.hold_first_charge_for_a_second(person.id)
+    click = str(uuid4())
+
+    answers = await asyncio.gather(
+        *(_save(person, worker, key=click) for worker in workers)
+    )
+
+    assert [a.status_code for a in answers] == [200, 200]
+    await _paid_and_credited_once(stripe, workers[0], person, had)
+
+
+@BALANCES
+@pytest.mark.parametrize("then", ["same page", "reloaded", "added a card"])
+async def test_a_retry_after_stripes_answer_was_lost_does_not_pay_again(
+    stripe: FakeStripe, workers: list[ApiWorker], person: Person, had: int, then: str
+):
+    """The card paid, and the platform never heard so. The person sees an
+    error and saves again: on the same page, after reloading it, or after
+    adding another card because the first seemed not to work."""
+    await _has(person, had)
+    first = str(uuid4())
+    stripe.lose_answers(person.id)
+    failed = await _save(person, workers[0], key=first)
+    assert failed.status_code >= 500
+    assert len(stripe.paid(person.id)) == 1
+    stripe.stop_losing_answers(person.id)
+    if then == "added a card":
+        stripe.add_card(person.id)
+
+    again = str(uuid4()) if then == "reloaded" else first
+    await _save_until_accepted(person, workers[1], key=again)
+
+    await _paid_and_credited_once(stripe, workers[1], person, had)
+
+
+@pytest.mark.parametrize("reloaded", [False, True], ids=["same page", "reloaded"])
+async def test_a_retry_after_the_server_died_mid_charge_does_not_pay_again(
+    stripe: FakeStripe,
+    workers: list[ApiWorker],
+    person: Person,
+    tmp_path,
+    reloaded: bool,
+):
+    """The server is killed between the card paying and its answer."""
+    first = str(uuid4())
+    doomed = ApiWorker(stripe, tmp_path / "doomed.log")
+    try:
+        await doomed.ready()
+        stripe.hold_charges(person.id)
+        saving = asyncio.create_task(_save(person, doomed, key=first))
+        await stripe.until_paid(person.id, 1)
+        doomed.kill()
+        with pytest.raises(httpx.TransportError):
+            await saving
+    finally:
+        doomed.stop()
+        stripe.release_charges(person.id)
+
+    await _save_until_accepted(
+        person, workers[0], key=str(uuid4()) if reloaded else first
+    )
+
+    await _paid_and_credited_once(stripe, workers[0], person, had=0)
+
+
+async def test_turning_it_off_while_a_save_charges_leaves_it_off(
+    stripe: FakeStripe, workers: list[ApiWorker], person: Person
+):
+    stripe.hold_charges(person.id)
+    saving = asyncio.create_task(_save(person, workers[0], key=str(uuid4())))
+    await stripe.until_paid(person.id, 1)
+    turning_off = asyncio.create_task(
+        person.call(
+            workers[1],
+            "POST",
+            "/api/credits/auto-top-up",
+            {"amount": 0, "threshold": 0},
+        )
+    )
+    # It may answer before the charge does, or wait for it.
+    await asyncio.wait([turning_off], timeout=1)
+    stripe.release_charges(person.id)
+
+    assert (await saving).status_code == 200
+    assert (await turning_off).status_code == 200
+    settings = await person.call(workers[0], "GET", "/api/credits/auto-top-up")
+    assert settings.json() == {"amount": 0, "threshold": 0}
+    assert len(stripe.paid(person.id)) == 1
+
+
+async def test_a_declined_save_can_be_tried_again(
+    stripe: FakeStripe, workers: list[ApiWorker], person: Person
+):
+    """The same click repeated once the card works again, as the page sends."""
+    click = str(uuid4())
+    stripe.decline(person.id)
+    declined = await _save(person, workers[0], key=click)
+    assert declined.status_code == 402
+    assert stripe.paid(person.id) == []
+    stripe.stop_declining(person.id)
+
+    assert (await _save(person, workers[1], key=click)).status_code == 200
+
+    await _paid_and_credited_once(stripe, workers[0], person, had=0)
+
+
+async def test_a_balance_that_ran_down_again_is_topped_up_again(
+    stripe: FakeStripe, workers: list[ApiWorker], person: Person
+):
+    assert (await _save(person, workers[0], key=str(uuid4()))).status_code == 200
+    await _has(person, 10)
+
+    assert (await _save(person, workers[1], key=str(uuid4()))).status_code == 200
+
+    assert [c.cents for c in stripe.paid(person.id)] == [REFILL, REFILL]
+    assert await _balance(person, workers[0]) == 10 + REFILL
+
+
+async def test_a_team_organizations_wallet_charges_nobody(
+    stripe: FakeStripe, workers: list[ApiWorker], person: Person
+):
+    """Its owner saves for the organization, then for themselves. The first
+    touches no card and nobody's settings; the second is theirs alone."""
+    await OrgAccessGrant.prisma().create(
+        data={"userId": person.id, "grantedByUserId": person.id}
+    )
+    team_org = await create_org("Acme", f"acme-{uuid4().hex[:8]}", person.id)
+
+    refused = await _save(person, workers[0], key=str(uuid4()), org=team_org.id)
+
+    assert refused.status_code == 501, refused.text
+    assert stripe.paid(person.id) == []
+    settings = await person.call(workers[0], "GET", "/api/credits/auto-top-up")
+    assert settings.json() == {"amount": 0, "threshold": 0}
+
+    own = await Organization.prisma().find_first_or_raise(
+        where={"bootstrapUserId": person.id, "isPersonal": True}
+    )
+    saved = await _save(person, workers[1], key=str(uuid4()), org=own.id)
+    assert saved.status_code == 200, saved.text
+    await _paid_and_credited_once(stripe, workers[0], person, had=0)
+
+
+async def _save(
+    person: Person, worker: ApiWorker, key: str, org: str | None = None
+) -> httpx.Response:
+    """Save auto top-up as the billing page does: *key* names the click."""
+    return await person.call(
+        worker,
+        "POST",
+        "/api/credits/auto-top-up",
+        SAVE,
+        org=org,
+        headers={"Idempotency-Key": key},
+    )
+
+
+async def _save_until_accepted(person: Person, worker: ApiWorker, key: str) -> None:
+    """Keep pressing Save while the platform asks to try again in a moment."""
+    async with asyncio.timeout(HANG_SECONDS):
+        while (answer := await _save(person, worker, key)).status_code == 503:
+            await asyncio.sleep(1)
+    assert answer.status_code == 200, answer.text
+
+
+async def _has(person: Person, balance: int) -> None:
+    """The person's balance, set as their spending left it."""
+    await UserBalance.prisma().upsert(
+        where={"userId": person.id},
+        data={
+            "create": {"userId": person.id, "balance": balance},
+            "update": {"balance": balance},
+        },
+    )
+
+
+async def _balance(person: Person, worker: ApiWorker) -> int:
+    answer = await person.call(worker, "GET", "/api/credits")
+    assert answer.status_code == 200, answer.text
+    return answer.json()["credits"]
+
+
+async def _paid_and_credited_once(
+    stripe: FakeStripe, worker: ApiWorker, person: Person, had: int
+) -> None:
+    rows = await CreditTransaction.prisma().find_many(
+        where={"userId": person.id, "type": CreditTransactionType.TOP_UP}
+    )
+    settings = await person.call(worker, "GET", "/api/credits/auto-top-up")
+    assert {
+        "the card paid": [c.cents for c in stripe.paid(person.id)],
+        "top-ups credited": [r.amount for r in rows if r.isActive],
+        "balance": await _balance(person, worker),
+        "settings": settings.json(),
+    } == {
+        "the card paid": [REFILL],
+        "top-ups credited": [REFILL],
+        "balance": had + REFILL,
+        "settings": SAVE,
+    }

@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
+import stripe
 from autogpt_libs.auth import get_request_context, get_user_id, requires_user
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction
@@ -29,6 +30,8 @@ from backend.data.credit import (
     set_auto_top_up,
 )
 from backend.data.spend_view import SpendView
+from backend.data.top_up_ledger import database_time
+from backend.data.top_up_reconciliation_run import OutOfTime
 from backend.util.product_analytics import track_checkout_started
 
 # All nine routes carry tags=["credits"] and only Security(requires_user), so
@@ -191,12 +194,22 @@ async def configure_user_auto_top_up(
     # Past the auth cache, before a charge: closing switched auto top-up off.
     await refuse_closed_account(user_id)
     credit_model = await get_credit_model(user_id, ctx.org_id)
+    received_at = await database_time()
     async with auto_top_up_setup_lock(user_id) as lock_state:
         # Turning auto top-up off still waits for a save that is charging, or
         # that save would write its settings back on after this one. It
         # charges nothing, so it may go ahead when Redis can't be reached.
         turning_off = not request.amount
-        if lock_state == "busy" or (lock_state != "held" and not turning_off):
+        if lock_state == "busy":
+            # The save ahead may have charged, so don't say nothing was.
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Another change to your auto top-up settings is still being"
+                    " processed. Please try again in a moment."
+                ),
+            )
+        if lock_state != "held" and not turning_off:
             raise HTTPException(
                 status_code=503,
                 detail=(
@@ -212,6 +225,7 @@ async def configure_user_auto_top_up(
             request,
             credit_model,
             None if turning_off else idempotency_key or uuid.uuid4().hex,
+            received_at,
         )
     return "Auto top-up settings updated"
 
@@ -221,18 +235,30 @@ async def _charge_and_save_auto_top_up(
     request: AutoTopUpConfig,
     credit_model: UserCreditBase,
     request_key: str | None,
+    received_at: datetime,
 ) -> None:
     """Charge now if the balance is under the new threshold, then save the
     settings. Only a save holding ``auto_top_up_setup_lock`` passes a
     ``request_key`` and charges. Under that lock the balance read here already
     includes any earlier save's charge, and a repeat of a save that already
     charged (same key) finds its credited top-up and doesn't charge again,
-    even when one refill from a negative balance left it under the threshold."""
-    current_balance = await credit_model.get_credits(user_id)
+    even when one refill from a negative balance left it under the threshold.
+
+    Nor does a save charge when a top-up was credited since it came in: by the
+    save it waited for, or by finishing one the card had paid for already,
+    whichever page or server that was left on."""
+    needs_top_up = False
+    if request.amount and request_key:
+        await _finish_paid_top_ups(user_id, credit_model)
+        needs_top_up = await credit_model.get_credits(
+            user_id
+        ) < request.threshold and not await credit_model.topped_up_since(
+            user_id, received_at
+        )
 
     try:
         # An amount of 0 turns auto top-up off: nothing to charge or check.
-        if request.amount and request_key and current_balance < request.threshold:
+        if request_key and needs_top_up:
             await credit_model.top_up_credits(
                 user_id, request.amount, idempotency_key=request_key
             )
@@ -286,6 +312,21 @@ async def _charge_and_save_auto_top_up(
     except HTTPException:
         await set_auto_top_up(user_id, AutoTopUpConfig(threshold=0, amount=0))
         raise
+
+
+async def _finish_paid_top_ups(user_id: str, credit_model: UserCreditBase) -> None:
+    """Without knowing what the card already paid for, a charge might take the
+    same money again, so the save stops here."""
+    try:
+        await credit_model.finish_paid_top_ups(user_id)
+    except (stripe.StripeError, OutOfTime) as e:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "We couldn't check your last top-up, so your auto top-up settings"
+                " weren't saved. Please try again in a moment."
+            ),
+        ) from e
 
 
 @router.get(

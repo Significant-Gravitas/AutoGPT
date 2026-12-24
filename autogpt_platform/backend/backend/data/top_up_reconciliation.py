@@ -74,6 +74,9 @@ logger = logging.getLogger(__name__)
 # inside the database manager client's read timeout (300 s), past which the
 # scheduler's call would be sent again while this run is still going.
 RUN_BUDGET_SECONDS = 110
+# Finishing one person's paid top-ups while they wait for an answer: an answer
+# has to reach them within their browser's 30 s.
+ONE_USER_BUDGET_SECONDS = 10
 # A customer's payments are listed from this long before their oldest
 # candidate's transaction, which is written just before its charge.
 _LISTED_BEFORE_OLDEST = timedelta(hours=1)
@@ -124,6 +127,31 @@ async def reconcile_paid_top_ups(
     )
     await alert_run(summary)
     return summary
+
+
+async def finish_paid_top_ups_of(user_id: str) -> None:
+    """Activate now each of *user_id*'s inactive top-ups that their card has
+    already paid for, instead of leaving it to the job's next run: a charge
+    whose answer was lost, or whose server died, is otherwise money taken that
+    their balance doesn't show, and a new top-up would take it again.
+
+    No grace, unlike the job: a top-up in progress whose charge went through
+    may be activated from here, and its own activation then changes nothing.
+    Raises when Stripe can't say, or not in time (`OutOfTime`)."""
+    now = datetime.now(timezone.utc)
+    window = Window(
+        since=now - timedelta(days=WINDOW_DAYS),
+        # The rows are dated by the database's clock, which may be ahead.
+        until=now + timedelta(minutes=GRACE_MINUTES),
+    )
+    summary = TopUpReconciliationSummary()
+    transactions, named = await _not_named_before(user_id, window, summary)
+    if not transactions:
+        return
+    deadline = RunDeadline(ONE_USER_BUDGET_SECONDS)
+    await _reconcile_user(user_id, transactions, named, summary, deadline, True)
+    if summary.needs_attention:
+        await alert_run(summary)
 
 
 async def _reconcile_customers(

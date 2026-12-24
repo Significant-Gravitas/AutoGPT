@@ -386,6 +386,15 @@ class UserCreditBase(ABC):
         """
         pass
 
+    async def finish_paid_top_ups(self, user_id: str) -> None:
+        """Credit what the wallet's card has already paid for and the balance
+        doesn't show yet. A wallet without a card has nothing to finish."""
+
+    async def topped_up_since(self, user_id: str, moment: datetime) -> bool:
+        """Whether a top-up was credited to the wallet after *moment*, by the
+        database's clock (`database_time`)."""
+        return False
+
     @abstractmethod
     async def grant_credits(
         self,
@@ -1141,6 +1150,24 @@ class UserCredit(UserCreditBase):
             top_up_type=top_up_type,
             idempotency_key=idempotency_key,
         )
+
+    async def finish_paid_top_ups(self, user_id: str) -> None:
+        # It activates through this class.
+        from backend.data.top_up_reconciliation import finish_paid_top_ups_of
+
+        await finish_paid_top_ups_of(self._billing_user(user_id))
+
+    async def topped_up_since(self, user_id: str, moment: datetime) -> bool:
+        # Activation dates the row, so this is when it was credited.
+        credited = await CreditTransaction.prisma().find_first(
+            where={
+                "userId": self._billing_user(user_id),
+                "type": CreditTransactionType.TOP_UP,
+                "isActive": True,
+                "createdAt": {"gt": moment},
+            }
+        )
+        return credited is not None
 
     async def grant_credits(
         self,
