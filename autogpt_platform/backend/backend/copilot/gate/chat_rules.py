@@ -69,15 +69,24 @@ class RuleHit(BaseModel):
 
 
 async def set_ask(
-    session_id: str, rule_key: str, user_id: str, expert_id: str | None
+    session_id: str,
+    rule_key: str,
+    user_id: str,
+    expert_id: str | None,
+    *,
+    expert_known: bool = True,
 ) -> None:
     """Only the user's answer on a card replaces an ask, so re-proposing the
     call with a space added to its arguments cannot buy a fresh verdict.
 
     A rejection also revokes every wider rule that would have run the call.
+    Without *expert_known* the Expert's is left alone: no *expert_id* means
+    Otto, and the chat may not be with Otto.
     """
     await set_rule(session_id, user_id, rule_key, "ask")
     for scope in _WIDER:
+        if scope == "expert" and not expert_known:
+            continue
         key = _scoped_key(scope, user_id, expert_id, rule_key)
         try:
             redis = await get_redis_async()
@@ -131,6 +140,7 @@ async def set_answer_rules(
     """
     scopes = scopes or {}
     chat: ChatSessionInfo | None = None
+    looked_up = False
     for review_id, rule in rules.items():
         row = answered.get(review_id)
         key = subject_keys.get(review_id)
@@ -143,7 +153,19 @@ async def set_answer_rules(
         if scope == "team":
             await set_scoped_rule("team", user_id, None, key, rule)
         elif scope == "expert":
-            chat = chat or await get_chat_session_metadata(session_id, user_id)
+            try:
+                if not looked_up:
+                    looked_up = True
+                    chat = await get_chat_session_metadata(
+                        session_id, user_id, participants=True
+                    )
+            except Exception:
+                # The answers are already given: this costs only the wider rule.
+                logger.warning(
+                    f"Gate could not read whose chat {session_id} is; its rules "
+                    "hold in that chat only",
+                    exc_info=True,
+                )
             # An unknown chat must not rule for Otto's chats instead.
             if chat is not None:
                 await set_scoped_rule("expert", user_id, chat.expert_id, key, rule)

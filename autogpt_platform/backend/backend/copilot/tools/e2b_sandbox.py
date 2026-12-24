@@ -231,8 +231,8 @@ _ACQUIRE_TURN_SCRIPT = (
     "return n"
 )
 
-# Forget a cached box id, unless another one has been cached since.
-_FORGET_BOX_SCRIPT = (
+# Drop a key, unless it holds something else by now.
+_FORGET_SCRIPT = (
     'if redis.call("get", KEYS[1]) == ARGV[1] then '
     'return redis.call("del", KEYS[1]) end '
     "return 0"
@@ -434,6 +434,15 @@ async def _owned_info(
     if any(stamped.get(key) != value for key, value in expected.items()):
         raise SandboxNotOwnedError(f"Sandbox {sandbox_id[:12]} is not {owner}'s box")
     return info
+
+
+def _refuse_unless_made_for(
+    user_id: str | None, info: SandboxInfo, owner: SandboxOwner
+) -> None:
+    if (info.metadata or {}).get(METADATA_USER) != user_id:
+        raise SandboxNotOwnedError(
+            f"Sandbox {info.sandbox_id} for {owner} was made for somebody else"
+        )
 
 
 async def _connect_pinned(
@@ -711,11 +720,8 @@ async def _try_reconnect(
         # wakes anything.  The state read with it says whether this connect is
         # what resumes the box.
         info = await _owned_info(sandbox_id, owner, api_key)
-        made_for = (info.metadata or {}).get(METADATA_USER)
-        if not owner.is_expert and made_for != user_id:
-            raise SandboxNotOwnedError(
-                f"Sandbox {sandbox_id[:12]} for {owner} was made for somebody else"
-            )
+        if not owner.is_expert:
+            _refuse_unless_made_for(user_id, info, owner)
         if template and await _retire_superseded_box(
             sandbox_id, info, owner, template, api_key
         ):
@@ -1479,8 +1485,8 @@ async def cached_chat_sandbox_id(session_id: str) -> str | None:
 
 
 async def forget_chat_sandbox(session_id: str, sandbox_id: str) -> None:
-    """Forget a deleted chat's box and its screen, unless a new chat with the
-    same id has cached its own by now.
+    """Forget a deleted chat's box and its screen, but not those a new chat with
+    the same id has by now.
 
     Called before the kill starts: however long that takes, and if it fails,
     the chat's id leads to that box no more.  Never raises, since the chat is
@@ -1490,16 +1496,18 @@ async def forget_chat_sandbox(session_id: str, sandbox_id: str) -> None:
 
 
 async def _forget_box(owner: SandboxOwner, sandbox_id: str) -> None:
-    """Forget *owner*'s box, with its screen, unless *owner* has another one on
-    record by now. Never raises."""
+    """Forget *owner*'s box and its screen, but not those *owner* has since. Never
+    raises."""
     try:
         redis = await get_redis_async()
-        forgotten = await redis.eval(_FORGET_BOX_SCRIPT, 1, owner.key(), sandbox_id)
+        await redis.eval(_FORGET_SCRIPT, 1, owner.key(), sandbox_id)
+        # Read first: a new screen's password is another one, and stays.
+        password = await redis.get(owner.stream_key())
+        shown = await redis.eval(_FORGET_SCRIPT, 1, owner.display_key(), sandbox_id)
+        if shown and password is not None:
+            await redis.eval(_FORGET_SCRIPT, 1, owner.stream_key(), password)
     except Exception:
         logger.warning("[E2B] Could not forget the box of %s", owner, exc_info=True)
-        return
-    if forgotten:
-        await _forget_owner_state(owner)
 
 
 async def kill_sandbox(
@@ -1508,10 +1516,11 @@ async def kill_sandbox(
     """Kill a deleted chat's boxes: the chat is gone, so is its scratch computer.
 
     *sandbox_id* is what ``cached_chat_sandbox_id`` answered while the chat was
-    still there: a new chat may be using the same id by now.  Boxes stamped for
-    both the chat and *user_id*, whose chat it was, are ended as well, so nobody
-    else's new chat loses its box.  The same person's does if they reuse the id
-    before this is done, and gets a new one with their volume on it.
+    still there: a new chat may be using the same id by now.  Any others stamped
+    for both the chat and *user_id*, whose chat it was, are ended as well.  One
+    made for somebody else never is, so their new chat keeps its box.  The same
+    person's new chat loses its box if they reuse the id before this is done,
+    and gets another with their volume on it.
 
     Only ever touches *session* boxes: an expert session has none under its
     own id, so deleting an expert chat leaves the expert's computer alone
@@ -1535,7 +1544,7 @@ async def kill_sandbox(
                 logger.warning("[E2B] Delete of %s: %s", owner, exc)
         for box_id in tuple(left):
             try:
-                killed |= await _kill_chat_box(box_id, owner, api_key)
+                killed |= await _kill_chat_box(box_id, owner, api_key, user_id)
                 left.discard(box_id)
             except Exception as exc:
                 logger.warning(
@@ -1555,17 +1564,27 @@ async def kill_sandbox(
     return killed and not left
 
 
-async def _kill_chat_box(sandbox_id: str, owner: SandboxOwner, api_key: str) -> bool:
-    """Kill one box if it is *owner*'s; ``False`` when there is none to kill.
+async def _kill_chat_box(
+    sandbox_id: str, owner: SandboxOwner, api_key: str, user_id: str
+) -> bool:
+    """Kill one box if it is *owner*'s and wasn't made for somebody else than
+    *user_id*; ``False`` when there is none to kill.
 
     By id, without connecting: a connect would first resume a paused box.
     """
     try:
         async with asyncio.timeout(_E2B_API_TIMEOUT_SECONDS):
-            await _owned_info(sandbox_id, owner, api_key)
+            info = await _owned_info(sandbox_id, owner, api_key)
+            # One that names nobody goes with the chat it is on record for.
+            if METADATA_USER in (info.metadata or {}):
+                _refuse_unless_made_for(user_id, info, owner)
             killed = await AsyncSandbox.kill(sandbox_id, api_key=api_key)
-    except (NotFoundException, SandboxNotOwnedError) as exc:
-        logger.info("[E2B] Nothing to kill for %s: %s", owner, exc)
+    except NotFoundException:
+        return False
+    except SandboxNotOwnedError as exc:
+        # Another member's, in a chat with several people. No alert: what becomes
+        # of those is still open (``docs/engineering/shared-chats.md``).
+        logger.warning("[E2B] Deleted chat %s leaves a box behind: %s", owner.id, exc)
         return False
     await forget_sandbox(sandbox_id)
     logger.info("[E2B] Killed sandbox %.12s for %s", sandbox_id, owner)

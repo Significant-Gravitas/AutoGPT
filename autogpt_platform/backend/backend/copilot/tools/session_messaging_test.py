@@ -9,7 +9,7 @@ self-message nor the fan-out loop is possible.
 
 import asyncio
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -51,6 +51,16 @@ _DB = "backend.copilot.db"
 OWNER = "user-1"
 CALLER_SESSION = "session-caller"
 TARGET_SESSION = "session-target"
+
+
+@pytest.fixture(autouse=True)
+def no_experts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The person has no expert. `otto_works_with_own_experts_test.py` has the
+    chats with theirs in other teams."""
+    experts = MagicMock(
+        list_experts=AsyncMock(return_value=[]), get_expert=AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr("backend.copilot.expert_reach.experts_db", lambda: experts)
 
 
 def _session(

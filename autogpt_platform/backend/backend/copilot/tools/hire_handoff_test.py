@@ -146,6 +146,7 @@ def _env(
             AsyncMock(return_value=make_session(_USER)),
         ),
         patch("backend.copilot.tools.expert_delegation.experts_db", return_value=db),
+        patch("backend.copilot.expert_context.experts_db", return_value=db),
         patch(
             "backend.copilot.tools.confirm_expert_change.expert_kickoff_db",
             return_value=db,

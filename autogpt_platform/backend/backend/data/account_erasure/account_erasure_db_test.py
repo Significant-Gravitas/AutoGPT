@@ -74,6 +74,7 @@ from backend.data.account_erasure import (
     request,
     routine,
     shared_agents,
+    stops,
 )
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.deleted_user import DELETED_USER_ID, DELETED_USER_NAME
@@ -518,8 +519,9 @@ async def test_the_accounts_cloud_computers_end_with_it(
     assert user_id not in await request.pending_user_ids()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="session")
 async def test_only_what_is_tagged_as_the_accounts_is_ended(
+    server: SpinTestServer,
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Even if E2B lists more than was asked for: nothing brings one back."""
@@ -632,6 +634,7 @@ async def test_the_computer_somebody_elses_turn_made_for_their_chat_ends_too(
     records = {chat: "theirs", gone: "no more", reused: "another chat's"}
     for owner, box in records.items():
         await redis.set(owner.key(), box, ex=600)
+    await redis.set(chat.display_key(), "theirs", ex=600)
     await redis.set(chat.stream_key(), "a password", ex=600)
     subject = await load_subject(user_id)
     try:
@@ -640,10 +643,12 @@ async def test_the_computer_somebody_elses_turn_made_for_their_chat_ends_too(
         assert (report.status, report.counts) == (StepStatus.DONE, {"computers": 1})
         assert set(e2b.boxes) == {"another chat's"}
         assert await redis.get(chat.key()) is None
+        assert await redis.get(chat.display_key()) is None
         assert await redis.get(chat.stream_key()) is None
     finally:
         for owner in records:
-            await redis.delete(owner.key())
+            for key in (owner.key(), owner.display_key(), owner.stream_key()):
+                await redis.delete(key)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1883,12 +1888,15 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """An account is the only active member of a team organization where a
-    suspended member has two workspace files. Storage deletes one file's
-    contents and fails on the other's: the step clearing the other members'
-    parts stops before their rows go, so both files' rows are still there to
-    find, the organization stays and the request stays open. The next run,
-    with storage back, deletes both (the contents already gone count as
-    deleted) and finishes."""
+    suspended member has two workspace files. Storage fails on the first file
+    it is asked about and deletes the other's contents: the step clearing the
+    other members' parts tries both, then stops before their rows go, so both
+    files' rows are
+    still there to find, the organization stays, the request stays open, and
+    the stop is recorded for the page about stalled erasures with the step and
+    how many files are left. The next run, with storage back, deletes both
+    (the contents already gone count as deleted), finishes and clears the
+    record."""
     user_id, member_id = await _account(), await _account()
     org = await _org(user_id, (member_id, "ACTIVE"))
     workspace = await prisma.models.UserWorkspace.prisma().upsert(
@@ -1907,7 +1915,7 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
                 "organizationId": org,
             }
         )
-        for name in ("deleted.txt", "stuck.txt")
+        for name in ("one.txt", "two.txt")
     ]
     file_ids = [file.id for file in files]
     await prisma.models.OrgMember.prisma().update_many(
@@ -1916,7 +1924,7 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
     )
     assert await close_account(user_id, prisma.enums.AccountDeletionSource.EMAIL)
     await _past_the_14_days(user_id)
-    storage = _Storage(stuck=files[1].storagePath)
+    storage = _Storage()
     monkeypatch.setattr(
         org_segment, "get_workspace_storage", AsyncMock(return_value=storage)
     )
@@ -1926,8 +1934,19 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
     assert not first.complete
     (step,) = [s for s in first.steps if s.name == "other_members"]
     assert step.status == StepStatus.FAILED
-    assert step.note.startswith("StoredFilesNotDeletedError")
-    assert storage.deleted == [files[0].storagePath]
+    assert step.note == (
+        f"StoredFilesNotDeletedError: 1 of 2 stored files of member {member_id} "
+        f"in organization {org} are still in storage. Run again to retry from "
+        "here."
+    )
+    assert await asyncio.to_thread(stops.recorded_stops, [user_id]) == {
+        user_id: f"other_members: {step.note}"
+    }
+    # Whichever file came first failed, and the other was still tried.
+    paths = [file.storagePath for file in files]
+    (other,) = [path for path in paths if path != storage.refused]
+    assert sorted(storage.tried) == sorted(paths)
+    assert storage.deleted == [other]
     assert await prisma.models.UserWorkspaceFile.prisma().count(
         where={"id": {"in": file_ids}}
     ) == len(files)
@@ -1937,13 +1956,13 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
     )
     assert request.completedAt is None
 
-    storage.stuck = None
+    storage.refusing = False
     second = await routine.erase_account(user_id, dry_run=False)
 
     assert second.complete, second
-    assert sorted(storage.deleted) == sorted(
-        [files[0].storagePath, files[0].storagePath, files[1].storagePath]
-    )
+    assert not await asyncio.to_thread(stops.recorded_stops, [user_id])
+    # The one deleted already is deleted again: real storage counts the 404.
+    assert sorted(storage.deleted) == sorted([other, *paths])
     assert not await prisma.models.UserWorkspaceFile.prisma().count(
         where={"id": {"in": file_ids}}
     )
@@ -1952,15 +1971,21 @@ async def test_a_file_storage_cannot_delete_keeps_its_row_and_the_request_open(
 
 
 class _Storage:
-    """Stands in for workspace storage: it records each path it deletes, and
-    fails on *stuck* while that names one."""
+    """Stands in for workspace storage: it records each path it is asked to
+    delete and each it deletes. While *refusing*, it fails on the first path
+    it is asked about, every time: whichever order the files come in, a
+    delete that stopped at its first failure would leave the other untried."""
 
-    def __init__(self, stuck: str | None) -> None:
-        self.stuck = stuck
+    def __init__(self) -> None:
+        self.refusing = True
+        self.refused: str | None = None
+        self.tried: list[str] = []
         self.deleted: list[str] = []
 
     async def delete(self, storage_path: str) -> None:
-        if storage_path == self.stuck:
+        self.tried.append(storage_path)
+        if self.refusing and self.refused in (None, storage_path):
+            self.refused = storage_path
             raise ConnectionError("storage unreachable")
         self.deleted.append(storage_path)
 
