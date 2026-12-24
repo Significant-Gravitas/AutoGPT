@@ -179,10 +179,12 @@ async function follow(run: Home, release: Release, failingSince: number | null, 
   if (!record || record.status === "seen") {
     const byItself = postsByItself(run, release, record, failingSince, pauses);
     if (rendered.highlights && byItself) {
-      // Marked first: if this run fails before the post, the next still
-      // catches the release up, though the read that found it is over.
+      // Marked first: if this run fails before the post, a later one still
+      // catches the release up, though the read that found it is over. That
+      // includes one from the outage that is still under 24 hours old.
+      const fromOutage = failingSince !== null && Date.parse(release.publishedAt ?? "") > failingSince;
       let previous = record;
-      if (byItself === "catch-up" && record?.catchUp !== pauses) {
+      if ((byItself === "catch-up" || fromOutage) && record?.catchUp !== pauses) {
         previous = {
           ...(record ?? blank(release)),
           releaseId: release.id,

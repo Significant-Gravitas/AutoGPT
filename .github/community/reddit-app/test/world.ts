@@ -139,6 +139,8 @@ export class FakeReddit implements RedditApi {
   heldBy: string | null | undefined = null;
   // Runs as the app takes a highlight off, as a moderator adding one might.
   duringUnhighlight: (() => void) | null = null;
+  // Runs once the app has listed its posts, as a moderator acting then might.
+  afterOwnPosts: (() => void) | null = null;
   calls: string[] = [];
   #nextPost = 1;
 
@@ -214,11 +216,13 @@ export class FakeReddit implements RedditApi {
 
   async ownPosts(username: string): Promise<OwnPost[]> {
     this.#step("ownPosts");
-    return [...this.posts.values()]
+    const listed = [...this.posts.values()]
       .filter((post) => post.author === username)
       .reverse()
       .slice(0, 100)
       .map(({ id, subredditName, title, createdAt, removed, crosspostOf }) => ({ id, subredditName, title, createdAt, removed, crosspostOf }));
+    this.afterOwnPosts?.();
+    return listed;
   }
 
   async readPost(postId: string): Promise<PostState> {

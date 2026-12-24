@@ -254,6 +254,18 @@ describe("a crosspost", () => {
     expect(subjects(world)).toEqual(["The release post for AutoGPT Platform v0.12.5 is waiting for approval"]);
   });
 
+  test("already here, listed as held but approved by the time it's read, is taken over as up, and modmail hears nothing", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    const id = await world.reddit.crosspost("OtherSub", original.id, original.title);
+    const crosspost = world.reddit.post(id);
+    Object.assign(crosspost, { removed: true, removedBy: "automod_filtered" });
+    world.reddit.afterOwnPosts = () => Object.assign(crosspost, { removed: false, removedBy: undefined });
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ crosspost: id, status: "posted", held: false });
+    expect(world.reddit.notes).toEqual([]);
+  });
+
   test("held, with a note that didn't go out, sends it on a later run, once", async () => {
     const world = makeWorld();
     await homePost(world);

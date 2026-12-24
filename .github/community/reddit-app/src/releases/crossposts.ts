@@ -112,13 +112,16 @@ async function crosspost(run: Crossposts, original: OwnPost, here: OwnPost[]): P
   // was lost.
   const existing = here.find((post) => post.crosspostOf === original.id);
   if (existing) {
-    // One the filters hold is watched as held, and modmail hears of it.
+    // One the filters hold is watched as held, and modmail hears of it. The
+    // post as read now wins over the listing: a moderator may have approved
+    // it since.
     const state = existing.removed ? await reddit.readPost(existing.id) : null;
-    const held = state !== null && heldByFilter(state);
+    const removed = state?.removed ?? existing.removed;
+    const held = state !== null && state.removed && heldByFilter(state);
     const adopted: CrosspostRecord = {
       title: original.title,
       crosspost: existing.id,
-      status: existing.removed && !held ? "removed" : "posted",
+      status: removed && !held ? "removed" : "posted",
       postedAt: now,
       highlighted: false,
       held,
