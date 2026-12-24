@@ -4,6 +4,8 @@ With MCP_BASE_URL set, a request for that host reaches the MCP server at
 `/mcp`, with or without the slash, and the server's protected resource
 document, and nothing else: the platform's API and its OAuth server stay on
 the platform's host. The server's URL on the platform's host keeps working.
+The host also answers Muse's ownership check, for the tokens the settings
+list.
 
 Each URL names itself, in its document and in the 401 that points a client
 there, because an MCP client drops a document that names another URL than the
@@ -15,6 +17,7 @@ import re
 
 from starlette import status
 from starlette.datastructures import Headers
+from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
@@ -42,6 +45,9 @@ _PATHS = {
     WELL_KNOWN_PROTECTED_RESOURCE: WELL_KNOWN_PROTECTED_RESOURCE_PATH,
 }
 _RESOURCE_METADATA = re.compile(rb'resource_metadata="[^"]*"')
+# Where Meta's developer portal checks that whoever lists a connector in
+# Muse's directory runs its MCP server: this path plus the token it issued.
+MUSE_CHALLENGE_PATH = "/.well-known/muse-challenge/"
 
 
 def mcp_host_url() -> str | None:
@@ -76,7 +82,7 @@ def on_mcp_host(scope: Scope) -> bool:
 
 class MCPHostMiddleware:
     """Serves the MCP host: maps its paths onto the platform app's, in place,
-    and answers 404 to any other."""
+    answers Muse's ownership check, and answers 404 to any other path."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -89,7 +95,11 @@ class MCPHostMiddleware:
             await WebSocketClose()(scope, receive, send)
             return
         root = scope.get("root_path", "")
-        target = _PATHS.get(scope["path"].removeprefix(root))
+        path = scope["path"].removeprefix(root)
+        if challenge := _muse_challenge(scope["method"], path):
+            await challenge(scope, receive, send)
+            return
+        target = _PATHS.get(path)
         if target is None:
             response = error_response(status.HTTP_404_NOT_FOUND, "Not found")
             await response(scope, receive, send)
@@ -100,6 +110,22 @@ class MCPHostMiddleware:
         if "raw_path" in scope:
             scope["raw_path"] = scope["path"].encode()
         await self.app(scope, receive, _naming_this_host(send))
+
+
+def _muse_challenge(method: str, path: str) -> PlainTextResponse | None:
+    """The answer to Muse's ownership check, for a token the settings list.
+    Any other token gets the host's 404: echoing it would let anyone claim the
+    server in Meta's portal."""
+    token = path.removeprefix(MUSE_CHALLENGE_PATH)
+    if (
+        method not in ("GET", "HEAD")
+        or token == path
+        or token not in settings.config.muse_challenge_tokens
+    ):
+        return None
+    return PlainTextResponse(
+        f"muse-challenge={token}", headers={"Cache-Control": "no-store"}
+    )
 
 
 def _naming_this_host(send: Send) -> Send:
