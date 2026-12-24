@@ -2,9 +2,11 @@
 chat is. The app opens an organization in its own space, with no team, and the
 experts are in General."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
@@ -16,15 +18,18 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import db as chat_db
-from backend.copilot import expert_reach, gate, tools
+from backend.copilot import expert_reach, gate, model, tools
 from backend.copilot.context import set_execution_context
 from backend.copilot.executor.utils import CoPilotExecutionEntry
 from backend.copilot.expert_context import build_expert_context
 from backend.copilot.gate.held import _WAKE_KEY
 from backend.copilot.model import (
     ChatSession,
+    _get_session_lock,
+    cache_chat_session,
     create_chat_session,
     get_chat_session,
+    get_saved_chat_session,
     invalidate_session_cache,
 )
 from backend.copilot.sdk import session_waiter
@@ -32,6 +37,7 @@ from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
 from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.tools import (
     delegate_to_expert,
+    delegated_answer,
     find_session,
     get_sub_session_result,
     hire_handoff,
@@ -53,6 +59,7 @@ from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth.microsoft_services import COPILOT_SCOPES
 from backend.util import clients
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -645,6 +652,116 @@ async def test_the_result_is_the_tasks_while_the_person_goes_on_there(
         else:
             assert "No sub-session" in result["message"]
             assert "quiet" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("tool", ["delegate_to_expert", "get_sub_session_result"])
+@pytest.mark.parametrize("saved", ["in time", "slowly", "not at all", "but not cached"])
+@pytest.mark.parametrize("went_on", [False, True])
+async def test_a_waiting_chat_gets_what_was_saved_not_what_was_streamed(
+    company: Company,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    saved: str,
+    went_on: bool,
+) -> None:
+    """The person can write while the expert works, and the same turn answers them."""
+    handed = await _tool(
+        company.otto,
+        "delegate_to_expert",
+        envelope=_a_turn_of(company.otto),
+        expert_id=company.noor,
+        prompt="Sum up the week.",
+    )
+    thread_id = handed["sub_session_id"]
+    first = company.turns.await_args
+    assert first is not None
+    if tool == "get_sub_session_result":
+        await _stored(**first.kwargs)
+    reading, waits_for_the_save = asyncio.Event(), asyncio.Event()
+    saving: list[asyncio.Task[Any]] = []
+
+    async def reads(session_id: str) -> ChatSession | None:
+        reading.set()
+        return await get_saved_chat_session(session_id)
+
+    @asynccontextmanager
+    async def lock(session_id: str) -> AsyncIterator[bool]:
+        if reading.is_set():
+            waits_for_the_save.set()
+        async with _get_session_lock(session_id) as locked:
+            yield locked
+
+    async def save(asked: dict[str, Any] | None) -> None:
+        rows = [
+            ("user", asked["message"], asked["message_metadata"]) if asked else None,
+            ("assistant", "Quiet, mostly.", None),
+            ("user", "Between us", None) if went_on else None,
+            ("assistant", "Private", None) if went_on else None,
+        ]
+        for sequence, row in enumerate(rows):
+            if row is not None:
+                role, content, metadata = row
+                await chat_db.add_chat_message(
+                    session_id=thread_id,
+                    role=role,
+                    sequence=sequence,
+                    content=content,
+                    metadata=metadata,
+                )
+
+    async def save_slowly(asked: dict[str, Any] | None, begun: asyncio.Event) -> None:
+        async with _get_session_lock(thread_id):
+            begun.set()
+            # Nothing is saved before the read waits: one that doesn't finds nothing.
+            await waits_for_the_save.wait()
+            await save(asked)
+        await invalidate_session_cache(thread_id)
+
+    async def streams(**turn: Any) -> tuple[str, SessionResult]:
+        asked = turn if tool == "delegate_to_expert" else None
+        if saved == "slowly":
+            begun = asyncio.Event()
+            saving.append(asyncio.create_task(save_slowly(asked, begun)))
+            await begun.wait()
+        elif saved != "not at all":
+            before = await get_chat_session(thread_id)
+            await save(asked)
+            if saved == "but not cached":
+                assert before is not None
+                await cache_chat_session(before)
+            else:
+                await invalidate_session_cache(thread_id)
+        return "completed", SessionResult(response_text="Quiet, mostly. Private")
+
+    monkeypatch.setattr(delegated_answer, "get_saved_chat_session", reads)
+    monkeypatch.setattr(model, "_get_session_lock", lock)
+    company.turns.side_effect = streams
+    monkeypatch.setattr(get_sub_session_result, "wait_for_session_result", streams)
+    try:
+        if tool == "delegate_to_expert":
+            waited = await _tool(
+                company.otto,
+                tool,
+                envelope=_a_turn_of(company.otto),
+                expert_id=company.noor,
+                prompt="Sum up the week.",
+                delegated_session_id=thread_id,
+            )
+        else:
+            waited = await _tool(
+                company.otto, tool, sub_session_id=thread_id, wait_if_running=5
+            )
+    finally:
+        # Through by now, unless the read didn't wait for it.
+        await cancel_left_running(*saving)
+
+    assert "Private" not in json.dumps(waited)
+    if saved == "not at all":
+        assert waited["status"] == "error", waited
+        assert waited["sub_autopilot_session_link"]
+        assert "Quiet" not in json.dumps(waited)
+    else:
+        assert (waited["status"], waited["response"]) == ("completed", "Quiet, mostly.")
 
 
 async def test_an_expert_answers_from_a_long_chat(

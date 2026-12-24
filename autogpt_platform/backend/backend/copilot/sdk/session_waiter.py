@@ -21,6 +21,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC
 from typing import TYPE_CHECKING, Any, Literal
@@ -257,10 +258,15 @@ def stored_turn_result(sub: ChatSession) -> SessionResult | None:
     return result
 
 
-def tool_call_entries(raw_calls: list[dict[str, Any]]) -> list[ToolCallEntry]:
+def tool_call_entries(
+    raw_calls: list[dict[str, Any]],
+    outputs: Mapping[str | None, str | None] | None = None,
+) -> list[ToolCallEntry]:
     """Persisted tool calls are OpenAI-shape dicts; translate to
     ``ToolCallEntry`` so the downstream ``response_from_outcome`` can
-    ``.model_dump()`` them uniformly with the live-drain path."""
+    ``.model_dump()`` them uniformly with the live-drain path. *outputs* are those
+    of the tool rows, by call id: a file is named by the output of its write."""
+    outputs = outputs or {}
     entries: list[ToolCallEntry] = []
     for tc in raw_calls:
         fn = tc.get("function") or {}
@@ -269,7 +275,7 @@ def tool_call_entries(raw_calls: list[dict[str, Any]]) -> list[ToolCallEntry]:
                 tool_call_id=tc.get("id", ""),
                 tool_name=fn.get("name") or tc.get("name") or "",
                 input=fn.get("arguments") or tc.get("arguments") or tc.get("input"),
-                output=tc.get("output"),
+                output=tc.get("output") or outputs.get(tc.get("id")),
                 success=tc.get("success"),
             )
         )

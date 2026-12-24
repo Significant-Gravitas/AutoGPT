@@ -335,6 +335,11 @@ _BEFORE = [_user("mine"), _held("r0"), *_starting("t0"), _WAITING]
     [
         pytest.param([_ASKED, _said("b")], True, id="answered"),
         pytest.param(
+            [_ASKED, *_delegating("child"), _said("b"), _report("child")],
+            True,
+            id="answered before a chat it handed work to reported back",
+        ),
+        pytest.param(
             [_ASKED, _held("r1"), _WAITING, _woken(_T), _late("r1"), _said("b")],
             True,
             id="answered after its card",
@@ -527,6 +532,34 @@ def test_a_task_older_than_the_loaded_messages_gives_nothing(rows):
 
     assert turn is not None
     assert (turn.ended, turn.messages) == (False, [])
+
+
+@pytest.mark.parametrize("after", [[], [_user("mine"), _PRIVATE]])
+def test_what_it_thought_after_its_last_words_does_not_undo_them(after):
+    thought = ChatMessage(role="reasoning", content="hm")
+    rows = [_ASKED, _said("b"), thought, *after]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator")
+
+    assert turn is None if not after else turn is not None and turn.ended
+
+
+@pytest.mark.parametrize(
+    "task_id, kept", [("t-1", ["a", "b"]), ("t-2", None), (None, None), ("t-9", [])]
+)
+def test_a_task_is_found_by_its_name_and_ends_at_the_next(task_id, kept):
+    def task(content, name):
+        return _user(content, {**_SENT, DELEGATED_TASK_KEY: name, TREE_KEY: _T})
+
+    rows = [task("a", "t-1"), _said("b"), task("c", "t-2"), _said("d")]
+
+    turn = delegated_turn(_loaded_from(0, rows), "delegator", task_id)
+
+    if kept is None:
+        assert turn is None
+        return
+    assert turn is not None and turn.ended is bool(kept)
+    assert [row.content for row in turn.messages] == kept
 
 
 def test_a_thread_without_messages_has_no_turn():

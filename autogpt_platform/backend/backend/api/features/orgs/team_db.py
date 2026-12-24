@@ -497,7 +497,11 @@ async def _archive_experts(
     tx: Prisma, org_id: str, ws_id: str, actor_user_id: str | None
 ) -> None:
     """Archive the experts the team owns, as nobody can reach them to stop them
-    once it is gone. The team's lock keeps a hire from adding one meanwhile."""
+    once it is gone, and take every connection they were given. The team's lock
+    keeps a hire from adding one meanwhile."""
+    await tx.expertcredential.delete_many(
+        where={"Expert": {"is": all_team_experts_where(org_id, ws_id)}}
+    )
     experts = await tx.expert.find_many(
         where={**all_team_experts_where(org_id, ws_id), "isArchived": False}
     )

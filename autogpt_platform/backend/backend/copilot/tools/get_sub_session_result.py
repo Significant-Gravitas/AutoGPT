@@ -8,7 +8,8 @@ re-verified on every call by loading the ChatSession and comparing its
 * **Wait** — subscribe to ``stream_registry`` for the session and drain
   until ``StreamFinish`` / ``StreamError`` (terminal) or the per-call
   cap fires. On terminal, the aggregated :class:`SessionResult` comes
-  back in memory — no DB round-trip for the response content.
+  back in memory — no DB round-trip for the response content. In a teammate's
+  own chat the saved rows decide instead (``delegated_answer``).
 * **Just check** — ``wait_if_running=0`` skips the subscription. If the
   sub's last assistant message already looks terminal, returns
   ``completed`` with that content.
@@ -20,7 +21,6 @@ re-verified on every call by loading the ChatSession and comparing its
 import json
 import logging
 import time
-from datetime import datetime
 from typing import Any
 
 from backend.copilot import stream_registry
@@ -38,7 +38,6 @@ from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_QUEUED,
-    ChatMessage,
     ChatSession,
     get_chat_session,
 )
@@ -53,14 +52,21 @@ from backend.copilot.sdk.session_waiter import (
 from backend.copilot.tools.models import WorkspaceFileInfoData
 from backend.copilot.turn_queue import (
     cancel_queued_turn,
-    is_refusal_note,
     queued_turn_refusal,
 )
-from backend.data.db_accessors import background_task_db, chat_db, experts_db
+from backend.data.db_accessors import background_task_db, experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
-from .delegated_turn import DelegatedTurn, delegated_turn
+from .delegated_answer import (
+    answer_after_waiting,
+    answer_in,
+    awaited_task,
+    files_of_the_task,
+    has_last_words,
+    no_answer,
+)
+from .delegated_turn import delegated_turn, task_message, task_name
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -155,13 +161,17 @@ class GetSubSessionResultTool(BaseTool):
         user_id: str | None,
         session: ChatSession,
         *,
-        sub_session_id: str = "",
+        sub_session_id: str | None = "",
+        sub_autopilot_session_id: str | None = "",
         wait_if_running: int = 60,
         cancel: bool = False,
         include_progress: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
-        inner_session_id = sub_session_id.strip()
+        # The description accepts the name run_sub_session returns the id under.
+        inner_session_id = (sub_session_id or "").strip() or (
+            sub_autopilot_session_id or ""
+        ).strip()
         if not inner_session_id:
             return ErrorResponse(
                 message="sub_session_id is required",
@@ -258,8 +268,11 @@ class GetSubSessionResultTool(BaseTool):
         result: SessionResult
         stopped: ChatSession | None = None
         waited = False
+        chat, delegator_id = sub, session.session_id
         # In a teammate's own chat, only the task this chat gave it.
-        asked = delegated_turn(sub, session.session_id) if borrowed else None
+        asked = delegated_turn(chat, delegator_id) if borrowed else None
+        task = task_message(chat, delegator_id) if borrowed else None
+        went_on = asked.went_on if asked is not None else None
         # The queue holds a turn whose message isn't in the chat yet. It may be
         # this chat's next task, so an earlier answer is not the one to give.
         unseen = (
@@ -268,7 +281,19 @@ class GetSubSessionResultTool(BaseTool):
         if asked is not None:
             sub, queued = asked.thread_then(sub), False
             terminal_result = stored_turn_result(sub)
-            refusal = _no_answer(asked, actor)
+            refusal = no_answer(asked, actor)
+        # A wait is for one task: another can be given there before it is read.
+        awaited = (
+            await awaited_task(chat, inner_session_id, delegator_id)
+            if borrowed and (queued or (asked is None and turn_in_flight))
+            else task_name(task)
+        )
+        is_over = (
+            borrowed
+            and not queued
+            and (asked is not None or not turn_in_flight)
+            and has_last_words(chat, delegator_id, actor)
+        )
         if registry_session is None and _nothing_reached(sub) and asked is None:
             return apply_delegated_expert(
                 _nothing_reached_response(
@@ -298,6 +323,11 @@ class GetSubSessionResultTool(BaseTool):
             outcome, result = await wait_for_queued_session(
                 session_id=inner_session_id, user_id=user_id, timeout=effective_wait
             )
+        elif terminal_result is not None and borrowed:
+            # The same rule as after a wait. This copy can hold an answer whose
+            # save failed; its rows are cut as saved ones are.
+            answer = answer_in(chat, delegator_id, actor)
+            outcome, result, stopped = answer.outcome, answer.result, answer.stopped
         elif terminal_result is not None:
             # A turn that was stopped or failed has no answer to give back.
             stopped = sub if was_stopped(sub) else None
@@ -306,6 +336,11 @@ class GetSubSessionResultTool(BaseTool):
                 if is_failure_marker(sub.messages[-1])
                 else ("completed", terminal_result)
             )
+        elif is_over:
+            # It ended on a card or a question, maybe since this copy was loaded: read
+            # as after a wait.
+            waited = True
+            outcome, result = "completed", SessionResult()
         elif effective_wait > 0:
             waited = True
             outcome, result = await wait_for_session_result(
@@ -316,17 +351,17 @@ class GetSubSessionResultTool(BaseTool):
         else:
             outcome, result = "running", SessionResult()
 
-        if waited and borrowed and outcome == "completed":
-            # The user can go on there meanwhile, so what was streamed can be the
-            # answer to them.
-            latest = await get_chat_session(inner_session_id)
-            asked = latest and delegated_turn(latest, session.session_id)
-            if latest is None:
-                outcome, result = "running", SessionResult()
-            elif asked is not None:
-                sub = asked.thread_then(latest)
-                stopped = sub if asked.ended and was_stopped(sub) else None
-                outcome, result = _outcome_of(asked, actor)
+        if waited and borrowed:
+            answer = await answer_after_waiting(
+                outcome,
+                result,
+                inner_session_id,
+                delegator_id,
+                actor,
+                task_id=awaited,
+            )
+            outcome, result, stopped = answer.outcome, answer.result, answer.stopped
+            task, went_on = answer.task, answer.went_on
 
         if waited and not await still_reaches(user_id, inner_session_id, session):
             return _no_sub_session(inner_session_id, session)
@@ -334,8 +369,9 @@ class GetSubSessionResultTool(BaseTool):
         elapsed = time.monotonic() - started_at
 
         # Not for a background child, whose record says how it ended: one that ran
-        # out of time can leave the same marker as a stopped one.
-        if stopped is None and waited and recorded is None:
+        # out of time can leave the same marker as a stopped one. Nor for a task in a
+        # teammate's chat: a later Stop there is of a turn of the user's.
+        if not borrowed and stopped is None and waited and recorded is None:
             stopped = await stopped_while_waiting(outcome, inner_session_id)
         if stopped is not None:
             return apply_delegated_expert(
@@ -385,11 +421,15 @@ class GetSubSessionResultTool(BaseTool):
         # turn's tool calls name only what ``write_workspace_file`` wrote, not
         # a file another tool saved for the sub, such as a browser screenshot,
         # while a later turn's files stay out of its result.
-        workspace_files = (
-            await _sub_workspace_files(user_id, inner_session_id, recorded, asked)
-            if outcome == "completed"
-            else None
-        )
+        workspace_files = None
+        if outcome == "completed" and borrowed:
+            workspace_files = await files_of_the_task(
+                user_id, inner_session_id, task, went_on, result.tool_calls
+            )
+        elif outcome == "completed":
+            workspace_files = await _sub_workspace_files(
+                user_id, inner_session_id, recorded
+            )
         return apply_delegated_expert(
             response_from_outcome(
                 outcome=outcome,
@@ -410,21 +450,11 @@ async def _sub_workspace_files(
     user_id: str,
     inner_session_id: str,
     recorded: BackgroundChildResult | None,
-    asked: DelegatedTurn | None,
 ) -> list[WorkspaceFileInfoData] | None:
     """The manifest a completed sub reports: the whole workspace listing for
     a foreground sub, and for a recorded background result the files written
     in its turn's window. A record without a window (its launch row gone)
-    lists nothing rather than everything. In a thread the user went on in, the
-    files written from the task until then."""
-    if asked is not None:
-        since = await _sent_at(inner_session_id, asked.messages[0])
-        until = await _sent_at(inner_session_id, asked.went_on)
-        if since is None or until is None:
-            return None
-        return await list_sub_workspace_files(
-            user_id, inner_session_id, written_from=since, written_until=until
-        )
+    lists nothing rather than everything."""
     if recorded is None:
         return await list_sub_workspace_files(user_id, inner_session_id)
     if recorded.written_from is None:
@@ -435,24 +465,6 @@ async def _sub_workspace_files(
         written_from=recorded.written_from,
         written_until=recorded.written_until,
     )
-
-
-async def _sent_at(session_id: str, message: ChatMessage | None) -> datetime | None:
-    """When *message* was saved. A cached chat has no time on the messages saved
-    since it was cached, so theirs is read from the database."""
-    if message is None or message.created_at is not None or message.sequence is None:
-        return message.created_at if message is not None else None
-    try:
-        page = await chat_db().get_chat_messages_paginated(
-            session_id,
-            limit=1,
-            after_sequence=message.sequence,
-            before_sequence=message.sequence + 1,
-        )
-    except Exception:
-        logger.warning("Could not read when a message was sent", exc_info=True)
-        return None
-    return page.messages[0].created_at if page and page.messages else None
 
 
 def _recorded_result(
@@ -466,36 +478,6 @@ def _recorded_result(
     label = "timed out" if recorded.outcome == "timed_out" else recorded.outcome
     return "refused", SessionResult(
         refusal=f"{actor} {label} before it could report a result; its chat holds what it did."
-    )
-
-
-def _outcome_of(
-    asked: DelegatedTurn, actor: str
-) -> tuple[SessionOutcome, SessionResult]:
-    if refusal := _no_answer(asked, actor):
-        return "refused", SessionResult(refusal=refusal)
-    last = asked.messages[-1]
-    if is_failure_marker(last):
-        return "failed", SessionResult()
-    return "completed", SessionResult(response_text=last.content or "")
-
-
-def _no_answer(asked: DelegatedTurn, actor: str) -> str | None:
-    """Why there is no answer to the task to give, if there is none."""
-    if not asked.messages:
-        return (
-            f"This task is too far back in {actor}'s thread to be read from here, "
-            "and what came after it can be the user's own chat. Point them to the "
-            "thread, or ask for what you still need."
-        )
-    if asked.ended:
-        # A task cancelled or refused in the queue ends on the note saying so.
-        last = asked.messages[-1]
-        return last.content if is_refusal_note(last) else None
-    return (
-        f"The user went on in {actor}'s thread before this task had an answer "
-        "there, and what follows can't be told apart from their own chat. Point "
-        "them to the thread, or ask for what you still need."
     )
 
 
