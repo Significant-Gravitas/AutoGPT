@@ -2,6 +2,8 @@ import type { InvitationDetailsResponse } from "@/app/api/__generated__/models/i
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { AuthCard } from "@/components/auth/AuthCard";
+import { VerifyEmailAction } from "@/components/auth/VerifyEmailAction/VerifyEmailAction";
+import { needsVerifiedEmail } from "@/services/org-team/invitation-refusal";
 
 import { roleDescription } from "../helpers";
 import { SignedInAs } from "./SignedInAs";
@@ -9,6 +11,7 @@ import { SignedInAs } from "./SignedInAs";
 interface Props {
   details: InvitationDetailsResponse;
   userEmail: string | null;
+  invitePath: string;
   refusal: string | null;
   isAccepting: boolean;
   isDeclining: boolean;
@@ -20,6 +23,7 @@ interface Props {
 export function ReadyView({
   details,
   userEmail,
+  invitePath,
   refusal,
   isAccepting,
   isDeclining,
@@ -48,6 +52,9 @@ export function ReadyView({
           >
             {refusal}
           </Text>
+        ) : null}
+        {userEmail && needsVerifiedEmail(refusal) ? (
+          <VerifyEmailAction email={userEmail} next={invitePath} />
         ) : null}
         <div className="flex w-full flex-col gap-3 sm:flex-row">
           <Button

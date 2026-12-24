@@ -53,7 +53,7 @@
   "molecules/DropdownMenu": "Use for a menu of actions, checkbox or radio items opened from a trigger. Not for picking a form value (use Select) or free-form floating content (use Popover).",
   "molecules/ErrorBoundary": "Use to wrap a subtree so a render crash reports to Sentry and shows ErrorCard or a custom fallback with retry.",
   "molecules/ErrorCard": "Use for a failed load or request: Something went wrong card with message, Try Again, Report Error and Get Help. Not for inline notices (use Alert).",
-  "molecules/ExpertAvatar": "Use for an expert's saved avatar image with initial fallback and optional status dot. Not for Otto (use AutopilotAvatar) or people (use Avatar).",
+  "molecules/ExpertAvatar": "Use for an expert's saved avatar image with initial fallback and optional status dot. Wrap a page that others than its owner open in KnownPicturesOnly from @/providers/known-pictures/known-pictures. Not for Otto (use AutopilotAvatar) or people (use Avatar).",
   "molecules/ExpertAvatarPicker": "Use in expert setup to preview, regenerate or upload an expert's avatar and confirm it through onPick.",
   "molecules/ExpertIdentityDetails": "Use for an expert's name with job title or AI Expert subtitle beside their avatar, in compact, card or page size.",
   "molecules/Form": "Use for react-hook-form forms: Form plus FormField, FormItem, FormLabel, FormControl and FormMessage wire labels and validation errors.",

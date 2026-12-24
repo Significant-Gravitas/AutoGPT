@@ -7,7 +7,12 @@ from prisma.models import OrganizationSubscription
 
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data import org_plan
-from backend.data.org_plan import OrgPlan, OrgPlanSnapshot, plan_from_row
+from backend.data.org_plan import (
+    OrgPlan,
+    OrgPlanSnapshot,
+    feature_overrides_from_row,
+    plan_from_row,
+)
 
 NOW = datetime.now(timezone.utc)
 
@@ -70,3 +75,23 @@ def test_a_row_without_a_known_tier_is_no_plan():
         updatedAt=NOW,
     )
     assert plan_from_row(row) is None
+
+
+@pytest.mark.parametrize(
+    "stored, overrides",
+    [
+        ({"advanced_model_tier": True}, {"advanced_model_tier": True}),
+        ({"advanced_model_tier": False}, {"advanced_model_tier": False}),
+        ({"advanced_model_tier": 1, "other": "true", "third": None}, {}),
+        ({}, {}),
+        (["advanced_model_tier"], {}),
+        (None, {}),
+    ],
+)
+def test_only_an_explicit_true_or_false_overrides_the_tier(stored, overrides):
+    row = OrganizationSubscription.model_construct(entitlements=stored)
+    assert feature_overrides_from_row(row) == overrides
+
+
+def test_an_organization_without_a_plan_row_overrides_nothing():
+    assert feature_overrides_from_row(None) == {}

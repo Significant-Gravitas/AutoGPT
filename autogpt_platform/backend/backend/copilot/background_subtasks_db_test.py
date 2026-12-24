@@ -977,7 +977,7 @@ async def test_stopping_a_running_followup_reports_cancellation_once(
         await asyncio.sleep(30)
         yield StreamTextDelta(id="late", delta="Should have stopped")
 
-    async def deliver_cancel(session_id: str):
+    async def deliver_cancel(session_id: str, _turn_id: str):
         assert session_id == task.parent_session_id
         cancel.set()
 

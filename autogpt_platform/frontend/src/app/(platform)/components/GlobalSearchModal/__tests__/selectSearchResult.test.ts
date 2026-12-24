@@ -58,37 +58,17 @@ describe("selectSearchResult", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
-  it("opens a tenant-scoped workspace_file download in a new tab", async () => {
+  it("opens a workspace_file's download route in a new tab", () => {
     const { router, push } = makeRouter();
-    const replace = vi.fn();
-    const target = {
-      close: vi.fn(),
-      location: { replace },
-    } as unknown as Window;
-    const openSpy = vi.spyOn(window, "open").mockReturnValue(target);
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response("workspace file", {
-        status: 200,
-        headers: { "content-type": "text/plain" },
-      }),
-    );
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:workspace-file");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
     selectSearchResult(router, asItem({ id: "file1", type: "workspace_file" }));
     expect(openSpy).toHaveBeenCalledWith(
-      "about:blank",
+      "/api/workspace/files/file1/download",
       "_blank",
       "noopener,noreferrer",
     );
-    await vi.waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledWith(
-        "/api/proxy/api/workspace/files/file1/download",
-        {
-          headers: { "X-Org-Id": "", "X-Team-Id": "" },
-        },
-      );
-      expect(replace).toHaveBeenCalledWith("blob:workspace-file");
-    });
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
   });
 });

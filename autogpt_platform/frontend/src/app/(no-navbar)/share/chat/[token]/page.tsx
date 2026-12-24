@@ -183,6 +183,8 @@ export default function SharedChatPage() {
               turnStats={turnStats}
               isTurnSettling={false}
               readOnly
+              organizationId={null}
+              teamId={null}
               filePattern={filePattern}
               fileUrlBuilder={fileUrlBuilder}
             />

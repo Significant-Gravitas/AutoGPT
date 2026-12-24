@@ -1,3 +1,5 @@
+import { useOrgTeamStore } from "@/services/org-team/store";
+import { PERSONAL } from "@/tests/integrations/org-plan-status";
 import { getGetTrialsGetTrialStatusResponseMock200 } from "@/app/api/__generated__/endpoints/trials/trials.msw";
 import type { TrialOfferResponse } from "@/app/api/__generated__/models/trialOfferResponse";
 import type { TrialStatusResponse } from "@/app/api/__generated__/models/trialStatusResponse";
@@ -39,6 +41,18 @@ export function setTrialUser(userID: string | null = "trial-user") {
       : null,
     isUserLoading: false,
     hasLoadedUser: true,
+  });
+  if (userID) openPersonalOrg();
+}
+
+// Someone signed in works in their own organization unless a test opened
+// another; none at all is a load that failed.
+export function openPersonalOrg() {
+  if (useOrgTeamStore.getState().activeOrgID !== null) return;
+  useOrgTeamStore.setState({
+    activeOrgID: PERSONAL.id,
+    orgs: [PERSONAL],
+    isLoaded: true,
   });
 }
 

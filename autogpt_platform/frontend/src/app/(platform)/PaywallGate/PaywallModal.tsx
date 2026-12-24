@@ -17,7 +17,14 @@ import { DeleteAccountButton } from "./components/DeleteAccountButton/DeleteAcco
 import { PausedSchedulesNotice } from "./components/PausedSchedulesNotice";
 import { PaywallPlanChoices } from "./components/PaywallPlanChoices";
 import { PaywallHeader } from "./components/PaywallHeader";
+import { TeamPlanNotice } from "./components/TeamPlanNotice";
 import { usePaywallModal } from "./usePaywallModal";
+import { useWaitingTeamPlan } from "./useWaitingTeamPlan";
+
+function getTitle(paymentFailed: boolean, hasTeamPlan: boolean) {
+  if (paymentFailed) return "Your plan";
+  return hasTeamPlan ? "Your team plan is ready" : "Choose your plan";
+}
 
 export function PaywallModal() {
   const {
@@ -44,13 +51,18 @@ export function PaywallModal() {
   const canDeleteAccount = useCanDeleteAccount();
   // The gate only opens this modal for accounts without a plan.
   const recovery = usePaymentRecovery("NO_TIER");
+  const waitingTeamPlan = useWaitingTeamPlan();
+  const teamPlan = recovery.paymentFailed ? null : waitingTeamPlan;
 
   return (
     <Dialog
       variant="compact"
-      title={recovery.paymentFailed ? "Your plan" : "Choose your plan"}
+      title={getTitle(recovery.paymentFailed, !!teamPlan)}
       styling={{
-        maxWidth: trialOffer && !recovery.paymentFailed ? "1120px" : "700px",
+        maxWidth:
+          trialOffer && !recovery.paymentFailed && !teamPlan
+            ? "1120px"
+            : "700px",
       }}
       controlled={{
         isOpen: true,
@@ -84,6 +96,11 @@ export function PaywallModal() {
                 payment={recovery.payment}
                 fallback="Update your payment method in billing to continue. Your chats, workflows and results are saved."
               />
+              <PausedSchedulesNotice count={pausedWorkflowSchedules} />
+            </>
+          ) : teamPlan ? (
+            <>
+              <TeamPlanNotice organizationName={teamPlan.organizationName} />
               <PausedSchedulesNotice count={pausedWorkflowSchedules} />
             </>
           ) : (

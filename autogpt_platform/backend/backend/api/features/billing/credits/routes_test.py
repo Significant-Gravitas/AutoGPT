@@ -285,7 +285,7 @@ def test_request_top_up_in_a_team_organization_says_autogpt_adds_its_credits(
     mocker: pytest_mock.MockFixture,
     track_checkout_started: AsyncMock,
 ) -> None:
-    """A team organization has no checkout of its own yet, so its billing
+    """A team organization has no checkout of its own, so its billing
     manager hears why instead of a server error."""
     mocker.patch(
         "backend.api.features.billing.credits.routes.get_credit_model",

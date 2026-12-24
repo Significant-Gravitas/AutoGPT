@@ -56,6 +56,7 @@ export function useSetPlanDialog(org: OrgPlanSummary) {
     close: () => setIsOpen(false),
     form,
     update,
+    clearEndDate: () => update({ endDate: "" }),
     seatsError: getSeatsError(form),
     endDateError: getEndDateError(form),
     seatsWarning: getSeatsWarning(form, org),

@@ -21,6 +21,16 @@ NOW = datetime.now(timezone.utc)
 INVITED = "sam@example.com"
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [EMAIL_NOT_PROVEN, invitation_routes.ROLE_INVITATION_NEEDS_A_PROVEN_EMAIL],
+)
+def test_a_refusal_for_an_unproven_address_starts_as_the_web_app_reads_it(refusal):
+    """The web app offers to verify the address by how these start:
+    ``VERIFY_EMAIL_REFUSAL`` in ``services/org-team/invitation-refusal.ts``."""
+    assert refusal.startswith("Verify your email address")
+
+
 def _invitation(**overrides):
     invitation = MagicMock()
     invitation.id = "inv-1"
@@ -101,16 +111,40 @@ class TestDetails:
             "expires_at": response.json()["expires_at"],
         }
 
-    def test_another_account_sees_the_address_only_partly(
+    def test_another_account_sees_only_the_org_and_the_address_partly(
         self, db, client, org_gate, test_user_id
     ):
         db.people[test_user_id] = _person("bob@other.test")
 
         body = client.get("/invitations/tok-1/details").json()
 
-        assert (body["email"], body["email_matches"]) == ("s•••@example.com", False)
-        assert body["org_name"] == "Acme Inc"
+        assert body == {
+            "org_id": None,
+            "org_name": "Acme Inc",
+            "invited_by": None,
+            "email": "s•••@example.com",
+            "email_matches": False,
+            "status": None,
+            "is_member": False,
+            "is_admin": None,
+            "is_billing_manager": None,
+            "expires_at": None,
+        }
         org_gate.assert_not_awaited()
+
+    def test_another_account_already_a_member_can_open_the_org(
+        self, db, client, org_gate, test_user_id
+    ):
+        db.people[test_user_id] = _person("bob@other.test")
+        db.orgmember.find_unique = AsyncMock(return_value=MagicMock(status="ACTIVE"))
+
+        body = client.get("/invitations/tok-1/details").json()
+
+        assert (body["org_id"], body["is_member"], body["is_admin"]) == (
+            "org-1",
+            True,
+            None,
+        )
 
     @pytest.mark.parametrize(
         "change, status",
@@ -165,10 +199,10 @@ class TestDetails:
 
     @pytest.mark.parametrize(
         "viewer, invited_by",
-        [("Sam@Example.com", "jane@acme.test"), ("bob@other.test", "j•••@acme.test")],
+        [("Sam@Example.com", "jane@acme.test"), ("bob@other.test", None)],
         ids=["the invitee", "another account"],
     )
-    def test_an_inviter_without_a_name_is_shown_by_address_hidden_from_others(
+    def test_an_inviter_without_a_name_is_shown_by_address_to_the_invitee_only(
         self, db, client, org_gate, test_user_id, viewer, invited_by
     ):
         db.people["user-owner"] = _person("jane@acme.test")
@@ -194,7 +228,7 @@ class TestByID:
         )
         self.proven = mocker.patch.object(
             invitee_routes,
-            "get_user_email_verification",
+            "has_proven_email",
             AsyncMock(return_value=True),
         )
         self.join = mocker.patch.object(
@@ -253,7 +287,11 @@ class TestByID:
         response = client.post(f"/invitations/by-id/inv-1/{action}")
 
         assert response.status_code == 403
-        assert response.json()["detail"] == EMAIL_NOT_PROVEN
+        detail = response.json()["detail"]
+        assert detail == EMAIL_NOT_PROVEN
+        # Where the address can't be verified, it says the way round too.
+        assert "open the invitation's link" in detail
+        assert "invite you as a member and then give you the role" in detail
         self.join.assert_not_awaited()
         self.decline.assert_not_awaited()
 
