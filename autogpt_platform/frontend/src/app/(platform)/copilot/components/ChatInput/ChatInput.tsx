@@ -10,7 +10,11 @@ import {
   InputGroup,
   InputGroupAddon,
 } from "@/components/molecules/InputGroup/InputGroup";
-import { containsLikelySecret } from "@/lib/secret-detection";
+import {
+  containsLikelySecret,
+  findSaveableSecret,
+  type SaveableSecret,
+} from "@/lib/secret-detection";
 import { cn } from "@/lib/utils";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import {
@@ -21,6 +25,7 @@ import {
   useEffect,
   useState,
 } from "react";
+import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import {
   type Attachment,
@@ -48,10 +53,13 @@ import { ConnectionPickerDialog } from "./components/ConnectionPicker/Connection
 import { NoAIConnectionNotice } from "./components/NoAIConnectionNotice/NoAIConnectionNotice";
 import { RecordingButton } from "./components/RecordingButton";
 import { RecordingIndicator } from "./components/RecordingIndicator";
+import { SaveSecretDialog } from "./components/SaveSecretDialog/SaveSecretDialog";
+import { replaceSecret } from "./components/SaveSecretDialog/helpers";
 import { SecretPasteNotice } from "./components/SecretPasteNotice";
 import { StopButton } from "./components/StopButton";
 import { TranscriptionErrorBar } from "./components/TranscriptionErrorBar";
 import { WorkspaceFilePicker } from "./components/WorkspaceFilePicker/WorkspaceFilePicker";
+import { serializeCredentialMention } from "../CredentialMention/helpers";
 import { useCopilotUIStore } from "../../store";
 import { isTokenDevtoolEnabled } from "../../tokenDevtool/gate";
 import { TokenDevtoolDialog } from "../TokenDevtoolBadge/TokenDevtoolDialog";
@@ -112,7 +120,10 @@ interface Props {
   sessionId?: string | null;
   /** When true, the submit button is hidden until there is something to send. */
   hideSubmitWhenEmpty?: boolean;
-  /** Recipient picker chip rendered before the mode chips (new-task state). */
+  /** Id of text about the message, read out when the field takes focus. */
+  describedBy?: string;
+  /** The chips rendered beside the + (new-task state): who the chat goes to,
+   *  and where it starts. */
   recipientPicker?: ReactNode;
   /** Card composer: the text always keeps its own row above the controls,
    *  instead of sharing a single pill row until it wraps. Empty state only. */
@@ -144,6 +155,12 @@ interface Props {
   /** Out of AutoPilot budget with a reset ahead: the text stays editable and
    *  submitting sets it to send at the reset. Text only. */
   atReset?: { onSchedule: (message: string) => Promise<void> };
+  /** For a host whose `onSend` takes text alone: no + menu, and neither a
+   *  paste nor `@` adds a file. */
+  textOnly?: boolean;
+  /** For a host whose messages are short answers: the on-screen keyboard's
+   *  Return sends, where it otherwise adds a line. */
+  submitOnTouchEnter?: boolean;
 }
 
 // memo-boundary: the chat page re-renders on every streamed flush, and the
@@ -169,6 +186,7 @@ export const ChatInput = memo(function ChatInput({
   hasSession = false,
   sessionId = null,
   hideSubmitWhenEmpty = false,
+  describedBy,
   recipientPicker,
   stacked = false,
   voiceMode,
@@ -180,6 +198,8 @@ export const ChatInput = memo(function ChatInput({
   assistantName = null,
   canAttachWhileStreaming = false,
   atReset,
+  textOnly = false,
+  submitOnTouchEnter = false,
 }: Props) {
   const isDryRun = useCopilotUIStore((s) => s.isDryRun);
   const setIsDryRun = useCopilotUIStore((s) => s.setIsDryRun);
@@ -195,6 +215,7 @@ export const ChatInput = memo(function ChatInput({
   const [refusedCount, setRefusedCount] = useState(0);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [isMultiline, setIsMultiline] = useState(false);
+  const [secretToSave, setSecretToSave] = useState<SaveableSecret | null>(null);
 
   function handleToggleDryRun() {
     const next = !isDryRun;
@@ -297,7 +318,7 @@ export const ChatInput = memo(function ChatInput({
     expertId,
     // Files and folders become attachments, so the cap closes them off;
     // integrations only edit the text and stay available.
-    includeWorkspaceFiles: showWorkspaceFiles && !isAtCap,
+    includeWorkspaceFiles: showWorkspaceFiles && !isAtCap && !textOnly,
     integrations,
   });
 
@@ -343,11 +364,34 @@ export const ChatInput = memo(function ChatInput({
   }
 
   function handlePaste(e: ClipboardEvent<HTMLElement>) {
-    if (isBusy || atReset) return;
+    if (isBusy || atReset || textOnly) return;
     const files = getFilesFromClipboard(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
     handleFilesSelected(files);
+  }
+
+  const saveableSecret = findSaveableSecret(value);
+
+  // The key leaves the message for a reference to the saved connection, which
+  // shows as a badge and names the exact account to Otto. A change from
+  // outside the box, so the caret is put back after it.
+  function handleSecretSaved(credential: CredentialsMetaResponse) {
+    const secret = secretToSave;
+    setSecretToSave(null);
+    if (!secret) return;
+    const next = replaceSecret(
+      value,
+      secret.value,
+      serializeCredentialMention({
+        credentialId: credential.id,
+        provider: credential.provider,
+        name: credential.title?.trim() || secret.service,
+      }),
+    );
+    if (!next) return;
+    setValue(next.value);
+    mentions.placeCaret(next.caret);
   }
 
   const resolvedPlaceholder = isRecording
@@ -471,13 +515,11 @@ export const ChatInput = memo(function ChatInput({
           keeps the controls pinned to the bottom edge as the textarea grows. */}
       <InputGroup
         className={cn(
-          // oxlint-disable-next-line design-system/no-arbitrary-values -- the pill composer's 2rem radius and two-layer lift; no radius or shadow token has them
-          "relative z-10 flex-col overflow-hidden !rounded-[2rem] border-border-base shadow-[0_1px_2px_rgba(0,0,0,0.04),0_4px_20px_rgba(0,0,0,0.08)] has-[[data-slot=input-group-control]:focus-visible]:border-border-strong has-[[data-slot=input-group-control]:focus-visible]:ring-0 max-md:!rounded-3xl",
+          "relative z-raised flex-col overflow-hidden !rounded-4xl border-border-base shadow-composer has-[[data-slot=input-group-control]:focus-visible]:border-border-strong has-[[data-slot=input-group-control]:focus-visible]:ring-0 max-md:!rounded-3xl",
           // Card composer: a hairline border and a shallow drop instead of
           // the pill's deep shadow, so it reads as a surface the text sits on.
           stacked &&
-            // oxlint-disable-next-line design-system/no-arbitrary-values -- the card composer's shallow two-layer drop; no shadow token has it
-            "gap-3 !rounded-3xl border-border-base px-3.5 pt-3 pb-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.05),0_2px_4px_rgba(0,0,0,0.02)] has-[[data-slot=input-group-control]:focus-visible]:border-border-strong",
+            "gap-3 !rounded-3xl border-border-base px-3.5 pt-3 pb-3.5 shadow-sm has-[[data-slot=input-group-control]:focus-visible]:border-border-strong",
           isCompact &&
             "!rounded-xl border-border-base shadow-message-table has-[[data-slot=input-group-control]:focus-visible]:border-foreground-subtle",
           isRecording &&
@@ -510,6 +552,8 @@ export const ChatInput = memo(function ChatInput({
         <SecretPasteNotice
           visible={containsLikelySecret(value)}
           assistantName={assistantName ?? "Otto"}
+          saveable={saveableSecret}
+          onSave={() => setSecretToSave(saveableSecret)}
           className={stacked ? undefined : "mt-1.5"}
         />
         <FileChips
@@ -522,37 +566,44 @@ export const ChatInput = memo(function ChatInput({
           className={cn(
             "flex w-full flex-wrap",
             stacked || isCompact ? "items-center" : "items-end",
+            // Space between rows when chips push the buttons onto a second
+            // one; the text above takes its share back (-mb-2).
+            stacked && "gap-y-2",
             // tailwind-merge drops `flex` for `hidden`: the draft and the
             // attachments survive the round trip through voice mode.
             voiceBar && "hidden",
           )}
         >
-          <InputGroupAddon
-            align="inline-start"
-            className={cn(
-              "relative order-none gap-1 py-1 pl-1.5",
-              stacked && "gap-1.5 p-0",
-              isCompact && "gap-0.5 py-1 pl-1",
-            )}
-          >
-            <ComposerPlusMenu
-              onFilesSelected={handleFilesSelected}
-              onUseWorkspaceFile={() => setIsPickerOpen(true)}
-              onClearGuidedPrompt={handleClearGuidedPrompt}
-              disabled={isBusy || !!atReset}
-              isAtCap={isAtCap}
-              extraItems={plusMenuItems}
-              className={
-                stacked
-                  ? cn(
-                      CARD_ICON_BUTTON_CLASS,
-                      "[&_svg]:transition-transform [&_svg]:duration-200 [&[aria-expanded=true]_svg]:rotate-45",
-                    )
-                  : iconButtonClass
-              }
-            />
-            {recipientPicker}
-          </InputGroupAddon>
+          {(!textOnly || recipientPicker) && (
+            <InputGroupAddon
+              align="inline-start"
+              className={cn(
+                "relative order-none gap-1 py-1 pl-1.5",
+                stacked && "gap-1.5 p-0",
+                isCompact && "gap-0.5 py-1 pl-1",
+              )}
+            >
+              {!textOnly && (
+                <ComposerPlusMenu
+                  onFilesSelected={handleFilesSelected}
+                  onUseWorkspaceFile={() => setIsPickerOpen(true)}
+                  onClearGuidedPrompt={handleClearGuidedPrompt}
+                  disabled={isBusy || !!atReset}
+                  isAtCap={isAtCap}
+                  extraItems={plusMenuItems}
+                  className={
+                    stacked
+                      ? cn(
+                          CARD_ICON_BUTTON_CLASS,
+                          "[&_svg]:transition-transform [&_svg]:duration-200 [&[aria-expanded=true]_svg]:rotate-45",
+                        )
+                      : iconButtonClass
+                  }
+                />
+              )}
+              {recipientPicker}
+            </InputGroupAddon>
+          )}
           {/* Must be a real flex item: `order`/`w-full` are ignored on a
               `display: contents` box, which is what PromptInputBody was. */}
           <div
@@ -561,10 +612,12 @@ export const ChatInput = memo(function ChatInput({
               stacked || isMultiline
                 ? "order-first w-full"
                 : "min-w-0 flex-1 max-md:order-first max-md:w-full max-md:basis-full",
+              stacked && "-mb-2",
             )}
           >
             <CredentialMentionEditor
               id={inputId}
+              describedBy={describedBy}
               value={value}
               onInputReady={mentions.bindInput}
               onChange={handleChange}
@@ -574,6 +627,7 @@ export const ChatInput = memo(function ChatInput({
               disabled={isInputDisabled}
               placeholder={resolvedPlaceholder}
               onMultilineChange={setIsMultiline}
+              submitOnTouchEnter={submitOnTouchEnter}
               className={cn(
                 "max-md:max-h-32",
                 stacked && "px-0.5 py-1",
@@ -636,7 +690,7 @@ export const ChatInput = memo(function ChatInput({
                   hasAttachments ? undefined : () => void handleEnqueue()
                 }
                 className={cn(
-                  "size-[2.625rem] rounded-full border-action bg-action text-action-foreground hover:border-action-hover hover:bg-action-hover disabled:border-border-base disabled:bg-surface-active disabled:text-action-foreground disabled:opacity-100",
+                  "size-[2.625rem] rounded-pill border-action bg-action text-action-foreground hover:border-action-hover hover:bg-action-hover disabled:border-border-base disabled:bg-surface-active disabled:text-action-foreground disabled:opacity-100",
                   sendButtonClass,
                 )}
               >
@@ -694,6 +748,16 @@ export const ChatInput = memo(function ChatInput({
           onConfirm={handlePickerConfirmed}
           expertId={expertId}
           expertName={expertName}
+        />
+      )}
+      {secretToSave && (
+        <SaveSecretDialog
+          secret={secretToSave}
+          assistantName={assistantName ?? "Otto"}
+          expertId={expertId}
+          expertName={expertName}
+          onCancel={() => setSecretToSave(null)}
+          onSaved={handleSecretSaved}
         />
       )}
       <MentionConnectDialog

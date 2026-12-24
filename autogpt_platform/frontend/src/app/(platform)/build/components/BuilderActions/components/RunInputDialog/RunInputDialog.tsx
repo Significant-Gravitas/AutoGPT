@@ -12,6 +12,7 @@ import { useEffect } from "react";
 import { CredentialsGroupedView } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import { Clock01Icon, PlayIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 
 export const RunInputDialog = ({
   isOpen,
@@ -29,6 +30,7 @@ export const RunInputDialog = ({
   const hasInputs = useGraphStore((state) => state.hasInputs);
   const hasCredentials = useGraphStore((state) => state.hasCredentials);
   const inputSchema = useGraphStore((state) => state.inputSchema);
+  const tenantScope = useBuilderTenantScope();
 
   const {
     credentialFields,
@@ -113,6 +115,8 @@ export const RunInputDialog = ({
                       formContext={{
                         showHandles: false,
                         size: "large",
+                        organizationId: tenantScope.organizationId,
+                        teamId: tenantScope.teamId,
                       }}
                     />
                   </div>
@@ -140,7 +144,13 @@ export const RunInputDialog = ({
                       className="size-5 group-hover:scale-110"
                     />
                   )}
-                  <Text variant="body-semibold-tight" as="span" tone="inherit">
+                  <Text
+                    variant="body"
+                    weight="semibold"
+                    leading="5"
+                    as="span"
+                    tone="inherit"
+                  >
                     Manual Run
                   </Text>
                 </Button>
@@ -158,7 +168,13 @@ export const RunInputDialog = ({
                     motion="transform"
                     className="size-5 group-hover:scale-110"
                   />
-                  <Text variant="body-semibold-tight" as="span" tone="inherit">
+                  <Text
+                    variant="body"
+                    weight="semibold"
+                    leading="5"
+                    as="span"
+                    tone="inherit"
+                  >
                     Schedule Run
                   </Text>
                 </Button>

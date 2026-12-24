@@ -1,7 +1,16 @@
+---
+description: Follow and unfollow Twitter/X lists.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter List Follows
 <!-- MANUAL: file_description -->
 Blocks for following and unfollowing Twitter/X lists.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Follow List
 

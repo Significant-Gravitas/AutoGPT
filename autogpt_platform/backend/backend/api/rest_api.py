@@ -10,6 +10,8 @@ import starlette.middleware.cors
 import uvicorn
 from autogpt_libs.auth import add_auth_responses_to_openapi
 from autogpt_libs.auth import verify_settings as verify_auth_settings
+from autogpt_libs.auth.dependencies import default_team_membership
+from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from mcp.shared.auth import ProtectedResourceMetadata
@@ -23,6 +25,10 @@ import backend.api.features.admin.diagnostics_admin_routes
 import backend.api.features.admin.execution_analytics_routes
 import backend.api.features.admin.impersonation_admin_routes
 import backend.api.features.admin.memory_admin_routes
+import backend.api.features.admin.oauth_admin_routes
+import backend.api.features.admin.org_access_admin_routes
+import backend.api.features.admin.org_customer_setup_admin_routes
+import backend.api.features.admin.org_plan_admin_routes
 import backend.api.features.admin.platform_cost_routes
 import backend.api.features.admin.rate_limit_admin_routes
 import backend.api.features.admin.store_admin_routes
@@ -46,6 +52,7 @@ import backend.api.features.chat.speech as chat_speech
 import backend.api.features.desktop_preview
 import backend.api.features.experiments
 import backend.api.features.experts.routes as experts_routes
+import backend.api.features.experts.team_expert_routes as team_expert_routes
 import backend.api.features.feature_flags.routes as feature_flags_routes
 import backend.api.features.feedback_prompts.routes as feedback_prompt_routes
 import backend.api.features.graph_executions.review.routes
@@ -62,9 +69,14 @@ import backend.api.features.memory.routes as memory_routes
 import backend.api.features.oauth
 import backend.api.features.onboarding.routes as onboarding_routes
 import backend.api.features.onboarding_dump.routes as onboarding_dump_routes
+import backend.api.features.onboarding_dump.voice_handoff as voice_handoff
+import backend.api.features.orgs.grant_routes
 import backend.api.features.orgs.invitation_routes
+import backend.api.features.orgs.invitee_routes
+import backend.api.features.orgs.plan_status_routes
 import backend.api.features.orgs.routes as org_routes
 import backend.api.features.orgs.team_routes
+import backend.api.features.orgs.team_use_routes
 import backend.api.features.otto.routes
 import backend.api.features.platform_config.routes as platform_config_routes
 import backend.api.features.platform_linking.routes
@@ -79,7 +91,6 @@ import backend.api.features.store.routes
 import backend.api.features.store.skill_routes
 import backend.api.features.subscription_activation_routes as subscription_activation_routes
 import backend.api.features.subscription_trial_routes as subscription_trial_routes
-import backend.api.features.transfers.routes as transfer_routes
 import backend.api.features.user.routes as user_routes
 import backend.api.features.workspace.folder_routes as workspace_folder_routes
 import backend.api.features.workspace.routes as team_routes
@@ -94,13 +105,20 @@ import backend.data.user
 import backend.integrations.webhooks.utils
 import backend.util.service
 import backend.util.settings
+from backend.api.features.library.triggers import pruning_detached_webhooks
+from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.session_auth import require_active_auth_session
 from backend.api.utils.exceptions import add_exception_handlers
 from backend.api.utils.uvicorn_options import rest_api_uvicorn_options
-from backend.blocks.llm import DEFAULT_LLM_MODEL
+from backend.copilot.bot.adapters.base import WebhookAdapter
 from backend.copilot.bot.bot_backend import BotBackend
-from backend.copilot.bot.webhook_routes import register_webhook_adapters
+from backend.copilot.bot.webhook_routes import (
+    register_webhook_adapters,
+    run_webhook_adapter_startup,
+)
+from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL
 from backend.data.model import Credentials
+from backend.executor.direct_block_execution import start_run_parent, stop_run_parent
 from backend.integrations.providers import ProviderName
 from backend.monitoring.instrumentation import instrument_fastapi, start_metrics_server
 from backend.util.cloud_storage import shutdown_cloud_storage_handler
@@ -112,6 +130,7 @@ from backend.util.workspace_storage import shutdown_workspace_storage
 from .external.fastapi_app import external_api
 from .external.v1.app import v1_app
 from .external.v2.app import v2_app
+from .external.v2.mcp_host import MCPHostMiddleware, resource_url
 from .external.v2.mcp_server import (
     WELL_KNOWN_PROTECTED_RESOURCE_PATH,
     mcp_mount,
@@ -119,10 +138,20 @@ from .external.v2.mcp_server import (
 )
 from .features.analytics import router as analytics_router
 from .features.integrations.router import router as integrations_router
+from .features.integrations.shared_credentials_routes import (
+    router as shared_credentials_router,
+)
 from .features.integrations.sign_in_connection import sign_in_connection_router
+from .features.oauth_metadata import (
+    WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    AuthorizationServerMetadata,
+    authorization_server_metadata,
+)
+from .features.oauth_registration import register_client
 from .middleware.analytics import AnalyticsContextMiddleware
 from .middleware.body_limit import RequestBodyLimitMiddleware
 from .middleware.compression import BoundedGZipMiddleware
+from .middleware.request_scopes import RequestScopesMiddleware
 from .middleware.security import SecurityHeadersMiddleware
 from .utils.auth_before_body import check_token_before_body
 from .utils.cors import build_cors_params
@@ -137,6 +166,8 @@ logging.getLogger("autogpt_libs").setLevel(logging.INFO)
 # mount on this API. Owned at module level so `lifespan_context` can close it on
 # shutdown; the routes themselves are mounted further down once `app` exists.
 _webhook_bot_backend = BotBackend()
+# Filled once the routes are mounted below; the lifespan runs their startup hooks.
+_webhook_adapters: list[WebhookAdapter] = []
 
 
 @contextlib.asynccontextmanager
@@ -186,8 +217,21 @@ async def lifespan_context(app: fastapi.FastAPI):
 
     freeze_startup_heap()
 
-    async with mcp_mount.running():
-        yield
+    # Off the boot path: a chat platform that is slow or down must not delay
+    # or stop the API from serving.
+    webhook_startup = asyncio.create_task(
+        run_webhook_adapter_startup(_webhook_adapters)
+    )
+
+    try:
+        # Voice calls' hand-offs nobody is polling, where this deployment has
+        # a relay; stopped before Redis and the database close.
+        async with mcp_mount.running(), voice_handoff.sweeping():
+            yield
+    finally:
+        webhook_startup.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await webhook_startup
 
     try:
         from backend.api.features.integrations.codex import codex_login_coordinator
@@ -314,17 +358,23 @@ app = fastapi.FastAPI(
     docs_url=docs_url,
     generate_unique_id_function=custom_generate_unique_id,
 )
+install_org_rollout_boundary(app)
 
 for authenticated_app in (app, external_api, v1_app, v2_app):
     authenticated_app.state.jwt_payload_validator = require_active_auth_session
 
-# First, so it sits inside the others and its 413 carries their headers. It
+# Innermost, so its 404 carries the others' headers and the body limit holds
+# the scope whose path it changes. Serves the MCP server's own host.
+app.add_middleware(MCPHostMiddleware)
+# Next, so it sits inside the others and its 413 carries their headers. It
 # covers the mounted apps too.
 app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 # Marks the PostHog events of an admin acting as a user, and joins a request's
 # events to the browser's PostHog session.
 app.add_middleware(AnalyticsContextMiddleware)
+# Gives each request its own record of the scopes its context verified.
+app.add_middleware(RequestScopesMiddleware)
 
 # Add GZip compression middleware for large responses (like /api/blocks)
 app.add_middleware(BoundedGZipMiddleware)
@@ -335,7 +385,7 @@ remember_request_credentials(app)
 add_auth_responses_to_openapi(app)
 
 # Sort OpenAPI schema to eliminate diff on refactors
-sort_openapi(app)
+sort_openapi(app, drops_expected=True)
 
 # Add Prometheus instrumentation. The metrics are served by AgentServer.run on
 # their own port, never on this public app.
@@ -412,6 +462,13 @@ app.include_router(
     sign_in_connection_router,
     prefix="/api/auth",
     tags=["integrations"],
+)
+# Before the integrations router, whose `/{provider}/...` routes would
+# otherwise match these paths first.
+app.include_router(
+    shared_credentials_router,
+    prefix="/api/integrations",
+    tags=["v1", "integrations"],
 )
 app.include_router(
     integrations_router,
@@ -490,7 +547,27 @@ app.include_router(
     prefix="/api",
 )
 app.include_router(
+    backend.api.features.admin.oauth_admin_routes.router,
+    tags=["v2", "admin"],
+    prefix="/api/oauth",
+)
+app.include_router(
     backend.api.features.admin.user_admin_routes.router,
+    tags=["admin"],
+    prefix="/api",
+)
+app.include_router(
+    backend.api.features.admin.org_access_admin_routes.router,
+    tags=["admin"],
+    prefix="/api",
+)
+app.include_router(
+    backend.api.features.admin.org_customer_setup_admin_routes.router,
+    tags=["admin"],
+    prefix="/api",
+)
+app.include_router(
+    backend.api.features.admin.org_plan_admin_routes.router,
     tags=["admin"],
     prefix="/api",
 )
@@ -610,8 +687,23 @@ app.include_router(
     prefix="/api/orgs",
 )
 app.include_router(
+    backend.api.features.orgs.plan_status_routes.router,
+    tags=["v2", "orgs"],
+    prefix="/api/orgs",
+)
+app.include_router(
     backend.api.features.orgs.team_routes.router,
     tags=["v2", "orgs", "workspaces"],
+    prefix="/api/orgs/{org_id}/workspaces",
+)
+app.include_router(
+    backend.api.features.orgs.team_use_routes.router,
+    tags=["v2", "orgs", "workspaces"],
+    prefix="/api/orgs/{org_id}/workspaces",
+)
+app.include_router(
+    team_expert_routes.router,
+    tags=["v2", "orgs", "experts"],
     prefix="/api/orgs/{org_id}/workspaces",
 )
 app.include_router(
@@ -625,9 +717,14 @@ app.include_router(
     prefix="/api/invitations",
 )
 app.include_router(
-    transfer_routes.router,
-    tags=["v2", "transfers"],
-    prefix="/api/transfers",
+    backend.api.features.orgs.invitee_routes.router,
+    tags=["v2", "invitations"],
+    prefix="/api/invitations",
+)
+app.include_router(
+    backend.api.features.orgs.grant_routes.router,
+    tags=["v2", "orgs", "grants"],
+    prefix="/api/orgs/{org_id}",
 )
 app.include_router(
     feedback_prompt_routes.router,
@@ -657,7 +754,7 @@ app.include_router(
 
 # Mount inbound routes for webhook-driven chat adapters (Slack Events API, …).
 # No-op when no webhook platform is configured; errors surface at startup.
-register_webhook_adapters(app, _webhook_bot_backend)
+_webhook_adapters = register_webhook_adapters(app, _webhook_bot_backend)
 app.mount("/external-api", external_api)
 # No route of this app may start with /api/v<n>; rest_api_test.py checks it.
 app.mount("/api/v2", v2_app)
@@ -668,12 +765,33 @@ app.mount("/api/v2", v2_app)
     tags=["mcp"],
     dependencies=[],
     include_in_schema=False,
+    # Absent members are left out: Claude Code rejects a null URL.
+    response_model_exclude_none=True,
 )
-async def mcp_protected_resource_metadata() -> ProtectedResourceMetadata:
+async def mcp_protected_resource_metadata(
+    request: fastapi.Request,
+) -> ProtectedResourceMetadata:
     """RFC 9728 discovery for the MCP server, which must answer at the origin
     root — FastMCP serves its copy inside the `/mcp` mount, where no client
-    looks."""
-    return protected_resource_metadata()
+    looks. On the server's own host it names that host's URL."""
+    return protected_resource_metadata(resource_url(request.scope))
+
+
+@app.get(
+    path=WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    tags=["oauth"],
+    dependencies=[],
+    include_in_schema=False,
+    # Absent members are left out: Claude Code rejects a null URL.
+    response_model_exclude_none=True,
+)
+async def oauth_authorization_server_metadata() -> AuthorizationServerMetadata:
+    """RFC 8414 discovery for the OAuth provider, at the issuer the MCP
+    server's resource metadata names."""
+    return authorization_server_metadata(
+        token_path=app.url_path_for(backend.api.features.oauth.token.__name__),
+        registration_path=app.url_path_for(register_client.__name__),
+    )
 
 
 # The process alone. Liveness probes and the load balancer call this, so a
@@ -724,7 +842,63 @@ async def _database_answers() -> bool:
 check_token_before_body(app)
 
 
+async def _test_request_context(
+    user_id: str, *, allow_missing: bool = False
+) -> RequestContext:
+    membership = await backend.data.db.prisma.orgmember.find_first(
+        where={
+            "userId": user_id,
+            "isOwner": True,
+            "status": "ACTIVE",
+            "Org": {"isPersonal": True, "deletedAt": None},
+        },
+        order={"createdAt": "asc"},
+    )
+    if membership is None:
+        if allow_missing:
+            # An account with no organization left, as a test's clean-up
+            # meets one: no scope a request could resolve, so none of the
+            # personal-scope facts, and in_own_personal_scope() is False.
+            return RequestContext(
+                user_id=user_id,
+                org_id=f"missing-test-org-{user_id}",
+                team_id=None,
+                is_org_owner=False,
+                is_org_admin=False,
+                is_org_billing_manager=False,
+                is_team_admin=False,
+                is_team_billing_manager=False,
+                seat_status="NONE",
+            )
+        raise RuntimeError(f"Test user {user_id} has no active organization")
+    # In the personal org's default team, as get_request_context resolves it
+    # for a signed-in request with no headers, with the facts that make it the
+    # caller's own personal scope (RequestContext.in_own_personal_scope).
+    default_member = await default_team_membership(user_id, membership.orgId)
+    return RequestContext(
+        user_id=user_id,
+        org_id=membership.orgId,
+        team_id=default_member.teamId if default_member else None,
+        is_org_owner=membership.isOwner,
+        is_org_admin=membership.isAdmin,
+        is_org_billing_manager=membership.isBillingManager,
+        is_team_admin=bool(default_member and default_member.isAdmin),
+        is_team_billing_manager=bool(
+            default_member and default_member.isBillingManager
+        ),
+        seat_status="ACTIVE",
+        org_is_personal=True,
+        team_is_default=default_member is not None,
+    )
+
+
 class AgentServer(backend.util.service.AppProcess):
+    def before_threads(self):
+        start_run_parent()
+
+    def cleanup(self):
+        stop_run_parent()
+
     def run(self):
         cors_params = build_cors_params(
             settings.config.backend_cors_allow_origins,
@@ -760,23 +934,7 @@ class AgentServer(backend.util.service.AppProcess):
         graph_version: int | None = None,
         node_input: dict[str, Any] | None = None,
     ):
-        from autogpt_libs.auth.models import RequestContext
-
-        # team_id intentionally None: integration tests don't seed a Team
-        # row, and the schema enforces a FK from AgentGraph.teamId →
-        # Team.id (onDelete: SetNull). Setting a fake team_id here causes
-        # ForeignKeyViolationError on graph creates.
-        ctx = RequestContext(
-            user_id=user_id,
-            org_id=f"test-org-{user_id}",
-            team_id=None,
-            is_org_owner=True,
-            is_org_admin=True,
-            is_org_billing_manager=False,
-            is_team_admin=True,
-            is_team_billing_manager=False,
-            seat_status="ACTIVE",
-        )
+        ctx = await _test_request_context(user_id)
         return await graphs_routes.execute_graph(
             user_id=user_id,
             ctx=ctx,
@@ -793,23 +951,7 @@ class AgentServer(backend.util.service.AppProcess):
         user_id: str,
         for_export: bool = False,
     ):
-        from autogpt_libs.auth.models import RequestContext
-
-        # team_id intentionally None: integration tests don't seed a Team
-        # row, and the schema enforces a FK from AgentGraph.teamId →
-        # Team.id (onDelete: SetNull). Setting a fake team_id here causes
-        # ForeignKeyViolationError on graph creates.
-        ctx = RequestContext(
-            user_id=user_id,
-            org_id=f"test-org-{user_id}",
-            team_id=None,
-            is_org_owner=True,
-            is_org_admin=True,
-            is_org_billing_manager=False,
-            is_team_admin=True,
-            is_team_billing_manager=False,
-            seat_status="ACTIVE",
-        )
+        ctx = await _test_request_context(user_id, allow_missing=True)
         return await graphs_routes.get_graph(
             graph_id, user_id, ctx, graph_version, for_export
         )
@@ -819,23 +961,7 @@ class AgentServer(backend.util.service.AppProcess):
         create_graph: graphs_routes.CreateGraph,
         user_id: str,
     ):
-        from autogpt_libs.auth.models import RequestContext
-
-        # team_id intentionally None: integration tests don't seed a Team
-        # row, and the schema enforces a FK from AgentGraph.teamId →
-        # Team.id (onDelete: SetNull). Setting a fake team_id here causes
-        # ForeignKeyViolationError on graph creates.
-        ctx = RequestContext(
-            user_id=user_id,
-            org_id=f"test-org-{user_id}",
-            team_id=None,
-            is_org_owner=True,
-            is_org_admin=True,
-            is_org_billing_manager=False,
-            is_team_admin=True,
-            is_team_billing_manager=False,
-            seat_status="ACTIVE",
-        )
+        ctx = await _test_request_context(user_id)
         return await graphs_routes.create_new_graph(create_graph, user_id, ctx)
 
     @staticmethod
@@ -852,35 +978,25 @@ class AgentServer(backend.util.service.AppProcess):
     @staticmethod
     async def test_delete_graph(graph_id: str, user_id: str):
         """Used for clean-up after a test run"""
-        from autogpt_libs.auth.models import RequestContext
-
-        # team_id intentionally None: integration tests don't seed a Team
-        # row, and the schema enforces a FK from AgentGraph.teamId →
-        # Team.id (onDelete: SetNull). Setting a fake team_id here causes
-        # ForeignKeyViolationError on graph creates.
-        ctx = RequestContext(
-            user_id=user_id,
-            org_id=f"test-org-{user_id}",
-            team_id=None,
-            is_org_owner=True,
-            is_org_admin=True,
-            is_org_billing_manager=False,
-            is_team_admin=True,
-            is_team_billing_manager=False,
-            seat_status="ACTIVE",
+        # The user may be gone already, with their organization and graphs;
+        # then there is nothing left of theirs to delete.
+        ctx = await _test_request_context(user_id, allow_missing=True)
+        return await graphs_routes.delete_graph(
+            graph_id, user_id, ctx, target_team_id=None
         )
-        return await graphs_routes.delete_graph(graph_id, user_id, ctx)
 
     @staticmethod
     async def test_get_presets(user_id: str, page: int = 1, page_size: int = 10):
+        ctx = await _test_request_context(user_id)
         return await backend.api.features.library.routes.presets.list_presets(
-            user_id=user_id, page=page, page_size=page_size
+            user_id=user_id, ctx=ctx, page=page, page_size=page_size
         )
 
     @staticmethod
     async def test_get_preset(preset_id: str, user_id: str):
+        ctx = await _test_request_context(user_id)
         return await backend.api.features.library.routes.presets.get_preset(
-            preset_id=preset_id, user_id=user_id
+            preset_id=preset_id, user_id=user_id, ctx=ctx
         )
 
     @staticmethod
@@ -888,8 +1004,9 @@ class AgentServer(backend.util.service.AppProcess):
         preset: backend.api.features.library.model.LibraryAgentPresetCreatable,
         user_id: str,
     ):
+        ctx = await _test_request_context(user_id)
         return await backend.api.features.library.routes.presets.create_preset(
-            preset=preset, user_id=user_id
+            preset=preset, user_id=user_id, ctx=ctx
         )
 
     @staticmethod
@@ -898,15 +1015,20 @@ class AgentServer(backend.util.service.AppProcess):
         preset: backend.api.features.library.model.LibraryAgentPresetUpdatable,
         user_id: str,
     ):
+        ctx = await _test_request_context(user_id)
         return await backend.api.features.library.routes.presets.update_preset(
-            preset_id=preset_id, preset=preset, user_id=user_id
+            preset_id=preset_id, preset=preset, user_id=user_id, ctx=ctx
         )
 
     @staticmethod
     async def test_delete_preset(preset_id: str, user_id: str):
-        return await backend.api.features.library.routes.presets.delete_preset(
-            preset_id=preset_id, user_id=user_id
-        )
+        ctx = await _test_request_context(user_id)
+        # What the route leaves for after its answer (deregistering the
+        # webhook) runs before this returns.
+        async with pruning_detached_webhooks(user_id) as detached:
+            return await backend.api.features.library.routes.presets.delete_preset(
+                preset_id=preset_id, detached=detached, user_id=user_id, ctx=ctx
+            )
 
     @staticmethod
     async def test_execute_preset(
@@ -914,19 +1036,7 @@ class AgentServer(backend.util.service.AppProcess):
         user_id: str,
         inputs: dict[str, Any] | None = None,
     ):
-        from autogpt_libs.auth.models import RequestContext
-
-        ctx = RequestContext(
-            user_id=user_id,
-            org_id=f"test-org-{user_id}",
-            team_id=None,
-            is_org_owner=True,
-            is_org_admin=True,
-            is_org_billing_manager=False,
-            is_team_admin=True,
-            is_team_billing_manager=False,
-            seat_status="ACTIVE",
-        )
+        ctx = await _test_request_context(user_id)
         return await backend.api.features.library.routes.presets.execute_preset(
             preset_id=preset_id,
             user_id=user_id,
@@ -939,8 +1049,9 @@ class AgentServer(backend.util.service.AppProcess):
     async def test_create_store_listing(
         request: backend.api.features.store.model.StoreSubmissionRequest, user_id: str
     ):
+        ctx = await _test_request_context(user_id)
         return await backend.api.features.store.routes.create_submission(
-            request, user_id
+            request, user_id, ctx
         )
 
     ### ADMIN ###

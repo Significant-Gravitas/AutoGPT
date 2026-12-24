@@ -32,8 +32,11 @@ vi.mock("@/components/molecules/Toast/use-toast", () => ({
   useToastOnFail: () => onFailToastMock,
 }));
 
+import { useOrgTeamStore } from "@/services/org-team/store";
+
 import CredentialsProvider, {
   CredentialsActionsContext,
+  CredentialsLoadFailedContext,
   CredentialsProvidersContext,
   mergePendingCredentials,
 } from "../credentials-provider";
@@ -58,6 +61,11 @@ function ProviderState() {
       {providers === null ? "loading" : Object.keys(providers).join(",")}
     </span>
   );
+}
+
+function LoadFailedState() {
+  const failed = useContext(CredentialsLoadFailedContext);
+  return <span data-testid="load-failed">{failed ? "failed" : "ok"}</span>;
 }
 
 function deferred<T>() {
@@ -374,5 +382,173 @@ describe("CredentialsProvider device-auth upserts", () => {
 
     expect(merged).toHaveLength(1);
     expect(merged[0].title).toBe("Renamed elsewhere");
+  });
+});
+
+describe("the workspace", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    queryClient.clear();
+    apiMock.listCredentials.mockResolvedValue([
+      { id: "team-key", provider: "google", type: "api_key" },
+    ]);
+    apiMock.listProviders.mockResolvedValue(["google"]);
+    apiMock.listSystemProviders.mockResolvedValue([]);
+    useAuthMock.mockReturnValue({ isLoggedIn: true, isUserLoading: false });
+  });
+
+  it("is waited for before a signed-in user's keys are read, then read once", async () => {
+    useOrgTeamStore.setState({ activeOrgID: null, isLoaded: false });
+    render(
+      <CredentialsProvider>
+        <ProviderState />
+        <UpsertProbe provider="google" />
+      </CredentialsProvider>,
+      { wrapper: TestWrapper },
+    );
+    await act(async () => undefined);
+
+    expect(screen.getByTestId("provider-state").textContent).toBe("loading");
+    expect(apiMock.listProviders).not.toHaveBeenCalled();
+    expect(apiMock.listCredentials).not.toHaveBeenCalled();
+
+    // A team organization opens: its keys, never the personal ones first.
+    act(() =>
+      useOrgTeamStore.setState({ activeOrgID: "org-team", isLoaded: true }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("saved-ids").textContent).toBe("team-key"),
+    );
+    expect(apiMock.listProviders).toHaveBeenCalledOnce();
+    expect(apiMock.listCredentials).toHaveBeenCalledOnce();
+    act(() => useOrgTeamStore.setState({ activeOrgID: null }));
+  });
+});
+
+describe("organization switching", () => {
+  it("discards a slow old-org list and pending upserts", async () => {
+    vi.clearAllMocks();
+    queryClient.clear();
+    apiMock.listProviders.mockResolvedValue(["google"]);
+    useAuthMock.mockReturnValue({ isLoggedIn: true, isUserLoading: false });
+    useOrgTeamStore.setState({ activeOrgID: "org-a", isLoaded: true });
+    const oldList = deferred<CredentialsMetaResponse[]>();
+    apiMock.listCredentials
+      .mockReturnValueOnce(oldList.promise)
+      .mockResolvedValue([
+        { id: "org-b-key", provider: "google", type: "api_key" },
+      ]);
+    render(
+      <CredentialsProvider>
+        <UpsertProbe provider="google" />
+      </CredentialsProvider>,
+      { wrapper: TestWrapper },
+    );
+    await waitFor(() => expect(apiMock.listCredentials).toHaveBeenCalled());
+    act(() => screen.getByTestId("do-upsert").click());
+    act(() => useOrgTeamStore.getState().setActiveOrg("org-b"));
+    act(() => useOrgTeamStore.getState().setLoaded(true));
+    await waitFor(() =>
+      expect(screen.getByTestId("saved-ids").textContent).toContain(
+        "org-b-key",
+      ),
+    );
+    await act(async () =>
+      oldList.resolve([
+        { id: "org-a-key", provider: "google", type: "api_key" },
+      ]),
+    );
+    expect(screen.getByTestId("saved-ids").textContent).not.toContain(
+      "org-a-key",
+    );
+    expect(screen.getByTestId("saved-ids").textContent).not.toContain(
+      "cred-device",
+    );
+    act(() => useOrgTeamStore.setState({ activeOrgID: null }));
+  });
+});
+
+describe("CredentialsProvider when the saved keys can't be read", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    queryClient.clear();
+    isLoggedIn.value = true;
+    apiMock.listCredentials.mockResolvedValue([]);
+    apiMock.listProviders.mockResolvedValue(["google"]);
+    apiMock.listSystemProviders.mockResolvedValue([]);
+    useAuthMock.mockImplementation(() => ({
+      isLoggedIn: isLoggedIn.value,
+    }));
+  });
+
+  function renderProvider() {
+    render(
+      <CredentialsProvider>
+        <ProviderState />
+        <LoadFailedState />
+        <UpsertProbe provider="google" />
+      </CredentialsProvider>,
+      { wrapper: TestWrapper },
+    );
+  }
+
+  it("says the keys couldn't be read, and a reload that reads them clears it", async () => {
+    apiMock.listCredentials.mockRejectedValueOnce(new Error("down"));
+    renderProvider();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("load-failed").textContent).toBe("failed"),
+    );
+    expect(screen.getByTestId("provider-state").textContent).toBe("loading");
+
+    act(() => screen.getByTestId("do-reload").click());
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-state").textContent).toBe("google"),
+    );
+    expect(screen.getByTestId("load-failed").textContent).toBe("ok");
+  });
+
+  it("forgets a failed read once the user signs out", async () => {
+    apiMock.listCredentials.mockRejectedValueOnce(new Error("down"));
+    const view = render(
+      <CredentialsProvider>
+        <LoadFailedState />
+      </CredentialsProvider>,
+      { wrapper: TestWrapper },
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("load-failed").textContent).toBe("failed"),
+    );
+
+    isLoggedIn.value = false;
+    view.rerender(
+      <CredentialsProvider>
+        <LoadFailedState />
+      </CredentialsProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("load-failed").textContent).toBe("ok"),
+    );
+  });
+
+  it("says so when the providers can't be read, and a reload reads them again", async () => {
+    apiMock.listProviders.mockRejectedValueOnce(new Error("down"));
+    renderProvider();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("load-failed").textContent).toBe("failed"),
+    );
+    expect(screen.getByTestId("provider-state").textContent).toBe("loading");
+
+    act(() => screen.getByTestId("do-reload").click());
+
+    await waitFor(() =>
+      expect(screen.getByTestId("provider-state").textContent).toBe("google"),
+    );
+    expect(apiMock.listProviders).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("load-failed").textContent).toBe("ok");
   });
 });

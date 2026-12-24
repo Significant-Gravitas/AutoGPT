@@ -38,22 +38,31 @@ class IntroReply(BaseModel):
 class Attempt(BaseModel):
     model: str
     timeout: float
+    # Ask for the answer without thinking first (``structured.NO_REASONING``).
+    reasoning_off: bool = False
 
 
-Generate = Callable[[str, float], Coroutine[Any, Any, IntroReply]]
+Generate = Callable[[Attempt], Coroutine[Any, Any, IntroReply]]
 
 
 async def race(
-    primary: Attempt, backup: Attempt, generate: Generate, *, hedge_after: float
+    primary: Attempt,
+    backup: Attempt,
+    generate: Generate,
+    *,
+    hedge_after: float | None,
 ) -> IntroReply:
     """The first full reply from ``primary`` or ``backup``; failing that, the
     first reply with a greeting; failing that, an empty one.
+
+    ``hedge_after`` None starts the backup only once the primary has come back
+    without a full reply, never alongside it.
 
     ``generate`` should not raise; if it does, that attempt is an empty
     reply and the other still gets its turn.
     """
     started = time.monotonic()
-    running = {asyncio.create_task(generate(primary.model, primary.timeout)): primary}
+    running = {asyncio.create_task(generate(primary)): primary}
     backup_started = False
     fallback = IntroReply()
     try:
@@ -75,7 +84,7 @@ async def race(
                     fallback = reply
             if not backup_started:
                 backup_started = True
-                task = asyncio.create_task(generate(backup.model, backup.timeout))
+                task = asyncio.create_task(generate(backup))
                 running[task] = backup
             if not running:
                 return fallback

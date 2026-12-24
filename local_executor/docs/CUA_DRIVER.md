@@ -72,7 +72,7 @@ launches need `DISPLAY`, the session bus and the rest), with these changes:
   out of a terminal's `env`, not out of reach: any program running as the
   user can read the shim's own environment.
 - Of cua's own settings (`CUA*`), only those cua's SDK hands a driver it
-  embeds pass: `CUA_LOG`, `CUA_DRIVER_RS_HOME`, the accessibility and
+  embeds pass, but for the driver's home: `CUA_LOG`, the accessibility and
   Wayland switches (`CUA_DRIVER_RS_ENABLE_WAYLAND`,
   `CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE`, `CUA_DRIVER_RS_A11Y_ADVERTISE_MODE`)
   and the pacing knobs (`CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS`,
@@ -80,10 +80,16 @@ launches need `DISPLAY`, the session bus and the rest), with these changes:
   `CUA_DRIVER_BATCH_PACING`), plus an administrator's managed policy
   (`CUA_DRIVER_MANAGED_POLICY_FILE`), which can only narrow what the driver
   allows. The rest are dropped: among them are switches that turn a browser
-  sandbox or the key-focus guard off, an HTTP MCP port, the root of the
-  driver's browser profiles, `CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS`, and
-  capability manifests and session policies with their approvals (approving
-  one is the launcher's decision, and this launcher doesn't make it).
+  sandbox or the key-focus guard off, an HTTP MCP port,
+  `CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS`, and capability manifests and
+  session policies with their approvals (approving one is the launcher's
+  decision, and this launcher doesn't make it). So are the settings that
+  say where a driver keeps what it owns: a value the person set is for a
+  cua-driver of their own, and the shim sets these itself.
+- `CUA_DRIVER_RS_HOME`, `CUA_DRIVER_TELEMETRY_HOME`,
+  `CUA_DRIVER_BROWSER_PROFILE_ROOT` and `CUA_DRIVER_CURSOR_THEME_DIR`: a
+  folder of the shim's own for what the driver keeps
+  ([A cua-driver the person installed themselves](#a-cua-driver-the-person-installed-themselves)).
 - `CUA_DRIVER_PERMISSION_MODE=standard`, and `CUA_DRIVER_DISABLE_UNRESTRICTED=1`
   so nothing can switch it to `unrestricted`.
 - `CUA_DRIVER_POLICY_FILE`: the shim's tool policy (below), in a private
@@ -113,6 +119,116 @@ cua-driver on Linux looks a `launch_app` `name` up in its working folder as
 a last resort, and opens what it finds with `xdg-open`, so there the shim
 sends it no name to look up: a launch by name goes as the matched app's own
 command ([Residual risk](#residual-risk)).
+
+## A cua-driver the person installed themselves
+
+A person may have cua-driver on the computer already, for other tools. The
+shim's driver leaves that install alone. It is a process of the shim's own,
+run from the pinned binary unless `cua_driver_path` names another. It owns
+its runtime and never talks to that install's daemon or CuaDriver.app
+([How the driver runs](#how-the-driver-runs)). It never updates itself or
+anything else, and sends no telemetry. And it keeps what it keeps in a
+folder of the shim's.
+
+**The shim's own.** cua-driver 0.38 takes four settings for where it keeps
+its state. The shim sets each (`driver_state_settings` in
+`computer_use/driver.py`) to a place in `cua-driver/` inside the shim's own
+folder, `~/.autogpt-local-executor` (`%USERPROFILE%\.autogpt-local-executor`
+on Windows). That folder is no part of an install, so the driver's outlives
+a reinstall and an update of the shim. `AUTOGPT_SHIM_FALLBACK_DIR` moves
+the shim's folder and the driver's with it; the driver's has no setting of
+its own.
+
+| Setting, and its place in `cua-driver/` | What cua-driver keeps there | Where a person's own cua-driver keeps it |
+|---|---|---|
+| `CUA_DRIVER_RS_HOME`: the folder itself | The Computer History store, whose `computer-history/admission.json` every `mcp` start reads; `extensions/`; `release-channel`; `skills/` | `~/.cua-driver`, and for the store `~/Library/Application Support/cua-driver` (macOS), `%LOCALAPPDATA%\cua-driver` (Windows), `~/.local/state/cua-driver` or `$XDG_STATE_HOME/cua-driver` (Linux) |
+| `CUA_DRIVER_TELEMETRY_HOME`: the folder itself | The telemetry identity (`.telemetry_id`), its lock files, and the markers of what was reported | `~/.cua-driver` |
+| `CUA_DRIVER_BROWSER_PROFILE_ROOT`: `browser-profiles/` | The profiles of the browsers the driver launches (`browser_prepare`) | `~/Library/Application Support/CuaDriver/BrowserProfiles`, `%LOCALAPPDATA%\CuaDriver\BrowserProfiles`, `~/.local/state/cua-driver/browser-profiles` |
+| `CUA_DRIVER_CURSOR_THEME_DIR`: `cursor-themes/` | Installed cursor themes. The shim's driver uses the one built into it, and the tools that pick another aren't offered | `~/Library/Application Support/Cua Driver/cursor-themes`, `%LOCALAPPDATA%\Cua Driver\cursor-themes`, `~/.local/share/cua-driver/cursor-themes` |
+
+With telemetry and the update check off, the driver writes nothing to its
+folder until `browser_prepare` makes a profile, so the folder is not there
+before that.
+
+Without these settings a driver uses the person's places. Every start
+reads their Computer History preference. A browser profile it makes by
+name is one their own driver opens as well. And where a folder from before
+cua-driver 0.2.16 is still on the computer (`~/.cua-driver-rs`), the
+driver's `doctor` moves that install's telemetry identity and its install
+marker into `~/.cua-driver`, under a lock file it makes there
+(`.telemetry_identity.lock`), with telemetry off as well: `doctor` reports
+whether there is an identity, and looking for one runs that move.
+
+Two more settings name a home, and the shim neither sets them nor passes
+them on. `CUA_HOME` is the home of cua's other programs. The driver reads
+one file there, `config.toml`, for a telemetry switch those programs share,
+and only when no environment variable has decided; `DO_NOT_TRACK=1` has.
+`CUA_DRIVER_HOME` says where the driver's own install is, which it asks
+only when Computer History is let in, and the shim's driver never lets it
+in.
+
+**What it still reaches of a person's install.** cua-driver 0.38 builds
+these paths from the home folder (`HOME`, on Windows `USERPROFILE`), with no
+setting to move them. The first two it only reads. The last it changes:
+
+- `~/.cua-driver/config.json`, read at every start of the driver and never
+  written. So a setting the person made there for their own driver applies
+  to the shim's too: `max_image_dimension` (how large a screenshot may be),
+  `capture_mode` (Windows and Linux), `cursor.motion.*` and `cursor.badges`
+  (the agent cursor), and `disable_run_script` or the older
+  `experimental_script`, which take `run_script` out of the tool list. Its
+  `telemetry_enabled` and `update_check_enabled` are not read: the
+  environment decides both first. Nothing the shim offers writes the file
+  (`set_config` and the cursor tools are not offered).
+- `~/.cua-driver` and `~/.cua-driver/packages/releases`: cua-driver's
+  `doctor`, which `autogpt-shim doctor` runs on Windows and Linux, looks
+  whether the first is there and counts the folders in the second. The
+  shim's doctor doesn't print that probe.
+- On Linux with `CUA_DRIVER_RS_ENABLE_WAYLAND=1`: the token the desktop's
+  portal gave for input, `~/.config/cua-driver/libei-persistent.token` (or
+  under `$XDG_CONFIG_HOME`). The driver reads it when input first starts,
+  and writes the token the portal answers with in its place. A cua-driver
+  of the person's own that runs in that mode shares the file, and with it
+  the consent they gave.
+
+The shim does not give the driver another home folder to get around these.
+The driver and the apps it launches inherit its environment, and they go by
+the home folder for what is the person's to use: the installed apps, a `~`
+in an approved path, the folder a save dialog opens in.
+
+**What the shim leaves out so as not to reach it.** On macOS,
+cua-driver's `doctor` also cleans up after an updater that cua-driver
+installs once set up: where
+`~/Library/LaunchAgents/com.trycua.cua_driver_updater.plist` is there it
+unloads and deletes it, and it deletes `/usr/local/bin/cua-driver-update`
+where it may. That may be the updater of a cua-driver the person installed
+themselves, and no setting turns the clean-up off. So on macOS
+`autogpt-shim doctor` does not run cua-driver's `doctor`: it asks the
+driver its version (`--version`, which changes nothing), and its own
+checks give the screen and the permissions. What is not reported there as
+a result: the other copies of CuaDriver.app that macOS knows of, and the
+permission rows macOS holds under the driver's name.
+
+**What would end it.** In cua-driver, one setting for the driver's home
+that every reader goes by. `CUA_DRIVER_RS_HOME` moves the history store,
+the extensions, the release channel and the skills. `config.json` is found
+by five functions of its own (`cursor-overlay`'s `default_config_path`,
+`pip-preview`'s, `script_tool::disabled_by`, `version_check`'s
+`read_config_flag` and macOS's `config_file_path`), and `doctor`'s home
+probe, the update check's cache and the Wayland token each by another. And
+`doctor`'s removal of the old updater behind its `--fix`, as its other
+repair is: with that, the shim's doctor can run it on macOS again. With a
+release that has both, set the one setting and take this list out.
+
+**How it is held.** `scripts/check_standalone.py` runs the real driver in
+every build, on all five targets. In a home folder that holds a
+cua-driver's `~/.cua-driver`, and in another with an older
+`~/.cua-driver-rs` beside it, it starts the driver as the daemon does and
+runs `autogpt-shim doctor` with computer use on. The person's folders must
+come out as they went in, in their names, bytes and times, and nothing
+named for cua may be made under the home folder outside the shim's own. A
+read leaves no mark for the check to see: the list above is from
+cua-driver's source at `cua-driver-rs-v0.38.0`.
 
 ## What the platform gets
 
@@ -433,12 +549,19 @@ already made stays made. See [AUDIT_LOG.md](AUDIT_LOG.md).
 
 ## Permissions and preflight
 
-With computer use on, the daemon checks before it connects that a usable
-cua-driver is installed. If not, the failure is permanent: the shim exits 78,
-which the systemd unit doesn't restart, and under the LaunchAgent it exits 0
-so launchd doesn't restart it either. Once the driver is installed, restart
-the service (`launchctl kickstart -k gui/$(id -u)/co.agpt.shim`, or
-`systemctl --user restart autogpt-shim`). The look for the driver gets 5
+Computer use is on unless a person turned it off, so the daemon checks
+before it connects that a usable cua-driver is installed. If not, it
+connects without computer use, for files and commands, and says why: in
+its log (`Going on without computer use, for files and commands: ...`, with
+how to add the driver), and in its state on this computer, which
+`autogpt-shim status` and the tray program show
+([COMPUTER_USE.md](COMPUTER_USE.md#when-it-cant-work)). It used to exit 78
+for good there, when only a computer that had asked for computer use got
+that far; now that would keep every computer without a driver from
+connecting at all. Once the driver is installed, restart the service
+(`launchctl kickstart -k gui/$(id -u)/co.agpt.shim`, or
+`systemctl --user restart autogpt-shim`): the daemon also looks again each
+time it connects. The look for the driver gets 5
 seconds (a chat's session, 2): a folder on PATH, or one Python imports from,
 on a mount that isn't answering holds it, and the shim wouldn't connect at
 all, file and shell work included. Past that the session connects without
@@ -458,10 +581,12 @@ folders, not a dead one) never started a driver that was there: each
 request gave up on its own look and the next began another.
 
 On macOS the check before connecting then starts the driver, where one of
-another release fails the same way, and asks
+another release is said the same way, and asks
 `check_permissions` for Accessibility and Screen Recording without
-prompting; if either is missing it exits 78 and launchd starts it again
-later, as before. Each chat's session checks again when it starts,
+prompting; if either is missing, or the driver doesn't answer, the daemon
+connects without computer use and says which, as above, and HELLO leaves
+computer use out until a check has passed. Each chat's session checks
+again when it starts,
 through the same driver. The platform gives a new chat's session a few
 seconds to connect, so the check, its run as well as its start, ends
 within two of them: if another chat's call holds the driver that long, or
@@ -476,10 +601,49 @@ call starts another driver until the old one is gone),
 and as briefly for a driver that is starting again (after another chat's
 call overran, say), and then lists the tools the driver offered when it
 last ran, which its next start offers again.
+
+The connection never waits long for the driver. The platform closes a
+connection whose HELLO hasn't come in ten seconds, and a computer's files
+and commands wait for that connection, so everything HELLO waits for is
+inside one deadline of seven seconds from when it begins. The first five
+are for the look for the driver, the read of the desktop's display (a
+Linux service that started before the desktop) and the driver's start,
+together; the screen's size, asked of a driver that has started, has what
+is left to seven. Each of these is given what is left, and none a time of
+its own on top, and none is handed to the worker threads that file and
+audit work share, where it would wait behind them. A driver that has
+never started and isn't up by then (its
+first start, on a slow disk or behind a virus scan) is left out of that
+HELLO, which goes with files and commands. The start goes on by itself;
+once it is done and nothing is under way, the shim closes the connection
+to say HELLO again, and that HELLO offers computer use. The same for a
+look that is still under way when HELLO has to go (a folder on `PATH` on
+a slow mount): once it has found the driver, the driver is started, and
+HELLO is said again. One watch does this, from what HELLO left computer
+use out for: while the reason is one that can change (the look, the
+start, the desktop's display on a Linux service, a macOS permission),
+it waits, asks again what is in the way, and waits for that, until
+nothing is. A start that fails, or a look that finds no driver,
+brings no new HELLO: the log and `status` say why, and the next
+connection tries again. A `cua_driver_path` that can't be read (a folder
+this account can't search) is a driver that isn't there, with what the
+OS said of it in the log and in `doctor`: it never keeps the computer
+from connecting. The machine's start
+on macOS waits five seconds, likewise, for the driver to start and answer
+for the grants before it connects; past that it connects without computer
+use, the check goes on, and HELLO is said again once it has passed. A
+start that gave up on the look before any check was made has the check
+made once the driver is found. A check that finds a permission missing
+brings no new HELLO, and the connection goes on watching: once a later
+check finds it given (every chat's session checks as it starts), HELLO
+is said again.
 `autogpt-shim doctor` runs cua-driver's own
-`doctor`, starts the driver as the daemon does, reads the screen size, and on
-macOS reports both grants and, when one is missing, asks macOS to show its
-prompt for the shim's app (the driver leaves prompting to its host).
+`doctor` (on Windows and Linux; on macOS it asks the driver its version
+instead, see "A cua-driver the person installed themselves"), starts the
+driver as the daemon
+does, reads the screen size, and on macOS reports both grants and, when one
+is missing, asks macOS to show its prompt for the shim's app (the driver
+leaves prompting to its host).
 
 ## Updating the driver
 
@@ -500,6 +664,11 @@ prompt for the shim's app (the driver leaves prompting to its host).
    `screenshot_out_file` and `debug_image_out` inside scripts, and, once
    scripts can't reach `launch_app` either, drop `run_script` from
    `APPROVAL_ARGUMENTS`.
-4. Run `tests/test_cua_driver_contract.py` on macOS, Windows and Linux; CI
+4. Look for where the new release keeps its state. A new setting that names
+   a folder goes in `DRIVER_STATE_SETTINGS`; a new path it builds from the
+   home folder goes in the list under
+   [A cua-driver the person installed themselves](#a-cua-driver-the-person-installed-themselves),
+   or comes off it where a setting now moves it.
+5. Run `tests/test_cua_driver_contract.py` on macOS, Windows and Linux; CI
    does.
-5. Update this document's tables.
+6. Update this document's tables.

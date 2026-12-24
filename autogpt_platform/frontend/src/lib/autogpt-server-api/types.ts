@@ -219,7 +219,6 @@ export type Credentials =
   | UserPasswordCredentials
   | HostScopedCredentials;
 
-// --8<-- [start:BlockIOCredentialsSubSchema]
 // Provider names are now dynamic and fetched from the API
 // This allows for SDK-registered providers without hardcoding
 export type CredentialsProviderName = string;
@@ -228,7 +227,6 @@ export type CredentialsProviderName = string;
 // populated dynamically from the API. This is a placeholder that will be
 // replaced with actual values from the /api/integrations/providers endpoint
 export const PROVIDER_NAMES = {} as Record<string, string>;
-// --8<-- [end:BlockIOCredentialsSubSchema]
 
 export type BlockIOCredentialsSubSchema = BlockIOObjectSubSchema & {
   /* Mirror of backend/data/model.py:CredentialsFieldSchemaExtra */
@@ -338,6 +336,8 @@ export type GraphExecutionMeta = {
     | "REVIEW";
   started_at: Date | null;
   ended_at: Date | null;
+  organization_id?: string | null;
+  team_id?: string | null;
   stats: {
     error: string | null;
     cost: number;
@@ -372,6 +372,8 @@ export type GraphMeta = {
   version: number;
   is_active: boolean;
   created_at: Date;
+  organization_id?: string | null;
+  team_id?: string | null;
   name: string;
   description: string;
   instructions?: string | null;
@@ -521,13 +523,7 @@ export type NodeExecutionResult = {
 };
 
 /* Structured validation error types for graph execution */
-export type GraphValidationErrorResponse = {
-  detail: {
-    type: "validation_error";
-    message: string;
-    node_errors: Record<string, Record<string, string>>;
-  };
-};
+export type { GraphValidationErrorResponse } from "@/lib/api-error";
 
 /* *** LIBRARY *** */
 
@@ -650,6 +646,7 @@ export type CredentialsMetaResponse = {
 export type CredentialsDeleteResponse = {
   deleted: true;
   revoked: boolean | null;
+  webhooks_left?: boolean;
 };
 
 /* Mirror of backend/api/features/integrations/router.py:CredentialsDeletionNeedsConfirmationResponse */

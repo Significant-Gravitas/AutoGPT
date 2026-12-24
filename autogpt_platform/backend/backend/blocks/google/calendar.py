@@ -520,7 +520,6 @@ class GoogleCalendarCreateEventBlock(Block):
                     "htmlLink": "https://calendar.google.com/calendar/event?eid=abc123",
                 }
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -659,7 +658,7 @@ def _user_zone(name: str) -> ZoneInfo:
     """The user's profile time zone, or UTC if it isn't a known zone."""
     try:
         return ZoneInfo(name or "UTC")
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):
         return ZoneInfo("UTC")
 
 

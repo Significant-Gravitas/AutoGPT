@@ -13,6 +13,7 @@ to our own hosts.
 """
 
 import asyncio
+import hashlib
 import logging
 import re
 from typing import Self, get_args
@@ -22,6 +23,7 @@ from autogpt_libs.auth import requires_frontend_service
 from fastapi import APIRouter, HTTPException, Security, status
 from pydantic import BaseModel, EmailStr, Field, model_validator
 
+from backend.api.utils.rate_limit import RateLimiter
 from backend.data.account_erasure.ban_record import is_banned_address
 from backend.notifications.auth import AuthLinkEmailType, render_auth_email
 from backend.notifications.sign_in_email import (
@@ -41,6 +43,15 @@ auth_email_router = APIRouter()
 # Module-level so tests can override the exact dependency instance.
 requires_auth_email_service = requires_frontend_service("auth-email:send")
 requires_sign_up_check_service = requires_frontend_service("auth-sign-up:check")
+
+# Per recipient, then across everyone, so a spread of addresses is bounded too.
+# 20 an hour sits above every legitimate flow to one address added together
+# (verification, password reset, sign-in codes and their resends), and both
+# fail open when Redis is unreachable, so a Redis blip never stops these emails.
+_per_recipient_limiter = RateLimiter(
+    "auth-email:to", max_requests=20, window_seconds=3600
+)
+_overall_limiter = RateLimiter("auth-email", max_requests=300, window_seconds=60)
 
 
 class AuthEmailRequest(BaseModel):
@@ -108,6 +119,7 @@ class AuthEmailBanRecordResponse(BaseModel):
             "description": "Invalid request, or detail `email_undeliverable`: "
             "the mail provider won't deliver to this address"
         },
+        429: {"description": "Too many emails to this address, or in total"},
         503: {"description": "Service-token verification is not configured"},
     },
     # The tag comes from the router include in rest_api.py; repeating it here
@@ -119,6 +131,9 @@ async def send_auth_email(request: AuthEmailRequest) -> None:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="url must point at a trusted frontend origin.",
         )
+
+    await _per_recipient_limiter.check(_recipient_key(request.to))
+    await _overall_limiter.check("all")
 
     email = render_auth_email(
         request.type,
@@ -199,6 +214,21 @@ async def check_auth_email_ban_record(
     account was erased can't sign up again while its ban record lasts
     (`account_erasure/ban_record.py`)."""
     return AuthEmailBanRecordResponse(banned=await is_banned_address(request.email))
+
+
+_DOTLESS_MAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+
+
+def _recipient_key(address: str) -> str:
+    """A hash of the mailbox an address delivers to, so no address lands in
+    Redis keys or logs. A `+tag` (and, on Gmail, a dot) still reaches the same
+    inbox, so those spellings share one count; merging two real addresses only
+    makes the cap stricter for them."""
+    local, _, domain = address.strip().lower().rpartition("@")
+    local = local.split("+", 1)[0]
+    if domain in _DOTLESS_MAIL_DOMAINS:
+        local = local.replace(".", "")
+    return hashlib.sha256(f"{local}@{domain}".encode()).hexdigest()
 
 
 def _url_origin_allowed(url: str) -> bool:

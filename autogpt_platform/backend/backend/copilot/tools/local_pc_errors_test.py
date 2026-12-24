@@ -53,7 +53,10 @@ _EXPECTED_SUBSTRINGS: dict[str, list[str]] = {
     "UNSUPPORTED_ARCH": ["architecture", "x86_64", "arm64"],
     "WRITE_UNCONFIRMED": ["FILE_WRITE", "FILE_STAT"],
     "FILE_TOO_LARGE": ["exceeded", "Chunk", "offset+length"],
-    "DEPENDENCY_MISSING": ["pipx install", "autogpt-local-executor"],
+    "DEPENDENCY_MISSING": [
+        "missing a runtime dependency",
+        "autogpt-shim doctor",
+    ],
     "RECORDING_NOT_FOUND": ["No recording", "list_recordings"],
     "RECORDING_CHANNEL_UNAVAILABLE": [
         "capture channel isn't available",
@@ -304,18 +307,54 @@ class TestPlaceholderSubstitution:
             _make_shim(),
         )
         assert "pyserial" in out
-        assert "pipx install autogpt-local-executor[hardware]" in out
+        assert "the `hardware` extra" in out
         assert "SERIAL_OPEN" in out
+        # The setup command's install is a download with no environment to
+        # add an extra's packages to, so it can't be installed "again with
+        # that extra": the extras other than computer use need pipx.
+        assert "can't have it added" in out
+        assert "install the local executor again" not in out
+        assert "local_executor/README.md#with-pipx" in out
 
-    def test_dependency_missing_for_cua_driver_points_at_the_extra(self):
+    def test_dependency_missing_for_cua_driver_tells_the_two_installs_apart(self):
         out = translate_shim_error(
             "DEPENDENCY_MISSING",
             "cua-driver is not installed.",
             {"dependency": "cua-driver"},
             _make_shim(),
         )
-        assert "autogpt-local-executor[computer-use]" in out
+        # The setup command's install comes with the driver: without it the
+        # install is damaged, and the same command puts it back.
+        assert "has cua-driver inside it, so one without it is damaged" in out
+        assert "they run that command again" in out
+        # The setup command takes no options, so the hint names none.
+        assert "computer use included" not in out
+        # An install made with pipx has to have it added.
+        assert "`pipx inject`" in out
+        assert "local_executor/docs/COMPUTER_USE.md#turning-it-on" in out
         assert "autogpt-shim doctor" in out
+
+    @pytest.mark.parametrize(
+        "details",
+        [
+            {"dependency": "cua-driver"},
+            {"dep": "pyserial", "extra": "hardware", "op": "SERIAL_OPEN"},
+            {"dep": "pyserial"},
+            {},
+        ],
+    )
+    def test_dependency_missing_names_no_install_from_a_package_index(
+        self, details: dict
+    ):
+        """The local executor is on no package index, so `pipx install
+        autogpt-local-executor[...]` fails, and the setup command's install
+        has no pipx."""
+        out = translate_shim_error(
+            "DEPENDENCY_MISSING", "missing some package", details, _make_shim()
+        )
+        assert "pipx install" not in out
+        assert "pip install" not in out
+        assert "autogpt-local-executor[" not in out
 
     def test_dependency_missing_falls_back_to_passthrough_without_dep(self):
         out = translate_shim_error(
@@ -324,9 +363,13 @@ class TestPlaceholderSubstitution:
             {},
             _make_shim(),
         )
-        # No dep → passthrough message, but still mentions the install path.
+        # No dep → the shim's message, and where to look on that computer.
+        # Nothing of extras or pipx: no package was named, and a shim that
+        # can't run a program it holds reports this too.
         assert "missing some package" in out
-        assert "pipx install autogpt-local-executor" in out
+        assert "autogpt-shim doctor" in out
+        assert "with-pipx" not in out
+        assert "extras" not in out
 
     def test_dependency_missing_without_extra_uses_placeholder(self):
         out = translate_shim_error(
@@ -336,7 +379,7 @@ class TestPlaceholderSubstitution:
             _make_shim(),
         )
         assert "pyserial" in out
-        assert "[<extra>]" in out
+        assert "one of the extras" in out
 
 
 class TestPassthroughForUnknownCodes:

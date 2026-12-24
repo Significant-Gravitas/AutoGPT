@@ -19,6 +19,40 @@ function NumberInput({ rewrite = (text) => text }: Props) {
   );
 }
 
+function EmailInput({ rewrite = (text) => text }: Props) {
+  const [value, setValue] = useState("");
+  return (
+    <input
+      type="email"
+      aria-label="Email"
+      value={value}
+      onChange={(e) => setValue(rewrite(e.target.value))}
+    />
+  );
+}
+
+describe("expectTypingKept on an email input", () => {
+  it("passes a field that keeps every keystroke, with no caret to read", async () => {
+    render(<EmailInput />);
+
+    await expectTypingKept(
+      screen.getByRole("textbox") as HTMLInputElement,
+      "Ada@Example.com",
+    );
+  });
+
+  it("fails a field that rewrites what was typed", async () => {
+    render(<EmailInput rewrite={(text) => text.toLowerCase()} />);
+
+    await expect(
+      expectTypingKept(
+        screen.getByRole("textbox") as HTMLInputElement,
+        "Ada@Example.com",
+      ),
+    ).rejects.toThrow("ada@example.com");
+  });
+});
+
 describe("expectTypingKept on a number input", () => {
   it("passes a field that keeps every keystroke", async () => {
     render(<NumberInput />);

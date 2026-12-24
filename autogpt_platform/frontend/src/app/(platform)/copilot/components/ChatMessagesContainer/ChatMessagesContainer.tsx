@@ -44,6 +44,7 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import { ChatMinimap } from "../ChatMinimap/ChatMinimap";
 import { getWorkRunMetadata } from "../WorkCard/helpers";
 import { TailSpacer } from "./components/TailSpacer";
+import { assignStableRowKeys } from "./stableRowKeys";
 import { VirtualTranscript } from "./components/VirtualTranscript/VirtualTranscript";
 import type { TranscriptRow } from "./components/VirtualTranscript/helpers";
 import type { JumpToMessage } from "./components/VirtualTranscript/useVirtualTranscript";
@@ -61,7 +62,9 @@ import type { PendingUploadSend } from "../../copilotStreamStore";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ChatErrorBanner } from "./components/ChatErrorBanner/ChatErrorBanner";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { UnconfirmedSendError } from "../../stream/turnRuntime";
+import { getAuthorLabel, type ChatAuthors } from "../../sharing/helpers";
 
 type ChatMessage = UIMessage<unknown, UIDataTypes, UITools>;
 
@@ -80,6 +83,10 @@ interface Props {
    *  zero on every fresh mount. */
   activeStreamStartedAt?: string | null;
   sessionID?: string | null;
+  /** The chat's own organization, null for the person's own, and the team in
+   *  it. Without one, both are the surrounding `CopilotTenantScopeProvider`'s. */
+  organizationId?: string | null;
+  teamId?: string | null;
   /** Session-level lifecycle: ``"idle" | "queued" | "running"``.
    *  The Queued badge anchors on the latest user message iff this is
    *  ``"queued"``. */
@@ -136,6 +143,12 @@ interface Props {
   /** Hosts that already name the thread (e.g. the expert chat drawer)
    *  turn the floating identity chip off. */
   showThreadHeader?: boolean;
+  /** A thread shorter than its box sits at the bottom, against the composer,
+   *  with no room kept below the newest turn: on a phone, what is asked stays
+   *  in view beside the keyboard. */
+  alignBottom?: boolean;
+  /** Who wrote what, in a multiplayer chat: names other people's messages. */
+  authors?: ChatAuthors | null;
 }
 
 // Max consecutive auto-triggered loads where the container remains
@@ -208,8 +221,11 @@ export function LoadMoreSentinel({
     if (!sentinelRef.current || !hasMore || isLoading) return;
     if (autoFillRoundsRef.current >= MAX_AUTO_FILL_ROUNDS) return;
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
+      // A busy page can hand over several queued reports in one call,
+      // oldest first, and no later report repeats them while the sentinel
+      // stays put, so only the newest says where the list is now.
+      (entries) => {
+        if (!entries.at(-1)?.isIntersecting) return;
         if (autoFillRoundsRef.current >= MAX_AUTO_FILL_ROUNDS) return;
         captureAndLoad(true);
       },
@@ -254,7 +270,8 @@ export function LoadMoreSentinel({
       {isLoading ? (
         <LoadingSpinner
           data-testid="load-more-spinner"
-          className="h-5 w-5 text-foreground-subtle"
+          tone="subtle"
+          className="h-5 w-5"
         />
       ) : (
         hasMore && (
@@ -281,6 +298,8 @@ export function ChatMessagesContainer({
   restoreStatusMessage,
   activeStreamStartedAt,
   sessionID,
+  organizationId: ownOrganizationId,
+  teamId: ownTeamId,
   sessionChatStatus,
   hasMoreMessages,
   isLoadingMore,
@@ -300,7 +319,14 @@ export function ChatMessagesContainer({
   floatingControls,
   variant = "default",
   showThreadHeader = true,
+  alignBottom = false,
+  authors = null,
 }: Props) {
+  const surroundingScope = useCopilotTenantScope();
+  const { organizationId, teamId } =
+    ownOrganizationId === undefined
+      ? surroundingScope
+      : { organizationId: ownOrganizationId, teamId: ownTeamId ?? null };
   const isCompact = variant === "compact";
   const messages = useMemo(
     () => hideKickoffMessages(allMessages),
@@ -309,9 +335,16 @@ export function ChatMessagesContainer({
   // Hide the container for one frame when messages first load so
   // StickToBottom can scroll to the bottom before the user sees it.
   const [settled, setSettled] = useState(false);
+  // Where each tool call's row was last keyed; see `assignStableRowKeys`.
+  // Keying writes to it during render, which is safe because a repeated
+  // render writes the same keys. Each session starts with an empty map.
+  const [knownRowKeys, setKnownRowKeys] = useState(
+    () => new Map<string, string>(),
+  );
   const [prevSessionID, setPrevSessionID] = useState(sessionID);
   if (sessionID !== prevSessionID) {
     setPrevSessionID(sessionID);
+    setKnownRowKeys(new Map());
     if (settled) setSettled(false);
   }
   const messagesReady = messages.length > 0 || !isLoading;
@@ -335,8 +368,8 @@ export function ChatMessagesContainer({
   );
   const messageIndexById = buildMessageIndexById(messages);
   const transcriptRows = useMemo(
-    () => toTranscriptRows(renderRows),
-    [renderRows],
+    () => toTranscriptRows(renderRows, knownRowKeys),
+    [renderRows, knownRowKeys],
   );
   // The minimap scrolls to rows by their DOM node; one the windowed
   // transcript has unmounted is reached through the transcript instead.
@@ -472,7 +505,7 @@ export function ChatMessagesContainer({
   }, [isRestoringActiveSession]);
   const restoreClock = useElapsedAnchor(showRestoreFallback);
 
-  function renderRow({ message, rowIndex }: TranscriptRow) {
+  function renderRow({ message, rowIndex, renderKey }: TranscriptRow) {
     if (getRowHeldCallKind(message) === "answered") {
       return (
         <Text tone="muted" variant="small" className="py-1 text-center">
@@ -499,10 +532,12 @@ export function ChatMessagesContainer({
       !isMidTurnSegmentRow(message) &&
       (!nextRow || nextRow.role === "user");
     const showsTurnStats = isLastInTurn && !isCurrentlyStreaming;
+    const turnStat = turnStats?.get(message.id);
 
     return (
       <MessageRow
         message={message}
+        renderKey={renderKey}
         isLastAssistant={isLastAssistant}
         isLatestAnswer={isLatestAnswer}
         isCurrentlyStreaming={isCurrentlyStreaming}
@@ -510,7 +545,7 @@ export function ChatMessagesContainer({
         isLatestTurn={isLastRow}
         isTurnSettled={!isLastRow || isTurnSettled}
         isTurnSettling={isLastRow && isTurnBusy}
-        turnStat={turnStats?.get(message.id)}
+        turnStat={turnStat}
         turnMessages={
           showsTurnStats
             ? turnMessagesForRow(messages, message, messageIndexById)
@@ -529,8 +564,15 @@ export function ChatMessagesContainer({
         compact={isCompact}
         filePattern={filePattern}
         fileUrlBuilder={fileUrlBuilder}
+        organizationId={organizationId}
+        teamId={teamId}
         onRetry={isLastAssistant ? onRetry : undefined}
         expert={isLastAssistant ? expertIdentity : undefined}
+        authorLabel={
+          message.role === "user"
+            ? getAuthorLabel(turnStat?.authorUserId, authors)
+            : null
+        }
       />
     );
   }
@@ -566,6 +608,7 @@ export function ChatMessagesContainer({
             isCompact && "gap-4 px-4 pt-4",
             showThreadHeader && floatingControls && "max-lg:pt-20",
             !showThreadHeader && "pt-4",
+            alignBottom && "justify-end",
           )}
           style={
             bottomContentPadding
@@ -586,7 +629,7 @@ export function ChatMessagesContainer({
             !isRestoringActiveSession &&
             !showPendingSend && (
               <div className="flex flex-1 items-center justify-center">
-                <LoadingSpinner className="text-foreground-secondary" />
+                <LoadingSpinner tone="secondary" />
               </div>
             )}
           {transcriptRows.length > 0 && (
@@ -605,18 +648,13 @@ export function ChatMessagesContainer({
             />
           )}
           {showIndicator && lastMessage?.role !== "assistant" && (
-            <Message
-              from="assistant"
-              className="duration-300 animate-in fade-in fill-mode-both slide-in-from-bottom-2"
-            >
-              <MessageContent className="text-body-lg leading-relaxed">
-                {indicator}
-              </MessageContent>
+            <Message from="assistant" entrance="rise">
+              <MessageContent size="large">{indicator}</MessageContent>
             </Message>
           )}
           {!readOnly && isRestoringActiveSession && (
             <Message from="assistant">
-              <MessageContent className="text-body-lg leading-relaxed text-foreground-strong">
+              <MessageContent size="large" className="text-foreground-strong">
                 {showRestoreFallback ? (
                   <div className="flex flex-col gap-1 text-body text-foreground-tertiary">
                     <ThinkingIndicator
@@ -630,7 +668,7 @@ export function ChatMessagesContainer({
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 text-body text-foreground-tertiary">
-                    <LoadingSpinner className="h-4 w-4 text-foreground-tertiary" />
+                    <LoadingSpinner tone="muted" className="h-4 w-4" />
                     <span>Retrieving latest messages</span>
                   </div>
                 )}
@@ -638,11 +676,17 @@ export function ChatMessagesContainer({
             </Message>
           )}
           {!readOnly && reviewTargets.runs.length > 0 && (
-            <CopilotPendingReviews runs={reviewTargets.runs} />
+            <CopilotPendingReviews
+              runs={reviewTargets.runs}
+              organizationId={organizationId}
+              teamId={teamId}
+            />
           )}
           {!readOnly && sessionID && (
             <CopilotPendingReviews
               chatSessionId={sessionID}
+              organizationId={organizationId}
+              teamId={teamId}
               pollWhileEmpty={reviewTargets.chat || isTurnBusy}
               refetchKey={reviewRefetchKey(messages)}
               expertName={expertIdentity?.name ?? null}
@@ -653,18 +697,18 @@ export function ChatMessagesContainer({
             queuedMessages?.map((msg, idx) => (
               <Message key={idx} from="user">
                 <MessageContent
+                  size={isCompact ? "compact" : "large"}
                   className={cn(
                     "flex flex-col gap-1 border border-dashed border-border-strong bg-surface-hover px-4 py-2.5 text-foreground-strong opacity-60",
-                    isCompact
-                      ? "rounded-xl text-body leading-6"
-                      : "rounded-3xl text-body-lg leading-relaxed",
+                    isCompact ? "rounded-xl" : "rounded-3xl",
                   )}
                 >
                   <span>
                     <CredentialMentionText text={msg} />
                   </span>
                   <Text
-                    variant="small-tight"
+                    variant="small"
+                    leading="4"
                     as="span"
                     tone="muted"
                     className="flex items-center gap-1"
@@ -686,7 +730,7 @@ export function ChatMessagesContainer({
             />
           )}
           <TailSpacer
-            messageID={lastUserMessageID}
+            messageID={alignBottom ? null : lastUserMessageID}
             bottomInset={bottomContentPadding ?? 0}
           />
         </ConversationContent>
@@ -714,15 +758,20 @@ function getRowHeldCallKind(message: ChatMessage) {
 }
 
 // A held call's result row renders nothing, so it stays out of the list: an
-// empty row would still take a gap.
-function toTranscriptRows(renderRows: ChatMessage[]): TranscriptRow[] {
-  const rows: TranscriptRow[] = [];
-  renderRows.forEach((message, rowIndex) => {
-    if (getRowHeldCallKind(message) !== "result") {
-      rows.push({ message, rowIndex });
-    }
-  });
-  return rows;
+// empty row would still take a gap. The rows' keys are made here, and only
+// here (see `assignStableRowKeys`).
+function toTranscriptRows(
+  renderRows: ChatMessage[],
+  knownRowKeys: Map<string, string>,
+): TranscriptRow[] {
+  const shown = renderRows.flatMap((message, rowIndex) =>
+    getRowHeldCallKind(message) === "result" ? [] : [{ message, rowIndex }],
+  );
+  const keys = assignStableRowKeys(
+    shown.map((row) => row.message),
+    knownRowKeys,
+  );
+  return shown.map((row, index) => ({ ...row, renderKey: keys[index] }));
 }
 
 /** Whether the last assistant message's last text part is a persisted error

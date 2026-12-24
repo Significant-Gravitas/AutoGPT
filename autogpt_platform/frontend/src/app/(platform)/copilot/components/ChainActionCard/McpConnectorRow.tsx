@@ -42,12 +42,16 @@ export function McpConnectorRow({ request }: { request: McpConnectorRequest }) {
     detectSchemeFrom,
   } = useMCPAuthScheme(request.authScheme, token);
   const host = hostOf(request.serverUrl);
-  // "mcp.notion.com" → "notion" so existing /integrations/*.png icons
-  // resolve; unknown services fall back to the avatar's initial.
-  const iconId = (host ?? request.service)
-    .replace(/^mcp\./, "")
-    .split(".")[0]
-    .toLowerCase();
+  // A catalogued server names its logo. Otherwise "mcp.notion.com" →
+  // "notion" so existing /integrations/*.png icons resolve; unknown services
+  // fall back to the avatar's initial.
+  const iconId =
+    request.iconId ??
+    (host ?? request.service)
+      .replace(/^mcp\./, "")
+      .split(".")[0]
+      .toLowerCase();
+  const tokenFieldOpen = request.showManualToken && !request.connected;
 
   function submitCredential() {
     const message = validateMCPAuthCredential(token, authScheme);
@@ -67,7 +71,9 @@ export function McpConnectorRow({ request }: { request: McpConnectorRequest }) {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <Text
-            variant="body-medium-tight"
+            variant="body"
+            weight="medium"
+            leading="5"
             as="span"
             tone="primary"
             className="truncate"
@@ -76,7 +82,8 @@ export function McpConnectorRow({ request }: { request: McpConnectorRequest }) {
           </Text>
           {host && (
             <Text
-              variant="body-tight"
+              variant="body"
+              leading="5"
               as="span"
               tone="muted"
               className="truncate"
@@ -101,6 +108,18 @@ export function McpConnectorRow({ request }: { request: McpConnectorRequest }) {
           >
             {request.granting ? "Granting…" : "Grant access"}
           </Button>
+        ) : request.tokenOnly ? (
+          !tokenFieldOpen && (
+            <Button
+              variant="primary"
+              size="small"
+              className="shrink-0"
+              disabled={request.loading}
+              onClick={request.onConnect}
+            >
+              Add token
+            </Button>
+          )
         ) : (
           <Button
             variant="primary"
@@ -115,13 +134,21 @@ export function McpConnectorRow({ request }: { request: McpConnectorRequest }) {
       </div>
 
       {request.error && !request.connected && (
-        <div className="mx-4 mb-3 rounded-xl border border-error/30 bg-error-surface px-3 py-2 text-body text-error-foreground">
+        <div
+          role="alert"
+          className="mx-4 mb-3 rounded-xl border border-error/30 bg-error-surface px-3 py-2 text-body text-error-foreground"
+        >
           {request.error}
         </div>
       )}
 
-      {request.showManualToken && !request.connected && (
+      {tokenFieldOpen && (
         <div className="mx-4 mb-3 grid gap-2">
+          {request.setupInstructions && (
+            <Text variant="small" leading="4" tone="muted">
+              {request.setupInstructions}
+            </Text>
+          )}
           <MCPAuthSchemeField
             value={authScheme}
             onChange={selectScheme}
@@ -131,7 +158,7 @@ export function McpConnectorRow({ request }: { request: McpConnectorRequest }) {
             labelClassName="text-caption font-medium text-foreground-body"
             selectClassName="rounded-xl bg-surface-muted px-3 py-2 text-body text-foreground-emphasis ring-1 ring-separator"
           />
-          <Text variant="small-tight" tone="muted" id={hintId}>
+          <Text variant="small" leading="4" tone="muted" id={hintId}>
             {mcpAuthTokenHint(authScheme)}
           </Text>
           <div className="flex gap-2">

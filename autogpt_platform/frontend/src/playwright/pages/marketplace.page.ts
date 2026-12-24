@@ -1,8 +1,9 @@
 import { expect, Page } from "@playwright/test";
 import path from "path";
 import { BasePage } from "./base.page";
-import { dismissFeedbackDialog } from "./library.page";
 import { getSelectors } from "../utils/selectors";
+import { addThumbnail } from "../utils/thumbnails";
+import { clickUntilOpen, showsWithin } from "../utils/waits";
 
 const DETERMINISTIC_MARKETPLACE_AGENT_SEARCH = "E2E Calculator Agent";
 
@@ -183,7 +184,6 @@ export class MarketplacePage extends BasePage {
 
   async openFeaturedAgent(): Promise<void> {
     await this.searchAndOpenAgent(DETERMINISTIC_MARKETPLACE_AGENT_SEARCH);
-    await dismissFeedbackDialog(this.page);
   }
 
   private async searchAndOpenAgent(agentName: string): Promise<void> {
@@ -227,14 +227,11 @@ export class MarketplacePage extends BasePage {
     agentSlug: string;
   }> {
     await this.page.goto("/marketplace");
-    await this.page
-      .getByRole("button", {
-        name: "Publish your workflows",
-      })
-      .click();
-
     const publishAgentModal = this.page.getByTestId("publish-agent-modal");
-    await expect(publishAgentModal).toBeVisible();
+    await clickUntilOpen(
+      this.page.getByRole("button", { name: "Publish your workflows" }),
+      publishAgentModal,
+    );
     await expect(
       publishAgentModal.getByText(
         "Pick the saved workflow version you want to send to marketplace review.",
@@ -281,13 +278,7 @@ export class MarketplacePage extends BasePage {
         }),
     );
     await publishAgentModal.getByRole("button", { name: /Thumbnails/ }).click();
-    await publishAgentModal
-      .locator("#image-upload")
-      .setInputFiles(THUMBNAIL_FIXTURE_PATH);
-    await expect(
-      publishAgentModal.getByTestId("thumbnail-remove-0"),
-      "uploaded thumbnail should appear before submitting",
-    ).toBeVisible({ timeout: 15000 });
+    await addThumbnail(this.page, publishAgentModal, THUMBNAIL_FIXTURE_PATH);
 
     await publishAgentModal
       .getByRole("button", { name: /Experience details/ })
@@ -325,7 +316,9 @@ export class MarketplacePage extends BasePage {
         .filter({ hasText: agentTitle })
         .first();
 
-      if (await submissionRow.isVisible({ timeout: 5000 }).catch(() => false)) {
+      // A list read from the cache can miss the new submission until its
+      // refetch lands, so give the row a moment before reloading.
+      if (await showsWithin(submissionRow, 5000)) {
         return submissionRow;
       }
 

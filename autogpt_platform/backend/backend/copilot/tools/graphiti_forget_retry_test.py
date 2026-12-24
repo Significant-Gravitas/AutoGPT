@@ -32,7 +32,7 @@ class TestForgetConfirmWhenMemoryIsBusy:
         session = ChatSession.new("user-abc", dry_run=False)
         with (
             patch(f"{_MODULE}.retract", retract),
-            patch(f"{_MODULE}.asyncio.sleep", sleep),
+            patch(f"{_MODULE}.sleep", sleep),
         ):
             response = await MemoryForgetConfirmTool()._execute(
                 "user-abc", session, uuids=["e1"]
@@ -50,7 +50,7 @@ class TestForgetConfirmWhenMemoryIsBusy:
         session = ChatSession.new("user-abc", dry_run=False)
         with (
             patch(f"{_MODULE}.retract", retract),
-            patch(f"{_MODULE}.asyncio.sleep", AsyncMock()),
+            patch(f"{_MODULE}.sleep", AsyncMock()),
         ):
             response = await MemoryForgetConfirmTool()._execute(
                 "user-abc", session, uuids=["e1"]
@@ -69,7 +69,7 @@ class TestForgetConfirmWhenMemoryIsBusy:
         session = ChatSession.new("user-abc", dry_run=False)
         with (
             patch(f"{_MODULE}.retract", retract),
-            patch(f"{_MODULE}.asyncio.sleep", sleep),
+            patch(f"{_MODULE}.sleep", sleep),
         ):
             await MemoryForgetConfirmTool()._execute("user-abc", session, uuids=["e1"])
 

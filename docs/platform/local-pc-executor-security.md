@@ -1,3 +1,10 @@
+---
+description: The security boundaries of AutoGPT's experimental Local PC executor, from OAuth pairing and folder grants to file checks, and why it is not a sandbox.
+layout:
+  description:
+    visible: false
+---
+
 # Local PC executor security boundaries
 
 Local PC execution is an experimental, explicitly selected execution target for

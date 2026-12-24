@@ -6,6 +6,7 @@ in a thread-local context, following the graph executor pattern.
 
 import asyncio
 import concurrent.futures
+import contextlib
 import functools
 import logging
 import os
@@ -62,6 +63,7 @@ from backend.copilot.llm_attribution import (
     set_turn_impersonated,
     set_turn_origin,
     set_turn_trace_id,
+    start_turn_prompt,
 )
 from backend.copilot.load_test import LoadTestEngine, load_test_engine
 from backend.copilot.model import maybe_append_user_message
@@ -91,10 +93,18 @@ from backend.copilot.turn_tracing import (
     turn_origin,
     turn_transaction,
 )
+from backend.data.acting_for import acting_for, set_acting_for
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    credit_db,
+    detached_context,
+)
 from backend.data.user import account_refusal
 from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import CodexCredentialIntegrityError
+from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import team_expert_actor
 from backend.integrations.microsoft_365_copilot.service import (
     stream_chat_completion_microsoft_365,
 )
@@ -110,10 +120,11 @@ from backend.util.exceptions import (
 from backend.util.logging import TruncatedLogger, configure_logging
 from backend.util.process import set_service_name
 from backend.util.retry import func_retry
-from backend.util.service import RETRYABLE_SERVICE_ERRORS
+from backend.util.service import UNANSWERED_CALL_ERRORS
 from backend.util.workspace_storage import shutdown_workspace_storage
 
 from .scheduled_turn_alert import ScheduledTurnWatch
+from .stopped_reply import StoppedReply
 from .utils import CoPilotExecutionEntry, CoPilotLogMetadata
 
 if TYPE_CHECKING:
@@ -158,6 +169,49 @@ EXPERT_SETUP_WAIT_SECONDS = 60.0
 EXPERT_SETUP_POLL_SECONDS = 1.0
 
 
+async def _guard_stream_with_live_access(
+    stream: AsyncGenerator[StreamBaseResponse, None],
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    on_event: Callable[[StreamBaseResponse], None] | None = None,
+) -> AsyncGenerator[StreamBaseResponse, None]:
+    """*stream*'s events while the user may still run things in the session's
+    workspace: checked before the first, then once a second, and stopped at
+    the first check that says no. Checks, not held locks: a turn can wait on
+    the model and its tools for minutes, and locks held that long would hold
+    up membership changes.
+
+    The stream acts for the user there (`set_acting_for`), its clean-up too: each
+    write it makes on the database manager's list, its messages among them,
+    is checked in the call that makes it, and refused once that access is
+    gone. What it pays for usage already made, its debits, is sent as a
+    close-out (`closing_out`), and lands anyway."""
+    guard = LiveResourceAccessGuard(
+        credit_db(), user_id, organization_id, team_id, "execute"
+    )
+    provider_context = detached_context()
+    set_acting_for(provider_context, user_id, organization_id, team_id, "execute")
+    try:
+        await guard.validate()
+        guard.start_heartbeat()
+        while True:
+            try:
+                event = await guard.run_step(anext(stream), context=provider_context)
+            except StopAsyncIteration:
+                break
+            if on_event is not None:
+                on_event(event)
+            yield event
+    finally:
+        await guard.stop_heartbeat()
+        with (
+            contextlib.suppress(Exception),
+            acting_for(user_id, organization_id, team_id, "execute"),
+        ):
+            await stream.aclose()
+
+
 # Module-level symbol preserved for backward-compat with callers that import
 # ``sync_fail_close_session``; the real implementation now lives on
 # ``CoPilotProcessor`` so it can reuse ``self.execution_loop`` (same
@@ -170,6 +224,7 @@ def sync_fail_close_session(
     turn_id: str,
     log: "CoPilotLogMetadata | TruncatedLogger",
     execution_loop: asyncio.AbstractEventLoop,
+    origin: str | None = None,
 ) -> None:
     """Synchronously mark *session_id* as failed from the pool worker thread.
 
@@ -196,7 +251,10 @@ def sync_fail_close_session(
     async def _bounded() -> None:
         await asyncio.wait_for(
             stream_registry.mark_session_completed(
-                session_id, error_message=SHUTDOWN_ERROR_MESSAGE, turn_id=turn_id
+                session_id,
+                error_message=SHUTDOWN_ERROR_MESSAGE,
+                turn_id=turn_id,
+                turn_origin=origin,
             ),
             timeout=_FAIL_CLOSE_REDIS_TIMEOUT,
         )
@@ -280,13 +338,25 @@ async def _building_mode_forces_sdk(session_id: str) -> bool:
     return session is not None and session_entered_building_mode(session)
 
 
+async def _as_stored(session: "ChatSession") -> "ChatSession":
+    """*session* with its metadata as the database holds it, as turn
+    admission reads it: the cached copy can trail a stage a close recorded a
+    moment ago."""
+    from backend.copilot.model import get_chat_session_metadata
+
+    stored = await get_chat_session_metadata(session.session_id, session.user_id)
+    if stored is None:
+        return session
+    return session.model_copy(update={"metadata": stored.metadata})
+
+
 async def _normalize_private_expert_session_tenancy(
     session: "ChatSession",
 ) -> "ChatSession":
     if session.expert_id is None:
         return session
 
-    from backend.copilot.model import upsert_chat_session
+    from backend.copilot.model import ChatDeletedError, upsert_chat_session
 
     check = await _read_private_expert_check(session.user_id, session.expert_id)
     remember_expert_check(session.user_id, session.expert_id, check)
@@ -297,7 +367,10 @@ async def _normalize_private_expert_session_tenancy(
     session.organization_id = organization_id
     session.team_id = team_id
     session.credentials = {}
-    return await upsert_chat_session(session, persist_tenancy=True)
+    try:
+        return await upsert_chat_session(session, persist_tenancy=True)
+    except ChatDeletedError as error:
+        raise RuntimeError("copilot_session_not_found") from error
 
 
 async def _wait_for_expert_setup(session: "ChatSession") -> bool:
@@ -353,10 +426,10 @@ async def _read_private_expert_check(user_id: str, expert_id: str) -> CheckedExp
         raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE) from error
     except ExpertPrivateTenancyNotFoundError as error:
         raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE) from error
-    except RETRYABLE_SERVICE_ERRORS as error:
+    except UNANSWERED_CALL_ERRORS as error:
         # A database manager still on the release before check_private_expert
-        # has no such route, or the first read failed with a retryable service
-        # error: use the separate reads that every manager serves.
+        # has no such route, or the first read got no answer of its own: use
+        # the separate reads that every manager serves.
         logger.warning(
             f"Expert #{expert_id} check read separately: {type(error).__name__}"
         )
@@ -423,12 +496,19 @@ async def _refuse_turn(
     engines end a landed turn with. A scheduled turn's watch sees it too, so
     its streak counts the run as not run rather than as one that tried
     nothing. PostHog hears of it as ``chat_blocked`` for *surface*.
+
+    The save acts for the user in the chat's scope, as the turn's own writes
+    do (`_guard_stream_with_live_access`), so it is refused once their access
+    there is gone: best effort, as the save always is (`record_refusal`).
     """
     track_turn_pause(entry.user_id, pause, surface=surface)
     maybe_append_user_message(
         session, entry.message or None, entry.is_user_message, entry.message_metadata
     )
-    await record_refusal(session, pause)
+    with acting_for(
+        session.user_id, session.organization_id, session.team_id, "execute"
+    ):
+        await record_refusal(session, pause)
     for chunk in (
         StreamStart(messageId=str(uuid.uuid4()), sessionId=entry.session_id),
         StreamTurnPaused.of(pause),
@@ -523,6 +603,20 @@ async def _tag_load_test_account(
     if engine is not None:
         turn.load_test_account(engine)
     return engine, True
+
+
+def _is_plain_user_turn(entry: CoPilotExecutionEntry, owner_id: str) -> bool:
+    """Whether *entry* is a message the chat's owner (*owner_id*) sent: not
+    fired by the scheduler, a user message, sent by the owner rather than by
+    someone else in the chat, and not sent from another session."""
+    sent_from = (entry.message_metadata or {}).get("from_session_id")
+    return (
+        entry.scheduled is None
+        and not entry.unattended
+        and entry.is_user_message
+        and entry.user_id == owner_id
+        and not sent_from
+    )
 
 
 class CoPilotProcessor:
@@ -622,7 +716,11 @@ class CoPilotProcessor:
         finally:
             if fail_close:
                 sync_fail_close_session(
-                    entry.session_id, entry.turn_id, log, self.execution_loop
+                    entry.session_id,
+                    entry.turn_id,
+                    log,
+                    self.execution_loop,
+                    turn_origin(entry),
                 )
             elapsed = time.monotonic() - start_time
             log.info(f"Execution completed in {elapsed:.2f}s")
@@ -788,9 +886,17 @@ class CoPilotProcessor:
         cost_context_stack = AsyncExitStack()
         scheduled_watch = ScheduledTurnWatch.for_entry(entry)
         credit_turn: CreditBilledTurn | None = None
+        stopped_reply: StoppedReply | None = None
 
         try:
             from backend.copilot.model import get_chat_session
+            from backend.copilot.onboarding_interview import (
+                INTERVIEW_CLOSED,
+                INTERVIEW_PLAIN_USER_TURNS_ONLY,
+                analytics_surface,
+                interview_is_over,
+                is_onboarding_interview,
+            )
 
             # Known before anything can end the turn, so a load-test
             # account's turn is told apart from people's however it ends.
@@ -818,6 +924,9 @@ class CoPilotProcessor:
                 scheduled_watch = None
                 return
 
+            if scheduled_watch is not None:
+                await scheduled_watch.start()
+
             # Executor picked the turn up — replace the route's "Message
             # received…" status while feature-flag resolution and service
             # setup run.
@@ -830,7 +939,12 @@ class CoPilotProcessor:
             except Exception:
                 log.warning("Failed to publish setup status chunk")
 
-            session = await get_chat_session(entry.session_id, entry.user_id)
+            # The turn runs as whoever sent it, who in a multiplayer chat may
+            # be someone in it other than its creator. ``participants`` also
+            # takes the multiplayer flag from the database, not a cached copy.
+            session = await get_chat_session(
+                entry.session_id, entry.user_id, participants=True
+            )
             if session is None:
                 raise RuntimeError("copilot_session_not_found")
             # Known once the session is: a workflow's AutoPilot block opens an
@@ -863,17 +977,61 @@ class CoPilotProcessor:
             )
 
             session = await _normalize_private_expert_session_tenancy(session)
+            # An onboarding interview runs before the plan step, on bounds of
+            # its own (``onboarding_dump.interview``) instead of the
+            # allowance. The bounds that hold whatever queued the turn are
+            # here: an interview that is over takes no turn, and one that is
+            # open takes only its owner's own messages. Whether it is over is
+            # read as stored.
+            interview = is_onboarding_interview(session)
+            turn.set_surface(analytics_surface(session))
+            if interview and interview_is_over(await _as_stored(session)):
+                log.info("Turn not started: the onboarding interview is over")
+                error_msg = "The interview is over."
+                error_code = INTERVIEW_CLOSED
+                scheduled_watch = None
+                return
+            if interview and not _is_plain_user_turn(entry, session.user_id):
+                log.info(
+                    "Turn not started: an onboarding interview takes only "
+                    "its owner's own messages"
+                )
+                error_msg = "This message can't be added to the interview."
+                error_code = INTERVIEW_PLAIN_USER_TURNS_ONLY
+                scheduled_watch = None
+                return
+            if (entry.organization_id, entry.team_id) != (
+                session.organization_id,
+                session.team_id,
+            ):
+                raise RuntimeError("copilot_session_tenancy_mismatch")
+            # Checked once here, before anything starts; each of the turn's
+            # writes is checked again in the call that makes it
+            # (`_guard_stream_with_live_access`).
+            if not await credit_db().has_live_resource_access(
+                session.user_id,
+                session.organization_id,
+                session.team_id,
+                "execute",
+            ):
+                raise RuntimeError("workspace_access_revoked")
+            cost_context_stack.enter_context(credential_scope(session.organization_id))
+            cost_context_stack.enter_context(
+                acting_only_as(
+                    await team_expert_actor(session.user_id, session.expert_id)
+                )
+            )
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.
             trial_reads = cost_context_stack.enter_context(trial_reads_shared())
-            if entry.llm_auth_provider == "platform":
+            if entry.llm_auth_provider == "platform" and not interview:
                 # Every platform-billed turn passes the allowance here, from
                 # whichever path queued it (see backend.copilot.budget_gate).
                 # An AutoPilot block turn the allowance can't cover may run on
                 # the credit balance instead (see backend.copilot.credit_billing).
                 try:
-                    pause = await refusal_for(entry.user_id)
+                    pause = await refusal_for(entry.user_id, session.organization_id)
                     if pause is not None:
                         # Billed to the tenancy the turn runs under (as
                         # streamed below), decided when the turn starts.
@@ -1019,7 +1177,7 @@ class CoPilotProcessor:
             else:
                 if entry.llm_credential_id is not None:
                     raise RuntimeError("codex_session_route_mismatch")
-                # Choose service based on PostHog flag.
+                # Choose service based on config.
                 # Claude Code subscription forces SDK mode (CLI subprocess auth).
                 if config.test_mode:
                     stream_fn = stream_chat_completion_dummy
@@ -1045,9 +1203,14 @@ class CoPilotProcessor:
                     log.info(
                         "Using SDK service on the scripted model: load-test account"
                     )
+                elif interview:
+                    # An interview is pinned to the fast path, whatever the
+                    # engine flags say: its model is its own route's.
+                    stream_fn = stream_chat_completion_baseline
+                    engine = "baseline"
+                    log.info("Using baseline service: onboarding interview")
                 else:
-                    use_sdk = await resolve_use_sdk(
-                        entry.user_id,
+                    use_sdk = resolve_use_sdk(
                         use_claude_code_subscription=(
                             config.use_claude_code_subscription
                         ),
@@ -1097,6 +1260,7 @@ class CoPilotProcessor:
             # A subtask's calls join the trace of the reply it works for.
             set_turn_trace_id(trace_id_for(entry))
             set_turn_origin(origin)
+            start_turn_prompt()
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
@@ -1112,23 +1276,26 @@ class CoPilotProcessor:
                 permissions=entry.permissions,
                 envelope=envelope,
                 request_arrival_at=entry.request_arrival_at,
-                organization_id=(
-                    session.organization_id
-                    if session.expert_id is not None
-                    else entry.organization_id
-                ),
-                team_id=(
-                    session.team_id if session.expert_id is not None else entry.team_id
-                ),
+                organization_id=session.organization_id,
+                team_id=session.team_id,
                 credential_lease=credential_lease,
                 session=session,
             )
+            if engine in ("sdk", "baseline"):
+                stopped_reply = StoppedReply(session, entry.turn_id)
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
             # silent gaps (deep thinking, slow tool execution, inter-tool
             # gaps) instead of looping the generic "Thinking…" phrases.
+            guarded_stream = _guard_stream_with_live_access(
+                raw_stream,
+                session.user_id,
+                session.organization_id,
+                session.team_id,
+                on_event=stopped_reply.observe if stopped_reply else None,
+            )
             heartbeat_stream = wrap_stream_with_heartbeat(
-                _closing_at_model_output(raw_stream, trial_reads)
+                _closing_at_model_output(guarded_stream, trial_reads)
             )
             published_stream = stream_registry.stream_and_publish(
                 session_id=entry.session_id,
@@ -1141,7 +1308,11 @@ class CoPilotProcessor:
             # until GC eventually runs.
             paused_on: set[str] = set()
             try:
-                async for chunk in published_stream:
+                while True:
+                    try:
+                        chunk = await anext(published_stream)
+                    except StopAsyncIteration:
+                        break
                     turn.observe(chunk)
                     if isinstance(chunk, StreamTurnPaused):
                         _track_paused_part(entry.user_id, chunk, surface, paused_on)
@@ -1200,6 +1371,8 @@ class CoPilotProcessor:
             # passed on after the last one.
             deferred = DeferredCancel()
             try:
+                if stopped_reply is not None and cancel.is_set():
+                    await deferred.finish(stopped_reply.save_marker())
                 if credential_lease is not None:
                     try:
                         await deferred.finish(credential_lease.release())
@@ -1232,6 +1405,9 @@ class CoPilotProcessor:
                                 and error_msg == stream_registry.CANCELLED_MESSAGE
                             ),
                             turn_id=entry.turn_id,
+                            # A turn that failed before its session loaded
+                            # has only the entry to go by.
+                            turn_origin=turn.origin or turn_origin(entry),
                         )
                     )
                 except Exception as mark_err:

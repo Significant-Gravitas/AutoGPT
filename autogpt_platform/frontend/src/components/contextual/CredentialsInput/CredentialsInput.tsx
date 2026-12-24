@@ -18,7 +18,12 @@ import { DeviceAuthCredentialsModal } from "./components/DeviceAuthCredentialsMo
 import { HostScopedCredentialsModal } from "./components/HotScopedCredentialsModal/HotScopedCredentialsModal";
 import { OAuthFlowWaitingModal } from "./components/OAuthWaitingModal/OAuthWaitingModal";
 import { PasswordCredentialsModal } from "./components/PasswordCredentialsModal/PasswordCredentialsModal";
-import { getRemovedCredentialMessage, isSystemCredential } from "./helpers";
+import { getOAuthServerRule } from "@/components/contextual/OAuthServerField/helpers";
+import {
+  getRefusedPlatformKeyMessage,
+  getRemovedCredentialMessage,
+  isSystemCredential,
+} from "./helpers";
 import {
   CredentialsInputState,
   useCredentialsInput,
@@ -36,10 +41,14 @@ type Props = {
   selectedCredentials?: CredentialsMetaInput;
   siblingInputs?: Record<string, any>;
   onSelectCredentials: (newValue?: CredentialsMetaInput) => void;
+  /** Called instead of onSelectCredentials for a change the input makes by
+   *  itself, as when it lets go of a key it can't offer or picks its only key. */
+  onAutoSelectCredentials?: (newValue?: CredentialsMetaInput) => void;
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
   isOptional?: boolean;
-  /** Whether an empty field picks its only saved key itself. */
+  /** Whether an empty field, or one that lets go of a key the block refuses,
+   *  picks the only saved key itself. */
   autoSelect?: boolean;
   showTitle?: boolean;
   variant?: "default" | "node";
@@ -50,6 +59,7 @@ export function CredentialsInput({
   className,
   selectedCredentials: selectedCredential,
   onSelectCredentials: onSelectCredential,
+  onAutoSelectCredentials: onAutoSelectCredential,
   siblingInputs,
   onLoaded,
   readOnly = false,
@@ -62,6 +72,7 @@ export function CredentialsInput({
     schema,
     selectedCredential,
     onSelectCredential,
+    onAutoSelectCredential,
     siblingInputs,
     onLoaded,
     readOnly,
@@ -69,9 +80,6 @@ export function CredentialsInput({
     autoSelect,
   });
   const [isConnectDialogOpen, setConnectDialogOpen] = useState(false);
-  // The builder node keeps its per-type action flow; everywhere else goes
-  // through the unified connect dialog.
-  const usesConnectDialog = variant === "default";
 
   if (!isLoaded(hookData)) {
     return null;
@@ -91,6 +99,7 @@ export function CredentialsInput({
     systemCredentials,
     oAuthError,
     removedCredentialTitle,
+    hasRefusedPlatformKey,
     isAPICredentialsModalOpen,
     isUserPasswordCredentialsModalOpen,
     isHostScopedCredentialsModalOpen,
@@ -117,6 +126,13 @@ export function CredentialsInput({
     handleCredentialChange,
     handleClearCredential,
   } = hookData;
+
+  // The builder node keeps its per-type action flow; everywhere else goes
+  // through the unified connect dialog, as does a provider that asks for its
+  // account's server before signing in (Zendesk), since the dialog has the
+  // field for it.
+  const usesConnectDialog =
+    variant === "default" || Boolean(getOAuthServerRule(provider));
 
   const displayName = toDisplayName(provider);
   const selectedCredentialIsSystem =
@@ -150,6 +166,7 @@ export function CredentialsInput({
         showTitle={showTitle}
         readOnly={readOnly}
         variant={variant}
+        listsSingleKey={!autoSelect}
       />
 
       {!readOnly && (
@@ -250,6 +267,20 @@ export function CredentialsInput({
                     removedCredentialTitle,
                     selectedCredential,
                     displayName,
+                  )}
+                </Text>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {hasRefusedPlatformKey && (
+            <Alert variant="warning" aria-live="polite" className="mt-2">
+              <AlertDescription>
+                <Text variant="body">
+                  {getRefusedPlatformKeyMessage(
+                    selectedCredential,
+                    displayName,
+                    userCredentials.length > 0,
                   )}
                 </Text>
               </AlertDescription>

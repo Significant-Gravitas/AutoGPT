@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.api import org_rollout
 from backend.api.external import middleware
 from backend.api.external.v1 import routes as v1_routes
 from backend.api.external.v1 import tools as v1_tools
@@ -75,7 +76,7 @@ def membership(mocker):
 def writes(mocker):
     """What the routes would write: workflows, library rows, runs, schedules."""
 
-    async def same_graph(graph, user_id):
+    async def same_graph(graph, **_):
         return graph
 
     mocker.patch.object(v1_routes, "before_graph_activate", side_effect=same_graph)
@@ -97,9 +98,18 @@ def writes(mocker):
     }
 
 
+@pytest.fixture
+def tool_access_granted(mocker):
+    """A tool checks its scope's live access, a read of the membership tables
+    these tests stub elsewhere."""
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    mocker.patch("backend.copilot.tools.base.credit_db", return_value=scope_db)
+
+
 @pytest.mark.parametrize("method, path, body", ROUTES, ids=[r[1] for r in ROUTES])
 @pytest.mark.parametrize("team_id", [None, TEAM], ids=["org-key", "team-key"])
-async def test_a_former_members_key_is_refused_before_the_route_runs(
+async def test_a_former_members_key_is_counted_and_refused_before_the_route_runs(
+    mocker,
     v1_client,
     v1_counter,
     key,
@@ -114,6 +124,7 @@ async def test_a_former_members_key_is_refused_before_the_route_runs(
 ):
     scoped(ORG, team_id)
     membership.return_value = False
+    recorded = mocker.patch.object(middleware, "record_api_request")
 
     response = await v1_client.request(
         method, path, headers={"X-API-Key": key}, json=body
@@ -125,13 +136,21 @@ async def test_a_former_members_key_is_refused_before_the_route_runs(
     for write in writes.values():
         write.assert_not_awaited()
     v1_counter.assert_not_awaited()
+    recorded.assert_called_once_with(owner, "external")
 
 
 @pytest.mark.parametrize(
-    "organization_id, team_id, acts_in",
-    [(ORG, TEAM, ORG), (ORG, None, ORG), (None, None, "personal-org")],
+    "organization_id, team_id, acts_in, acts_in_team",
+    [
+        (ORG, TEAM, ORG, TEAM),
+        (ORG, None, ORG, None),
+        # A key naming no organization acts in its owner's personal one, in
+        # that organization's default team.
+        (None, None, "personal-org", "personal-team"),
+    ],
     ids=["team-key", "org-key", "key-without-org"],
 )
+@pytest.mark.usefixtures("tool_access_granted")
 async def test_a_members_key_creates_where_it_was_issued(
     mocker,
     v1_client,
@@ -144,10 +163,11 @@ async def test_a_members_key_creates_where_it_was_issued(
     organization_id,
     team_id,
     acts_in,
+    acts_in_team,
 ):
     scoped(organization_id, team_id)
     mocker.patch.object(
-        middleware,
+        org_rollout,
         "get_user_default_team",
         AsyncMock(return_value=("personal-org", "personal-team")),
     )
@@ -161,13 +181,14 @@ async def test_a_members_key_creates_where_it_was_issued(
     assert scheduled.status_code == 200, scheduled.text
     for write in (writes["graph"], writes["library"]):
         assert write.await_args.kwargs["organization_id"] == acts_in
-        assert write.await_args.kwargs["team_id"] == team_id
-    session = writes["schedule"].await_args.kwargs["session"]
+        assert write.await_args.kwargs["team_id"] == acts_in_team
+    # The route runs the tool through its checked execute(), which hands
+    # _execute the user and the session in that order.
+    _, session = writes["schedule"].await_args.args
     assert (session.user_id, session.organization_id) == (owner, acts_in)
-    if organization_id:
-        membership.assert_awaited_with(owner, organization_id, team_id)
-    else:
-        membership.assert_not_awaited()
+    # A key naming no organization is bound to its owner's personal default
+    # team before the check, so the check reads that membership.
+    membership.assert_awaited_with(owner, acts_in, acts_in_team)
 
 
 async def test_the_membership_is_read_once_per_request_and_then_reused(

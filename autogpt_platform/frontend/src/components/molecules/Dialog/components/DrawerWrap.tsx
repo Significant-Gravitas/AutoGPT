@@ -22,6 +22,7 @@ export function DrawerWrap({
   variant,
   testId,
   handleClose,
+  handleCloseAutoFocus,
   isForceOpen,
   className,
 }: Props) {
@@ -66,6 +67,7 @@ export function DrawerWrap({
         )}
         data-testid={testId}
         onEscapeKeyDown={handleEscapeKeyDown}
+        onCloseAutoFocus={handleCloseAutoFocus}
         // No onInteractOutside close: Radix dismisses outside taps itself and
         // vetoes the focus a closing DropdownMenu hands back to its trigger.
       >

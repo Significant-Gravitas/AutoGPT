@@ -22,6 +22,7 @@ import pytest
 from backend.copilot.executor.utils import TurnPublishUnconfirmed
 from backend.copilot.model import ChatMessage
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
+from backend.util.tenancy_urls import copilot_path
 
 from ._test_data import make_session
 from .confirm_expert_change import ConfirmExpertChangeTool
@@ -40,6 +41,8 @@ _BRIEF = (
     "Own the Printify order pipeline: move new Etsy orders into Printify and "
     "sync tracking numbers back to Etsy every morning."
 )
+# The thread opens in the chat's own workspace: a personal chat here.
+_THREAD_LINK = copilot_path("thread-1", None, None)
 
 
 class _FakeRedis:
@@ -98,6 +101,8 @@ def _hired(*, paused: bool = False):
         is_archived=False,
         schedules_paused_at=datetime(2026, 10, 1, tzinfo=UTC) if paused else None,
         autopilot_mode=None,
+        organization_id=None,
+        team_id=None,
     )
 
 
@@ -112,10 +117,13 @@ def _env(
     hired = _hired(paused=paused)
     db = MagicMock()
     db.list_templates = AsyncMock(return_value=[_template()])
+    db.get_held_template = AsyncMock(return_value=None)
     db.count_active_experts = AsyncMock(return_value=0)
     db.hire_expert = AsyncMock(return_value=SimpleNamespace(expert=hired))
     db.get_expert = AsyncMock(return_value=hired)
     db.list_experts = AsyncMock(return_value=[hired])
+    # The hire is in the chat's workspace, as delegate_to_expert requires.
+    db.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     db.start_expert_kickoff = AsyncMock(return_value=True)
     fake_redis = _FakeRedis()
     redis = AsyncMock(return_value=fake_redis)
@@ -133,7 +141,12 @@ def _env(
     with (
         patch("backend.copilot.tools.hire_expert.experts_db", return_value=db),
         patch("backend.copilot.tools.expert_proposal.experts_db", return_value=db),
+        patch(
+            "backend.copilot.tools.expert_proposal.get_chat_session",
+            AsyncMock(return_value=make_session(_USER)),
+        ),
         patch("backend.copilot.tools.expert_delegation.experts_db", return_value=db),
+        patch("backend.copilot.expert_context.experts_db", return_value=db),
         patch(
             "backend.copilot.tools.confirm_expert_change.expert_kickoff_db",
             return_value=db,
@@ -241,7 +254,7 @@ class TestHireAndHandOffInOneApproval:
 
         assert isinstance(resp, ExpertChangeAppliedResponse)
         env.db.hire_expert.assert_awaited_once_with(
-            _USER, "tpl-james", "James", "copilot"
+            _USER, "tpl-james", "James", "copilot", organization_id=None
         )
         # The task opens the new hire's thread; no greeting competes with it.
         env.db.start_expert_kickoff.assert_not_awaited()
@@ -249,6 +262,8 @@ class TestHireAndHandOffInOneApproval:
         assert env.created == [
             {
                 "dry_run": False,
+                "organization_id": None,
+                "team_id": None,
                 "llm_auth_provider": "platform",
                 "llm_credential_id": None,
                 "expert_id": "exp-james",
@@ -273,8 +288,8 @@ class TestHireAndHandOffInOneApproval:
         assert "started" not in resp.message
         assert resp.handoff.title == _TITLE
         assert resp.handoff.sub_session_id == "thread-1"
-        assert resp.handoff.link == "/copilot?sessionId=thread-1"
-        assert "/copilot?sessionId=thread-1" in resp.message
+        assert resp.handoff.link == _THREAD_LINK
+        assert _THREAD_LINK in resp.message
         assert "don't ask whether to hand it over" in resp.message.lower()
         # Nothing pushes a delegated result back to this chat: Otto reads it
         # with get_sub_session_result, and must not wait for it (Pwuts).
@@ -460,7 +475,7 @@ class TestHandOffOnlyClaimsWhatHappened:
         env.turn.assert_awaited_once()
         assert resp.handoff is not None
         assert resp.handoff.status == "queued"
-        assert resp.handoff.link == "/copilot?sessionId=thread-1"
+        assert resp.handoff.link == _THREAD_LINK
         assert "started" not in resp.message
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -505,7 +520,7 @@ class TestHandOffOnlyClaimsWhatHappened:
         # It may be running: sending it again could run it twice.
         assert resp.handoff.retry is False
         assert resp.handoff.sub_session_id == "thread-1"
-        assert resp.handoff.link == "/copilot?sessionId=thread-1"
+        assert resp.handoff.link == _THREAD_LINK
         assert "thread-1" in resp.message
         assert "delegate_to_expert" not in resp.message
         env.deleted.assert_not_called()

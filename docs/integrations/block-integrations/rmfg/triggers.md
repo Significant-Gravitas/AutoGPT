@@ -1,7 +1,16 @@
+---
+description: Start a workflow when an RMFG design, quote, cart or order changes, through a webhook registered with RMFG.
+layout:
+  description:
+    visible: false
+---
+
 # Rmfg Triggers
 <!-- MANUAL: file_description -->
 Trigger block that starts a graph on RMFG lifecycle events. Adding it to a graph registers a webhook endpoint with RMFG through the API; removing it deletes the endpoint again.
 <!-- END MANUAL -->
+
+[RMFG on AutoGPT](https://agpt.co/integrations/rmfg/)
 
 ## RMFG Event Trigger
 

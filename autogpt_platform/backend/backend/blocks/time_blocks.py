@@ -1,9 +1,9 @@
-import asyncio
 import logging
 import time
+from asyncio import sleep
 from datetime import datetime, timedelta
 from typing import Any, Literal, Union
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel
 
@@ -15,8 +15,10 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.data_manipulation import _json_bytes
 from backend.data.execution import ExecutionContext
-from backend.data.model import SchemaField
+from backend.data.model import USER_TIMEZONE_NOT_SET, SchemaField
+from backend.util.exceptions import BlockInputError
 
 # Shared timezone literal type for all time/date blocks
 TimezoneLiteral = Literal[
@@ -62,13 +64,24 @@ TimezoneLiteral = Literal[
 
 logger = logging.getLogger(__name__)
 
+# A custom format's length is capped like the other blocks' free-text formats.
+MAX_STRFTIME_FORMAT_LENGTH = 1_000
+
+# The same cap as the Zip Lists block's: what repeating one message may add.
+MAX_REPEATED_MESSAGE_BYTES = 4 * 1024 * 1024
+
 
 def _get_timezone(
     format_type: Any,  # Any format type with timezone and use_user_timezone attributes
     user_timezone: str | None,
 ) -> ZoneInfo:
     """
-    Determine which timezone to use based on format settings and user context.
+    Determine which timezone to use based on format settings and user context:
+
+    - the block's own, unless the block asks for the user's;
+    - the block's own too, when the user's profile has none set;
+    - otherwise the user's, or UTC, not the block's, when the stored one isn't
+      a timezone we know.
 
     Args:
         format_type: The format configuration containing timezone settings
@@ -77,9 +90,21 @@ def _get_timezone(
     Returns:
         ZoneInfo object for the determined timezone
     """
-    if format_type.use_user_timezone and user_timezone:
-        tz = ZoneInfo(user_timezone)
-        logger.debug(f"Using user timezone: {user_timezone}")
+    if (
+        format_type.use_user_timezone
+        and user_timezone
+        and user_timezone != USER_TIMEZONE_NOT_SET
+    ):
+        try:
+            tz = ZoneInfo(user_timezone)
+        # OSError: the name of a folder of zones, or one too long for a file.
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            logger.warning(
+                f"Invalid user timezone {user_timezone[:50]!r}, falling back to UTC"
+            )
+            tz = ZoneInfo("UTC")
+        else:
+            logger.debug(f"Using user timezone: {user_timezone}")
     else:
         tz = ZoneInfo(format_type.timezone)
         logger.debug(f"Using specified timezone: {format_type.timezone}")
@@ -207,7 +232,7 @@ class GetCurrentTimeBlock(Block):
             current_time = full_iso.split("T")[1] if "T" in full_iso else full_iso
             current_time = f"T{current_time}"  # Add T prefix for ISO 8601 time format
         else:  # TimeStrftimeFormat
-            current_time = dt.strftime(input_data.format_type.format)
+            current_time = _strftime(dt, input_data.format_type.format, self)
 
         yield "time", current_time
 
@@ -312,13 +337,16 @@ class GetCurrentDateBlock(Block):
 
         # Get the appropriate timezone
         tz = _get_timezone(input_data.format_type, effective_timezone)
-        current_date = datetime.now(tz=tz) - timedelta(days=offset)
+        try:
+            current_date = datetime.now(tz=tz) - timedelta(days=offset)
+        except OverflowError as exc:
+            raise ValueError("Days Offset is out of range") from exc
 
         if isinstance(input_data.format_type, DateISO8601Format):
             # ISO 8601 date format is YYYY-MM-DD
             date_str = current_date.date().isoformat()
         else:  # DateStrftimeFormat
-            date_str = current_date.strftime(input_data.format_type.format)
+            date_str = _strftime(current_date, input_data.format_type.format, self)
 
         yield "date", date_str
 
@@ -422,7 +450,7 @@ class GetCurrentDateAndTimeBlock(Block):
                 dt, input_data.format_type.include_microseconds
             )
         else:  # StrftimeFormat
-            current_date_time = dt.strftime(input_data.format_type.format)
+            current_date_time = _strftime(dt, input_data.format_type.format, self)
 
         yield "date_time", current_date_time
 
@@ -519,7 +547,34 @@ class CountdownTimerBlock(Block):
                 f"exceeds max ({self.MAX_TOTAL_SECONDS}s = 7 days)"
             )
 
+        repeated_bytes = (
+            _json_bytes(input_data.input_message) * repeat if repeat > 1 else 0
+        )
+        if repeated_bytes > MAX_REPEATED_MESSAGE_BYTES:
+            raise BlockInputError(
+                message=(
+                    f"Repeating the message {repeat} times would output "
+                    f"{repeated_bytes / 2**20:.1f} MiB, more than the limit of "
+                    f"{MAX_REPEATED_MESSAGE_BYTES / 2**20:g} MiB"
+                ),
+                block_name=self.name,
+                block_id=self.id,
+            )
+
         for _ in range(repeat):
             if total_seconds > 0:
-                await asyncio.sleep(total_seconds)
+                await sleep(total_seconds)
             yield "output_message", input_data.input_message
+
+
+def _strftime(dt: datetime, format: str, block: Block) -> str:
+    if len(format) > MAX_STRFTIME_FORMAT_LENGTH:
+        raise BlockInputError(
+            message=(
+                f"The custom format is {len(format)} characters long; "
+                f"at most {MAX_STRFTIME_FORMAT_LENGTH} are allowed"
+            ),
+            block_name=block.name,
+            block_id=block.id,
+        )
+    return dt.strftime(format)
