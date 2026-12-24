@@ -65,7 +65,9 @@ from backend.api.features.oauth_client_metadata import (
 )
 from backend.api.features.oauth_client_policy import redirect_host_blocked
 from backend.api.features.oauth_metadata import oauth_issuer
+from backend.api.features.oauth_registration import IGNORED_SCOPES
 from backend.api.features.oauth_registration import router as registration_router
+from backend.api.features.oauth_registration import without_ignored_scopes
 from backend.api.middleware.body_limit import request_body_limit
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.tools.local_pc_shim import get_shim_manager
@@ -288,7 +290,8 @@ class AuthorizeRequest(BaseModel):
     client_id: str = Field(description="Client identifier")
     redirect_uri: str = Field(description="Redirect URI")
     scopes: list[str] = Field(
-        max_length=len(APIKeyPermission), description="List of scopes"
+        max_length=len(APIKeyPermission) + len(IGNORED_SCOPES),
+        description="List of scopes",
     )
     state: str = Field(
         description="Anti-CSRF token from client", max_length=MAX_STATE_LENGTH
@@ -444,9 +447,13 @@ async def authorize(
                 "plain code_challenge must be 43 to 128 unreserved characters",
             )
 
-        # Parse and validate scopes
+        # Parse and validate scopes. offline_access alone leaves none, so it
+        # is refused below: the consent page can't approve nothing.
         try:
-            requested_scopes = [APIKeyPermission(s.strip()) for s in request.scopes]
+            requested_scopes = [
+                APIKeyPermission(s)
+                for s in without_ignored_scopes(s.strip() for s in request.scopes)
+            ]
         except ValueError as e:
             return _error_redirect_url(
                 request.redirect_uri,

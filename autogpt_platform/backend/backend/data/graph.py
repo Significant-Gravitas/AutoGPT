@@ -27,6 +27,7 @@ from prisma.models import (
     AgentNodeExecutionInputOutput,
     AgentNodeLink,
     AgentPreset,
+    ExpertWorkflow,
     LibraryAgent,
     Organization,
     OrgMember,
@@ -3222,6 +3223,10 @@ async def delete_shared_graph_permanently(
                 where={"AgentPreset": {"is": version_filter}}
             )
             await AgentPreset.prisma(tx).delete_many(where=version_filter)
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": version_filter}}
+            )
             await LibraryAgent.prisma(tx).delete_many(where=version_filter)
             return await AgentGraph.prisma(tx).delete_many(where=where)
     except ForeignKeyViolationError as e:
@@ -3279,6 +3284,10 @@ async def delete_graph_permanently(
                 where={"AgentPreset": {"is": version_filter}}
             )
             await AgentPreset.prisma(tx).delete_many(where=version_filter)
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": version_filter}}
+            )
             await LibraryAgent.prisma(tx).delete_many(where=version_filter)
             return await delete_graph(
                 graph_id, user_id, organization_id, team_id_restriction, tx=tx

@@ -49,6 +49,7 @@ from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
 from backend.copilot.integration_creds import (
+    connections_kept_from_the_shell,
     expert_allowed_ids,
     get_github_user_git_identity,
     grant_to_box,
@@ -59,6 +60,7 @@ from backend.copilot.integration_creds import (
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import allowed_providers
 from backend.copilot.sdk.env import config as chat_config
+from backend.copilot.tools.team_expert_answers import shell_note
 from backend.integrations.credential_lease import (
     CredentialLease,
     run_with_credential_lease_guard,
@@ -432,6 +434,7 @@ class BashExecTool(BaseTool):
             # Injected token values, redacted from the output (see
             # _build_completion_response).  Placeholders are not secret.
             secret_values: list[str] = []
+            kept: list[str] = []
             # Whether the accounts below were prepared for a pinned box; None
             # when none were.
             prepared_pinned: bool | None = None
@@ -501,7 +504,10 @@ class BashExecTool(BaseTool):
                 # profile so commits made in the sandbox are attributed
                 # correctly; not for a run whose ceiling leaves GitHub out,
                 # which may not use it.
-                if providers is None or "github" in providers:
+                # Nor for a team's expert whose shell gets no key, for GitHub or
+                # any other: the name would be on commits it can't push.
+                kept = await connections_kept_from_the_shell(prepared_pinned)
+                if (providers is None or "github" in providers) and not kept:
                     git_identity = await get_github_user_git_identity(
                         user_id,
                         selected.get("github"),
@@ -561,7 +567,10 @@ class BashExecTool(BaseTool):
                     error="e2b_execution_error",
                     session_id=session_id,
                 ).from_outside(str(exc))
-            return _run_response(run, timeout, secret_values, session_id)
+            response = _run_response(run, timeout, secret_values, session_id)
+            if response.exit_code and kept:
+                response.message = f"{response.message.rstrip('.')}. {shell_note(kept)} If the command needed it, say so plainly."
+            return response
 
 
 class _E2BRun(BaseModel):

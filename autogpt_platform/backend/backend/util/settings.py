@@ -91,6 +91,7 @@ def _is_port(port: str | None) -> bool:
 
 _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
 _HOST_AND_PORT = re.compile(r"(?P<name>.*?)(?P<port>:\d*)?")
+_MUSE_CHALLENGE_TOKEN = re.compile(r"[A-Za-z0-9._~-]{8,200}")
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 # A top-level domain starts with a letter, so 127.1 or 127.0.0.0x1, which a
 # browser reads as an address, can't pass for a name.
@@ -912,6 +913,13 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="An origin of the MCP server's own, such as "
         "https://mcp.agpt.co, where it answers at /mcp and serves nothing else. "
         "Empty: it answers at {platform_base_url}/api/v2/mcp only.",
+    )
+
+    muse_challenge_tokens: List[str] = Field(
+        default=[],
+        description="Tokens Meta's Muse developer portal issued to check that we "
+        "run this MCP server, as a JSON list; the MCP host answers each at "
+        "/.well-known/muse-challenge/<token>.",
     )
 
     quickbooks_use_sandbox: bool = Field(
@@ -1752,6 +1760,20 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         scheme = parts.scheme.lower()
         netloc = parts.netloc.lower().removesuffix(_DEFAULT_PORTS[scheme])
         return f"{scheme}://{netloc}"
+
+    @field_validator("muse_challenge_tokens")
+    @classmethod
+    def validate_muse_challenge_tokens(cls, v: List[str]) -> List[str]:
+        """Each token is one path segment, answered as written, so anything a
+        URL would need to escape, or that could reach another path, is refused
+        at startup."""
+        for token in v:
+            if not _MUSE_CHALLENGE_TOKEN.fullmatch(token):
+                raise ValueError(
+                    "Each muse_challenge_tokens entry must be 8 to 200 letters, "
+                    f"digits, '.', '_', '~' or '-', not {token!r}"
+                )
+        return v
 
     @model_validator(mode="after")
     def validate_mcp_host_is_its_own(self) -> Self:

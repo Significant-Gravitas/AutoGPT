@@ -463,7 +463,13 @@ async def unlink_webhook_triggers(
     team_id: str | None = None,
     enforce_scope: bool = False,
 ) -> None:
-    """Detach the nodes and presets `webhook_id` triggers; only `graph_id`'s if given."""
+    """Detach the nodes and presets `webhook_id` triggers; only `graph_id`'s if given.
+
+    The webhook is *user_id*'s, or this raises. Its nodes need no owner check of
+    their own: a node starts a run only if its workflow is the webhook's owner's
+    (`_execute_webhook_node_trigger`), so detaching one stops nobody else's
+    trigger. Nothing attaches a node to a webhook any more, only presets.
+    """
     # Avoid circular imports
     from backend.api.features.library.db import set_preset_webhook
     from backend.data.graph import set_node_webhook
