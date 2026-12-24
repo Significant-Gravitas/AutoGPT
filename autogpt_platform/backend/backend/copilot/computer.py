@@ -125,9 +125,12 @@ def computer_owner(session_id: str, expert_id: Optional[str]) -> SandboxOwner:
 
 
 async def describe_computer(
-    owner: SandboxOwner, mounts: Mapping[str, str]
+    owner: SandboxOwner, mounts: Mapping[str, str], *, user_id: Optional[str] = None
 ) -> ComputerInfo:
-    """List the owner's box and screen state without resuming anything."""
+    """List the owner's box and screen state without resuming anything.
+
+    *user_id* limits it to a box made for that person, as a chat's must be.
+    """
     api_key = chat_config.active_e2b_api_key
     info = ComputerInfo(
         owner_kind=owner.kind,
@@ -138,7 +141,7 @@ async def describe_computer(
     if not api_key:
         return info
     try:
-        boxes = await list_owned_sandboxes(owner, api_key)
+        boxes = await list_owned_sandboxes(owner, api_key, user_id=user_id)
     except SandboxLookupError as exc:
         # A listing is informational; show nothing rather than fail the page.
         logger.warning("[E2B] describe_computer: %s", exc)

@@ -110,12 +110,14 @@ const OTHER_SURFACES: Surface[] = [
           isStarting={false}
           startError={false}
           sessionId={SESSION_ID}
+          organizationId={null}
           messages={messages}
           status="ready"
           error={undefined}
           queuedMessages={[]}
           isTurnSettling={false}
           onSend={async () => {}}
+          onBackendTurn={vi.fn()}
           onStop={vi.fn()}
           onRetry={vi.fn()}
           onClose={vi.fn()}
@@ -155,6 +157,7 @@ const OTHER_SURFACES: Surface[] = [
     mount: (messages) => {
       vi.mocked(useExpertChatDrawer).mockReturnValue({
         sessionId: SESSION_ID,
+        chatScope: { organizationId: null, teamId: null },
         startNewThread: vi.fn(),
         messages,
         status: "ready",
@@ -200,6 +203,7 @@ const OTHER_SURFACES: Surface[] = [
         <InterviewChat
           draftKey="test-interview-draft"
           sessionId={SESSION_ID}
+          isSendHeld={false}
           messages={messages}
           status="ready"
           error={undefined}
@@ -215,6 +219,7 @@ const OTHER_SURFACES: Surface[] = [
           canFinishEarly={false}
           isLeaving={false}
           finishFailure={null}
+          isNarrow={false}
           onSend={async () => {}}
           onStop={vi.fn()}
           onAskToFinish={vi.fn()}
