@@ -90,6 +90,33 @@ def _is_port(port: str | None) -> bool:
 
 _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
 _HOST_AND_PORT = re.compile(r"(?P<name>.*?)(?P<port>:\d*)?")
+_HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+_EXACT_URL_PATH = re.compile(r"/[A-Za-z0-9._~/-]*")
+
+
+def exact_https_url_problem(url: str) -> str | None:
+    """Why `url` can't be a URL that others are compared with for plain
+    equality, or None. It must read `https://<host><path>` exactly as rebuilt
+    from its parts: a lowercase DNS name, not an address, and a plain path,
+    so no port, user, query, fragment, percent-escape or space."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return "isn't a URL"
+    labels = host.split(".")
+    if (
+        url != f"https://{host}{parts.path}"
+        or not _EXACT_URL_PATH.fullmatch(parts.path)
+        or len(labels) < 2
+        or not all(_HOST_LABEL.fullmatch(label) for label in labels)
+        or labels[-1].isdigit()
+    ):
+        return (
+            "must be https://, a lowercase host name and a plain path, as "
+            "clients send it"
+        )
+    return None
 
 
 def host_authority(host: str) -> str:
@@ -908,13 +935,24 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     oauth_verified_client_hosts: List[str] = Field(
-        default=["claude.ai", "chatgpt.com", "antigravity.google", "muse.ai"],
+        default=["claude.ai", "chatgpt.com"],
         description="Hosts whose Client ID Metadata Documents the consent page "
         "marks as verified, as a JSON list. Listing a host vouches for every "
         "subdomain of it too, and its clients get no unreviewed-app warning. Any "
         "other client is marked as one AutoGPT hasn't reviewed. A new client on "
         "a listed host counts only against the signed-in user's limit on new "
         "clients, not the shared one.",
+    )
+
+    oauth_verified_client_ids: List[str] = Field(
+        default=[
+            "https://antigravity.google/oauth/client-metadata.json",
+            "https://muse.ai/oauth/client.json",
+        ],
+        description="Exact Client ID Metadata Document URLs the consent page "
+        "marks as verified, as a JSON list, for clients whose whole host "
+        "shouldn't be vouched for. They count against limits as a verified "
+        "host's clients do.",
     )
 
     oauth_blocked_client_hosts: List[str] = Field(
@@ -1606,6 +1644,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="If True, allow execution to continue if AutoMod fails or "
         "times out; if False, the execution fails",
     )
+
+    @field_validator("oauth_verified_client_ids")
+    @classmethod
+    def validate_verified_client_ids(cls, v: List[str]) -> List[str]:
+        """Each is compared with a client ID for plain equality, so one a
+        client could never send is refused at startup."""
+        for url in v:
+            if problem := exact_https_url_problem(url):
+                raise ValueError(f"oauth_verified_client_ids entry {url!r} {problem}")
+        return v
 
     @field_validator("platform_base_url", "frontend_base_url", "mcp_base_url")
     @classmethod

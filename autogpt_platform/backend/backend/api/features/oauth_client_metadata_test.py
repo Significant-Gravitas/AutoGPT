@@ -18,6 +18,7 @@ from backend.api.features.oauth_client_metadata import (
     is_metadata_document_client_id,
     is_self_registered,
     is_verified_client_host,
+    is_verified_client_id,
     open_client_refusal,
 )
 from backend.api.features.oauth_client_metadata_test_helpers import (
@@ -169,18 +170,26 @@ async def test_a_new_client_counts_against_the_user_and_everyone(
         # Names that only look like a verified host.
         ("https://claude.ai.attacker.example/oauth/client.json", False),
         ("https://notclaude.ai/oauth/client.json", False),
+        # A listed document, and another path on its host.
+        ("https://muse.ai/oauth/client.json", True),
+        ("https://muse.ai/oauth/other.json", False),
     ],
 )
-async def test_a_new_client_on_a_verified_host_counts_only_against_its_user(
+async def test_a_new_verified_client_counts_only_against_its_user(
     monkeypatch: pytest.MonkeyPatch, client_id: str, verified: bool
 ):
-    """Only that host can publish a document there, so the shared limit isn't
+    """Only its publisher can put a document there, so the shared limit isn't
     needed to bound the rows its clients leave, and accounts working together
-    can't use it up to keep Claude or ChatGPT out."""
+    can't use it up to keep a verified client out."""
     monkeypatch.setattr(
         oauth_client_metadata.settings.config,
         "oauth_verified_client_hosts",
         ["claude.ai", "chatgpt.com"],
+    )
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_ids",
+        ["https://muse.ai/oauth/client.json"],
     )
     per_user = SimpleNamespace(check=AsyncMock(return_value=object()))
     overall = SimpleNamespace(check=AsyncMock(return_value=object()))
@@ -335,34 +344,77 @@ def test_only_listed_hosts_are_verified(
     assert is_verified_client_host(host) == verified
 
 
+ANTIGRAVITY_DOCUMENT = "https://antigravity.google/oauth/client-metadata.json"
+MUSE_DOCUMENT = "https://muse.ai/oauth/client.json"
+
+
+@pytest.fixture
+def default_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The verified hosts and client IDs an instance gets by default."""
+    for name in ("oauth_verified_client_hosts", "oauth_verified_client_ids"):
+        monkeypatch.setattr(
+            oauth_client_metadata.settings.config,
+            name,
+            Config.model_fields[name].default,
+        )
+
+
+@pytest.mark.usefixtures("default_verification")
 @pytest.mark.parametrize(
-    "host, verified",
+    "client_id, verified",
     [
-        ("claude.ai", True),
-        ("chatgpt.com", True),
-        ("antigravity.google", True),
-        ("muse.ai", True),
-        # Muse's developer portal tests a connector's sign-in from its own
-        # document there.
-        ("platform.muse.ai", True),
-        # Callback hosts with no document there: verifying one would vouch for
-        # any document published on it.
-        ("antigravity.google.com", False),
-        ("agent.meta.ai", False),
-        ("notmuse.ai", False),
-        ("muse.ai.example", False),
+        (ANTIGRAVITY_DOCUMENT, True),
+        (MUSE_DOCUMENT, True),
+        ("https://claude.ai/oauth/mcp-oauth-client-metadata", True),
+        ("https://api.claude.ai/oauth/client.json", True),
+        ("https://chatgpt.com/oauth/client.json", True),
+        # Antigravity's and Muse's hosts aren't vouched for, only their
+        # documents: anything else on them could be someone else's.
+        ("https://muse.ai/oauth/other.json", False),
+        ("https://platform.muse.ai/oauth/client-metadata.json", False),
+        ("https://x.antigravity.google/oauth/client-metadata.json", False),
+        (f"{ANTIGRAVITY_DOCUMENT}/", False),
+        (f"{MUSE_DOCUMENT}?v=1", False),
+        ("https://notmuse.ai/oauth/client.json", False),
     ],
 )
 def test_claude_chatgpt_antigravity_and_muse_are_verified_out_of_the_box(
-    monkeypatch: pytest.MonkeyPatch, host: str, verified: bool
+    client_id: str, verified: bool
 ):
-    monkeypatch.setattr(
-        oauth_client_metadata.settings.config,
-        "oauth_verified_client_hosts",
-        Config.model_fields["oauth_verified_client_hosts"].default,
-    )
+    assert is_verified_client_id(client_id) == verified
 
-    assert is_verified_client_host(host) == verified
+
+def test_only_claude_and_chatgpt_are_verified_host_wide_out_of_the_box():
+    default = Config.model_fields["oauth_verified_client_hosts"].default
+
+    assert default == ["claude.ai", "chatgpt.com"]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "http://muse.ai/oauth/client.json",
+        "https://Muse.ai/oauth/client.json",
+        "https://muse.ai:443/oauth/client.json",
+        "https://user@muse.ai/oauth/client.json",
+        "https://muse.ai/oauth/client.json?v=1",
+        "https://muse.ai/oauth/client.json#top",
+        "https://mu%73e.ai/oauth/client.json",
+        "https://muse.ai/oauth/%63lient.json",
+        "https://muse.ai/oauth/cli ent.json",
+        "https://muse.ai./oauth/client.json",
+        "https://127.1/oauth/client.json",
+        "https://127.0.0.1/oauth/client.json",
+        "https://muse.ai",
+        "muse.ai/oauth/client.json",
+    ],
+)
+def test_a_verified_client_id_no_client_could_send_is_refused_at_startup(
+    monkeypatch: pytest.MonkeyPatch, entry: str
+):
+    monkeypatch.delenv("OAUTH_VERIFIED_CLIENT_IDS", raising=False)
+    with pytest.raises(ValueError, match="oauth_verified_client_ids"):
+        Config(oauth_verified_client_ids=[entry])
 
 
 def test_an_app_with_an_owner_has_no_client_host_whatever_its_id():
