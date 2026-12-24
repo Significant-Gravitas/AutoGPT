@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Text, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -5,26 +6,46 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FLOATING_HEADER_HEIGHT } from "@/components/FloatingHeader";
 import { Toast } from "@/components/Toast";
 import { useToast } from "@/components/useToast";
+import { PushPrimer } from "@/features/push/PushPrimer";
+import { usePushPrimer } from "@/features/push/usePushPrimer";
 import type { SessionDetail } from "@/lib/api/chat";
 import { tapSend, tapStop } from "@/lib/haptics";
 import { createStyles, spacing, type } from "@/lib/theme";
 
+import { composerPlaceholder } from "../composerPlaceholder";
+import { readDraft, saveDraft } from "../drafts";
+import { appendQuote } from "../quote";
 import { groupTurns } from "../turns";
 import { useAttachments } from "../useAttachments";
 import { useChatThread } from "../useChatThread";
 import { useMessageList } from "../useMessageList";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
+import { ApprovalQueue } from "./ApprovalQueue/ApprovalQueue";
 import { ScrollToEndButton } from "./ScrollToEndButton";
+import { SelectTextSheet } from "./SelectTextSheet";
 
 interface Props {
   sessionID: string;
   detail: SessionDetail;
   /** The detail came from the cache, so the thread checks the server on mount. */
   isCached: boolean;
+  /** Who the chat is with; null until their name has loaded. */
+  recipientName: string | null;
+  /** The chat's panel saved a draft: a new key starts the composer afresh with it. */
+  draft?: { key: number; focus: boolean } | null;
+  onDraftSent?: () => void;
 }
 
-export function ChatThread({ sessionID, detail, isCached }: Props) {
+export function ChatThread({
+  sessionID,
+  detail,
+  isCached,
+  recipientName,
+  draft,
+  onDraftSent,
+}: Props) {
+  const primer = usePushPrimer();
   const {
     messages,
     status,
@@ -35,7 +56,13 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     hasEarlier,
     isLoadingEarlier,
     loadEarlier,
-  } = useChatThread({ sessionID, detail, isCached });
+    followServerTurn,
+  } = useChatThread({
+    sessionID,
+    detail,
+    isCached,
+    onFirstSend: handleFirstSend,
+  });
   const files = useAttachments(sessionID);
   const { toast, show: showToast } = useToast();
   const insets = useSafeAreaInsets();
@@ -44,6 +71,10 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
   const list = useMessageList(topInset);
   const styles = useStyles();
   const line = files.message ?? errorMessage;
+  // The message open to select a part of, and a key bumped by each quote so
+  // the composer starts afresh from the draft holding it.
+  const [selecting, setSelecting] = useState<string | null>(null);
+  const [quoteCount, setQuoteCount] = useState(0);
 
   function sendAndAnchor(text: string, withFiles: boolean) {
     const turnCount = groupTurns(messages).length;
@@ -55,6 +86,7 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
   function handleSend(text: string) {
     const isSent = sendAndAnchor(text, true);
     if (isSent) files.clear();
+    if (isSent && draft?.focus) onDraftSent?.();
     return isSent;
   }
 
@@ -65,6 +97,14 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     return isSent;
   }
 
+  function handleTurnFollows() {
+    void followServerTurn().catch(() => undefined);
+  }
+
+  function handleFirstSend() {
+    void primer.offer();
+  }
+
   function handleAttach() {
     void files.attach();
   }
@@ -72,6 +112,20 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
   function handleStop() {
     tapStop();
     void stop();
+  }
+
+  function handleSelectText(text: string) {
+    setSelecting(text);
+  }
+
+  function handleCloseSelect() {
+    setSelecting(null);
+  }
+
+  function handleAddQuote(selection: string) {
+    saveDraft(sessionID, appendQuote(readDraft(sessionID), selection));
+    setSelecting(null);
+    setQuoteCount((count) => count + 1);
   }
 
   function handleLoadEarlier() {
@@ -90,6 +144,7 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
         onLoadEarlier={handleLoadEarlier}
         onSend={handleAnswer}
         onToast={showToast}
+        onSelectText={handleSelectText}
         topInset={topInset}
         listRef={list.listRef}
         blankSpace={list.blankSpace}
@@ -109,8 +164,19 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
           {!list.isAtEnd && messages.length > 0 ? (
             <ScrollToEndButton onPress={list.scrollToEnd} />
           ) : null}
+          <ApprovalQueue
+            sessionID={sessionID}
+            isBusy={isBusy}
+            recipientName={recipientName}
+            onTurnFollows={handleTurnFollows}
+            onToast={showToast}
+          />
           {line ? <Text style={styles.error}>{line}</Text> : null}
           <Composer
+            key={`${draft?.key ?? 0}:${quoteCount}`}
+            draftID={sessionID}
+            autoFocus={quoteCount > 0 || !!draft?.focus}
+            placeholder={composerPlaceholder(recipientName)}
             onSend={handleSend}
             onStop={handleStop}
             isBusy={isBusy}
@@ -121,7 +187,15 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
           />
         </View>
       </KeyboardStickyView>
+      {selecting !== null ? (
+        <SelectTextSheet
+          text={selecting}
+          onClose={handleCloseSelect}
+          onAddToChat={handleAddQuote}
+        />
+      ) : null}
       {toast ? <Toast toast={toast} /> : null}
+      <PushPrimer isVisible={primer.isVisible} onDone={primer.close} />
     </View>
   );
 }

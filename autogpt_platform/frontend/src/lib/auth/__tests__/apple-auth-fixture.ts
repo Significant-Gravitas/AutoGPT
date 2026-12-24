@@ -23,6 +23,11 @@ vi.mock("pg", () => ({
       }
       throw new Error("Unexpected database query in Apple sign-in test");
     }
+    // The connection the signing-key rotation holds its advisory lock on
+    // (signing-key-lock.ts); one process here, so the lock is always free.
+    async connect() {
+      return { query: async () => ({ rows: [] }), release() {} };
+    }
   },
 }));
 vi.mock("node:dns/promises", () => ({

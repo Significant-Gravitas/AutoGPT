@@ -1,11 +1,13 @@
 "use client";
 
 import type BackendAPI from "@/lib/autogpt-server-api/client";
+import { getQueryClient } from "@/lib/react-query/queryClient";
 import {
   isAnonymousIDSpentFor,
   setAnalyticsIdentitySignedIn,
 } from "@/services/analytics/anonymous-id";
 import { resetAnalyticsIdentity } from "@/services/analytics/reset-identity";
+import { clearAccountDrafts } from "@/services/account-drafts/account-drafts";
 import {
   clearImpersonationEverywhere,
   ImpersonationState,
@@ -19,6 +21,7 @@ import {
   claimOnboardingHandoff,
   clearOnboardingHandoff,
 } from "@/services/onboarding/brain-dump-handoff";
+import { forgetCallTickets } from "@/services/onboarding/voice-call-ticket";
 import { teardownPushSubscriptionBeforeLogout } from "@/services/push-notifications/helpers";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { create } from "zustand";
@@ -310,6 +313,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
   async function logOut(params?: LogOutParams): Promise<void> {
     const api = params?.api ?? get().apiRef;
     const options = params?.options ?? {};
+    const outgoingOwnerId = get().user?.id;
 
     cancelRetry();
     // Whatever the outcome, answers to auth requests already in flight
@@ -357,6 +361,12 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     // expired the session cookies, or a tab could reload into the old session.
     broadcastLogout();
     clearOnboardingHandoff();
+    forgetCallTickets();
+    // Unsaved drafts outlive the session in this browser; the next account
+    // to sign in here must not be offered them.
+    await afterSignOut("clear unsaved drafts", () =>
+      clearAccountDrafts(outgoingOwnerId),
+    );
   }
 
   async function validateSessionInternal(
@@ -562,8 +572,12 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
 
     if (!result.shouldLogout) return;
 
+    // The tab that signed out cleared the shared drafts; this tab's own
+    // sessionStorage still holds its keys.
+    clearAccountDraftsQuietly(get().user?.id);
     cancelRetry();
     endSessionEpoch();
+    forgetCallTickets();
     set({
       user: null,
       hasLoadedUser: false,
@@ -650,17 +664,26 @@ useAuthStore.subscribe((state, previousState) => {
   if (previousState.user && previousState.user.id !== state.user?.id) {
     resetAnalyticsIdentity();
     clearCopilotCompletedSessions();
+    getQueryClient().clear();
+    // Another account took over. A dropped session keeps its drafts for the
+    // same person signing back in; a draft is only ever restored for the
+    // account that wrote it.
+    if (state.user) {
+      clearAccountDraftsQuietly(previousState.user.id);
+    }
   }
   // Signing out is reported here; the signed-out state on load once
   // initialize() is done. After the reset above, which already rotated the id.
   if (state.user) reportAnalyticsSession(state.user.id);
   else if (previousState.user) reportAnalyticsSession(null);
-  // Whoever signs in claims the onboarding handoff: a different account
-  // than this tab last had starts without it, however the last session
-  // ended. Not on a sign-out itself: a failed refresh also drops the user,
-  // and a brand-new one must keep their walkthrough.
+  // Whoever signs in claims the onboarding handoff and keeps only their own
+  // voice call ticket: a different account than this tab last had starts
+  // without either, however the last session ended. Not on a sign-out
+  // itself: a failed refresh also drops the user, and a brand-new one must
+  // keep their walkthrough.
   if (state.user && state.user.id !== previousState.user?.id) {
     claimOnboardingHandoff(state.user.id);
+    forgetCallTickets(state.user.id);
     // A Google or Microsoft sign-in this tab started has finished, so /login
     // mustn't offer it without connecting after a later sign-out.
     forgetConnectAttempt();
@@ -681,6 +704,12 @@ function reportAnalyticsSession(userID: string | null): void {
   if (isAnonymousIDSpentFor(userID)) {
     resetAnalyticsIdentity({ keepLanding: true });
   }
+}
+
+function clearAccountDraftsQuietly(outgoingOwnerId?: string) {
+  clearAccountDrafts(outgoingOwnerId).catch((error) => {
+    console.debug("Couldn't clear unsaved drafts:", error);
+  });
 }
 
 // Loaded lazily: the copilot store pulls in React hooks the auth store

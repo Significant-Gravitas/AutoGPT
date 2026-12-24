@@ -41,6 +41,9 @@ x-backend-env:
   # of the shared volumes; to keep them elsewhere on the host, change the
   # volumes, not this path.
   WORKSPACE_STORAGE_DIR: /app/autogpt_platform/backend/workspaces
+  # Private uploads (organization avatars) when no bucket is set: a volume of
+  # their own, which the public Marketplace media route doesn't serve.
+  MEDIA_STORAGE_DIR: /app/autogpt_platform/backend/media
 
 # Common env_file configuration for backend services
 x-backend-env-files: &backend-env-files
@@ -54,9 +57,15 @@ x-backend-env-files: &backend-env-files
 # the same path; a service without it works on files no other service sees.
 x-workspace-volume: &workspace-volume workspace-data:/app/autogpt_platform/backend/workspaces
 x-store-media-volume: &store-media-volume store-media-data:/app/autogpt_platform/backend/store-media
+x-media-volume: &media-volume media-data:/app/autogpt_platform/backend/media
 
 x-codex-tmpfs: &codex-tmpfs
   - /run/autogpt-codex:rw,nosuid,nodev,noexec,mode=0700,size=128m
+
+# How long a service that answers RPC calls gets to stop: told to stop, it
+# answers the calls it has for up to 45 s (RPC_GRACEFUL_SHUTDOWN_SECONDS in
+# backend/util/service.py), and compose would kill it after its default 10 s.
+x-rpc-stop-grace-period: &rpc-stop-grace-period 60s
 
 # Shared base for the three Redis Cluster shards + one-shot init sidecar.
 # The anchor absorbs image + network + server command so each service body
@@ -275,13 +284,12 @@ services:
     ports:
       - "127.0.0.1:5672:5672"
 
-  # One-shot: publishes the public skills catalog (marketplace skills and the
-  # expert roster) once the schema is migrated, the same way a deploy does
-  # after `prisma migrate deploy`. Idempotent, so a restart that changes
-  # nothing is a no-op. Needs GitHub, and rides out a blip there for about two
-  # minutes; offline, set SKILLS_CATALOG_PATH in backend/.env to a local
-  # checkout. Then fails once and visibly rather than looping, and nothing
-  # else waits on it: copies catch up lazily.
+  # One-shot: publishes the skills catalog bundled in the image (marketplace
+  # skills and the expert roster, autogpt_platform/catalog) once the schema is
+  # migrated, the same way a deploy does after `prisma migrate deploy`.
+  # Idempotent, so a restart that changes nothing is a no-op. A failure fails
+  # once and visibly rather than looping, and nothing else waits on it: copies
+  # catch up lazily.
   publish_skills:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
     build:
@@ -334,6 +342,7 @@ services:
     volumes:
       - *workspace-volume
       - *store-media-volume
+      - *media-volume
     networks:
       - app-network
     logging:
@@ -462,6 +471,10 @@ services:
 
   database_manager:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
+    # Two RPC services stop in this container, one after the other: the
+    # database manager, then the credential swap service beside it
+    # (backend/db.py), each with its 45 s drain.
+    stop_grace_period: 120s
     build:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
@@ -487,6 +500,7 @@ services:
     volumes:
       - *workspace-volume
       - *store-media-volume
+      - *media-volume
     networks:
       - app-network
     logging:
@@ -497,6 +511,7 @@ services:
 
   scheduler_server:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
+    stop_grace_period: *rpc-stop-grace-period
     build:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
@@ -534,6 +549,7 @@ services:
 
   notification_server:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
+    stop_grace_period: *rpc-stop-grace-period
     build:
       context: ../
       dockerfile: autogpt_platform/backend/Dockerfile
@@ -568,6 +584,7 @@ services:
         max-file: "3"
   platform_linking_manager:
     image: ${COMPOSE_PROJECT_NAME:-autogpt_platform}-backend:latest
+    stop_grace_period: *rpc-stop-grace-period
     profiles: ["bot"]
     build:
       context: ../
@@ -656,6 +673,7 @@ services:
 volumes:
   workspace-data:
   store-media-data:
+  media-data:
   falkordb_data:
 
 networks:

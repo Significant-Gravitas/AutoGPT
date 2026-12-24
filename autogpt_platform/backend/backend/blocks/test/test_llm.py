@@ -1,7 +1,9 @@
 import asyncio
 import contextlib
+import json
 import logging
 import re
+import time
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -275,6 +277,47 @@ class TestLLMStatsTracking:
         assert block.execution_stats.output_token_count == 40  # 15 + 25
         assert block.execution_stats.llm_call_count == 2  # retry_count + 1 = 1 + 1 = 2
         assert block.execution_stats.llm_retry_count == 1
+
+    @pytest.mark.asyncio
+    async def test_attempts_stop_at_the_retry_cap(self):
+        import backend.blocks.llm as llm
+
+        block = llm.AIStructuredResponseGeneratorBlock()
+        calls = 0
+
+        async def mock_llm_call(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return llm.LLMResponse(
+                raw_response="",
+                prompt=[],
+                response='<json_output id="test123456">{"wrong": "format"}</json_output>',
+                tool_calls=None,
+                prompt_tokens=1,
+                completion_tokens=1,
+                reasoning=None,
+            )
+
+        input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+            prompt="Test prompt",
+            expected_format={"key1": "desc1"},
+            model=llm.DEFAULT_LLM_MODEL,
+            credentials=_TEST_AI_CREDENTIALS,
+            retry=llm.MAX_LLM_RETRIES + 40,
+        )
+        with (
+            patch.object(block, "llm_call", new=AsyncMock(side_effect=mock_llm_call)),
+            patch.object(
+                llm.AIStructuredResponseGeneratorBlock,
+                "get_collision_proof_output_tag_id",
+                return_value="test123456",
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
+                pass
+
+        assert calls == llm.MAX_LLM_RETRIES
 
     @pytest.mark.asyncio
     async def test_retry_cost_accumulates_across_attempts(self):
@@ -1362,6 +1405,47 @@ async def test_a_refused_prompt_fails_the_block_with_a_plain_error():
 
     assert str(caught.value) == PROMPT_REFUSED_MESSAGE
     assert provider.await_count == 1
+
+
+async def test_an_invalid_list_response_lists_each_distinct_failure_once():
+    """The re-prompt names every key some item lacks, and each non-object type, once."""
+    expected_format = {f"key{n}": "" for n in range(50)}
+    items: list[Any] = [
+        {key: "value" for key in expected_format if key != f"key{n % 50}"}
+        for n in range(200)
+    ]
+    answer = llm.LLMResponse(
+        raw_response="",
+        prompt=[],
+        response=json.dumps(items + ["text"] * 100 + [1] * 100),
+        tool_calls=None,
+        prompt_tokens=0,
+        completion_tokens=0,
+        reasoning=None,
+    )
+    block = llm.AIStructuredResponseGeneratorBlock()
+    input_data = llm.AIStructuredResponseGeneratorBlock.Input(
+        prompt="Test prompt",
+        expected_format=expected_format,
+        model=llm.DEFAULT_LLM_MODEL,
+        credentials=_TEST_AI_CREDENTIALS,
+        list_result=True,
+        force_json_output=True,
+        retry=1,
+    )
+
+    with (
+        patch.object(block, "llm_call", AsyncMock(return_value=answer)),
+        pytest.raises(RuntimeError) as caught,
+    ):
+        async for _ in block.run(input_data, credentials=llm.TEST_CREDENTIALS):
+            pass
+
+    feedback = str(caught.value)
+    assert feedback.count("Missing keys: ") == 1
+    assert all(f"'{key}'" in feedback for key in expected_format)
+    assert feedback.count("Expected an object") == 2
+    assert "<class 'str'>" in feedback and "<class 'int'>" in feedback
 
 
 class TestLLMModelMissing:
@@ -2888,12 +2972,22 @@ def test_stagehand_keeps_remote_model_credentials_required(block_name):
         ({"name": "clean", " name": "padded"}, {"name": "clean"}),
         ({" name": "first", "name ": "second"}, {"name": "first"}),
         ({"\ufeffname\u00a0": "Ada"}, {"name": "Ada"}),
+        ({"\ufeff name \ufeff": "Ada"}, {"name": "Ada"}),
+        ({" first  name ": "Ada"}, {"first  name": "Ada"}),
         ({"   ": "blank", "name": "Ada"}, {"name": "Ada"}),
         ({}, {}),
     ],
 )
 def test_strip_prompt_value_keys(values, expected):
     assert llm.strip_prompt_value_keys(values) == expected
+
+
+def test_a_prompt_value_key_with_a_long_inner_run_of_spaces_strips_cheaply():
+    gap = " " * 70_000
+    started = time.thread_time()
+    stripped = llm.strip_prompt_value_keys({f"a{gap}b": "Ada"})
+    assert time.thread_time() - started < 1.0
+    assert stripped == {f"a{gap}b": "Ada"}
 
 
 @pytest.mark.asyncio

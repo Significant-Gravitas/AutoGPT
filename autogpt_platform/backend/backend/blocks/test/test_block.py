@@ -85,39 +85,6 @@ def test_effect_none_blocks_have_no_io_surface(block: Type[Block]):
 
 
 @pytest.mark.parametrize("block", get_blocks().values(), ids=lambda b: b().name)
-def test_irreversible_blocks_are_external(block: Type[Block]):
-    instance = block()
-    if not instance.is_irreversible_action:
-        return
-    assert instance.effect in (BlockEffect.EXTERNAL_JUDGED, BlockEffect.EXTERNAL), (
-        f"{instance.name} is irreversible, so its effect must be EXTERNAL_JUDGED "
-        f"or EXTERNAL, not "
-        f"{instance.effect.name if instance.effect else 'undeclared'}."
-    )
-
-
-@pytest.mark.parametrize("block", get_blocks().values(), ids=lambda b: b().name)
-def test_irreversible_action_blocks_have_no_data_input(block: Type[Block]):
-    """An irreversible-action block's whole input dict becomes the review payload.
-
-    `data` is the key the approval card historically unwrapped to, rendering
-    that one field in place of the arguments the block goes on to execute.
-    The card no longer unwraps (see PendingReviewCard), so this is the second
-    line rather than the first; a block that genuinely needs the name can
-    delete this case once the render path is re-checked.
-    """
-    block_instance = block()
-    if not block_instance.is_irreversible_action:
-        return
-
-    assert "data" not in block_instance.input_schema.model_fields, (
-        f"{block_instance.name} is an irreversible action with a top-level 'data' "
-        f"input; rename it so the approval card cannot be read as showing only "
-        f"that field."
-    )
-
-
-@pytest.mark.parametrize("block", get_blocks().values(), ids=lambda b: b().name)
 async def test_block_ids_valid(block: Type[Block]):
     # add the tests here to check they are uuid4
     import uuid

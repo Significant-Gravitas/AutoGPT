@@ -8,7 +8,9 @@ and the job that ends the daemon with the tray program."""
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
+import os
 import struct
 import subprocess
 import sys
@@ -717,3 +719,308 @@ def test_the_windows_tray_does_these_through_the_jobs(monkeypatch: pytest.Monkey
     shell.leave_running(7)
 
     assert done == ["end_with_this_process 7", "let_what_is_left_run 7"]
+
+
+# ── A question with buttons of its own ───────────────────────────────────────
+
+
+def _asked() -> Any:
+    from autogpt_local_executor.tray import model
+
+    return model.welcome(signed_in=False, starts_at_login=True)
+
+
+def test_a_task_dialogs_description_is_the_size_windows_goes_by() -> None:
+    """Windows reads the structure by the size it gives for itself, and
+    its header packs it to one byte: laid out as ctypes would by default,
+    it is larger, and every field after the first is read from the wrong
+    place."""
+    import ctypes
+
+    pointer = ctypes.sizeof(ctypes.c_void_p)
+    assert ctypes.sizeof(windows._TaskDialogButton) == 4 + pointer
+    # Eight 4-byte numbers and sixteen pointers, with no gaps between.
+    assert ctypes.sizeof(windows._TaskDialogConfig) == 8 * 4 + 16 * pointer
+    if pointer == 8:
+        assert ctypes.sizeof(windows._TaskDialogConfig) == 160
+
+
+def test_a_dialogs_buttons_are_numbered_above_windows_own() -> None:
+    """A dialog closed by its corner, or by Esc, answers with Cancel's
+    number: 2. No button of the dialog's own may have it."""
+    assert windows.button_ids(_asked()) == [100, 101]
+    assert windows.FIRST_BUTTON_ID > 9
+
+
+@pytest.mark.parametrize(("chosen", "answer"), [(100, "Sign in"), (101, "Not now"), (2, None)])
+def test_the_answer_is_the_button_that_was_chosen(
+    monkeypatch: pytest.MonkeyPatch, chosen: int, answer: str | None
+) -> None:
+    shell = WindowsShell()
+    monkeypatch.setattr(shell, "_task_dialog", lambda asked: chosen)
+
+    assert shell.ask(_asked()) == answer
+
+
+@pytest.mark.parametrize(
+    "failure", [OSError("no comctl32 v6"), AttributeError("TaskDialogIndirect"), TypeError("x")]
+)
+def test_where_windows_has_no_task_dialog_the_question_is_still_asked(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """In a plain message box: a first start that showed nothing would
+    leave a person with an icon Windows keeps out of sight."""
+    shell = WindowsShell()
+
+    def fails(asked: Any) -> int:
+        raise failure
+
+    asked_plainly: list[Any] = []
+    monkeypatch.setattr(shell, "_task_dialog", fails)
+    monkeypatch.setattr(
+        shell, "_plain_dialog", lambda asked: asked_plainly.append(asked) or "Not now"
+    )
+
+    assert shell.ask(_asked()) == "Not now"
+    assert asked_plainly == [_asked()]
+
+
+def test_the_plain_dialog_says_which_button_is_which(monkeypatch: pytest.MonkeyPatch) -> None:
+    class User32:
+        def __init__(self) -> None:
+            self.shown: list[tuple[str, str, int]] = []
+            self.pressed = 6  # Yes
+
+        def MessageBoxW(self, _window: Any, text: str, title: str, how: int) -> int:  # noqa: N802
+            self.shown.append((title, text, how))
+            return self.pressed
+
+    user32 = User32()
+    monkeypatch.setattr(windows, "_libraries", lambda: (user32, None))
+    shell = WindowsShell()
+
+    assert shell._plain_dialog(_asked()) == "Sign in"
+    user32.pressed = 7  # No
+    assert shell._plain_dialog(_asked()) == "Not now"
+
+    title, text, how = user32.shown[0]
+    assert title == "AutoGPT" and text.startswith("AutoGPT is on this computer\n\n")
+    assert text.endswith("Yes: Sign in. No: Not now.")
+    assert how & 0x4, "Yes and No"
+    assert how & windows._MB_TOPMOST and how & windows._MB_SETFOREGROUND, "in front of the rest"
+
+
+@pytest.mark.parametrize("buttons", [("Sign in", "Not now"), ("OK",)])
+def test_a_message_box_windows_could_not_show_is_no_button_chosen(
+    monkeypatch: pytest.MonkeyPatch, buttons: tuple[str, ...]
+) -> None:
+    """Windows answers 0 where it showed none. Taken for the second
+    button, a first start's dialog that never opened passed for one that
+    was read and closed, and nothing was written of it."""
+
+    class User32:
+        def MessageBoxW(self, _window: Any, _text: str, _title: str, _how: int) -> int:  # noqa: N802
+            return 0
+
+    monkeypatch.setattr(windows, "_libraries", lambda: (User32(), None))
+    asked = dataclasses.replace(_asked(), buttons=buttons)
+
+    with pytest.raises(OSError, match="showed no message box"):
+        WindowsShell()._plain_dialog(asked)
+
+
+def test_the_task_dialogs_call_is_described_as_it_is_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ctypes refuses a call that is given more arguments than it was told
+    of, before Windows sees it: the four the call takes are the four it is
+    described with. With a stand-in for the library, on any OS."""
+    import ctypes
+    from types import SimpleNamespace
+
+    class Show:
+        argtypes: Any = None
+        restype: Any = None
+
+        def __call__(self, *given: Any) -> int:
+            assert len(given) == len(self.argtypes) == 4
+            config = given[0]._obj
+            assert config.cbSize == ctypes.sizeof(config) and config.cButtons == 2
+            assert (config.pszWindowTitle, config.pszMainInstruction) == (
+                "AutoGPT",
+                "AutoGPT is on this computer",
+            )
+            assert [config.pButtons[place].pszButtonText for place in range(2)] == [
+                "Sign in",
+                "Not now",
+            ]
+            # Windows tells the dialog's callback when its window is made,
+            # and of much else, which changes nothing.
+            assert config.pfCallback, "the dialog is given no callback"
+            told = ctypes.cast(config.pfCallback, in_front_kind)
+            assert told(7, windows._TDN_CREATED + 3, 0, 0, 0) == 0 and put_in_front == []
+            assert told(7, windows._TDN_CREATED, 0, 0, 0) == 0
+            given[1]._obj.value = 101
+            return 0
+
+    put_in_front: list[tuple[Any, ...]] = []
+
+    class User32:
+        def SetWindowPos(self, *given: Any) -> int:  # noqa: N802
+            put_in_front.append(("placed", *given))
+            return 1
+
+        def SetForegroundWindow(self, window: Any) -> int:  # noqa: N802
+            put_in_front.append(("to the front", window))
+            return 1
+
+    in_front_kind = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+        ctypes.c_long,
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_size_t,
+        ctypes.c_ssize_t,
+        ctypes.c_ssize_t,
+    )
+    monkeypatch.setattr(windows, "_libraries", lambda: (User32(), None))
+    show = Show()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda name, **_options: SimpleNamespace(TaskDialogIndirect=show),
+        raising=False,
+    )
+
+    assert WindowsShell()._task_dialog(_asked()) == 101
+    assert show.restype is ctypes.c_long
+    # Above the other windows, where it is, at the size it has; and in front.
+    assert put_in_front == [("placed", 7, -1, 0, 0, 0, 0, 0x1 | 0x2), ("to the front", 7)]
+
+
+def _dialog_of_this_process(title: str) -> int | None:
+    """The dialog titled `title` that this process is showing, if it is.
+    Asked of Windows by its title alone, any program's dialog of that name
+    was found: on a desktop where the app itself runs, the test pressed a
+    button of the app's dialog, and waited for its own until its time ran
+    out."""
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32")
+    found: list[int] = []
+
+    def look(window: int, _unused: int) -> bool:
+        owner = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
+        kind, text = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(ctypes.c_void_p(window), kind, 256)
+        user32.GetWindowTextW(ctypes.c_void_p(window), text, 256)
+        if (int(owner.value), kind.value, text.value) == (os.getpid(), "#32770", title):
+            found.append(window)
+        return True
+
+    each = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)  # type: ignore[attr-defined]
+    user32.EnumWindows(each(look), None)
+    return found[0] if found else None
+
+
+@on_windows
+def test_the_task_dialog_is_called_with_the_arguments_it_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real dialog, shown and answered: the call's four arguments as
+    ctypes is told of them (a call given one too many is refused before
+    Windows sees it), and the structure as Windows reads it. A window
+    nobody answers would hold the test, so the second button is pressed
+    from this thread as soon as the dialog is up, and the plain dialog,
+    which is what a refused call falls back to, is not shown at all."""
+    import ctypes
+
+    shell = WindowsShell()
+    monkeypatch.setattr(shell, "_plain_dialog", lambda asked: "asked in a plain dialog")
+    asked = _asked()
+    answer: list[Any] = []
+    thread = threading.Thread(target=lambda: answer.append(shell.ask(asked)), daemon=True)
+    thread.start()
+    user32 = ctypes.WinDLL("user32")
+    give_up = time.monotonic() + 60
+    # Pressed until the dialog has closed: a press that arrives while the
+    # dialog is still being put together is not taken.
+    user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    topmost: list[bool] = []
+    while thread.is_alive() and time.monotonic() < give_up:
+        window = _dialog_of_this_process(asked.title)
+        if window is not None:
+            # GWL_EXSTYLE, and WS_EX_TOPMOST in it: above the other windows.
+            topmost.append(bool(user32.GetWindowLongW(ctypes.c_void_p(window), -20) & 0x8))
+            # TDM_CLICK_BUTTON, with the second button's number.
+            user32.PostMessageW(ctypes.c_void_p(window), 0x0400 + 102, 101, 0)
+        thread.join(0.2)
+
+    assert not thread.is_alive()
+    assert answer == ["Not now"]
+    assert topmost and all(topmost), "the dialog was not above the other windows"
+
+
+# ── Which programs run from the app's folder ─────────────────────────────────
+
+_APP = r"C:\Users\Ada\AppData\Local\AutoGPTLocalPC"
+
+
+@pytest.mark.parametrize(
+    ("program", "from_the_folder"),
+    [
+        (_APP + r"\current\autogpt-shim.exe", True),
+        (_APP + r"\current\_internal\cua_driver\bin\cua-driver.exe", True),
+        (_APP + r"\Update.exe", True),
+        (_APP.upper() + r"\CURRENT\AUTOGPT-TRAY.EXE", True),
+        (_APP.replace("\\", "/") + "/current/autogpt-shim.exe", True),
+        # A folder whose name only begins the same.
+        (_APP + r"-other\current\autogpt-shim.exe", False),
+        (_APP + "2" + r"\autogpt-shim.exe", False),
+        # The download unpacked elsewhere, and a pipx install.
+        (r"C:\Users\Ada\AppData\Local\autogpt-local-executor\autogpt-shim\autogpt-shim.exe", False),
+        (r"C:\Users\Ada\.local\bin\autogpt-shim.exe", False),
+        (_APP, False),
+        ("", False),
+    ],
+)
+def test_a_program_is_the_apps_when_its_file_is_in_the_apps_folder(
+    program: str, from_the_folder: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ntpath
+
+    monkeypatch.setattr(windows.os.path, "normcase", ntpath.normcase)
+    monkeypatch.setattr(windows.os, "sep", "\\")
+
+    assert windows.runs_from(program, _APP) is from_the_folder
+    assert windows.runs_from(program, _APP + "\\") is from_the_folder
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the list of processes is Windows'")
+def test_off_windows_no_program_is_listed() -> None:
+    assert windows.programs_running_from("/", but=0) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' list of processes")
+def test_the_programs_running_from_a_folder_are_listed_but_for_the_one_left_out() -> None:
+    """This test's own process, by the file Windows says it runs."""
+    import ctypes
+    import os
+
+    name = ctypes.create_unicode_buffer(32768)
+    ctypes.WinDLL("kernel32").GetModuleFileNameW(None, name, len(name))
+    # As Windows itself names the file: in full, whatever it was started as.
+    folder = os.path.dirname(os.path.realpath(name.value))
+    this = f"(process {os.getpid()})"
+
+    def lists_this(programs: list[str]) -> bool:
+        return any(program.endswith(this) for program in programs)
+
+    listed = windows.programs_running_from(folder, but=0)
+    assert lists_this(listed), (folder, listed)
+    assert all(program.lower().startswith("python") for program in listed if program.endswith(this))
+    assert not lists_this(windows.programs_running_from(folder, but=os.getpid()))
+    elsewhere = os.path.join(folder, "no-such-folder")
+    assert not lists_this(windows.programs_running_from(elsewhere, but=0))
+    assert listed == sorted(listed)

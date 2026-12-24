@@ -291,16 +291,254 @@ def test_no_registered_task_is_no_service_and_one_that_cant_be_read_is_said(
         read(home=tmp_path, platform_name="windows", run=not_asked)
 
 
-def test_an_entry_of_an_os_whose_command_is_not_read_yet_is_said_not_guessed(
+# Words that each entry has to quote its own way: a space, a percent sign
+# and a dollar (systemd fills both in), both kinds of quote, a backslash, an
+# ampersand and angle brackets (a property list is XML), and another alphabet.
+_AWKWARD_OPTIONS = (
+    "--config",
+    '/home/a b/50% of $HOME/it\'s "here"/back\\slash/<&>/é.toml',
+    "--platform-url",
+    "https://autogpt.example",
+)
+
+
+def _an_entry_with(
+    tmp_path: Path,
+    platform: str,
+    *start_args: str,
+    program: tuple[str, ...] = ("/opt/autogpt-shim",),
+) -> Path:
+    context = install_mod.AutostartContext(
+        shim_command=program,
+        config_path=None,
+        stdout_log=str(tmp_path / "out.log"),
+        stderr_log=str(tmp_path / "err.log"),
+        global_args=_AWKWARD_OPTIONS,
+        start_args=start_args,
+    )
+    target = install_mod.target_path_for(platform, tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    write = (
+        install_mod.write_macos_launchagent
+        if platform == "darwin"
+        else install_mod.write_linux_systemd_unit
+    )
+    return write(context, target)
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2", "darwin"])
+@pytest.mark.parametrize(
+    "program", [("/opt/autogpt-shim",), ("/usr/bin/python3", "-m", "autogpt_local_executor")]
+)
+def test_the_command_of_a_unit_and_of_a_launchagent_is_read_back_as_it_was_written(
+    tmp_path: Path, platform: str, program: tuple[str, ...]
+) -> None:
+    """What the next login starts, after the program itself, each word as
+    `install` was given it: the options that say which AutoGPT, and after
+    `start` the ones that turn commands or computer use off."""
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name=platform) is None
+    _an_entry_with(tmp_path, platform, "--disable-shell", "--enable-computer-use", program=program)
+
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name=platform) == [
+        *_AWKWARD_OPTIONS,
+        "start",
+        "--disable-shell",
+        "--enable-computer-use",
+    ]
+
+
+# Characters Python's str.splitlines() ends a line at that are no line end
+# to systemd, to launchd, or to `install`, which refuses only what is below
+# a space, and DEL (render_template): a next-line, a line separator and a
+# paragraph separator. A folder may have one in its name.
+_NO_LINE_END_TO_THE_WRITER = {"U+0085": "\x85", "U+2028": "\u2028", "U+2029": "\u2029"}
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2", "darwin"])
+@pytest.mark.parametrize(
+    "character", list(_NO_LINE_END_TO_THE_WRITER.values()), ids=list(_NO_LINE_END_TO_THE_WRITER)
+)
+def test_a_path_that_holds_what_only_python_takes_for_a_line_end_is_read_back_whole(
+    tmp_path: Path, platform: str, character: str
+) -> None:
+    """Written and read. `install` writes such a path into the entry, in
+    quotes, on the one line the command has. Read back with a line ended
+    wherever Python ends one, the command was cut in two inside the path,
+    and `connect` could not read the entry it had written itself."""
+    config = f"/home/alex/my{character}folder/config.toml"
+    root = f"/home/alex/my{character}folder"
+    context = install_mod.AutostartContext(
+        shim_command=("/opt/autogpt-shim",),
+        config_path=config,
+        stdout_log=str(tmp_path / "out.log"),
+        stderr_log=str(tmp_path / "err.log"),
+        global_args=("--allowed-root", root),
+        start_args=("--disable-shell",),
+    )
+    target = install_mod.target_path_for(platform, tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    write = (
+        install_mod.write_macos_launchagent
+        if platform == "darwin"
+        else install_mod.write_linux_systemd_unit
+    )
+    write(context, target)
+    # The character is in the file as it was given, on the command's line.
+    assert character.encode("utf-8") in target.read_bytes()
+
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name=platform) == [
+        "--config",
+        config,
+        "--allowed-root",
+        root,
+        "start",
+        "--disable-shell",
+    ]
+
+
+def test_a_unit_saved_with_an_editors_line_ends_is_read_as_systemd_reads_it(
     tmp_path: Path,
 ) -> None:
-    unit = install_mod.linux_systemd_unit_path(tmp_path)
-    assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") is None
-    unit.parent.mkdir(parents=True)
-    unit.write_text("[Service]\nExecStart=autogpt-shim start\n", encoding="utf-8")
+    """A carriage return before a line's end is no part of the command to
+    systemd, which drops it with the rest of a line's trailing space."""
+    unit = _an_entry_with(tmp_path, "linux", "--disable-shell")
+    unit.write_bytes(_with_line_ends(unit, b"\r\n"))
 
-    with pytest.raises(ValueError):
+    assert unit.read_bytes().count(b"\r\n") == unit.read_bytes().count(b"\n") > 3
+    assert b"\r\r" not in unit.read_bytes()
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") == [
+        *_AWKWARD_OPTIONS,
+        "start",
+        "--disable-shell",
+    ]
+
+
+def _with_line_ends(entry: Path, line_end: bytes) -> bytes:
+    """What an entry's file holds, with each of its lines ended by
+    `line_end`. The same bytes on every system: `install` writes the file
+    as text, so on Windows its lines end with a carriage return and a line
+    feed already, and a line feed put in the place of each line feed there
+    would leave two carriage returns before it."""
+    as_written = entry.read_bytes()
+    assert b"\r" not in as_written.replace(b"\r\n", b"\n")
+    return as_written.replace(b"\r\n", b"\n").replace(b"\n", line_end)
+
+
+@pytest.mark.parametrize(
+    "line_end",
+    [b"\r\r\n", b"\x0c\n", b"\x1b[2J\n"],
+    ids=["two carriage returns", "a form feed", "an escape sequence"],
+)
+def test_a_control_character_in_a_units_command_is_said_as_that(
+    tmp_path: Path, line_end: bytes
+) -> None:
+    """A unit whose line ends were put on twice has two carriage returns
+    before each line feed. The reader drops one, as systemd's own line end,
+    and does not guess at the other: but said as "a word that `install`
+    would not write: --disable-shell", with the character nobody sees at
+    its end, the reason reads as a word `install` does write."""
+    unit = _an_entry_with(tmp_path, "linux", "--disable-shell")
+    unit.write_bytes(_with_line_ends(unit, line_end))
+
+    with pytest.raises(ValueError) as not_read:
         install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+    assert str(not_read.value) == (
+        f"{unit} is not as `autogpt-shim install` writes it: its ExecStart has a control "
+        "character that `install` would not write (one that can't be seen, such as a carriage "
+        "return)"
+    )
+    # Nothing of the line is in the reason: no word that reads as one
+    # `install` writes, and no character a terminal would act on.
+    assert not install_mod._CONTROL_CHARACTER.search(str(not_read.value))
+
+
+def test_a_control_character_inside_a_units_quotes_is_no_part_of_a_path(tmp_path: Path) -> None:
+    """In quotes it was read as part of the word: a config file's name
+    with an escape sequence in it, which `connect` then prints."""
+    unit = install_mod.linux_systemd_unit_path(tmp_path)
+    unit.parent.mkdir(parents=True)
+    unit.write_bytes(
+        b'[Service]\nExecStart=/opt/autogpt-shim "--config" "/home/a\x1b[2Jb/c.toml" start\n'
+    )
+
+    with pytest.raises(ValueError, match="a control character that `install` would not write"):
+        install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+    # A tab between two words is one systemd takes there, and is read as before.
+    unit.write_bytes(b"[Service]\nExecStart=/opt/autogpt-shim\tstart\t--disable-shell\n")
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") == [
+        "start",
+        "--disable-shell",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("exec_start", "why"),
+    [
+        ("ExecStart=/bin/sh -c 'exec autogpt-shim start'", "a word that `install` would not write"),
+        ('ExecStart=/opt/autogpt-shim "--config" "/home/%h/c.toml" start', "a % that systemd"),
+        ('ExecStart=/opt/autogpt-shim "$OPTIONS" start', "a $ that systemd"),
+        ('ExecStart=/opt/autogpt-shim "--allowed-root" "/a\\tb" start', "an escape"),
+        ('ExecStart=/opt/autogpt-shim "start', "a quote that is not closed"),
+        ('ExecStart=/opt/autogpt-shim "st"art', "goes on after its quote"),
+        ("ExecStart=/opt/autogpt-shim \\\n  start", "goes on in the next line"),
+        ("ExecStart=/opt/autogpt-shim start\nExecStart=/opt/autogpt-shim status", "2 ExecStart"),
+        ("Description=no command at all", "0 ExecStart"),
+    ],
+)
+def test_a_unit_this_program_did_not_write_is_not_guessed_at(
+    tmp_path: Path, exec_start: str, why: str
+) -> None:
+    """systemd takes more than `install` writes: single quotes, escapes,
+    specifiers and variables it fills in, a line that goes on. A command
+    read without them would be another command than the one systemd runs,
+    so such a unit can't be read, which is neither "no service" nor "a
+    service with no options"."""
+    unit = install_mod.linux_systemd_unit_path(tmp_path)
+    unit.parent.mkdir(parents=True)
+    unit.write_text(f"[Service]\n{exec_start}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as not_read:
+        install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+    assert str(not_read.value).startswith(f"{unit} is not as `autogpt-shim install` writes it: ")
+    assert why in str(not_read.value)
+
+
+@pytest.mark.parametrize(
+    ("held", "why"),
+    [
+        (b"not a property list", "it is not a property list"),
+        (b"<plist><array><string>start</string></array></plist>", "no ProgramArguments"),
+        (
+            b"<plist><dict><key>ProgramArguments</key><string>start</string></dict></plist>",
+            "no ProgramArguments",
+        ),
+        (b"<plist><dict><key>ProgramArguments</key><array/></dict></plist>", "names no command"),
+    ],
+)
+def test_a_launchagent_this_program_did_not_write_is_not_guessed_at(
+    tmp_path: Path, held: bytes, why: str
+) -> None:
+    entry = install_mod.macos_launchagent_path(tmp_path)
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(held)
+
+    with pytest.raises(ValueError) as not_read:
+        install_mod.autostart_arguments(home=tmp_path, platform_name="darwin")
+
+    assert why in str(not_read.value)
+
+
+def test_an_entry_that_is_there_and_cannot_be_opened_is_not_no_service(tmp_path: Path) -> None:
+    unit = install_mod.linux_systemd_unit_path(tmp_path)
+    unit.mkdir(parents=True)
+
+    with pytest.raises(ValueError) as not_read:
+        install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+    assert str(not_read.value).startswith(f"{unit} can't be opened (")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="asks the real Task Scheduler")
@@ -632,6 +870,70 @@ def test_status_linux_includes_systemctl_commands(tmp_path: Path) -> None:
     assert status.disable_command == "autogpt-shim uninstall"
 
 
+def test_the_steps_install_prints_start_a_running_service_again(tmp_path: Path) -> None:
+    """A service that is running keeps the options it was started with:
+    written into its entry, `--disable-shell` is nothing to the process
+    until it starts again. The Linux steps were `daemon-reload` and
+    `enable --now`, which start a service that isn't running and leave one
+    that is as it was, so a person who set the service up again to turn
+    commands off went on running them, having been told how to turn them
+    off. The steps restart it now, which also starts one that wasn't
+    running, and each OS's notes say how a running one gets the options."""
+    linux = install_mod.status_for("linux", home=tmp_path)
+    assert linux.enable_command == (
+        "systemctl --user daemon-reload && "
+        "systemctl --user enable autogpt-shim.service && "
+        "systemctl --user restart autogpt-shim.service"
+    )
+    said = " ".join(linux.notes)
+    assert "enable --now" not in linux.enable_command and "enable --now" not in said
+    assert "A service that is running keeps the options it was started with." in said
+
+    mac = " ".join(install_mod.status_for("darwin", home=tmp_path).notes)
+    assert "keeps the options it was loaded with" in mac
+    assert "`launchctl bootout gui/$(id -u)/co.agpt.shim`" in mac
+
+    with patch.dict("os.environ", {"LOCALAPPDATA": str(tmp_path / "LocalAppData")}):
+        windows = " ".join(install_mod.status_for("windows", home=tmp_path).notes)
+    assert "keeps the options it was started with" in windows
+    assert '`schtasks /End /TN "\\AutoGPT\\Shim"`' in windows
+    assert '`schtasks /Run /TN "\\AutoGPT\\Shim"`' in windows
+
+
+def test_install_with_an_option_prints_the_step_that_makes_the_service_take_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The whole of it, as a person runs it: `install --disable-shell` on a
+    computer whose service is running writes the option into the unit, and
+    what it then says to run restarts the service."""
+    from autogpt_local_executor import cli
+
+    config = tmp_path / "config.toml"
+    config.write_text("", encoding="utf-8")
+    monkeypatch.setattr(install_mod, "_current_platform_for_install", lambda: "linux")
+    monkeypatch.setattr(install_mod, "default_stdout_log", lambda: tmp_path / "out.log")
+    monkeypatch.setattr(install_mod, "default_stderr_log", lambda: tmp_path / "err.log")
+    monkeypatch.setattr(install_mod, "resolve_shim_command", lambda: ("/usr/bin/autogpt-shim",))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    for field in ("platform_url", "platform_ws_url", "platform_oauth_url", "oauth_client_id"):
+        monkeypatch.delenv(f"AUTOGPT_SHIM_{field.upper()}", raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["autogpt-shim", "--config", str(config), "install", "--disable-shell"]
+    )
+
+    cli.main()
+
+    out = capsys.readouterr().out
+    unit = install_mod.target_path_for("linux", None).read_text(encoding="utf-8")
+    [exec_start] = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+    assert exec_start.endswith(" start --disable-shell")
+    assert (
+        "To activate, run:\n"
+        "  systemctl --user daemon-reload && systemctl --user enable autogpt-shim.service && "
+        "systemctl --user restart autogpt-shim.service\n"
+    ) in out
+
+
 def test_status_windows_includes_schtasks_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -847,3 +1149,57 @@ def test_the_service_starts_with_the_options_install_was_given(tmp_path: Path, m
         "https://platform.example.com",
         "start",
     )
+
+
+def test_the_service_starts_without_what_install_was_told_to_turn_off(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Commands and computer use are on unless something turns them off,
+    and the options that do are `start`'s own: they go after it, where the
+    ones that pick the platform go before."""
+    monkeypatch.setattr(install_mod, "resolve_shim_command", lambda: ("/usr/bin/autogpt-shim",))
+    monkeypatch.setattr(install_mod, "default_config_path", lambda: tmp_path / "none.toml")
+    off = ("--disable-shell", "--disable-computer-use")
+
+    ctx = install_mod.build_context(
+        None, global_args=("--platform-url", "https://platform.example.com"), start_args=off
+    )
+
+    assert ctx.start_argv == (
+        "/usr/bin/autogpt-shim",
+        "--platform-url",
+        "https://platform.example.com",
+        "start",
+        *off,
+    )
+    # With none given, the command is as it always was.
+    assert install_mod.build_context(None).start_argv == ("/usr/bin/autogpt-shim", "start")
+
+
+def test_each_services_entry_carries_the_options_after_start(
+    ctx: install_mod.AutostartContext,
+) -> None:
+    from dataclasses import replace
+
+    from autogpt_local_executor import cli
+
+    off = ("--disable-shell", "--disable-computer-use")
+    ctx = replace(ctx, start_args=off)
+
+    plist = install_mod.render_template("launchd.plist.template", ctx)
+    assert plistlib.loads(plist.encode("utf-8"))["ProgramArguments"][-3:] == ["start", *off]
+
+    unit = install_mod.render_template("systemd.service.template", ctx)
+    [exec_start] = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+    assert exec_start.endswith(" start --disable-shell --disable-computer-use")
+
+    task = install_mod.render_template("taskscheduler.xml.template", ctx)
+    [line] = [line for line in task.splitlines() if "<Arguments>" in line]
+    # The supervisor's own option stays last, after `start`'s.
+    assert line.strip().endswith(
+        "start --disable-shell --disable-computer-use --supervise</Arguments>"
+    )
+
+    # And `start` reads them as what turns the two off.
+    args = cli._build_parser().parse_args(list(ctx.start_argv[1:]))
+    assert cli._switches_given(args) == {"enable_shell": False, "enable_computer_use": False}

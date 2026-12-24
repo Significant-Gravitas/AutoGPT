@@ -1,16 +1,18 @@
 import {
   getGetExpertQueryKey,
   getListExpertsQueryKey,
+} from "@/app/api/__generated__/endpoints/experts/experts";
+import {
   useGetExpert,
   useGetExpertActivity,
-  useResumeExpertSchedules,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+} from "@/services/experts/scoped-queries";
+import { useResumeExpertSchedules } from "@/services/experts/scoped-mutations";
 import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { getExpertSchedules } from "../helpers";
+import { getExpertSchedules, msUntilLimitReset } from "../helpers";
 
 interface Args {
   expertId: string;
@@ -22,7 +24,11 @@ export function useExpertDetailPage({ expertId }: Args) {
   const [isPickerOpen, setIsPickerOpen] = useState(false);
 
   const expertQuery = useGetExpert(expertId, {
-    query: { select: (res) => okData(res) ?? null },
+    query: {
+      select: (res) => okData(res) ?? null,
+      // A daily or 5-hour meter starts its new window when the old one ends.
+      refetchInterval: (query) => msUntilLimitReset(okData(query.state.data)),
+    },
   });
   const schedulesQuery = useGetV1ListExecutionSchedulesForAUser({
     query: { select: (res) => okData(res) ?? [] },
@@ -55,6 +61,7 @@ export function useExpertDetailPage({ expertId }: Args) {
         onError: () => {
           toast({
             title: "Could not resume schedules",
+            description: "Please try again.",
             variant: "destructive",
           });
         },
@@ -115,7 +122,9 @@ export function useExpertDetailPage({ expertId }: Args) {
 
   return {
     expert,
-    isLoading: expertQuery.isLoading || schedulesQuery.isLoading,
+    // Pending, not loading: the expert waits for the workspace, and a query
+    // that waits reports it isn't loading, which read as "not found".
+    isLoading: expertQuery.isPending || schedulesQuery.isLoading,
     isError:
       expertQuery.isError ||
       schedulesQuery.isError ||
@@ -123,7 +132,7 @@ export function useExpertDetailPage({ expertId }: Args) {
     refetch,
     schedules,
     activity: activityQuery.data ?? null,
-    isActivityLoading: activityQuery.isLoading,
+    isActivityLoading: activityQuery.isPending,
     isActivityError: activityQuery.isError,
     isPickerOpen,
     openPicker: () => setIsPickerOpen(true),

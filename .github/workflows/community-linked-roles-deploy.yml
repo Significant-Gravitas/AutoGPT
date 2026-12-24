@@ -1,0 +1,82 @@
+name: Community - Linked Roles Deploy
+
+# Publishes the Worker behind roles.agpt.co when it changes on dev: tests,
+# applies new D1 migrations, then deploys. The Cloudflare token is held only by
+# the protected `community-linked-roles` environment, which only dev may use.
+# .github/community/linked-roles/README.md covers the one-time setup.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - ".github/community/linked-roles/**"
+      - ".github/workflows/community-linked-roles-deploy.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: community-linked-roles-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: .github/community/linked-roles
+
+jobs:
+  deploy:
+    name: deploy
+    # Off until the README's setup sets the repository variable LINKED_ROLES_DEPLOY to "on".
+    if: vars.LINKED_ROLES_DEPLOY == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: community-linked-roles
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # wrangler.jsonc ships with placeholders until the README's setup fills them in.
+      # BADGE_ROLE_ID comes later in the setup, and the Worker runs without it.
+      - name: Check the setup's ids are in the config
+        run: |
+          if grep -q '"database_id": "00000000-0000-0000-0000-000000000000"' wrangler.jsonc; then
+            echo "::error::wrangler.jsonc still has the placeholder database_id. Finish the README's setup first."
+            exit 1
+          fi
+          for key in DISCORD_APPLICATION_ID GITHUB_APP_CLIENT_ID GITHUB_APP_INSTALLATION_ID; do
+            if grep -q "\"$key\": \"\"" wrangler.jsonc; then
+              echo "::error::wrangler.jsonc has no $key. Finish the README's setup first."
+              exit 1
+            fi
+          done
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: .github/community/linked-roles/package.json
+
+      # No dependency cache: this job holds the deploy token.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.22.1"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test
+        run: pnpm test
+
+      - name: Apply D1 migrations
+        run: pnpm exec wrangler d1 migrations apply autogpt-linked-roles --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy
+        run: pnpm exec wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

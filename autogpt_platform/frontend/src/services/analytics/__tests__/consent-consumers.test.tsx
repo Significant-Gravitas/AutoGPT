@@ -8,7 +8,6 @@ import {
 } from "@/tests/integrations/cookiebot";
 import { ConsentWithdrawalReload } from "@/services/consent/ConsentWithdrawalReload";
 import { SetupAnalytics } from "../index";
-import { VercelSpeedInsights } from "../VercelSpeedInsights";
 
 vi.mock("next/script", () => ({
   default: ({
@@ -35,10 +34,6 @@ vi.mock("next/script", () => ({
   ),
 }));
 
-vi.mock("@vercel/speed-insights/next", () => ({
-  SpeedInsights: () => <div data-testid="vercel-speed-insights" />,
-}));
-
 const GA = { gaId: "G-TEST" };
 const DATAFAST_SRC = "https://datafa.st/js/script.js";
 
@@ -60,16 +55,10 @@ describe("without NEXT_PUBLIC_COOKIEBOT_CBID", () => {
   it("loads no analytics, even for a browser holding an old answer", () => {
     installCookiebot({ statistics: true, marketing: true });
 
-    render(
-      <>
-        <SetupAnalytics host="platform.agpt.co" ga={GA} />
-        <VercelSpeedInsights />
-      </>,
-    );
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
 
     expect(queryScript("_custom-ga")).toBeNull();
     expect(queryScript(DATAFAST_SRC)).toBeNull();
-    expect(screen.queryByTestId("vercel-speed-insights")).toBeNull();
   });
 
   it("keeps the Google tag off locally even for an opted-in browser", () => {
@@ -119,21 +108,14 @@ describe("with NEXT_PUBLIC_COOKIEBOT_CBID", () => {
     delete (window as unknown as { dataLayer?: unknown }).dataLayer;
   });
 
-  it("starts DataFast and Vercel Speed Insights when the visitor accepts, without a reload", () => {
+  it("starts DataFast when the visitor accepts, without a reload", () => {
     installCookiebot();
-    render(
-      <>
-        <SetupAnalytics host="platform.agpt.co" ga={GA} />
-        <VercelSpeedInsights />
-      </>,
-    );
+    render(<SetupAnalytics host="platform.agpt.co" ga={GA} />);
     expect(queryScript(DATAFAST_SRC)).toBeNull();
-    expect(screen.queryByTestId("vercel-speed-insights")).toBeNull();
 
     act(() => answerCookiebot({ statistics: true }));
 
     expect(queryScript(DATAFAST_SRC)).not.toBeNull();
-    expect(screen.getByTestId("vercel-speed-insights")).toBeDefined();
   });
 
   it("loads the Google tag locally once the visitor accepts statistics", () => {
@@ -147,16 +129,6 @@ describe("with NEXT_PUBLIC_COOKIEBOT_CBID", () => {
 
     act(() => answerCookiebot({ statistics: true }));
     expect(queryScript("_custom-ga")).not.toBeNull();
-  });
-
-  it("stops rendering Vercel Speed Insights when the visitor declines", () => {
-    installCookiebot({ statistics: true });
-    render(<VercelSpeedInsights />);
-    expect(screen.getByTestId("vercel-speed-insights")).toBeDefined();
-
-    act(() => answerCookiebot({}));
-
-    expect(screen.queryByTestId("vercel-speed-insights")).toBeNull();
   });
 });
 

@@ -65,6 +65,7 @@ async def get_admin_listings_with_versions(
 @router.post(
     "/submissions/{store_listing_version_id}/review",
     summary="Review Store Submission",
+    responses={409: {"description": "Submission or dependency changed during review"}},
 )
 async def review_submission(
     store_listing_version_id: str,

@@ -2,6 +2,7 @@ import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import {
   ScrollView,
   StyleSheet,
+  Text,
   TextInput,
   View,
 } from "react-native";
@@ -12,7 +13,8 @@ import { IconButton } from "@/components/IconButton";
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { AreaPicker } from "@/features/createExpert/components/AreaPicker";
 import { CreateExpertFooter } from "@/features/createExpert/components/CreateExpertFooter";
-import { JOB_TITLE_MAX_LENGTH, NAME_MAX_LENGTH } from "@/features/createExpert/helpers";
+import { StarterSkills } from "@/features/createExpert/components/StarterSkills";
+import { NAME_MAX_LENGTH } from "@/features/createExpert/helpers";
 import { useCreateExpert } from "@/features/createExpert/useCreateExpert";
 import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 
@@ -63,19 +65,13 @@ export default function CreateExpertScreen() {
             editable={!form.isCreating}
             style={styles.input}
           />
-          <TextInput
-            accessibilityLabel="What they look after"
-            placeholder="What should they look after?"
-            placeholderTextColor={colors.textTertiary}
-            selectionColor={colors.brand}
-            value={form.jobTitle}
-            onChangeText={form.setJobTitle}
-            maxLength={JOB_TITLE_MAX_LENGTH}
-            editable={!form.isCreating}
-            style={styles.input}
-          />
+          <Text style={styles.hint}>
+            Name them after the job, like Invoice Chaser. They work out what to do from the name
+            and the area.
+          </Text>
         </View>
         <AreaPicker selected={form.family} onSelect={form.setFamily} />
+        <StarterSkills skills={form.skills} />
       </ScrollView>
       <CreateExpertFooter
         error={form.error}
@@ -105,6 +101,7 @@ const useStyles = createStyles((colors) => ({
     borderColor: colors.brand,
   },
   fields: { gap: spacing.sm },
+  hint: { ...type.small, color: colors.textSecondary },
   input: {
     ...type.body,
     paddingHorizontal: spacing.lg,

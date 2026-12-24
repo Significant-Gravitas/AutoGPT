@@ -13,6 +13,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/atoms/Tooltip/BaseTooltip";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 import { useControlPanelStore } from "../../../stores/controlPanelStore";
 import { ControlPanelButton } from "../ControlPanelButton";
 import { useNewSaveControl } from "./useNewSaveControl";
@@ -20,7 +22,16 @@ import { FloppyDiskIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
 export const NewSaveControl = () => {
-  const { form, isSaving, graphVersion, handleSave } = useNewSaveControl();
+  const {
+    form,
+    isSaving,
+    graphVersion,
+    handleSave,
+    teamId,
+    setTeamId,
+    showTeamPicker,
+    isReady,
+  } = useNewSaveControl();
   const { saveControlOpen, setSaveControlOpen, forceOpenSave } =
     useControlPanelStore();
 
@@ -97,6 +108,14 @@ export const NewSaveControl = () => {
                     )}
                   />
 
+                  <TeamPicker
+                    surfaceKey={CreateSurface.BuilderSave}
+                    hasTeams={showTeamPicker}
+                    value={teamId}
+                    onChange={setTeamId}
+                    wrapperClassName="!mb-0"
+                  />
+
                   {graphVersion && (
                     <Input
                       id="version"
@@ -121,7 +140,7 @@ export const NewSaveControl = () => {
                   className="w-full"
                   data-id="save-control-save-agent"
                   data-testid="save-control-save-agent-button"
-                  disabled={isSaving}
+                  disabled={isSaving || !isReady}
                   loading={isSaving}
                 >
                   Save Workflow

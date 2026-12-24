@@ -1,11 +1,13 @@
 """VideoNarrationBlock - Generate AI voice narration and add to video."""
 
 import os
+from enum import Enum
 from typing import Literal
 
 from elevenlabs import ElevenLabs
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -19,6 +21,7 @@ from backend.blocks.elevenlabs._auth import (
     ElevenLabsCredentials,
     ElevenLabsCredentialsInput,
 )
+from backend.blocks.elevenlabs._voices import serving_voice_id
 from backend.blocks.video._render import add_narration_to_video, check_input_video
 from backend.blocks.video._utils import VideoMediaStorage, extract_source_name, run_edit
 from backend.data.block import BlockInput
@@ -28,8 +31,38 @@ from backend.util.exceptions import BlockExecutionError
 from backend.util.file import MediaFileType, get_exec_file_path
 
 
+class NarrationModel(str, Enum):
+    """The ElevenLabs models the narration block offers."""
+
+    @classmethod
+    def _missing_(cls, value: object) -> "NarrationModel | None":
+        """A node saved on a model this list no longer offers runs on its
+        replacement (``RETIRED_NARRATION_MODELS``)."""
+        return _replacement_for(value)
+
+    MULTILINGUAL_V2 = "eleven_multilingual_v2"
+    FLASH_V2_5 = "eleven_flash_v2_5"
+    FLASH_V2 = "eleven_flash_v2"
+
+
+# Models this block offered that ElevenLabs has deprecated, and what a node
+# saved on one runs on: the equivalent ElevenLabs names
+# (elevenlabs.io/docs/overview/models).
+RETIRED_NARRATION_MODELS: dict[str, NarrationModel] = {
+    "eleven_turbo_v2_5": NarrationModel.FLASH_V2_5,
+    "eleven_turbo_v2": NarrationModel.FLASH_V2,
+}
+
+
+def _replacement_for(value: object) -> NarrationModel | None:
+    """The current model a saved retired value runs as; None for any other."""
+    return RETIRED_NARRATION_MODELS.get(value) if isinstance(value, str) else None
+
+
 class VideoNarrationBlock(VideoMediaStorage, Block):
     """Generate AI narration and add to video."""
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: ElevenLabsCredentialsInput = CredentialsField(
@@ -43,14 +76,10 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
             description="ElevenLabs voice ID",
             default="21m00Tcm4TlvDq8ikWAM",  # Rachel
         )
-        model_id: Literal[
-            "eleven_multilingual_v2",
-            "eleven_flash_v2_5",
-            "eleven_turbo_v2_5",
-            "eleven_turbo_v2",
-        ] = SchemaField(
+        model_id: NarrationModel = SchemaField(
+            title="Model Id",
             description="ElevenLabs TTS model",
-            default="eleven_multilingual_v2",
+            default=NarrationModel.MULTILINGUAL_V2,
         )
         mix_mode: Literal["replace", "mix", "ducking"] = SchemaField(
             description="How to combine with original audio. 'ducking' applies stronger attenuation than 'mix'.",
@@ -70,6 +99,21 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
             le=1.0,
             advanced=True,
         )
+
+        @classmethod
+        def validate_data(
+            cls,
+            data: BlockInput,
+            exclude_fields: set[str] | None = None,
+        ) -> str | None:
+            """Check a node saved on a retired model as its replacement: the
+            JSON schema lists only the current models, so it would refuse the
+            saved value before the ``model_id`` field resolves it.
+            Works on a copy, so the caller's data keeps the saved value."""
+            replacement = _replacement_for(data.get("model_id"))
+            if replacement is not None:
+                data = {**data, "model_id": replacement.value}
+            return super().validate_data(data, exclude_fields=exclude_fields)
 
     class Output(BlockSchemaOutput):
         video_out: MediaFileType = SchemaField(
@@ -137,7 +181,7 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
         """Generate narration audio via ElevenLabs API."""
         client = ElevenLabs(api_key=api_key)
         audio_generator = client.text_to_speech.convert(
-            voice_id=voice_id,
+            voice_id=serving_voice_id(voice_id),
             text=script,
             model_id=model_id,
         )
@@ -191,10 +235,10 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
                 credentials.api_key.get_secret_value(),
                 input_data.script,
                 input_data.voice_id,
-                input_data.model_id,
+                input_data.model_id.value,
             )
 
-            self._record_script_cost(input_data.script, input_data.model_id)
+            self._record_script_cost(input_data.script, input_data.model_id.value)
 
             # Save audio to exec file path
             audio_filename = MediaFileType(f"{node_exec_id}_narration.mp3")

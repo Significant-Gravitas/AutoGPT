@@ -104,12 +104,19 @@ def version_line(version: str) -> str:
     return f"{version} ({made_for})" if made_for else version
 
 
+# What follows the Python in the command that starts a shim that is not
+# packaged (shim_command). Whatever reads such a command back, to find
+# where the shim's own arguments begin, goes by this
+# (install.autostart_arguments).
+AS_A_MODULE = ("-m", "autogpt_local_executor")
+
+
 def shim_command() -> list[str]:
     """The command that starts this shim again, for its arguments to
     follow."""
     if is_packaged():
         return [_beside("autogpt-shim") if _is_the_tray() else sys.executable]
-    return [sys.executable, "-m", "autogpt_local_executor"]
+    return [sys.executable, *AS_A_MODULE]
 
 
 def tray_command() -> list[str]:
@@ -130,6 +137,13 @@ def _beside(name: str) -> str:
     """The build's program `name`, in the folder this one is in."""
     folder, this = os.path.split(sys.executable)
     return os.path.join(folder, name + os.path.splitext(this)[1])
+
+
+def installed_in() -> str:
+    """The folder an app's installer put this build into: the one above
+    the folder its programs are in. On Windows, Setup installs the build
+    as that folder's `current`, beside its updater."""
+    return os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))
 
 
 def script(name: str) -> str:
@@ -467,6 +481,7 @@ __all__ = [
     "SCRIPTS",
     "SELF_CHECK",
     "TRAY_NAME",
+    "installed_in",
     "is_packaged",
     "main",
     "release",

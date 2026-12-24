@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# As many as the generator gathers by search when it is given none.
+MAX_LIBRARY_AGENT_IDS = 15
+
 
 class ExecutionSummary(TypedDict):
     """Summary of a single execution for quality assessment."""
@@ -93,7 +96,10 @@ def extract_uuids_from_text(text: str) -> list[str]:
 
 
 async def get_library_agent_by_id(
-    user_id: str, agent_id: str
+    user_id: str,
+    agent_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> LibraryAgentSummary | None:
     """Fetch a specific library agent by its ID (library agent ID or graph_id).
 
@@ -114,7 +120,13 @@ async def get_library_agent_by_id(
     """
     db = library_db()
     try:
-        agent = await db.get_library_agent_by_graph_id(user_id, agent_id)
+        agent = await db.get_library_agent_by_graph_id(
+            user_id,
+            agent_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+            exact_scope=True,
+        )
         if agent:
             logger.debug(f"Found library agent by graph_id: {agent.name}")
             return LibraryAgentSummary(
@@ -131,7 +143,13 @@ async def get_library_agent_by_id(
         logger.debug(f"Could not fetch library agent by graph_id {agent_id}: {e}")
 
     try:
-        agent = await db.get_library_agent(agent_id, user_id)
+        agent = await db.get_library_agent(
+            agent_id,
+            user_id,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
+            exact_scope=True,
+        )
         if agent:
             logger.debug(f"Found library agent by library_id: {agent.name}")
             return LibraryAgentSummary(
@@ -161,8 +179,11 @@ get_library_agent_by_graph_id = get_library_agent_by_id
 async def get_library_agents_by_ids(
     user_id: str,
     agent_ids: list[str],
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> list[LibraryAgentSummary]:
-    """Fetch multiple library agents by their IDs.
+    """Fetch multiple library agents by their IDs, the first
+    ``MAX_LIBRARY_AGENT_IDS`` distinct ones.
 
     Args:
         user_id: The user ID
@@ -171,10 +192,21 @@ async def get_library_agents_by_ids(
     Returns:
         List of LibraryAgentSummary for found agents (silently skips not found)
     """
+    unique_ids = list(dict.fromkeys(agent_ids))
+    if len(unique_ids) > MAX_LIBRARY_AGENT_IDS:
+        logger.warning(
+            f"Fetching the first {MAX_LIBRARY_AGENT_IDS} of {len(unique_ids)} "
+            "library agents"
+        )
     agents: list[LibraryAgentSummary] = []
-    for agent_id in agent_ids:
+    for agent_id in unique_ids[:MAX_LIBRARY_AGENT_IDS]:
         try:
-            agent = await get_library_agent_by_id(user_id, agent_id)
+            agent = await get_library_agent_by_id(
+                user_id,
+                agent_id,
+                organization_id,
+                team_id,
+            )
             if agent:
                 agents.append(agent)
                 logger.debug(f"Fetched library agent by ID: {agent['name']}")
@@ -629,6 +661,9 @@ async def save_agent_to_library(
     """
     graph = json_to_graph(agent_json)
     db = library_db()
+    # Minted once per save, so a resend after a lost answer finds what this
+    # call saved: the new version, or the new workflow, instead of another.
+    key = str(uuid.uuid4())
     if is_update:
         return await db.update_graph_in_library(
             graph,
@@ -636,6 +671,7 @@ async def save_agent_to_library(
             organization_id=organization_id,
             team_id=team_id,
             move_webhook_presets=move_webhook_presets,
+            save_key=key,
         )
     return await db.create_graph_in_library(
         graph,
@@ -644,6 +680,7 @@ async def save_agent_to_library(
         is_hidden=is_hidden,
         organization_id=organization_id,
         team_id=team_id,
+        new_graph_id=key,
     )
 
 
@@ -693,7 +730,11 @@ def graph_to_json(graph: Graph) -> dict[str, Any]:
 
 
 async def get_agent_as_json(
-    agent_id: str, user_id: str | None
+    agent_id: str,
+    user_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    exact_scope: bool = False,
 ) -> dict[str, Any] | None:
     """Fetch an agent and convert to JSON format for editing.
 
@@ -706,13 +747,53 @@ async def get_agent_as_json(
     """
     db = graph_db()
 
-    graph = await db.get_graph(agent_id, version=None, user_id=user_id)
+    graph = await db.get_graph(
+        agent_id,
+        version=None,
+        user_id=user_id,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+
+    if (
+        graph
+        and exact_scope
+        and (
+            graph.organization_id,
+            graph.team_id,
+        )
+        != (organization_id, team_id)
+    ):
+        graph = None
 
     if not graph and user_id:
         try:
-            library_agent = await library_db().get_library_agent(agent_id, user_id)
+            library_agent = await library_db().get_library_agent_by_graph_id(
+                user_id,
+                agent_id,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
+                exact_scope=exact_scope,
+            )
+            if library_agent is None:
+                library_agent = await library_db().get_library_agent(
+                    agent_id,
+                    user_id,
+                    organization_id=organization_id,
+                    team_id_restriction=team_id,
+                    exact_scope=exact_scope,
+                )
+            if exact_scope and (
+                library_agent.organization_id,
+                library_agent.team_id,
+            ) != (organization_id, team_id):
+                return None
             graph = await db.get_graph(
-                library_agent.graph_id, version=None, user_id=user_id
+                library_agent.graph_id,
+                version=None,
+                user_id=user_id,
+                organization_id=organization_id,
+                team_id=team_id,
             )
         except NotFoundError:
             pass
@@ -720,8 +801,11 @@ async def get_agent_as_json(
     if not graph:
         return None
 
-    if graph.user_id != user_id:
+    if user_id is None or not await db.reads_as_owner(
+        user_id, graph.owner_type, graph.user_id, graph.organization_id, graph.team_id
+    ):
         # A library copy of someone else's workflow: the file the caller gets
-        # mustn't carry the owner's stored secrets or references.
+        # mustn't carry the owner's stored secrets or references. A team's
+        # workflow reads whole to its members there.
         graph = graph.shared_copy()
     return graph_to_json(graph)

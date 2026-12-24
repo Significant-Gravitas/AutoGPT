@@ -8,13 +8,12 @@ from pydantic import BaseModel
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
 from backend.data.includes import library_agent_include
+from backend.data.tenancy import get_user_team_ids, visibility_filter
+from backend.util.exceptions import SubGraphsTooLargeError
 
 from ._schedule_info import _fetch_schedule_info
-from .db import (
-    _fetch_execution_counts,
-    _fetch_store_listing,
-    apply_library_organization_scope,
-)
+from .db import _fetch_execution_counts, _fetch_store_listing, _library_agent_scope_key
+from .shared_entries import deletable_entries
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +27,7 @@ async def get_library_agents_by_ids(
     ids: list[str],
     user_id: str,
     organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> list[library_model.LibraryAgent]:
     """What ``get_library_agent`` returns, for several agents in one read.
 
@@ -41,7 +41,9 @@ async def get_library_agents_by_ids(
 
     Results keep the order of ``ids``. Unknown, deleted, foreign or unparseable
     agents are left out rather than failing the batch, so one bad card can't
-    blank the grid.
+    blank the grid. With ``organization_id``, so are entries of any other
+    organization, of a team the user isn't in and, with
+    ``team_id_restriction``, of any other team.
     """
     unique_ids = list(dict.fromkeys(ids))
     if not unique_ids:
@@ -51,30 +53,55 @@ async def get_library_agents_by_ids(
         "userId": user_id,
         "isDeleted": False,
     }
-    apply_library_organization_scope(where, organization_id)
+    if organization_id is not None:
+        where["AND"] = [
+            visibility_filter(
+                user_id,
+                organization_id,
+                await get_user_team_ids(user_id, organization_id),
+                team_id_restriction=team_id_restriction,
+            )
+        ]
     rows = await prisma.models.LibraryAgent.prisma().find_many(
         where=where,
         include=library_agent_include(user_id),
     )
     limit = asyncio.Semaphore(_DETAIL_LOAD_CONCURRENCY)
-    schedule_info, execution_counts, details = await asyncio.gather(
-        _fetch_schedule_info(user_id),
-        # The include loads only the latest few executions; cards show the total.
-        _fetch_execution_counts(user_id, [row.agentGraphId for row in rows]),
+    schedule_info, execution_counts, details, deletable = await asyncio.gather(
+        _fetch_schedule_info(user_id, exact_scope=True),
+        # The include loads only the latest few executions; cards show the
+        # total, counted per graph version and tenant scope.
+        _fetch_execution_counts(user_id, rows),
         asyncio.gather(*(_load_details(row, limit) for row in rows)),
+        deletable_entries(rows, user_id),
     )
 
     by_id: dict[str, library_model.LibraryAgent] = {}
+    # A sub-graph several cards share is converted once for all of them.
+    converted_sub_graphs: dict[tuple[str, int, str | None], graph_db.GraphModel] = {}
     for detail in details:
         if detail is None:
+            continue
+        if not detail.row.AgentGraph:
+            # Reported here because the guard replaced the read that used to
+            # raise, and a card whose workflow row is gone needs saying.
+            logger.error(f"Error loading LibraryAgent #{detail.row.id}: no AgentGraph")
             continue
         try:
             by_id[detail.row.id] = library_model.LibraryAgent.from_db(
                 detail.row,
-                sub_graphs=detail.sub_graphs,
+                graph=graph_db.graph_model_reusing_sub_graph_models(
+                    detail.row.AgentGraph,
+                    detail.sub_graphs,
+                    converted_sub_graphs,
+                    user_id,
+                ),
                 store_listing=detail.store_listing,
                 schedule_info=schedule_info,
-                execution_count_override=execution_counts.get(detail.row.agentGraphId),
+                execution_count_override=execution_counts.get(
+                    _library_agent_scope_key(detail.row)
+                ),
+                can_delete=deletable.get(detail.row.id),
             )
         except Exception as e:
             logger.error(f"Error parsing LibraryAgent #{detail.row.id}: {e}")
@@ -98,6 +125,9 @@ async def _load_details(
                 _fetch_store_listing(row.AgentGraph.id),
                 graph_db.get_sub_graphs(row.AgentGraph),
             )
+    except SubGraphsTooLargeError:
+        # Already reported where the bound was hit, with the measurement.
+        return None
     except Exception as e:
         logger.error(f"Error loading LibraryAgent #{row.id}: {e}")
         return None

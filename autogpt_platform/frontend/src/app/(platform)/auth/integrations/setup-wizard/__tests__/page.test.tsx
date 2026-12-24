@@ -1,11 +1,17 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { http, HttpResponse } from "msw";
 
 import {
   getGetOauthGetOauthAppInfoMockHandler200,
   getGetOauthGetOauthAppInfoMockHandler400,
 } from "@/app/api/__generated__/endpoints/oauth/oauth.msw";
 import { server } from "@/mocks/mock-server";
-import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 import IntegrationSetupWizardPage from "../page";
 
 const mockUseSearchParams = vi.hoisted(() => vi.fn());
@@ -87,13 +93,47 @@ describe("IntegrationSetupWizardPage", () => {
     expect(window.location.href).toBe(PAGE);
   });
 
+  test.each([429, 503])(
+    "asks the user to try again shortly when app info answers %i",
+    async (status) => {
+      openWith({});
+      let asked = 0;
+      server.use(
+        http.get("/api/proxy/api/oauth/app/*", () => {
+          asked += 1;
+          return HttpResponse.json(
+            { detail: "Try again shortly." },
+            { status },
+          );
+        }),
+      );
+
+      render(<IntegrationSetupWizardPage />);
+
+      expect(await screen.findByText("Try Again Shortly")).toBeDefined();
+      expect(asked).toBe(1);
+      fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+      await waitFor(() => expect(asked).toBe(2));
+      expect(screen.queryByText("Invalid Request")).toBeNull();
+      expect(
+        screen.queryByText(
+          "Please contact the administrator of the app that sent you here.",
+        ),
+      ).toBeNull();
+    },
+  );
+
   test("cancelling returns the user to the redirect_uri the backend accepted", async () => {
     let requested: URL | undefined;
     openWith({});
     server.use(
       getGetOauthGetOauthAppInfoMockHandler200(({ request }) => {
         requested = new URL(request.url);
-        return { name: "Example App", scopes: ["IDENTITY"] };
+        return {
+          name: "Example App",
+          scopes: ["IDENTITY"],
+          self_registered: false,
+        };
       }),
     );
 
@@ -107,13 +147,97 @@ describe("IntegrationSetupWizardPage", () => {
     expect(sentTo.searchParams.get("state")).toBe("state-1");
   });
 
+  test.each([
+    { redirect: "http://localhost:8765/callback", named: "localhost:8765" },
+    {
+      redirect: "https://agents.example/oauth/callback",
+      named: "agents.example",
+    },
+  ])(
+    "warns about a self-registered app sending the user to $named without naming a button or a grant the wizard lacks",
+    async ({ redirect, named }) => {
+      openWith({
+        providers: btoa(JSON.stringify([{ provider: "github" }])),
+        redirect_uri: redirect,
+      });
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Totally Official",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+        }),
+      );
+
+      render(<IntegrationSetupWizardPage />);
+
+      const notice = await screen.findByRole("alert");
+      expect(notice.textContent).toContain("hasn't reviewed this app");
+      expect(notice.textContent).toContain(named);
+      expect(notice.textContent).not.toContain("Authorize");
+      expect(notice.textContent).not.toContain("sign-in");
+      expect(notice.textContent).not.toContain("gets this access");
+    },
+  );
+
+  test.each([
+    { redirect: "http://localhost:3118/callback" },
+    { redirect: "https://localhost:3118/callback" },
+  ])(
+    "warns that any program here could claim a verified client sending the user to $redirect",
+    async ({ redirect }) => {
+      openWith({
+        providers: btoa(JSON.stringify([{ provider: "github" }])),
+        redirect_uri: redirect,
+      });
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Claude Code",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+          client_host: "claude.ai",
+          verified: true,
+        }),
+      );
+
+      render(<IntegrationSetupWizardPage />);
+
+      const notice = await screen.findByRole("alert");
+      expect(notice.textContent).toContain("Any program on this computer");
+    },
+  );
+
+  test("gives no warning for a verified client sending the user to its website", async () => {
+    openWith({
+      providers: btoa(JSON.stringify([{ provider: "github" }])),
+      redirect_uri: "https://claude.ai/oauth/callback",
+    });
+    server.use(
+      getGetOauthGetOauthAppInfoMockHandler200({
+        name: "Claude",
+        scopes: ["IDENTITY"],
+        self_registered: true,
+        client_host: "claude.ai",
+        verified: true,
+      }),
+    );
+
+    render(<IntegrationSetupWizardPage />);
+
+    await screen.findByRole("button", { name: "Cancel" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   test("encodes the client id in the app-info request", async () => {
     let requested: URL | undefined;
     openWith({ client_id: "client?1" });
     server.use(
       getGetOauthGetOauthAppInfoMockHandler200(({ request }) => {
         requested = new URL(request.url);
-        return { name: "Example App", scopes: ["IDENTITY"] };
+        return {
+          name: "Example App",
+          scopes: ["IDENTITY"],
+          self_registered: false,
+        };
       }),
     );
 
@@ -131,6 +255,7 @@ describe("IntegrationSetupWizardPage", () => {
       getGetOauthGetOauthAppInfoMockHandler200({
         name: "Example App",
         scopes: ["IDENTITY"],
+        self_registered: false,
       }),
     );
 
@@ -150,6 +275,7 @@ describe("IntegrationSetupWizardPage", () => {
       getGetOauthGetOauthAppInfoMockHandler200({
         name: "Example App",
         scopes: ["IDENTITY"],
+        self_registered: false,
       }),
     );
 
