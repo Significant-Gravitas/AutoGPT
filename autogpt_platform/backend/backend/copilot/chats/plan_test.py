@@ -1,4 +1,4 @@
-"""The one plan check of every chat entry point (``admission.py``).
+"""The one plan check of every chat entry point (``plan.py``).
 
 A chat that passes no paywall, on the person's own AI connection or an
 onboarding interview, is still refused once its organization's plan has
@@ -14,12 +14,12 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_mock
 
-from backend.api.features.chat import admission
+from backend.copilot.chats import plan
 
 # Modules are named by their path in the ``backend`` package.
-_BACKEND = pathlib.Path(admission.__file__).parents[3]
+_BACKEND = pathlib.Path(plan.__file__).parents[2]
 _CHAT_FOLDERS = ("api/features/chat", "copilot/chats")
-_HELPER = "api/features/chat/admission.py"
+_HELPER = "copilot/chats/plan.py"
 _GATES = frozenset(
     {"enforce_entitlement", "refuse_if_org_plan_ended", "require_entitlement"}
 )
@@ -49,10 +49,10 @@ async def test_each_chat_passes_the_paywall_or_the_plan_ended_gate(
     paywall_asked: bool,
     plan_asked: bool,
 ):
-    paywall = mocker.patch.object(admission, "enforce_entitlement", AsyncMock())
-    plan_ended = mocker.patch.object(admission, "refuse_if_org_plan_ended", AsyncMock())
+    paywall = mocker.patch.object(plan, "enforce_entitlement", AsyncMock())
+    plan_ended = mocker.patch.object(plan, "refuse_if_org_plan_ended", AsyncMock())
 
-    await admission.admit_chat_turn(
+    await plan.admit_chat_turn(
         "user-1",
         "chat-org",
         route=route,
@@ -136,7 +136,7 @@ def test_no_chat_module_gates_a_turn_itself(module: str):
 
     assert not gated, (
         f"{module} uses {sorted(gated)} itself; admit a chat turn with "
-        "admission.admit_chat_turn, or say in _GATES_OF_THEIR_OWN why it is "
+        "plan.admit_chat_turn, or say in _GATES_OF_THEIR_OWN why it is "
         "no chat turn"
     )
 
@@ -193,7 +193,7 @@ def test_no_chat_module_calls_the_paywall_itself(module: str):
 
     assert not used, (
         f"{module} uses {used} outside a route dependency; admit a chat turn "
-        "with admission.admit_chat_turn, or say in _PAYWALL_READS why the "
+        "with plan.admit_chat_turn, or say in _PAYWALL_READS why the "
         "function gates nothing"
     )
 

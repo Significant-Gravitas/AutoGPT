@@ -14,10 +14,10 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from fastapi import HTTPException
 from pydantic import BaseModel
 from redis.exceptions import RedisClusterException, RedisError
 
+from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.executor.utils import get_session_released_key
 from backend.copilot.limit_tracking import LimitReading, track_chat_blocked
 from backend.copilot.model import (
@@ -103,14 +103,15 @@ class StreamRegistryUnavailable(Exception):
     """
 
 
-class SomeoneElsesTurnError(HTTPException):
+class SomeoneElsesTurnError(ChatRefusal):
     """In a multiplayer chat a message joins only its own sender's running
     turn: each turn runs as the person who sent it."""
 
     def __init__(self) -> None:
         super().__init__(
-            status_code=409,
-            detail="Otto is still answering someone else in this chat. "
+            "chat_busy",
+            409,
+            "Otto is still answering someone else in this chat. "
             "Send this again once that reply finishes.",
         )
 
@@ -401,7 +402,7 @@ async def resolve_attachments_for_http(
             team_id=team_id,
         )
     except WorkspaceAccessDeniedError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ChatRefusal("attachment_not_allowed", 400, str(exc)) from exc
 
 
 async def queue_pending_for_http(
@@ -417,6 +418,7 @@ async def queue_pending_for_http(
     expert_id: str | None,
     client_message_id: str | None = None,
     on_queued: Callable[[], Awaitable[None]] | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> QueuePendingMessageResponse:
     """HTTP-facing wrapper around :func:`queue_user_message`.
 
@@ -443,7 +445,11 @@ async def queue_pending_for_http(
     then is: the rate cap's 429 keeps the message, and so does a request
     cancelled after its push landed.
 
-    Raises :class:`HTTPException` with status 429 if the rate cap is hit,
+    ``metadata`` lands on the user row the message becomes: the chat service
+    stamps an outside app's message with the app. The pending-message route
+    passes none, so a message typed in AutoGPT stays metadata-free.
+
+    Raises a :class:`ChatRefusal` with status 429 if the rate cap is hit,
     400 if an expert session attaches a file outside its scope, or 422 if the
     message is empty once normalised; otherwise returns the
     ``QueuePendingMessageResponse`` the handler can serialise 1:1.
@@ -472,7 +478,7 @@ async def queue_pending_for_http(
     try:
         message = normalise_user_message(message)
     except EmptyUserMessage as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ChatRefusal("empty_message", 422, str(exc)) from exc
 
     # ``PendingMessageContext`` uses the default ``extra='ignore'`` so
     # unknown keys in the loose HTTP-level ``context`` dict are silently
@@ -511,6 +517,7 @@ async def queue_pending_for_http(
             context=queue_context,
             file_ids=sanitized_file_ids,
             require_turn_in_flight=True,
+            metadata=metadata,
             message_id=client_message_id,
             own_turn_only=True,
         )
@@ -533,7 +540,7 @@ async def queue_pending_for_http(
     except LiveResourceAccessRevoked as exc:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
-        raise HTTPException(status_code=404, detail="Session not found") from exc
+        raise ChatRefusal("chat_not_found", 404, "Session not found") from exc
     except RedisHashNotTheSenders as exc:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
@@ -541,10 +548,11 @@ async def queue_pending_for_http(
     except RedisListCapacityExceeded as exc:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
-        raise HTTPException(
-            status_code=429,
-            detail="Pending message buffer is full. Retry after messages are delivered.",
-            headers={"Retry-After": "5", "X-Error-Code": "pending_buffer_full"},
+        raise ChatRefusal(
+            "too_many_queued",
+            429,
+            "Pending message buffer is full. Retry after messages are delivered.",
+            {"Retry-After": "5", "X-Error-Code": "pending_buffer_full"},
         ) from exc
     except BaseException:
         if client_message_id is not None:
@@ -553,9 +561,10 @@ async def queue_pending_for_http(
     if not response.turn_in_flight:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
-        raise HTTPException(
-            status_code=409,
-            detail="Session has no active turn. Start a new turn with POST /stream.",
+        raise ChatRefusal(
+            "send_again",
+            409,
+            "Session has no active turn. Start a new turn with POST /stream.",
         )
     if client_message_id is not None:
         await accept_client_message(
@@ -576,13 +585,12 @@ async def queue_pending_for_http(
             surface="chat",
             reading=LimitReading(used=call_count, cap=PENDING_CALL_LIMIT),
         )
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                f"Too many queued message requests this minute: limit is "
-                f"{PENDING_CALL_LIMIT} per {PENDING_CALL_WINDOW_SECONDS}s "
-                "across all sessions"
-            ),
+        raise ChatRefusal(
+            "slow_down",
+            429,
+            f"Too many queued message requests this minute: limit is "
+            f"{PENDING_CALL_LIMIT} per {PENDING_CALL_WINDOW_SECONDS}s "
+            "across all sessions",
         )
 
     return response
@@ -608,15 +616,16 @@ async def _settle_claim_of_cancelled_push(
         await release_client_message(session_id, client_message_id, owner)
 
 
-def client_message_in_progress_error() -> HTTPException:
+def client_message_in_progress_error() -> ChatRefusal:
     """For a copy that arrived while the first copy was still being scheduled
     and outlasted the wait for its outcome.  It is neither accepted nor
     refused yet, so the client is told to retry, as for a degraded registry.
     """
-    return HTTPException(
-        status_code=503,
-        detail="Your message is still being sent, retry shortly",
-        headers={"Retry-After": "5"},
+    return ChatRefusal(
+        "temporarily_unavailable",
+        503,
+        "Your message is still being sent, retry shortly",
+        {"Retry-After": "5"},
     )
 
 

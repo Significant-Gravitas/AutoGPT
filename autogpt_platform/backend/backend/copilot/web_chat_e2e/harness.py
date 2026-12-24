@@ -12,6 +12,7 @@ running until a scenario ends it the way the executor does.
 
 import asyncio
 import gc
+import inspect
 import json
 import sys
 import uuid
@@ -29,9 +30,11 @@ from prisma.enums import SubscriptionTier
 from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
-from backend.api.features.orgs.db import create_org
+from backend.api.features.orgs.db import create_org, get_user_default_team
 from backend.api.rest_api import app
 from backend.copilot import participants_db, rate_limit, stream_registry
+from backend.copilot.chat_client import ChatClient
+from backend.copilot.chats.models import ChatCaller
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import (
     ChatMessage,
@@ -369,6 +372,36 @@ class World:
         async with connected_computer(app, owner.user_id, self._computers[chat_id]):
             yield
 
+    async def outside(
+        self,
+        account: Account,
+        client: ChatClient,
+        workspace: Workspace | None = None,
+    ) -> ChatCaller:
+        """``account`` acting through the outside app ``client``, in
+        ``workspace``'s team or their own: the caller an MCP tool or API
+        route builds from the app's credential."""
+        if workspace is not None:
+            return ChatCaller(
+                user_id=account.user_id,
+                organization_id=workspace.org_id,
+                team_id=workspace.team_id,
+                client=client,
+            )
+        org_id, team_id = await get_user_default_team(account.user_id)
+        assert org_id is not None, account
+        return ChatCaller(
+            user_id=account.user_id,
+            organization_id=org_id,
+            team_id=team_id,
+            client=client,
+        )
+
+    async def handed_turns(self) -> list[dict[str, Any]]:
+        """The turns handed to the executor for the scenario's chats since
+        the last look."""
+        return await self._turns.taken(self.chats)
+
     async def _name_workspace(self, owner: Account, chat_id: str) -> None:
         """Name the organization and team the chat was made in after its
         owner, wherever the records show them, unless they have a name: a
@@ -586,7 +619,8 @@ class World:
             )
 
     async def _stop_listeners(self) -> None:
-        """Stop every stream listener still reading when the scenario ends.
+        """Stop the stream listeners of the scenario's chats still reading
+        when it ends.
 
         The chat stream route stops its turn's listener when the stream's
         generator closes. A browser that leaves only drops that generator, and
@@ -595,16 +629,16 @@ class World:
         session's event loop closes and cuts it off mid-command, which leaves
         the loop's Redis client open and fails the session's last test.
         Collecting closes the dropped generators, as a running app eventually
-        does. Every listener still reading after that is cancelled, including
-        one an earlier test in the session left behind: the sweep runs last,
-        and nothing that runs after a scenario ends is waiting on one. A cancel
-        that doesn't land is sent again; a listener still reading after
-        ``SETTLE_SECONDS`` fails the scenario."""
+        does. Every listener of the scenario's chats still reading after that
+        is cancelled; another test's listeners are left to that test, so the
+        sweep holds wherever it runs in its shard. A cancel that doesn't land
+        is sent again; a listener still reading after ``SETTLE_SECONDS`` fails
+        the scenario."""
         gc.collect()
         for _ in range(3):
             await asyncio.sleep(0)  # let the closes the collection scheduled run
         deadline = asyncio.get_running_loop().time() + SETTLE_SECONDS
-        while listeners := _running_listeners():
+        while listeners := _running_listeners(self.chats):
             if asyncio.get_running_loop().time() > deadline:
                 raise AssertionError(
                     f"{len(listeners)} stream listener(s) still reading after "
@@ -644,17 +678,31 @@ class World:
             )
 
 
-def _running_listeners() -> list[asyncio.Task[Any]]:
-    """Every task reading a chat's stream for a subscriber, whether or not the
-    registry still lists it. An unsubscribe takes the listener out of the
-    registry before it cancels it, so one whose cancel didn't land reads on
-    unlisted."""
+def _running_listeners(chats: set[str]) -> list[asyncio.Task[Any]]:
+    """Every task reading the stream of one of *chats* for a subscriber,
+    whether or not the registry still lists it. An unsubscribe takes the
+    listener out of the registry before it cancels it, so one whose cancel
+    didn't land reads on unlisted."""
     listener = stream_registry._without_child_spans.__code__
     return [
         task
         for task in asyncio.all_tasks()
-        if not task.done() and getattr(task.get_coro(), "cr_code", None) is listener
+        if not task.done()
+        and getattr(task.get_coro(), "cr_code", None) is listener
+        and _listened_chat(task) in chats
     ]
+
+
+def _listened_chat(task: asyncio.Task[Any]) -> str | None:
+    """The chat a listener task reads: the ``session_id`` its inner
+    ``_stream_listener`` was called with."""
+    outer = task.get_coro()
+    if not inspect.iscoroutine(outer):
+        return None
+    inner = inspect.getcoroutinelocals(outer).get("listener")
+    if not inspect.iscoroutine(inner):
+        return None
+    return inspect.getcoroutinelocals(inner).get("session_id")
 
 
 def _restore_overrides(overrides: dict[Any, Any]) -> None:

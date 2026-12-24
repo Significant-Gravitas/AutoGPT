@@ -80,6 +80,9 @@ class SendAttempt:
                 folder_ids=self.request.folder_ids,
                 expert_id=self.session.expert_id,
                 client_message_id=self.client_message_id,
+                # An outside app's stamp; a message sent in AutoGPT queues
+                # with none.
+                metadata=self.message_metadata if self.caller.client else None,
                 # Queued, the message is in the interview all the same.
                 on_queued=(
                     (lambda: typed_message_accepted(user_id))

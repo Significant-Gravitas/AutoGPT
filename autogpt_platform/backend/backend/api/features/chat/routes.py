@@ -28,7 +28,6 @@ from pydantic import (
 )
 
 from backend.api.credential_scope import credential_user_id
-from backend.api.features.chat.admission import admit_chat_action, admit_chat_turn
 from backend.api.features.chat.local_create_lock import client_named_local_create
 from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
@@ -65,6 +64,7 @@ from backend.copilot.chats.models import (
     NewChat,
     OutgoingMessage,
 )
+from backend.copilot.chats.plan import admit_chat_action, admit_chat_turn
 from backend.copilot.chats.send import send_message
 from backend.copilot.chats.sessions import get_owned_chat, get_writable_chat
 from backend.copilot.chats.start import create_cloud_chat, prepare_new_chat

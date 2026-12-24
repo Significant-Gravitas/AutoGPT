@@ -4,17 +4,16 @@ import asyncio
 import logging
 import time
 
-from fastapi import HTTPException
-
-from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
 )
 from backend.copilot.briefing import scheduling as briefing_scheduling
-from backend.copilot.chats import admission
+from backend.copilot.chats import admission, outside
 from backend.copilot.chats.attempt import SendAttempt
 from backend.copilot.chats.dispatch import start_turn
 from backend.copilot.chats.models import ChatCaller, OutgoingMessage, SendOutcome
+from backend.copilot.chats.plan import admit_chat_turn, require_chatgpt_plan
+from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.chats.sessions import get_writable_chat
 from backend.copilot.expert_kickoff import (
     expert_kickoff_message_id,
@@ -42,7 +41,6 @@ from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.trial_reads import sharing_trial_reads
 from backend.data.workspace import build_files_block
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
-from backend.integrations.codex.access import enforce_codex_access_http
 from backend.util.background import spawn_background_task
 
 logger = logging.getLogger(__name__)
@@ -64,14 +62,16 @@ async def send_message(
     running-turn cap of the chat's creator.
 
     *arrived_at* is the wall-clock time the message reached the platform,
-    taken by the caller before anything else; it defaults to now.
+    taken by the caller before anything else; it defaults to now. A message
+    from an outside app (``caller.client``) is sent as ``outside.py`` says.
 
-    A refused message raises what the web chat answers with: an
-    ``HTTPException``, or a ``NotFoundError`` or ``UserPaywalledError``,
-    which the app turns into a 404 and a 402.
+    A refused message raises a :class:`ChatRefusal`, the answer the web chat
+    has always given, with the code an outside app is told.
     """
     if arrived_at is None:
         arrived_at = time.time()
+    if caller.client is not None:
+        request = outside.narrowed(request)
     started = time.perf_counter()
     attempt = await _admit(caller, chat_id, request, arrived_at)
     if attempt.outcome is None:
@@ -148,6 +148,8 @@ async def _checked(
     is read only after them."""
     user_id = caller.user_id
     session = await get_writable_chat(chat_id, user_id, caller, participants=True)
+    if caller.client is not None:
+        outside.refuse_unsendable(session)
     message = _normalised(request)
     interview_plan: InterviewTurnPlan | None = None
     if is_onboarding_interview(session):
@@ -158,8 +160,13 @@ async def _checked(
     _register_morning_briefing(user_id)
     await _check_plan(session, user_id, interview_plan)
 
-    if request.is_user_message:
-        # The only writer of card approvals: a model can add chat rows, not requests.
+    if caller.client is not None:
+        # Before anything is stored, so a refused message leaves no trace.
+        await admission.refuse_disconnected_computer(session, user_id)
+    elif request.is_user_message:
+        # The only writer of card approvals: a model can add chat rows, not
+        # requests. An outside app's AI writes its requests, so they approve
+        # nothing.
         await record_card_decisions(user_id, chat_id, message)
     attempt = SendAttempt(
         caller,
@@ -184,7 +191,7 @@ def _normalised(request: OutgoingMessage) -> str:
     try:
         return normalise_user_message(request.message)
     except EmptyUserMessage as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ChatRefusal("empty_message", 422, str(exc)) from exc
 
 
 async def _admit_interview_turn(
@@ -239,7 +246,7 @@ async def _check_plan(
         interview=interview_plan is not None,
     )
     if session.metadata.llm_auth_provider == "codex":
-        await enforce_codex_access_http(user_id)
+        await require_chatgpt_plan(user_id)
 
 
 async def _identify(attempt: SendAttempt) -> None:
@@ -250,16 +257,20 @@ async def _identify(attempt: SendAttempt) -> None:
         attempt.message_id = scoped_client_message_id(
             user_id, chat_id, request.message_id
         )
+    if attempt.caller.client is not None:
+        attempt.message_metadata = outside.stamp(attempt.caller.client)
     if request.expert_kickoff:
         if not request.is_user_message or not attempt.message.strip():
-            raise HTTPException(
-                status_code=422,
-                detail="expert_kickoff requires a non-empty user message",
+            raise ChatRefusal(
+                "invalid_request",
+                422,
+                "expert_kickoff requires a non-empty user message",
             )
         if session.expert_id is None:
-            raise HTTPException(
-                status_code=422,
-                detail="expert_kickoff requires an expert-scoped session",
+            raise ChatRefusal(
+                "invalid_request",
+                422,
+                "expert_kickoff requires an expert-scoped session",
             )
         attempt.message_id = expert_kickoff_message_id(
             user_id, chat_id, session.expert_id
@@ -290,10 +301,8 @@ async def _read_running_turn(
             return
         attempt.turn_in_flight = in_flight_read is not None and await in_flight_read
     except (StreamRegistryUnavailable, PendingMessageReceiptUnavailable) as exc:
-        # Same fail-closed mapping as the RateLimitUnavailable branch of the
-        # allowance check: the pre-flight chain runs is_turn_in_flight BEFORE
-        # check_rate_limit, so a Redis brown-out at this step would otherwise
-        # surface as a raw 500 instead of the polished 503 + Retry-After.
+        # Fails closed as the allowance check does when Redis is out: the
+        # same 503 and Retry-After, whichever read meets the outage first.
         raise admission.chat_service_degraded() from exc
 
 
@@ -325,9 +334,8 @@ async def _join_running_turn(attempt: SendAttempt) -> None:
         if attempt.kickoff_has_reply is not None:
             attempt.outcome = SendOutcome(delivery="kickoff_sent", chat=attempt.session)
             return
-        raise HTTPException(
-            status_code=409,
-            detail="expert kickoff requires an idle session",
+        raise ChatRefusal(
+            "invalid_request", 409, "expert kickoff requires an idle session"
         )
     if attempt.session.is_multiplayer:
         await admission.refuse_someone_elses_turn(
@@ -360,26 +368,34 @@ async def _attach_files(attempt: SendAttempt) -> None:
 
     Only validated, workspace-scoped file IDs go on to the turn. Expert chats
     may only attach files from the expert's own conversations; anything else
-    is a 400 rather than a silent drop.
+    is a 400 rather than a silent drop. The files and folders are looked up
+    side by side, and a refused file answers before a failed folder lookup.
     """
     request, user_id = attempt.request, attempt.caller.user_id
     if not (request.file_ids or request.folder_ids):
         return
-    files = await resolve_attachments_for_http(
-        user_id,
-        request.file_ids or [],
-        session_id=attempt.chat_id,
-        expert_id=attempt.session.expert_id,
-        organization_id=attempt.organization_id,
-        team_id=attempt.team_id,
+    files, folders = await asyncio.gather(
+        resolve_attachments_for_http(
+            user_id,
+            request.file_ids or [],
+            session_id=attempt.chat_id,
+            expert_id=attempt.session.expert_id,
+            organization_id=attempt.organization_id,
+            team_id=attempt.team_id,
+        ),
+        resolve_attachable_workspace_folders(
+            user_id,
+            request.folder_ids or [],
+            expert_id=attempt.session.expert_id,
+            organization_id=attempt.organization_id,
+            team_id=attempt.team_id,
+        ),
+        return_exceptions=True,
     )
-    folders = await resolve_attachable_workspace_folders(
-        user_id,
-        request.folder_ids or [],
-        expert_id=attempt.session.expert_id,
-        organization_id=attempt.organization_id,
-        team_id=attempt.team_id,
-    )
+    if isinstance(files, BaseException):
+        raise files
+    if isinstance(folders, BaseException):
+        raise folders
     attempt.file_ids = [wf.id for wf in files] or None
     attempt.message += build_files_block(files, folders)
 

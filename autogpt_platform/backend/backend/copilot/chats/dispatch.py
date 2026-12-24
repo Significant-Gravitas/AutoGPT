@@ -4,8 +4,6 @@ running-turn cap."""
 import logging
 from uuid import uuid4
 
-from fastapi import HTTPException
-
 from backend.api.features.onboarding_dump.interview import (
     enforce_onboarding_interview_allowance,
 )
@@ -19,6 +17,7 @@ from backend.copilot.at_reset import cancel_resume_at_reset_in_background
 from backend.copilot.chats import admission
 from backend.copilot.chats.attempt import SendAttempt
 from backend.copilot.chats.models import SendOutcome
+from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.executor.utils import schedule_chat_turn
 from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.onboarding_interview import analytics_surface
@@ -60,9 +59,10 @@ async def start_turn(attempt: SendAttempt) -> SendOutcome:
         await claim.release()
         if await _follows_the_next_turn(attempt):
             return SendOutcome(delivery="follow_up", chat=attempt.session)
-        raise HTTPException(
-            status_code=409,
-            detail="Another reply started while this message was being sent. "
+        raise ChatRefusal(
+            "send_again",
+            409,
+            "Another reply started while this message was being sent. "
             "Please send this message again.",
         ) from exc
     except ConcurrentTurnLimitError as exc:
@@ -149,15 +149,16 @@ async def _queue_behind_cap(
     session = attempt.session
     if attempt.resume_kickoff:
         track_turn_cap(user_id, refusal, surface="chat", outcome="refused")
-        raise HTTPException(status_code=429, detail=str(refusal)) from refusal
+        raise ChatRefusal("too_many_running", 429, str(refusal)) from refusal
     if session.user_id != user_id:
         # The cap was its creator's, and the queue below only promotes a
         # turn into its own sender's chats, so this one is refused instead.
         track_turn_cap(user_id, refusal, surface="chat", outcome="refused")
         await claim.release()
-        raise HTTPException(
-            status_code=429,
-            detail="The person who started this chat has too many chats "
+        raise ChatRefusal(
+            "too_many_running",
+            429,
+            "The person who started this chat has too many chats "
             "running right now. Send this again in a moment.",
         ) from refusal
     # Soft running cap (default 5) hit. Fall through to the queue:
@@ -193,13 +194,12 @@ async def _queue_behind_cap(
     except turn_queue.InflightCapExceeded as cap_exc:
         track_turn_cap(user_id, cap_exc, surface="chat", outcome="refused")
         await claim.release()
-        raise HTTPException(
-            status_code=429,
-            detail=inflight_turn_limit_message(inflight_cap),
+        raise ChatRefusal(
+            "too_many_running", 429, inflight_turn_limit_message(inflight_cap)
         )
     except LiveResourceAccessRevoked as exc:
         await claim.release()
-        raise HTTPException(status_code=404, detail="Session not found") from exc
+        raise ChatRefusal("chat_not_found", 404, "Session not found") from exc
     except BaseException:
         # Raised inside the caller's handler, so its own BaseException
         # clause never sees it.

@@ -187,7 +187,7 @@ class TestExecutorSetup:
         with (
             patch("backend.copilot.sdk.service.get_shim_manager", return_value=manager),
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -198,7 +198,7 @@ class TestExecutorSetup:
                 side_effect=ConnectionError("offline"),
             ),
             patch(
-                "backend.copilot.sdk.service.get_machine_presence",
+                "backend.copilot.tools.local_pc_reach.get_machine_presence",
                 new_callable=AsyncMock,
                 side_effect=ConnectionError("offline"),
             ),
@@ -228,7 +228,7 @@ class TestExecutorSetup:
         )
         with (
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=False,
             ),
@@ -269,7 +269,7 @@ class TestExecutorSetup:
         with (
             patch.object(shim, "kill", new_callable=AsyncMock) as kill,
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -278,7 +278,7 @@ class TestExecutorSetup:
                 return_value=manager,
             ),
             patch(
-                "backend.copilot.sdk.service.get_machine_presence",
+                "backend.copilot.tools.local_pc_reach.get_machine_presence",
                 new_callable=AsyncMock,
                 return_value=object(),
             ),
@@ -342,7 +342,7 @@ class TestExecutorSetup:
         with (
             patch.object(shim, "kill", new_callable=AsyncMock),
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -351,7 +351,7 @@ class TestExecutorSetup:
                 return_value=manager,
             ),
             patch(
-                "backend.copilot.sdk.service.get_machine_presence",
+                "backend.copilot.tools.local_pc_reach.get_machine_presence",
                 new_callable=AsyncMock,
                 return_value=presence,
             ),
@@ -382,7 +382,7 @@ class TestExecutorSetup:
         manager.get_hello_async = AsyncMock(return_value=None)
         with (
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -391,7 +391,7 @@ class TestExecutorSetup:
                 return_value=manager,
             ),
             patch(
-                "backend.copilot.sdk.service.get_machine_presence",
+                "backend.copilot.tools.local_pc_reach.get_machine_presence",
                 new_callable=AsyncMock,
                 side_effect=ConnectionError("machine offline"),
             ),
@@ -432,7 +432,7 @@ class TestExecutorSetup:
 
         with (
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -441,7 +441,7 @@ class TestExecutorSetup:
                 return_value=manager,
             ),
             patch(
-                "backend.copilot.sdk.service.get_machine_presence",
+                "backend.copilot.tools.local_pc_reach.get_machine_presence",
                 new_callable=AsyncMock,
                 return_value=object(),
             ),

@@ -30,9 +30,11 @@ from backend.copilot import transports as chat_transports
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
 from backend.copilot.background_task import BackgroundSessionState
+from backend.copilot.chat_client import ChatClient
 from backend.copilot.chats import admission as chat_admission
 from backend.copilot.chats import attempt as chat_attempt
 from backend.copilot.chats import dispatch as chat_dispatch
+from backend.copilot.chats import plan as chat_plan
 from backend.copilot.chats import send as chat_send
 from backend.copilot.chats import sessions as chat_sessions
 from backend.copilot.chats import start as chat_start
@@ -94,7 +96,11 @@ from backend.integrations.oauth.microsoft_365_copilot import (
 )
 from backend.integrations.providers import ProviderName
 from backend.platform_linking.models import BotChatRequest
-from backend.util.exceptions import DatabaseError, NotFoundError
+from backend.util.exceptions import (
+    DatabaseError,
+    NotFoundError,
+    OrgAccessRefusedError,
+)
 from backend.util.sandbox_limits import SandboxLimitError
 from backend.util.settings import BehaveAs
 
@@ -108,6 +114,18 @@ async def _not_found_handler(
 ) -> fastapi.responses.JSONResponse:
     """Mirror the production NotFoundError → 404 mapping from the REST app."""
     return fastapi.responses.JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(UserPaywalledError)
+async def _paywall_handler(
+    request: fastapi.Request, exc: UserPaywalledError
+) -> fastapi.responses.JSONResponse:
+    """Mirror the production paywall mappings from the REST app: 403 for an
+    organization the person may not act in, 402 for a plan."""
+    status = 403 if isinstance(exc, OrgAccessRefusedError) else 402
+    return fastapi.responses.JSONResponse(
+        status_code=status, content={"detail": str(exc)}
+    )
 
 
 client = fastapi.testclient.TestClient(app)
@@ -172,9 +190,10 @@ def setup_app_auth(
         "has_codex_access_for_discovery",
         new=AsyncMock(return_value=True),
     )
-    # The pending route's check, the send path's and a new chat's.
+    # The pending route's check, and the chat service's: the send path's and
+    # a new chat's.
     codex_access = AsyncMock()
-    for module in (chat_routes, chat_send, chat_start):
+    for module in (chat_routes, chat_plan):
         mocker.patch.object(module, "enforce_codex_access_http", new=codex_access)
     mocker.patch.object(
         chat_routes,
@@ -468,7 +487,7 @@ def _mock_stream_internals(
         return_value=None,
     )
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
         return_value=None,
     )
@@ -1904,8 +1923,10 @@ def test_stream_chat_on_a_chatgpt_connection_is_refused_once_the_org_plan_ended(
         new=AsyncMock(return_value=True),
     )
 
-    with pytest.raises(UserPaywalledError, match="you can't send messages until"):
-        client.post("/sessions/sess-1/stream", json={"message": "hello"})
+    response = client.post("/sessions/sess-1/stream", json={"message": "hello"})
+
+    assert response.status_code == 402
+    assert "you can't send messages until" in response.json()["detail"]
     mocks.paywall.assert_not_awaited()
     mocks.enqueue.assert_not_awaited()
 
@@ -2354,6 +2375,7 @@ def _mock_create_chat_session(mocker: pytest_mock.MockerFixture):
         llm_credential_id: str | None = None,
         expert_id: str | None = None,
         autopilot_mode: AutopilotMode | None = None,
+        client: ChatClient | None = None,
     ):
         return ChatSession.new(
             user_id,
@@ -2362,6 +2384,7 @@ def _mock_create_chat_session(mocker: pytest_mock.MockerFixture):
             llm_credential_id=llm_credential_id,
             expert_id=expert_id,
             autopilot_mode=autopilot_mode,
+            client=client,
         )
 
     return mocker.patch(
@@ -2781,7 +2804,7 @@ def test_create_session_uses_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2807,7 +2830,7 @@ def test_an_explicit_route_still_beats_the_saved_default(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -2829,7 +2852,7 @@ def test_a_saved_default_that_vanished_falls_back_instead_of_failing(
     )
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3649,7 +3672,7 @@ def test_create_session_codex_route_rejects_user_without_required_plan(
     test_user_id: str,
 ) -> None:
     gate = mocker.patch.object(
-        chat_start,
+        chat_plan,
         "enforce_codex_access_http",
         new=AsyncMock(
             side_effect=fastapi.HTTPException(
@@ -3684,7 +3707,7 @@ def test_create_session_codex_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -3714,11 +3737,11 @@ def test_create_session_microsoft_route_persists_owned_credential(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
     codex_gate = mocker.patch.object(
-        chat_start,
+        chat_plan,
         "enforce_codex_access_http",
         new=AsyncMock(),
     )
@@ -3756,7 +3779,7 @@ def test_create_session_hosted_defaults_to_platform_with_codex_connected(
     lookup.return_value = [credential]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3784,7 +3807,7 @@ def test_create_session_self_hosted_defaults_to_codex_when_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3850,7 +3873,7 @@ def test_create_session_self_hosted_rejects_invalid_codex_as_unconfigured(
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3873,7 +3896,7 @@ def test_create_session_self_hosted_requires_selection_for_multiple_codex_routes
     ]
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3891,7 +3914,7 @@ def test_create_session_respects_explicit_platform_route(
     lookup = chat_transports.credentials_manager.store.get_creds_by_provider
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 
@@ -3909,7 +3932,7 @@ def test_create_session_platform_route_still_enforces_paywall(
 ) -> None:
     mock_create = _mock_create_chat_session(mocker)
     mock_paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
         side_effect=fastapi.HTTPException(
             status_code=402,
@@ -4091,7 +4114,7 @@ def test_create_session_looks_the_expert_up_alongside_the_connection(
     would never finish."""
     mock_create = _mock_create_chat_session(mocker)
     mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
     barrier: dict = {"started": 0, "event": None}
@@ -4385,8 +4408,11 @@ def test_queue_pending_message_on_the_platform_route_needs_a_plan(
         return_value=1,
     )
 
-    with pytest.raises(UserPaywalledError):
-        client.post("/sessions/sess-1/messages/pending", json={"message": "more"})
+    response = client.post(
+        "/sessions/sess-1/messages/pending", json={"message": "more"}
+    )
+
+    assert response.status_code == 402
     push.assert_not_awaited()
 
 
@@ -8389,7 +8415,7 @@ def _interview_follow_up(
         return_value=InterviewTurnPlan(reply=3),
     )
     mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
     return SimpleNamespace(
@@ -8437,10 +8463,10 @@ def test_an_interview_turn_is_refused_once_its_org_plan_ended(
     is read-only whatever the turn: refused as every other turn there is."""
     mocks = _interview_message(mocker, endpoint, ended_org_plan)
 
-    with pytest.raises(UserPaywalledError) as refused:
-        client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
+    response = client.post(f"/sessions/sess-1/{endpoint}", json={"message": "We bake."})
 
-    assert str(refused.value) == paywall_message(
+    assert response.status_code == 402
+    assert response.json()["detail"] == paywall_message(
         "org_plan_ended", "send messages", renewal="Ask its owner to renew it."
     )
     mocks.taken.assert_not_awaited()
@@ -8569,7 +8595,7 @@ def test_a_follow_up_queued_in_an_interview_is_admitted_by_the_interview(
         return_value=InterviewTurnPlan(reply=3),
     )
     paywall = mocker.patch(
-        "backend.api.features.chat.admission.enforce_entitlement",
+        "backend.copilot.chats.plan.enforce_entitlement",
         new_callable=AsyncMock,
     )
 

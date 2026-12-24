@@ -110,7 +110,11 @@ class _Socket:
         to_app: asyncio.Queue[Message] = asyncio.Queue()
         from_app: asyncio.Queue[Message] = asyncio.Queue()
         to_app.put_nowait({"type": "websocket.connect"})
-        task = asyncio.create_task(app(_scope(path, token), to_app.get, from_app.put))
+
+        async def serve() -> None:
+            await app(_scope(path, token), to_app.get, from_app.put)
+
+        task = asyncio.create_task(serve())
         socket = cls(task, to_app, from_app)
         try:
             accepted = await socket._next()

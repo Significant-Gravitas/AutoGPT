@@ -14,7 +14,6 @@ from autogpt_libs import auth
 from fastapi import APIRouter, HTTPException, Response, Security
 from pydantic import BaseModel, Field, model_validator
 
-from backend.api.features.chat.admission import admit_chat_action
 from backend.copilot.at_reset import (
     AtResetKind,
     NoResetAhead,
@@ -22,6 +21,7 @@ from backend.copilot.at_reset import (
     next_reset_run_at,
 )
 from backend.copilot.at_reset_lock import at_reset_job_lock
+from backend.copilot.chats.plan import admit_chat_action
 from backend.copilot.chats.sessions import get_owned_chat, get_writable_chat
 from backend.copilot.continuation import RESUMED_AT_RESET_NOTE, as_model_prompt
 from backend.copilot.model import ChatSessionInfo

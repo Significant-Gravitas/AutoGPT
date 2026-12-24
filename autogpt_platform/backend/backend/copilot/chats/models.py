@@ -1,9 +1,16 @@
 """What the chat operations take and give back."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, SkipValidation, StringConstraints
+from pydantic import (
+    BaseModel,
+    Field,
+    SkipValidation,
+    StringConstraints,
+    model_validator,
+)
 
+from backend.copilot.chat_client import ChatClient
 from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.model import AutopilotMode, ChatSession, ChatSessionInfo
 from backend.util.text_limits import MAX_URL_LENGTH, IDText
@@ -21,14 +28,25 @@ class ChatScope(BaseModel):
 class ChatCaller(ChatScope):
     """The signed-in user an operation acts for, and where they act from.
 
-    A new chat belongs to ``organization_id`` and ``team_id``. A message goes
-    only to a chat in that workspace, and runs where its chat belongs.
-    ``impersonated`` marks an admin acting as the user; the turn's analytics
-    say so.
+    Built only from the request's authentication: the web chat's sign-in, or
+    the credential an outside app connected with. A new chat belongs to
+    ``organization_id`` and ``team_id``. A message goes only to a chat in that
+    workspace, and runs where its chat belongs. ``impersonated`` marks an
+    admin acting as the user; the turn's analytics say so. ``client`` is the
+    outside app the user acts through, None in AutoGPT's own apps.
     """
 
     user_id: str
     impersonated: bool = False
+    client: ChatClient | None = None
+
+    @model_validator(mode="after")
+    def _apps_act_as_themselves(self) -> Self:
+        # Acting as a user is an admin's tool in AutoGPT's own app; an
+        # outside app only ever acts for the person who connected it.
+        if self.client is not None and self.impersonated:
+            raise ValueError("An outside app's caller is never impersonated")
+        return self
 
 
 # {url: str, content: str}: the page the user attached.
@@ -124,7 +142,8 @@ class ChatRoute(BaseModel):
 
 
 class NewChat(BaseModel):
-    """A chat to start in the cloud."""
+    """A chat to start in the cloud, on the connection
+    :func:`~backend.copilot.chats.start.prepare_new_chat` resolved for it."""
 
     expert_id: str | None = None
     # Names the chat up front, so a retried start adopts the chat its first
@@ -132,9 +151,8 @@ class NewChat(BaseModel):
     chat_id: str | None = None
     dry_run: bool = False
     # Unset, the chat starts on the expert's default mode, or the platform's.
+    # An outside app may only ask for that mode or a stricter one.
     autopilot_mode: AutopilotMode | None = None
-    # Unset, the chat runs on the user's default connection.
-    route: ChatRoute | None = None
 
 
 class StartedChat(BaseModel):

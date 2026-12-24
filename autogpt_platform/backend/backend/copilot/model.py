@@ -57,6 +57,7 @@ from backend.util.exceptions import (
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 from .autopilot_mode import AutopilotMode
+from .chat_client import ChatClient
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
@@ -221,6 +222,10 @@ class ChatSessionMetadata(BaseModel):
     # falls — see ``blocks/autopilot.py`` (legacy resumes) and
     # ``autopilot_session_guard`` (legacy cannot staff).
     origin: ChatSessionOrigin | None = None
+    # The outside app that started the chat, through AutoGPT's MCP server or
+    # API; None for a chat started in AutoGPT. Its chats are ``interactive``,
+    # as the person's own are. Set once, at creation.
+    client: ChatClient | None = None
     # The chat's approval mode; None means the default (``copilot/gate``).
     autopilot_mode: AutopilotMode | None = None
 
@@ -796,6 +801,7 @@ class ChatSession(ChatSessionInfo):
         handed_off_from_expert_id: str | None = None,
         autopilot_mode: AutopilotMode | None = None,
         text_only_result: bool = False,
+        client: ChatClient | None = None,
     ) -> Self:
         return cls(
             session_id=session_id or str(uuid.uuid4()),
@@ -819,6 +825,7 @@ class ChatSession(ChatSessionInfo):
                 handed_off_from_expert_id=handed_off_from_expert_id,
                 autopilot_mode=autopilot_mode,
                 text_only_result=text_only_result,
+                client=client,
             ),
             organization_id=organization_id,
             team_id=team_id,
@@ -1842,6 +1849,7 @@ async def create_chat_session(
     autopilot_mode: AutopilotMode | None = None,
     inherited_autopilot_mode: AutopilotMode | None = None,
     text_only_result: bool = False,
+    client: ChatClient | None = None,
 ) -> ChatSession:
     """Create a new chat session and persist it.
 
@@ -1877,6 +1885,8 @@ async def create_chat_session(
             target expert (``gate.child_autopilot_mode``). Stored
             as-is: it is a constraint rather than a pick, so the flag does
             not drop it and the expert is not read a second time.
+        client: The outside app starting the chat, through AutoGPT's MCP
+            server or API; None in AutoGPT's own apps.
 
     Returns:
         The session as the database stores it, which a resend of the write,
@@ -1917,6 +1927,7 @@ async def create_chat_session(
         handed_off_from_expert_id=handed_off_from_expert_id,
         autopilot_mode=autopilot_mode,
         text_only_result=text_only_result,
+        client=client,
     )
 
     # Create in database first - fail fast if this fails
@@ -2079,6 +2090,7 @@ async def get_or_create_client_chat_session(
     llm_credential_id: str | None = None,
     expert_id: str | None = None,
     autopilot_mode: AutopilotMode | None = None,
+    client: ChatClient | None = None,
 ) -> ChatSession:
     """Create the session the client named, or adopt it on a retry.
 
@@ -2089,13 +2101,16 @@ async def get_or_create_client_chat_session(
 
     ``autopilot_mode`` only shapes a session created here; an adopted one
     keeps the mode it started on, even if the expert's default changed since.
+    ``client`` is the outside app making the chat, None in AutoGPT's own
+    apps: each adopts only a chat its own kind of caller made.
 
     Raises:
         SessionIdConflictError: the id belongs to another user's session, or
             to one this create could not have made: another expert, another
-            organization or team, or a builder-bound session. A create that
-            races another for the id, and loses, is refused on any setting
-            the two differ in (`create_chat_session`).
+            organization or team, a builder-bound session, or one another
+            app's connection, or AutoGPT's own app, made. A create that races
+            another for the id, and loses, is refused on any setting the two
+            differ in (`create_chat_session`).
     """
     existing = await get_chat_session(session_id, user_id)
     if existing is None:
@@ -2110,6 +2125,7 @@ async def get_or_create_client_chat_session(
                 llm_credential_id=llm_credential_id,
                 expert_id=expert_id,
                 autopilot_mode=autopilot_mode,
+                client=client,
             )
         except DatabaseError:
             existing = await get_chat_session(session_id, user_id)
@@ -2123,6 +2139,7 @@ async def get_or_create_client_chat_session(
         team_id=team_id,
         expert_id=expert_id,
         execution_kind="cloud",
+        client=client,
     ):
         raise SessionIdConflictError(session_id)
     return existing
@@ -2164,6 +2181,7 @@ async def get_adoptable_local_client_chat_session(
             team_id=team_id,
             expert_id=expert_id,
             execution_kind="local",
+            client=None,
         )
         or target.kind != "local"
         or target.machine_id != machine_id
@@ -2180,6 +2198,7 @@ def _client_session_in_scope(
     team_id: str | None,
     expert_id: str | None,
     execution_kind: Literal["cloud", "local"],
+    client: ChatClient | None,
 ) -> bool:
     """Whether a create with these arguments could have made *session*.
 
@@ -2189,9 +2208,14 @@ def _client_session_in_scope(
     tenancy comes from the expert (``create_chat_session`` pins it to the
     owner's private tenancy), so the expert match covers it. Execution
     locality is fixed at creation, so a Cloud create never adopts a Local PC
-    session or the other way round.
+    session or the other way round. A create adopts only a chat its own kind
+    of caller made: AutoGPT's own apps never adopt an outside app's chat, and
+    an outside app adopts only a chat its own connection (*client*'s
+    credential) made.
     """
     metadata = session.metadata
+    if not _made_by(metadata.client, client):
+        return False
     if (
         session.expert_id != expert_id
         or metadata.execution_target.kind != execution_kind
@@ -2206,6 +2230,14 @@ def _client_session_in_scope(
     if expert_id is not None:
         return True
     return session.organization_id == organization_id and session.team_id == team_id
+
+
+def _made_by(maker: ChatClient | None, client: ChatClient | None) -> bool:
+    """Whether a chat the app *maker* made (None: AutoGPT's own apps) is one
+    a create by *client* could have made."""
+    if maker is None or client is None:
+        return maker is client
+    return maker.credential_id == client.credential_id
 
 
 def _library_agent_matches_scope(
