@@ -116,9 +116,10 @@ describe("ChainRowView full line on hover", () => {
 
     const tip = await screen.findByTestId("tool-full-text");
     expect(tip.textContent).toContain(url);
-    expect(tip.closest(`.${HIDDEN_FROM_REPLAY}`)).not.toBeNull();
-    // Nowhere else, an attribute included: only the hover is hidden.
-    tip.remove();
+    document
+      .querySelectorAll(`.${HIDDEN_FROM_REPLAY}`)
+      .forEach((hidden) => hidden.remove());
+    // What a recording still sees, attributes included.
     expect(document.documentElement.outerHTML).not.toContain(url);
   });
 

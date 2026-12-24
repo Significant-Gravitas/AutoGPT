@@ -584,8 +584,10 @@ describe("GenericTool full command on hover", () => {
     await hover(screen.getByText(/Running:/).parentElement as HTMLElement);
     const tip = await screen.findByTestId("tool-full-text");
     expect(tip.textContent).toContain(url);
-    expect(tip.closest(`.${HIDDEN_FROM_REPLAY}`)).not.toBeNull();
-    tip.remove();
+    document
+      .querySelectorAll(`.${HIDDEN_FROM_REPLAY}`)
+      .forEach((hidden) => hidden.remove());
+    // What a recording still sees, attributes included.
     expect(document.documentElement.outerHTML).not.toContain(url);
   });
 
