@@ -88,6 +88,10 @@ const baseProps = {
   onLoadMore: vi.fn(),
   droppedFiles: [],
   onDroppedFilesConsumed: vi.fn(),
+  createTeamId: null,
+  onCreateTeamChange: vi.fn(),
+  isTeamContextReady: true,
+  canSelectCreateTeam: false,
 };
 
 function arrange() {

@@ -2,25 +2,32 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, SkipValidation, StringConstraints
 
 from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
-from backend.copilot.model import AutopilotMode, ChatSession
+from backend.copilot.model import AutopilotMode, ChatSession, ChatSessionInfo
 from backend.util.text_limits import MAX_URL_LENGTH, IDText
 
 
-class ChatCaller(BaseModel):
+class ChatScope(BaseModel):
+    """The workspace a request acts in: a team of ``organization_id``, or the
+    organization's home when ``team_id`` is None, which takes in the chats of
+    its teams too."""
+
+    organization_id: str
+    team_id: str | None = None
+
+
+class ChatCaller(ChatScope):
     """The signed-in user an operation acts for, and where they act from.
 
-    A new chat belongs to ``organization_id`` and ``team_id``. A message runs
-    where its chat belongs, and falls back to them only for a chat saved
-    before chats had an organization. ``impersonated`` marks an admin acting
-    as the user; the turn's analytics say so.
+    A new chat belongs to ``organization_id`` and ``team_id``. A message goes
+    only to a chat in that workspace, and runs where its chat belongs.
+    ``impersonated`` marks an admin acting as the user; the turn's analytics
+    say so.
     """
 
     user_id: str
-    organization_id: str | None = None
-    team_id: str | None = None
     impersonated: bool = False
 
 
@@ -102,6 +109,10 @@ class SendOutcome(BaseModel):
     """
 
     delivery: Literal["started", "duplicate", "follow_up", "queued", "kickoff_sent"]
+    # The chat as the send read it, for the caller to act on, as the web
+    # route does to check its reader for as long as it streams the turn. The
+    # send's own read of it, so not parsed again.
+    chat: SkipValidation[ChatSessionInfo]
     turn_id: str | None = None
 
 

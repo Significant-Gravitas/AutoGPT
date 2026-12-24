@@ -82,6 +82,7 @@ _SEND_PATH: dict[str, ModuleType] = {
     "check_rate_limit": chat_admission,
     "get_chat_session_metadata": chat_sessions,
     "get_global_rate_limits": chat_admission,
+    "has_live_resource_access": chat_sessions,
     "is_feature_enabled": chat_admission,
     "is_turn_in_flight": chat_send,
     "pending_message_was_received": chat_send,
@@ -106,12 +107,33 @@ def graph_cleanup():
     yield
 
 
+# The turn's stream checks its reader for as long as it runs; here they may.
+pytestmark = pytest.mark.usefixtures("chat_access_holds")
+
+
 @pytest.fixture(autouse=True)
-def signed_in(mock_jwt_user):
+def signed_in(mock_jwt_user, test_user_id: str):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
-    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
+    # Sent from the chat's own workspace.
+    _request_from(test_user_id, "org-chat", "team-chat")
     yield
     app.dependency_overrides.clear()
+
+
+def _request_from(user_id: str, org_id: str, team_id: str | None) -> None:
+    """Requests act in organization *org_id*: in its team *team_id*, or at
+    its home when that is None."""
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=user_id,
+        org_id=org_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
 
 
 def _patch(mocker: pytest_mock.MockerFixture, name: str, new: object):
@@ -160,8 +182,13 @@ class _World:
             organization_id="org-chat",
             team_id="team-chat",
         )
+        # Someone else the chat's creator added, when it is multiplayer.
+        self.participants: set[str] = set()
         self.lookup = _patch(
             mocker, "get_chat_session_metadata", AsyncMock(side_effect=self._lookup)
+        )
+        self.live_access = _patch(
+            mocker, "has_live_resource_access", AsyncMock(return_value=True)
         )
         self.owns_expert = mocker.patch.object(
             experts_db, "owns_active_expert", new=AsyncMock(return_value=True)
@@ -215,6 +242,17 @@ class _World:
             "push_pending_message_if_session_running",
             new=AsyncMock(return_value=1),
         )
+        # The queue's own check that the sender may still use the chat.
+        mocker.patch.object(
+            pending_message_helpers,
+            "credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
+        )
+        mocker.patch.object(
+            pending_message_helpers, "require_exact_chat_session_scope", AsyncMock()
+        )
         self.follow_up_calls = mocker.patch.object(
             pending_message_helpers, "incr_with_ttl", new=AsyncMock(return_value=1)
         )
@@ -230,10 +268,23 @@ class _World:
             new=AsyncMock(return_value=self.claims),
         )
 
-    async def _lookup(self, session_id: str, user_id: str | None = None):
-        if session_id == CHAT_ID and user_id == self.user_id:
+    async def _lookup(
+        self, session_id: str, user_id: str | None = None, *, participants=False
+    ):
+        if session_id != CHAT_ID or self.chat is None:
+            return None
+        if user_id == self.chat.user_id or (
+            participants and user_id in self.participants
+        ):
             return self.chat
         return None
+
+    def shared_by(self, creator: str) -> None:
+        """Make the chat *creator*'s multiplayer chat, with the user in it."""
+        assert self.chat is not None
+        self.chat.user_id = creator
+        self.chat.is_multiplayer = True
+        self.participants.add(self.user_id)
 
 
 @pytest.fixture
@@ -385,6 +436,43 @@ def _too_many_tasks(world: _World, mocker) -> dict:
     return {"message": "hello"}
 
 
+def _chat_of_another_organization(world: _World, mocker) -> dict:
+    _request_from(world.user_id, "org-other", None)
+    return {"message": "hello"}
+
+
+def _chat_of_another_team(world: _World, mocker) -> dict:
+    _request_from(world.user_id, "org-chat", "team-other")
+    return {"message": "hello"}
+
+
+def _chat_in_a_team_the_sender_left(world: _World, mocker) -> dict:
+    # From the organization's home, which reaches its teams' chats, by someone
+    # no longer allowed to run things in the chat's team.
+    _request_from(world.user_id, "org-chat", None)
+    world.live_access.return_value = False
+    return {"message": "hello"}
+
+
+def _someone_elses_turn_runs(world: _World, mocker) -> dict:
+    world.shared_by("the-creator")
+    world.in_flight.return_value = True
+    mocker.patch.object(
+        stream_registry,
+        "get_active_session",
+        new=AsyncMock(return_value=(MagicMock(sender_id="the-creator"), None)),
+    )
+    return {"message": "And example.org?"}
+
+
+def _at_the_creators_running_cap(world: _World, mocker) -> dict:
+    world.shared_by("the-creator")
+    world.schedule.side_effect = ConcurrentTurnLimitError("busy", cap=5)
+    # The queue promotes a turn into its own sender's chats only.
+    world.queue_behind_cap.side_effect = AssertionError("queued")
+    return {"message": "hello"}
+
+
 _DEGRADED = {"detail": "Chat service degraded, retry shortly"}
 
 
@@ -392,6 +480,37 @@ _DEGRADED = {"detail": "Chat service degraded, retry shortly"}
     ("arrange", "status", "body", "headers"),
     [
         (_unknown_chat, 404, _handled(f"Session {CHAT_ID} not found."), {}),
+        (
+            _chat_of_another_organization,
+            404,
+            _handled(f"Session {CHAT_ID} not found."),
+            {},
+        ),
+        (_chat_of_another_team, 404, _handled(f"Session {CHAT_ID} not found."), {}),
+        (
+            _chat_in_a_team_the_sender_left,
+            404,
+            _handled(f"Session {CHAT_ID} not found."),
+            {},
+        ),
+        (
+            _someone_elses_turn_runs,
+            409,
+            {
+                "detail": "Otto is still answering someone else in this chat. "
+                "Send this again once that reply finishes."
+            },
+            {},
+        ),
+        (
+            _at_the_creators_running_cap,
+            429,
+            {
+                "detail": "The person who started this chat has too many chats "
+                "running right now. Send this again in a moment."
+            },
+            {},
+        ),
         (_archived_chat, 404, _handled(f"Session {CHAT_ID} not found."), {}),
         (_fired_expert, 404, {"detail": "Expert not found"}, {}),
         (_nothing_of_the_users_own, 422, {"detail": "The message is empty."}, {}),
@@ -624,42 +743,47 @@ def test_a_send_past_its_chat_and_tier_checks_registers_the_morning_briefing(
 
 
 @pytest.mark.parametrize(
-    ("chat_org", "chat_team", "expected"),
+    ("chat_team", "request_team"),
     [
-        ("org-chat", "team-chat", ("org-chat", "team-chat")),
-        # The chat's org decides the team too, even when the chat has none.
-        ("org-chat", None, ("org-chat", None)),
-        # A chat from before tenancy runs where the request does.
-        (None, None, ("ctx-org", "ctx-team")),
-        (None, "team-chat", ("ctx-org", "ctx-team")),
+        ("team-chat", "team-chat"),
+        # From the organization's home, which reaches its teams' chats.
+        ("team-chat", None),
+        # A chat of the organization's own, in none of its teams.
+        (None, None),
     ],
+    ids=["from_its_team", "a_teams_chat_from_the_home", "the_organizations_own"],
 )
 def test_a_turn_runs_in_the_organization_and_team_its_chat_belongs_to(
-    world: _World,
-    chat_org: str | None,
-    chat_team: str | None,
-    expected: tuple[str | None, str | None],
+    world: _World, chat_team: str | None, request_team: str | None
 ) -> None:
     assert world.chat is not None
-    world.chat.organization_id = chat_org
     world.chat.team_id = chat_team
-    app.dependency_overrides[get_request_context] = lambda: RequestContext(
-        user_id=world.user_id,
-        org_id="ctx-org",
-        team_id="ctx-team",
-        is_org_owner=True,
-        is_org_admin=True,
-        is_org_billing_manager=False,
-        is_team_admin=True,
-        is_team_billing_manager=False,
-        seat_status="ACTIVE",
-    )
+    _request_from(world.user_id, "org-chat", request_team)
 
     response = client.post(STREAM, json={"message": "hello"})
 
     assert response.status_code == 200
     kwargs = world.schedule.await_args.kwargs
-    assert (kwargs["organization_id"], kwargs["team_id"]) == expected
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("org-chat", chat_team)
+    # The sender may still run things in the chat's own team.
+    world.live_access.assert_awaited_once_with(
+        world.user_id, "org-chat", chat_team, "execute"
+    )
+
+
+def test_a_message_from_someone_in_a_shared_chat_runs_as_them_in_its_creators_slot(
+    world: _World,
+) -> None:
+    world.shared_by("the-creator")
+
+    response = client.post(STREAM, json={"message": "hello"})
+
+    assert response.status_code == 200
+    kwargs = world.schedule.await_args.kwargs
+    assert (kwargs["user_id"], kwargs["slot_user_id"]) == (
+        world.user_id,
+        "the-creator",
+    )
 
 
 # ─── The expert kickoff's own id ────────────────────────────────────────
@@ -773,6 +897,7 @@ def test_a_new_turn_carries_the_request_and_the_chat(
             else None
         ),
         "impersonated": False,
+        "slot_user_id": world.user_id,
     }
 
 
@@ -804,6 +929,8 @@ def test_a_turn_queued_behind_the_running_cap_carries_the_request(
         "user_id": world.user_id,
         "inflight_cap": get_inflight_turn_limit(),
         "session_id": CHAT_ID,
+        "organization_id": "org-chat",
+        "team_id": "team-chat",
         "message": "Plan my week",
         "message_id": scoped_client_message_id(world.user_id, CHAT_ID, "click-1"),
         "message_metadata": None,
@@ -855,10 +982,22 @@ def test_attached_folders_are_named_in_the_message_and_never_expanded(
     )
 
     assert response.status_code == 200
+    # Each resolved in the chat's own organization and team.
     files.assert_awaited_once_with(
-        world.user_id, [], session_id=CHAT_ID, expert_id=None
+        world.user_id,
+        [],
+        session_id=CHAT_ID,
+        expert_id=None,
+        organization_id="org-chat",
+        team_id="team-chat",
     )
-    folders.assert_awaited_once_with(world.user_id, ["folder-1"], expert_id=None)
+    folders.assert_awaited_once_with(
+        world.user_id,
+        ["folder-1"],
+        expert_id=None,
+        organization_id="org-chat",
+        team_id="team-chat",
+    )
     kwargs = world.schedule.await_args.kwargs
     assert kwargs["message"].startswith("Sort these")
     assert "folder_id=folder-1" in kwargs["message"]
@@ -928,6 +1067,8 @@ def test_a_follow_up_carries_the_request_to_the_running_turn(
     queue.assert_awaited_once_with(
         session_id=CHAT_ID,
         user_id=world.user_id,
+        organization_id="org-chat",
+        team_id="team-chat",
         # Normalised, and without an attachments block: the queue adds its own.
         message="And Tuesday",
         context=_CONTEXT,

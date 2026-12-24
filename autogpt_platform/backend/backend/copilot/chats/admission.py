@@ -8,11 +8,13 @@ import contextlib
 import logging
 
 from fastapi import HTTPException
+from redis.exceptions import RedisClusterException, RedisError
 
 from backend.api.features.onboarding_dump.interview import (
     record_onboarding_interview_turn_started,
     typed_message_accepted,
 )
+from backend.copilot import stream_registry
 from backend.copilot.config import ChatConfig, CopilotLLMModel
 from backend.copilot.db import chat_message_has_assistant_reply
 from backend.copilot.limit_tracking import track_limit_exceeded
@@ -23,14 +25,14 @@ from backend.copilot.model import (
 )
 from backend.copilot.offers import EntitlementUnavailable, advanced_tier_entitled
 from backend.copilot.onboarding_interview import InterviewTurnPlan
-from backend.copilot.provider_failure import ProviderFailure, ProviderFailureKind
-from backend.copilot.rate_limit import (
-    RateLimitExceeded,
-    RateLimitUnavailable,
-    check_rate_limit,
-    get_global_rate_limits,
-    is_user_paywalled,
+from backend.copilot.pending_message_helpers import (
+    SomeoneElsesTurnError,
+    StreamRegistryUnavailable,
 )
+from backend.copilot.provider_failure import ProviderFailure, ProviderFailureKind
+from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
+from backend.data.entitlement import is_user_paywalled
+from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
 from backend.util.feature_flag import Flag, is_feature_enabled
 
 logger = logging.getLogger(__name__)
@@ -41,7 +43,8 @@ config = ChatConfig()
 async def enforce_model_entitlement(
     model: CopilotLLMModel | None, session: ChatSessionInfo, user_id: str
 ) -> None:
-    """Refuse the Advanced tier to a user who doesn't hold it.
+    """Refuse the Advanced tier to a user who doesn't hold it in the chat's
+    organization and on its connection, whatever the request names.
 
     Microsoft 365 Copilot owns its model choice and ignores AutoGPT's tier.
     Every other route can spend platform-gated premium inference, so a client
@@ -52,7 +55,9 @@ async def enforce_model_entitlement(
     ):
         return
     try:
-        entitled = await advanced_tier_entitled(user_id)
+        entitled = await advanced_tier_entitled(
+            user_id, session.organization_id, session.metadata.llm_auth_provider
+        )
     except EntitlementUnavailable:
         raise HTTPException(
             status_code=503, detail="advanced_tier_unavailable"
@@ -61,23 +66,26 @@ async def enforce_model_entitlement(
         raise HTTPException(status_code=403, detail="advanced_tier_not_entitled")
 
 
-async def enforce_platform_allowance(user_id: str) -> None:
+async def enforce_platform_allowance(user_id: str, org_id: str | None) -> None:
     """Refuse a platform-billed turn when the user's allowance is spent.
 
     Raises 429 with a structured ``ProviderFailure`` envelope, or 503 when the
-    allowance can't be read. Shared by every route that starts a turn.
+    allowance can't be read. Shared by every route that starts a turn; the
+    allowance is the tier the user works under in *org_id*.
     """
     try:
         daily_limit, weekly_limit, usage_tier = await get_global_rate_limits(
             user_id,
             config.daily_cost_limit_microdollars,
             config.weekly_cost_limit_microdollars,
+            org_id,
         )
         await check_rate_limit(
             user_id=user_id,
             daily_cost_limit=daily_limit,
             weekly_cost_limit=weekly_limit,
             expected_tier=usage_tier,
+            org_id=org_id,
         )
     except RateLimitExceeded as e:
         track_limit_exceeded(user_id, e, surface="chat")
@@ -117,10 +125,24 @@ async def apply_autopilot_mode(
     session.metadata.autopilot_mode = mode
 
 
-async def read_paywall_state(user_id: str) -> None:
+async def refuse_someone_elses_turn(session: ChatSessionInfo, user_id: str) -> None:
+    """In a multiplayer chat a message joins only its own sender's running
+    turn: each turn runs as the person who sent it, so another person's
+    message waits for the reply to finish. Raises StreamRegistryUnavailable."""
+    try:
+        active, _ = await stream_registry.get_active_session(
+            session.session_id, user_id, shared=True
+        )
+    except (RedisError, RedisClusterException, ConnectionError, OSError) as exc:
+        raise StreamRegistryUnavailable(str(exc)) from exc
+    if active is not None and active.sender_id not in (None, user_id):
+        raise SomeoneElsesTurnError()
+
+
+async def read_paywall_state(user_id: str, organization_id: str | None) -> None:
     """Warm the request's shared reads; enforcement keeps its usual position."""
     with contextlib.suppress(Exception):
-        await is_user_paywalled(user_id)
+        await is_user_paywalled(user_id, organization_id)
 
 
 async def message_reply_status(message_id: str, session_id: str) -> bool | None:

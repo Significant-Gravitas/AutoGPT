@@ -19,9 +19,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { useOrgPlanStatus } from "@/services/org-team/useOrgPlanStatus";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { refetchSchedulesAfterDelete } from "../../../../helpers";
@@ -29,6 +34,7 @@ import { refetchSchedulesAfterDelete } from "../../../../helpers";
 interface Props {
   agent: LibraryAgent;
   schedule: GraphExecutionJobInfo;
+  canDelete: boolean;
   onDeleted?: () => void;
   onRunCreated?: (runID: string) => void;
 }
@@ -36,19 +42,29 @@ interface Props {
 export function ScheduleActionsDropdown({
   agent,
   schedule,
+  canDelete,
   onDeleted,
   onRunCreated,
 }: Props) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  // Through the list read after the delete too, so it isn't sent twice.
-  const [isDeleting, setIsDeleting] = useState(false);
+  const organizationId =
+    schedule.organization_id ?? agent.organization_id ?? null;
+  const teamId = schedule.team_id ?? agent.team_id ?? null;
+  // Run now runs in the schedule's organization, so its plan decides.
+  const { readOnlyReason } = useOrgPlanStatus(organizationId);
+  const readOnlyReasonId = useId();
 
-  const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule();
+  const [isDeleting, setIsDeleting] = useState(false);
+  const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule({
+    request: getTenantRequestInit(organizationId, teamId),
+  });
 
   const { mutateAsync: executeAgent, isPending: isRunning } =
-    usePostV1ExecuteGraphAgent();
+    usePostV1ExecuteGraphAgent({
+      request: getTenantRequestInit(organizationId, teamId),
+    });
 
   async function handleDelete() {
     setIsDeleting(true);
@@ -62,6 +78,8 @@ export function ScheduleActionsDropdown({
       await refetchSchedulesAfterDelete({
         queryClient,
         graphID: agent.graph_id,
+        organizationId: agent.organization_id ?? null,
+        teamId: agent.team_id ?? null,
         deletedScheduleID: schedule.id,
       });
 
@@ -99,7 +117,11 @@ export function ScheduleActionsDropdown({
       const newRunID = okData(res)?.id;
 
       await queryClient.invalidateQueries({
-        queryKey: getGetV1ListGraphExecutionsQueryKey(agent.graph_id),
+        queryKey: getTeamScopedQueryKey(
+          getGetV1ListGraphExecutionsQueryKey(agent.graph_id),
+          organizationId,
+          teamId,
+        ),
       });
 
       if (newRunID) {
@@ -130,54 +152,80 @@ export function ScheduleActionsDropdown({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem onClick={handleRunNow} disabled={isRunning}>
-            {isRunning ? "Running..." : "Run now"}
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowDeleteDialog(true);
-            }}
-          >
-            Delete schedule
-          </DropdownMenuItem>
+          {readOnlyReason ? (
+            // Off, but kept in the menu's arrow-key order, unlike a disabled
+            // item, so the reason is heard as well as seen.
+            <DropdownMenuItem
+              aria-disabled
+              aria-describedby={readOnlyReasonId}
+              onClick={(e) => e.stopPropagation()}
+              onSelect={(e) => e.preventDefault()}
+            >
+              <div className="flex max-w-64 flex-col gap-0.5">
+                <Text variant="body" tone="disabled">
+                  Run now
+                </Text>
+                <Text id={readOnlyReasonId} variant="small" tone="muted">
+                  {readOnlyReason}
+                </Text>
+              </div>
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem onClick={handleRunNow} disabled={isRunning}>
+              {isRunning ? "Running..." : "Run now"}
+            </DropdownMenuItem>
+          )}
+          {canDelete ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowDeleteDialog(true);
+                }}
+              >
+                Delete schedule
+              </DropdownMenuItem>
+            </>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <Dialog
-        controlled={{
-          isOpen: showDeleteDialog,
-          set: setShowDeleteDialog,
-        }}
-        styling={{ maxWidth: "32rem" }}
-        title="Delete schedule"
-      >
-        <Dialog.Content>
-          <div>
-            <Text variant="large">
-              Are you sure you want to delete this schedule? This action cannot
-              be undone.
-            </Text>
-            <Dialog.Footer>
-              <Button
-                variant="secondary"
-                disabled={isDeleting}
-                onClick={() => setShowDeleteDialog(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="destructive"
-                onClick={handleDelete}
-                loading={isDeleting}
-              >
-                Delete Schedule
-              </Button>
-            </Dialog.Footer>
-          </div>
-        </Dialog.Content>
-      </Dialog>
+      {canDelete ? (
+        <Dialog
+          controlled={{
+            isOpen: showDeleteDialog,
+            set: setShowDeleteDialog,
+          }}
+          styling={{ maxWidth: "32rem" }}
+          title="Delete schedule"
+        >
+          <Dialog.Content>
+            <div>
+              <Text variant="large">
+                Are you sure you want to delete this schedule? This action
+                cannot be undone.
+              </Text>
+              <Dialog.Footer>
+                <Button
+                  variant="secondary"
+                  disabled={isDeleting}
+                  onClick={() => setShowDeleteDialog(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={handleDelete}
+                  loading={isDeleting}
+                >
+                  Delete Schedule
+                </Button>
+              </Dialog.Footer>
+            </div>
+          </Dialog.Content>
+        </Dialog>
+      ) : null}
     </>
   );
 }

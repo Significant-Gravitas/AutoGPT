@@ -33,6 +33,7 @@ def _payload(citations: Citations | None, completion=None) -> dict:
         "source_description": "dream-pass consolidation",
         "reference_time": datetime(2026, 9, 28, tzinfo=timezone.utc),
         "group_id": "user_test",
+        "_actor_user_id": "test-user",
         "_citations": citations,
         "_completion": completion,
     }
@@ -143,7 +144,7 @@ async def _work(
         patch.object(marked_write, "withdraw", worker.withdraw),
         patch.object(marked_write, "note_pending", worker.noted),
     ):
-        await ingest._ingestion_worker("test-user", "user_test", queue)
+        await ingest._ingestion_worker("user_test", queue)
     return worker
 
 

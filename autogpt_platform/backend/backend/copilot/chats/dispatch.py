@@ -34,6 +34,7 @@ from backend.copilot.pending_messages import (
     release_client_message,
 )
 from backend.copilot.response_model import StreamStatus
+from backend.data.db_accessors import LiveResourceAccessRevoked
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,7 @@ async def start_turn(attempt: SendAttempt) -> SendOutcome:
     except turn_queue.SessionNotIdle as exc:
         await claim.release()
         if await _follows_the_next_turn(attempt):
-            return SendOutcome(delivery="follow_up")
+            return SendOutcome(delivery="follow_up", chat=attempt.session)
         raise HTTPException(
             status_code=409,
             detail="Another reply started while this message was being sent. "
@@ -75,7 +76,7 @@ async def start_turn(attempt: SendAttempt) -> SendOutcome:
             await admission.record_interview_turn_started(
                 attempt.caller.user_id, attempt.chat_id, attempt.interview_plan
             )
-        return SendOutcome(delivery="queued")
+        return SendOutcome(delivery="queued", chat=attempt.session)
     await claim.accept()
     return await _announce(attempt, turn_id)
 
@@ -123,6 +124,7 @@ async def _schedule(attempt: SendAttempt) -> str | None:
         permissions=attempt.permissions,
         request_arrival_at=attempt.arrived_at,
         impersonated=attempt.caller.impersonated,
+        slot_user_id=session.user_id,
     )
 
 
@@ -144,21 +146,33 @@ async def _queue_behind_cap(
 ) -> None:
     """Queue the turn for a free running slot, or refuse it past the cap."""
     request, user_id = attempt.request, attempt.caller.user_id
+    session = attempt.session
     if attempt.resume_kickoff:
         track_turn_cap(user_id, refusal, surface="chat", outcome="refused")
         raise HTTPException(status_code=429, detail=str(refusal)) from refusal
+    if session.user_id != user_id:
+        # The cap was its creator's, and the queue below only promotes a
+        # turn into its own sender's chats, so this one is refused instead.
+        track_turn_cap(user_id, refusal, surface="chat", outcome="refused")
+        await claim.release()
+        raise HTTPException(
+            status_code=429,
+            detail="The person who started this chat has too many chats "
+            "running right now. Send this again in a moment.",
+        ) from refusal
     # Soft running cap (default 5) hit. Fall through to the queue:
     # if total in-flight (running + queued) is still under the hard
     # cap (default 15), persist the user's message and flip the
     # session ``idle`` → ``queued`` so the slot-free hook can promote
     # it later. Past the hard cap the user is blocked at HTTP 429.
     inflight_cap = get_inflight_turn_limit()
-    session = attempt.session
     try:
         await turn_queue.try_enqueue_turn(
             user_id=user_id,
             inflight_cap=inflight_cap,
             session_id=attempt.chat_id,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
             message=attempt.message,
             message_id=attempt.message_id,
             message_metadata=attempt.message_metadata,
@@ -183,6 +197,9 @@ async def _queue_behind_cap(
             status_code=429,
             detail=inflight_turn_limit_message(inflight_cap),
         )
+    except LiveResourceAccessRevoked as exc:
+        await claim.release()
+        raise HTTPException(status_code=404, detail="Session not found") from exc
     except BaseException:
         # Raised inside the caller's handler, so its own BaseException
         # clause never sees it.
@@ -204,7 +221,7 @@ async def _announce(attempt: SendAttempt, turn_id: str | None) -> SendOutcome:
             f"[STREAM] Duplicate message detected for session {attempt.chat_id}, "
             "skipping enqueue"
         )
-        return SendOutcome(delivery="duplicate")
+        return SendOutcome(delivery="duplicate", chat=attempt.session)
     # First chunk on the turn stream: gives the SSE subscriber an
     # immediate status to render while the turn waits for an executor
     # pickup — otherwise the user stares at a bare loader until setup
@@ -226,7 +243,7 @@ async def _announce(attempt: SendAttempt, turn_id: str | None) -> SendOutcome:
         await admission.record_interview_turn_started(
             user_id, attempt.chat_id, attempt.interview_plan
         )
-    return SendOutcome(delivery="started", turn_id=turn_id)
+    return SendOutcome(delivery="started", chat=attempt.session, turn_id=turn_id)
 
 
 class _Claim:

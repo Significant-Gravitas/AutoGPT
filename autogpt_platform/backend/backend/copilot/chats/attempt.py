@@ -8,7 +8,10 @@ from backend.api.features.onboarding_dump.interview import typed_message_accepte
 from backend.copilot.chats.models import ChatCaller, OutgoingMessage, SendOutcome
 from backend.copilot.model import ChatSessionInfo
 from backend.copilot.onboarding_interview import InterviewTurnPlan
-from backend.copilot.pending_message_helpers import queue_pending_for_http
+from backend.copilot.pending_message_helpers import (
+    SomeoneElsesTurnError,
+    queue_pending_for_http,
+)
 from backend.copilot.permissions import CopilotPermissions
 
 
@@ -69,6 +72,8 @@ class SendAttempt:
             await queue_pending_for_http(
                 session_id=self.chat_id,
                 user_id=user_id,
+                organization_id=self.session.organization_id,
+                team_id=self.session.team_id,
                 message=self.follow_up_text,
                 context=self.request.context,
                 file_ids=self.request.file_ids,
@@ -82,6 +87,9 @@ class SendAttempt:
                     else None
                 ),
             )
+        except SomeoneElsesTurnError:
+            # Also a 409, but the message mustn't start a turn as those below do.
+            raise
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise

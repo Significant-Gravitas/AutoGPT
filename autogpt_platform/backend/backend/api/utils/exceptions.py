@@ -34,7 +34,12 @@ from backend.util.exceptions import (
     MissingConfigError,
     NotAuthorizedError,
     NotFoundError,
+    OrgAccessRefusedError,
+    OrganizationBusyError,
     PreconditionFailed,
+    PrivateConflictError,
+    RemovalUnfinishedError,
+    RequestSlotUnavailableError,
     SchedulerUnavailableError,
 )
 from backend.util.service import UnhealthyServiceError
@@ -48,6 +53,10 @@ SCHEDULER_RETRY_AFTER_SECONDS = 15
 SCHEDULER_UNAVAILABLE_DETAIL = (
     "Schedules are temporarily unavailable. Try again in a moment."
 )
+# A request refused a slot has already waited out
+# request_slots.LIVE_REQUEST_SLOT_WAIT_SECONDS on a process that is busy.
+REQUEST_SLOT_RETRY_AFTER_SECONDS = 5
+REQUEST_SLOT_UNAVAILABLE_DETAIL = "The server is busy. Try again in a moment."
 
 
 def add_exception_handlers(
@@ -92,12 +101,19 @@ def add_exception_handlers(
         UserPaywalledError: _handle_error(
             status.HTTP_402_PAYMENT_REQUIRED, log_error=False
         ),
+        # Refused because the person may not act in the organization at all
+        # (no longer a member, or the organization isn't active): not allowed,
+        # rather than asked to pay.
+        OrgAccessRefusedError: _handle_error(
+            status.HTTP_403_FORBIDDEN, log_error=False
+        ),
         PreconditionFailed: _handle_error(status.HTTP_428_PRECONDITION_REQUIRED),
         RequestValidationError: _handle_validation_error,
         pydantic.ValidationError: _handle_validation_error,
         PrismaRecordNotFoundError: _handle_error(status.HTTP_404_NOT_FOUND),
         FolderAlreadyExistsError: _handle_error(status.HTTP_409_CONFLICT),
         ConflictError: _handle_error(status.HTTP_409_CONFLICT),
+        PrivateConflictError: _handle_error(status.HTTP_409_CONFLICT, log_error=False),
         FolderValidationError: _handle_error(status.HTTP_400_BAD_REQUEST),
         # Bad/revoked node credentials during graph activation are the
         # client's problem, not an opaque 500.
@@ -112,7 +128,16 @@ def add_exception_handlers(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             expose_detail=expose_missing_config_detail,
         ),
+        # Written for the person who made the change, so shown on every API.
+        OrganizationBusyError: _handle_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE, log_error=False, expose_detail=True
+        ),
+        # The same; the removal logs it where it is raised.
+        RemovalUnfinishedError: _handle_error(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, log_error=False, expose_detail=True
+        ),
         SchedulerUnavailableError: _handle_scheduler_unavailable,
+        RequestSlotUnavailableError: _handle_request_slot_unavailable,
         PrismaError: _handle_error(status.HTTP_500_INTERNAL_SERVER_ERROR),
         Exception: _handle_error(status.HTTP_500_INTERNAL_SERVER_ERROR),
     }.items():
@@ -187,6 +212,29 @@ def _handle_scheduler_unavailable(
         },
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         headers={"Retry-After": str(SCHEDULER_RETRY_AFTER_SECONDS)},
+    )
+
+
+def _handle_request_slot_unavailable(
+    request: fastapi.Request, exc: Exception
+) -> fastapi.responses.Response:
+    # A warning, which Sentry doesn't file: the wait metric
+    # (autogpt_live_request_slot_wait_seconds) is what shows a process that
+    # keeps refusing.
+    logger.warning(
+        "%s %s answered 503: %s",
+        request.method,
+        redact_url(request.url.path),
+        exc,
+    )
+    return fastapi.responses.JSONResponse(
+        content={
+            "message": f"Failed to process {request.method} {request.url.path}",
+            "detail": REQUEST_SLOT_UNAVAILABLE_DETAIL,
+            "hint": f"Retry in {REQUEST_SLOT_RETRY_AFTER_SECONDS} seconds.",
+        },
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Retry-After": str(REQUEST_SLOT_RETRY_AFTER_SECONDS)},
     )
 
 

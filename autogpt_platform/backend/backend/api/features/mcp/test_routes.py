@@ -13,10 +13,12 @@ import fastapi
 import httpx
 import pytest
 import pytest_asyncio
-from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth import get_request_context, get_user_id
+from autogpt_libs.auth.models import RequestContext
 from multidict import CIMultiDict, CIMultiDictProxy
 from pydantic import SecretStr
 
+from backend.api.credential_scope import credential_user_id
 from backend.api.features.mcp.oauth_registration import preregistered_client
 from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
 from backend.blocks.mcp.client import MCPClientError, MCPTool
@@ -26,7 +28,20 @@ from backend.util.request import HTTPClientError, HTTPServerError, Response
 
 app = fastapi.FastAPI()
 app.include_router(router)
+app.dependency_overrides[credential_user_id] = lambda: "test-user-id"
 app.dependency_overrides[get_user_id] = lambda: "test-user-id"
+# The router's paywall dependency reads the request's verified context.
+app.dependency_overrides[get_request_context] = lambda: RequestContext(
+    user_id="test-user-id",
+    org_id="test-org",
+    team_id=None,
+    is_org_owner=True,
+    is_org_admin=True,
+    is_org_billing_manager=False,
+    is_team_admin=False,
+    is_team_billing_manager=False,
+    seat_status="ACTIVE",
+)
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -89,6 +104,7 @@ class TestDiscoverTools:
                 }
             )
             instance.list_tools = AsyncMock(return_value=mock_tools)
+            instance.close = AsyncMock()
 
             response = await client.post(
                 "/discover-tools",
@@ -113,6 +129,7 @@ class TestDiscoverTools:
                 return_value={"serverInfo": {}, "protocolVersion": "2025-03-26"}
             )
             instance.list_tools = AsyncMock(return_value=[])
+            instance.close = AsyncMock()
 
             response = await client.post(
                 "/discover-tools",
@@ -127,6 +144,7 @@ class TestDiscoverTools:
             "https://mcp.example.com/mcp",
             authorization="Bearer my-secret-token",
         )
+        instance.close.assert_awaited_once()
 
     @pytest.mark.parametrize("use_saved_credentials", [None, True, False])
     @pytest.mark.asyncio(loop_scope="session")
@@ -158,6 +176,7 @@ class TestDiscoverTools:
                 return_value={"serverInfo": {}, "protocolVersion": "2025-03-26"}
             )
             instance.list_tools = AsyncMock(return_value=[])
+            instance.close = AsyncMock()
 
             payload = {"server_url": "https://mcp.example.com/mcp"}
             if use_saved_credentials is not None:
@@ -171,11 +190,12 @@ class TestDiscoverTools:
                 None if use_saved_credentials is False else "Bearer stored-token-123"
             ),
         )
+        instance.close.assert_awaited_once()
         if use_saved_credentials is False:
             lookup.assert_not_awaited()
         else:
             lookup.assert_awaited_once_with(
-                "test-user-id", "https://mcp.example.com/mcp"
+                "test-user-id", "https://mcp.example.com/mcp", []
             )
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -193,6 +213,7 @@ class TestDiscoverTools:
             instance.initialize = AsyncMock(
                 side_effect=MCPClientError("Connection refused")
             )
+            instance.close = AsyncMock()
 
             response = await client.post(
                 "/discover-tools",
@@ -217,6 +238,7 @@ class TestDiscoverTools:
             instance = MockClient.return_value
             instance.close = AsyncMock()
             instance.initialize = AsyncMock(side_effect=Exception("Network timeout"))
+            instance.close = AsyncMock()
 
             response = await client.post(
                 "/discover-tools",
@@ -225,6 +247,7 @@ class TestDiscoverTools:
 
         assert response.status_code == 502
         assert "Failed to connect" in response.json()["detail"]
+        instance.close.assert_awaited_once()
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_discover_tools_auth_required(self, client):
@@ -241,6 +264,7 @@ class TestDiscoverTools:
             instance.initialize = AsyncMock(
                 side_effect=HTTPClientError("HTTP 401 Error: Unauthorized", 401)
             )
+            instance.close = AsyncMock()
 
             response = await client.post(
                 "/discover-tools",
@@ -249,6 +273,7 @@ class TestDiscoverTools:
 
         assert response.status_code == 401
         assert "requires authentication" in response.json()["detail"]
+        instance.close.assert_awaited_once()
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_discover_tools_forbidden(self, client):
@@ -265,6 +290,7 @@ class TestDiscoverTools:
             instance.initialize = AsyncMock(
                 side_effect=HTTPClientError("HTTP 403 Error: Forbidden", 403)
             )
+            instance.close = AsyncMock()
 
             response = await client.post(
                 "/discover-tools",
@@ -273,6 +299,7 @@ class TestDiscoverTools:
 
         assert response.status_code == 401
         assert "requires authentication" in response.json()["detail"]
+        instance.close.assert_awaited_once()
 
     @pytest.mark.parametrize(
         "remote_status, expected_status", [(404, 400), (429, 429), (503, 502)]
@@ -1013,7 +1040,7 @@ class TestOAuthLogin:
 def _callback_mocks(mock_cm, mock_settings, MockHandler, state_metadata):
     """Wire the mocks a successful ``/oauth/callback`` needs."""
     mock_settings.config.frontend_base_url = "http://localhost:3000"
-    mock_state = AsyncMock()
+    mock_state = AsyncMock(organization_id=None)
     mock_state.state_metadata = {
         "authorize_url": "https://auth.example.com/authorize",
         "token_url": "https://auth.example.com/token",
@@ -1169,7 +1196,7 @@ class TestOAuthCallback:
             mock_settings.config.frontend_base_url = "http://localhost:3000"
 
             # Mock state verification
-            mock_state = AsyncMock()
+            mock_state = AsyncMock(organization_id=None)
             mock_state.state_metadata = {
                 "authorize_url": "https://auth.sentry.io/authorize",
                 "token_url": "https://auth.sentry.io/token",
@@ -1228,7 +1255,7 @@ class TestOAuthCallback:
             patch("backend.api.features.mcp.routes.MCPOAuthHandler") as MockHandler,
         ):
             mock_settings.config.frontend_base_url = "http://localhost:3000"
-            mock_state = AsyncMock()
+            mock_state = AsyncMock(organization_id=None)
             mock_state.state_metadata = {
                 "authorize_url": "https://auth.example.com/authorize",
                 "token_url": "https://auth.example.com/token",
@@ -1368,6 +1395,11 @@ class TestStoreToken:
             manager.refresh_if_needed = AsyncMock(
                 side_effect=AssertionError("manual credentials must not refresh")
             )
+            lease = MagicMock(credentials=stored_credential)
+            lease.release = AsyncMock()
+            lease.validate = AsyncMock()
+            lease.wait_for_failure = asyncio.Event().wait
+            manager.acquire_lease = AsyncMock(return_value=lease)
             mcp_client = client_cls.return_value
             mcp_client.initialize = AsyncMock(
                 return_value={

@@ -3,33 +3,75 @@
 from fastapi import HTTPException
 
 from backend.api.features.experts import experts_db
+from backend.copilot.chats.models import ChatScope
 from backend.copilot.model import ChatSessionInfo, get_chat_session_metadata
+from backend.data.tenancy import ResourceAccess, has_live_resource_access
 from backend.util.exceptions import NotFoundError
 
 
-async def get_owned_chat(session_id: str, user_id: str | None) -> ChatSessionInfo:
-    """The chat's metadata, if the chat is *user_id*'s.
+async def get_owned_chat(
+    session_id: str,
+    user_id: str,
+    scope: ChatScope | None = None,
+    access: ResourceAccess = "view",
+    *,
+    participants: bool = False,
+) -> ChatSessionInfo:
+    """The chat's metadata, if the chat is *user_id*'s, or, with
+    *participants*, a multiplayer chat they are in.
+
+    With *scope*, the chat must also be in the workspace the request names,
+    and *user_id* must still have *access* to the chat's workspace.
 
     Metadata only: a caller that needs the messages loads them with
     ``get_chat_session``, so an ownership check skips a multi-KB cache read.
-    Raises :class:`NotFoundError` for a missing chat and for another user's.
+    Raises :class:`NotFoundError` for a missing chat, for another user's, and
+    for one outside *scope*.
     """
-    session = await get_chat_session_metadata(session_id, user_id)
+    session = await get_chat_session_metadata(
+        session_id, user_id, participants=participants
+    )
     if not session:
+        raise NotFoundError(f"Session {session_id} not found.")
+    if scope is not None and not await _in_scope(session, user_id, scope, access):
         raise NotFoundError(f"Session {session_id} not found.")
     return session
 
 
-async def get_writable_chat(session_id: str, user_id: str) -> ChatSessionInfo:
+async def get_writable_chat(
+    session_id: str,
+    user_id: str,
+    scope: ChatScope | None = None,
+    *,
+    participants: bool = False,
+) -> ChatSessionInfo:
     """The user's chat, if they may still send to it.
 
     A chat of a reset expert is archived and closed. An expert's chat is
     writable only while the user still owns the expert and has it hired.
+    *scope* and *participants* as in :func:`get_owned_chat`; sending needs
+    ``execute`` access.
     """
-    session = await get_owned_chat(session_id, user_id)
+    session = await get_owned_chat(
+        session_id, user_id, scope, access="execute", participants=participants
+    )
     _refuse_archived(session)
     await _refuse_unwritable_expert(session, user_id)
     return session
+
+
+async def _in_scope(
+    session: ChatSessionInfo, user_id: str, scope: ChatScope, access: ResourceAccess
+) -> bool:
+    """Whether the chat is in the workspace *scope* names, and *user_id* may
+    still take *access* in the chat's own."""
+    if session.organization_id != scope.organization_id:
+        return False
+    if scope.team_id is not None and session.team_id != scope.team_id:
+        return False
+    return await has_live_resource_access(
+        user_id, scope.organization_id, session.team_id, access
+    )
 
 
 def _refuse_archived(session: ChatSessionInfo) -> None:

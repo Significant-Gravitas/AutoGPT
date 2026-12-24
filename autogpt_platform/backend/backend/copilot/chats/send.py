@@ -6,6 +6,7 @@ import time
 
 from fastapi import HTTPException
 
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
 )
@@ -36,7 +37,6 @@ from backend.copilot.pending_message_receipts import (
     PendingMessageReceiptUnavailable,
     pending_message_was_received,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.service import EmptyUserMessage, normalise_user_message
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.trial_reads import sharing_trial_reads
@@ -58,9 +58,10 @@ async def send_message(
     *,
     arrived_at: float | None = None,
 ) -> SendOutcome:
-    """Admit *request* to the caller's chat *chat_id*, then start its turn,
+    """Admit *request* to the chat *chat_id*, the caller's or a multiplayer
+    chat they are in, in the workspace they act from; then start its turn,
     add it to the running turn as a follow-up, or queue its turn behind the
-    caller's running-turn cap.
+    running-turn cap of the chat's creator.
 
     *arrived_at* is the wall-clock time the message reached the platform,
     taken by the caller before anything else; it defaults to now.
@@ -93,7 +94,9 @@ async def send_message(
     # pending-message frequency, and concurrent-turn caps remain enforced by
     # the shared scheduling path below.
     if caller.user_id and attempt.platform_billed and attempt.interview_plan is None:
-        await admission.enforce_platform_allowance(caller.user_id)
+        await admission.enforce_platform_allowance(
+            caller.user_id, attempt.session.organization_id
+        )
 
     await _attach_files(attempt)
     return await start_turn(attempt)
@@ -103,9 +106,13 @@ async def _admit(
     caller: ChatCaller, chat_id: str, request: OutgoingMessage, arrived_at: float
 ) -> SendAttempt:
     """Check the chat and the message, beside two reads started up front:
-    the paywall's, and whether a turn is running."""
+    the paywall's, and whether a turn is running.
+
+    The chat check refuses a chat outside the caller's organization, so the
+    organization the paywall's reads warm is the chat's whenever the turn
+    goes ahead."""
     paywall_reads = asyncio.create_task(
-        admission.read_paywall_state(caller.user_id),
+        admission.read_paywall_state(caller.user_id, caller.organization_id),
         name=f"chat-paywall-reads-{chat_id[:12]}",
     )
     in_flight_read = (
@@ -140,7 +147,7 @@ async def _checked(
     """The checks every message passes, in order; the running turn's state
     is read only after them."""
     user_id = caller.user_id
-    session = await get_writable_chat(chat_id, user_id)
+    session = await get_writable_chat(chat_id, user_id, caller, participants=True)
     message = _normalised(request)
     interview_plan: InterviewTurnPlan | None = None
     if is_onboarding_interview(session):
@@ -221,11 +228,17 @@ def _register_morning_briefing(user_id: str) -> None:
 async def _check_plan(
     session: ChatSessionInfo, user_id: str, interview_plan: InterviewTurnPlan | None
 ) -> None:
-    """The plan the chat's connection needs: ours for a platform-billed
-    chat, a ChatGPT one for a Codex chat. Microsoft bills its own."""
-    if session.metadata.llm_auth_provider == "platform" and interview_plan is None:
-        await enforce_payment_paywall(user_id)
-    elif session.metadata.llm_auth_provider == "codex":
+    """The plan of the organization the chat runs in, which a chat that
+    needs none of its own still needs not to have ended; then a ChatGPT
+    plan for a Codex chat."""
+    await admit_chat_turn(
+        user_id,
+        session.organization_id,
+        route=session.metadata.llm_auth_provider,
+        action="send messages",
+        interview=interview_plan is not None,
+    )
+    if session.metadata.llm_auth_provider == "codex":
         await enforce_codex_access_http(user_id)
 
 
@@ -260,11 +273,8 @@ async def _identify(attempt: SendAttempt) -> None:
     # Session-anchored tenancy: the ChatSession row is the authoritative
     # org/team for every turn in it — a user whose active header org
     # differs still charges/attributes turns to the session's org.
-    # Untagged legacy sessions fall back to the caller's own.
-    attempt.organization_id = session.organization_id or attempt.caller.organization_id
-    attempt.team_id = (
-        session.team_id if session.organization_id else attempt.caller.team_id
-    )
+    attempt.organization_id = session.organization_id
+    attempt.team_id = session.team_id
 
 
 async def _read_running_turn(
@@ -276,7 +286,7 @@ async def _read_running_turn(
         if attempt.request.is_user_message and await pending_message_was_received(
             attempt.chat_id, attempt.message_id
         ):
-            attempt.outcome = SendOutcome(delivery="follow_up")
+            attempt.outcome = SendOutcome(delivery="follow_up", chat=attempt.session)
             return
         attempt.turn_in_flight = in_flight_read is not None and await in_flight_read
     except (StreamRegistryUnavailable, PendingMessageReceiptUnavailable) as exc:
@@ -313,17 +323,21 @@ async def _follow_running_turn(attempt: SendAttempt) -> None:
 async def _join_running_turn(attempt: SendAttempt) -> None:
     if attempt.request.expert_kickoff:
         if attempt.kickoff_has_reply is not None:
-            attempt.outcome = SendOutcome(delivery="kickoff_sent")
+            attempt.outcome = SendOutcome(delivery="kickoff_sent", chat=attempt.session)
             return
         raise HTTPException(
             status_code=409,
             detail="expert kickoff requires an idle session",
         )
+    if attempt.session.is_multiplayer:
+        await admission.refuse_someone_elses_turn(
+            attempt.session, attempt.caller.user_id
+        )
     # A turn the user stopped takes no follow-ups: this message is the next
     # turn, or a follow-up again if the Stop's hold lapses with the turn alive.
     for _ in range(2):
         if await attempt.queue_follow_up():
-            attempt.outcome = SendOutcome(delivery="follow_up")
+            attempt.outcome = SendOutcome(delivery="follow_up", chat=attempt.session)
             return
         if not await wait_for_stopped_turn(attempt.chat_id):
             break
@@ -336,7 +350,7 @@ def _settle_kickoff(attempt: SendAttempt) -> None:
     if attempt.kickoff_has_reply is None:
         return
     if attempt.kickoff_has_reply:
-        attempt.outcome = SendOutcome(delivery="kickoff_sent")
+        attempt.outcome = SendOutcome(delivery="kickoff_sent", chat=attempt.session)
     else:
         attempt.resume_kickoff = True
 
@@ -356,9 +370,15 @@ async def _attach_files(attempt: SendAttempt) -> None:
         request.file_ids or [],
         session_id=attempt.chat_id,
         expert_id=attempt.session.expert_id,
+        organization_id=attempt.organization_id,
+        team_id=attempt.team_id,
     )
     folders = await resolve_attachable_workspace_folders(
-        user_id, request.folder_ids or [], expert_id=attempt.session.expert_id
+        user_id,
+        request.folder_ids or [],
+        expert_id=attempt.session.expert_id,
+        organization_id=attempt.organization_id,
+        team_id=attempt.team_id,
     )
     attempt.file_ids = [wf.id for wf in files] or None
     attempt.message += build_files_block(files, folders)

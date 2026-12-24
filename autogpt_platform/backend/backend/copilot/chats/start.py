@@ -5,6 +5,7 @@ import asyncio
 
 from fastapi import HTTPException
 
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
 from backend.copilot.chats.models import (
@@ -22,7 +23,6 @@ from backend.copilot.model import (
     create_chat_session,
     get_or_create_client_chat_session,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.transports import (
     ChatTransportResponse,
     get_chat_transports,
@@ -36,14 +36,14 @@ async def start_chat(
 ) -> StartedChat:
     """Start a cloud chat, as the web chat's create does, and send it its
     first message, as the web chat's send does."""
-    route = await prepare_new_chat(caller.user_id, new.expert_id, new.route)
+    route = await prepare_new_chat(caller, new.expert_id, new.route)
     chat = await create_cloud_chat(caller, new, route)
     outcome = await send_message(caller, chat.session_id, first_message)
     return StartedChat(chat=chat, outcome=outcome)
 
 
 async def prepare_new_chat(
-    user_id: str,
+    caller: ChatCaller,
     expert_id: str | None,
     route: ChatRoute | None,
     *,
@@ -54,9 +54,10 @@ async def prepare_new_chat(
     The expert and the connection don't depend on each other, so they are
     looked up side by side. Both lookups end before either is acted on, and
     the expert's failures come first: a failed lookup, then a missing or
-    archived expert (404), then the connection's error. A chat billed to the
-    platform then passes the paywall.
+    archived expert (404), then the connection's error. The plan of the
+    organization the chat will run in then admits it.
     """
+    user_id = caller.user_id
     expert, resolved = await asyncio.gather(
         _new_chat_expert(user_id, expert_id),
         resolve_chat_route(user_id, route, builder=builder),
@@ -68,8 +69,16 @@ async def prepare_new_chat(
         raise HTTPException(status_code=404, detail="Expert not found")
     if isinstance(resolved, BaseException):
         raise resolved
-    if resolved.auth_provider == "platform":
-        await enforce_payment_paywall(user_id)
+    # A private expert's chat runs in the organization the expert was hired
+    # into, so that one's plan decides, as for every message after it,
+    # whichever organization the request names.
+    await admit_chat_turn(
+        user_id,
+        expert.organization_id if expert is not None else caller.organization_id,
+        route=resolved.auth_provider,
+        action="start chats",
+        on_screen=caller.organization_id,
+    )
     return resolved
 
 

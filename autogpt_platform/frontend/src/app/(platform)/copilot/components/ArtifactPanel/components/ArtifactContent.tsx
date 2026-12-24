@@ -18,7 +18,11 @@ import {
   TAILWIND_CDN_URL,
   wrapWithHeadInjection,
 } from "@/lib/iframe-sandbox-csp";
-import { useArtifactContent } from "./useArtifactContent";
+import {
+  artifactContentCacheKey,
+  useArtifactContent,
+} from "./useArtifactContent";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 
 interface Props {
   artifact: ArtifactRef;
@@ -31,7 +35,7 @@ function ArtifactContentLoader({
   isSourceView,
   classification,
 }: Props) {
-  const { content, pdfUrl, isLoading, error, scrollRef, retry } =
+  const { content, pdfUrl, mediaUrl, isLoading, error, scrollRef, retry } =
     useArtifactContent(artifact, classification);
 
   if (isLoading) {
@@ -82,6 +86,7 @@ function ArtifactContentLoader({
           artifact={artifact}
           content={content}
           pdfUrl={pdfUrl}
+          mediaUrl={mediaUrl}
           isSourceView={isSourceView}
           classification={classification}
         />
@@ -218,12 +223,14 @@ function ArtifactRenderer({
   artifact,
   content,
   pdfUrl,
+  mediaUrl,
   isSourceView,
   classification,
 }: {
   artifact: ArtifactRef;
   content: string | null;
   pdfUrl: string | null;
+  mediaUrl: string | null;
   isSourceView: boolean;
   classification: ArtifactClassification;
 }) {
@@ -232,7 +239,7 @@ function ArtifactRenderer({
     return (
       <ArtifactImage
         key={artifact.sourceUrl}
-        src={artifact.sourceUrl}
+        src={mediaUrl ?? artifact.sourceUrl}
         alt={artifact.title}
       />
     );
@@ -240,7 +247,12 @@ function ArtifactRenderer({
 
   // Video: render with <video> controls (no content fetch)
   if (classification.type === "video") {
-    return <ArtifactVideo key={artifact.sourceUrl} src={artifact.sourceUrl} />;
+    return (
+      <ArtifactVideo
+        key={artifact.sourceUrl}
+        src={mediaUrl ?? artifact.sourceUrl}
+      />
+    );
   }
 
   if (classification.type === "pdf" && pdfUrl) {
@@ -371,6 +383,7 @@ function ArtifactRenderer({
 }
 
 export function ArtifactContent(props: Props) {
+  const ownerId = useAuthStore((state) => state.user?.id);
   if (props.artifact.expert) {
     return <ExpertArtifactContent expert={props.artifact.expert} />;
   }
@@ -380,7 +393,16 @@ export function ArtifactContent(props: Props) {
   }
   return (
     <Suspense fallback={<ArtifactSkeleton />}>
-      <ArtifactContentLoader {...props} />
+      <ArtifactContentLoader
+        key={artifactContentCacheKey(
+          {
+            ...props.artifact,
+            id: props.artifact.documentId ?? props.artifact.id,
+          },
+          ownerId,
+        )}
+        {...props}
+      />
     </Suspense>
   );
 }

@@ -5,6 +5,10 @@ vi.mock("../NewBlockMenu/BlockMenu/BlockMenu", () => ({
   BlockMenu: () => <div data-testid="block-menu" />,
 }));
 
+vi.mock("../OpenWorkflowMenu/OpenWorkflowMenu", () => ({
+  OpenWorkflowMenu: () => <div data-testid="open-workflow" />,
+}));
+
 vi.mock("../NewSaveControl/NewSaveControl", () => ({
   NewSaveControl: () => <div data-testid="save-control" />,
 }));
@@ -31,6 +35,7 @@ describe("NewControlPanel", () => {
     expect(screen.queryByTestId("save-control")).not.toBeNull();
     expect(screen.queryByTestId("undo-redo")).not.toBeNull();
     expect(screen.queryByTestId("graph-search")).not.toBeNull();
+    expect(screen.queryByTestId("open-workflow")).not.toBeNull();
   });
 
   test("renders only the graph search when read-only", () => {
@@ -40,5 +45,6 @@ describe("NewControlPanel", () => {
     expect(screen.queryByTestId("block-menu")).toBeNull();
     expect(screen.queryByTestId("save-control")).toBeNull();
     expect(screen.queryByTestId("undo-redo")).toBeNull();
+    expect(screen.queryByTestId("open-workflow")).toBeNull();
   });
 });

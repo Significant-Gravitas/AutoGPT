@@ -27,6 +27,11 @@ from backend.copilot.model import ChatSession, SessionIdConflictError
 USER_ID = "user-1"
 CALLER = ChatCaller(user_id=USER_ID, organization_id="org-1", team_id="team-1")
 FIRST = OutgoingMessage(message="Plan my week")
+STARTED = SendOutcome(
+    delivery="started",
+    chat=ChatSession.new(USER_ID, dry_run=False),
+    turn_id="turn-1",
+)
 
 
 def _transport(auth_provider: str, credential_id: str | None, *, default: bool):
@@ -62,11 +67,13 @@ class _World:
         self.expert = mocker.patch.object(
             experts_db,
             "get_expert",
-            new=AsyncMock(return_value=SimpleNamespace(is_archived=False)),
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    is_archived=False, organization_id="expert-org"
+                )
+            ),
         )
-        self.paywall = mocker.patch.object(
-            start, "enforce_payment_paywall", new=AsyncMock()
-        )
+        self.plan = mocker.patch.object(start, "admit_chat_turn", new=AsyncMock())
         self.codex_plan = mocker.patch.object(
             start, "enforce_codex_access_http", new=AsyncMock()
         )
@@ -85,11 +92,7 @@ class _World:
             ),
         )
         self.send = mocker.patch.object(
-            start,
-            "send_message",
-            new=AsyncMock(
-                return_value=SendOutcome(delivery="started", turn_id="turn-1")
-            ),
+            start, "send_message", new=AsyncMock(return_value=STARTED)
         )
 
 
@@ -119,10 +122,18 @@ async def test_a_chat_is_made_where_the_caller_works_and_sent_its_first_message(
     )
     world.adopt.assert_not_awaited()
     world.expert.assert_awaited_once_with(USER_ID, "expert-1")
-    world.paywall.assert_awaited_once_with(USER_ID)
+    # The expert's chat runs in the organization the expert was hired into,
+    # so that one's plan decides; a refusal names it against the caller's.
+    world.plan.assert_awaited_once_with(
+        USER_ID,
+        "expert-org",
+        route="platform",
+        action="start chats",
+        on_screen="org-1",
+    )
     world.send.assert_awaited_once_with(CALLER, started.chat.session_id, FIRST)
     assert started.chat.expert_id == "expert-1"
-    assert started.outcome == SendOutcome(delivery="started", turn_id="turn-1")
+    assert started.outcome == STARTED
 
 
 async def test_a_named_chat_is_adopted_on_a_retry_rather_than_made_twice(
@@ -143,7 +154,7 @@ async def test_a_chat_on_the_users_default_connection_bills_there(
     world: _World,
 ) -> None:
     """With no connection picked, the chat runs on the user's default one,
-    and only a platform-billed chat meets the paywall."""
+    and the plan of the caller's organization admits it on that connection."""
     world.transports.return_value = [
         _transport("platform", None, default=False),
         _transport("codex", "cred-codex", default=True),
@@ -156,7 +167,9 @@ async def test_a_chat_on_the_users_default_connection_bills_there(
         "codex",
         "cred-codex",
     )
-    world.paywall.assert_not_awaited()
+    world.plan.assert_awaited_once_with(
+        USER_ID, "org-1", route="codex", action="start chats", on_screen="org-1"
+    )
 
 
 async def test_a_picked_connection_needs_its_plan(world: _World) -> None:

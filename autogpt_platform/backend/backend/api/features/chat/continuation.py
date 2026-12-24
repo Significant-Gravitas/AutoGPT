@@ -14,6 +14,7 @@ from autogpt_libs import auth
 from fastapi import APIRouter, HTTPException, Security
 from pydantic import BaseModel, Field
 
+from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
 )
@@ -35,7 +36,6 @@ from backend.copilot.pending_message_helpers import (
     StreamRegistryUnavailable,
     is_turn_in_flight,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.response_model import StreamStatus
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.integrations.codex.access import enforce_codex_access_http
@@ -81,7 +81,8 @@ async def continue_session(
     session = await get_writable_chat(session_id, user_id)
     model = request.model if request is not None else None
     await enforce_model_entitlement(model, session, user_id)
-    await _admit(session, user_id)
+    org_id = session.organization_id or ctx.org_id
+    await _admit(session, user_id, org_id)
     await _refuse_if_busy(session_id)
     try:
         # Every note is the same text, so the trailing-text dedupe would refuse
@@ -97,7 +98,7 @@ async def continue_session(
             expert_id=session.expert_id,
             session_origin=session.metadata.origin,
             session_source_platform=session.metadata.source_platform,
-            organization_id=session.organization_id or ctx.org_id,
+            organization_id=org_id,
             team_id=session.team_id if session.organization_id else ctx.team_id,
             model=model,
             llm_auth_provider=session.metadata.llm_auth_provider,
@@ -117,16 +118,17 @@ async def continue_session(
     return ContinueSessionResponse(turn_id=turn_id)
 
 
-async def _admit(session: ChatSessionInfo, user_id: str) -> None:
+async def _admit(session: ChatSessionInfo, user_id: str, org_id: str | None) -> None:
     route = session.metadata.llm_auth_provider
     if is_onboarding_interview(session):
         # A continuation is a system note, and an interview takes only the
         # user's own messages: this refuses it with the interview's reason.
         await admit_onboarding_interview_turn(session, user_id, is_user_message=False)
+    await admit_chat_turn(user_id, org_id, route=route, action="send messages")
     if route == "platform":
-        await enforce_payment_paywall(user_id)
-        await enforce_platform_allowance(user_id)
-    elif route == "codex":
+        await enforce_platform_allowance(user_id, org_id)
+        return
+    if route == "codex":
         await enforce_codex_access_http(user_id)
     elif route == "microsoft_365_copilot":
         # Microsoft 365 Copilot answers plain messages: it has none of
